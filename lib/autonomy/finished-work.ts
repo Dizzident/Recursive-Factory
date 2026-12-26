@@ -441,7 +441,7 @@ async function isAtApprovedCommit(session: Session, deps: FinishedWorkDeps): Pro
 /** What an accept question shows of the owners' questions that still wait, and the ids its answer settles. */
 function waitingEscalations(sessionId: string): { note: string; action: { escalations?: string[]; waiting?: ReviewPoint[] } } {
   const entries = carriedEscalations(sessionId);
-  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}) })) } } : { note: "", action: {} };
+  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, ownQuestion }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(ownQuestion ? { ownQuestion } : {}) })) } } : { note: "", action: {} };
 }
 
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
@@ -455,7 +455,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
   // something that question did not show (`moveOn`). Until it ends, the merge asks the owners. Work resumed after its
   // acceptance starts over.
   if (session.reviewRecord) {
-    if (messageKind !== "done" || session.reviewRecord.personAccepted || !(await isAtApprovedCommit(session, deps))) forgetApproval(sessionId);
+    if (messageKind !== "done" || session.reviewRecord.personAccepted || session.reviewRecord.operatorAccepted || !(await isAtApprovedCommit(session, deps))) forgetApproval(sessionId);
     else noteRecheck(sessionId, true);
   }
   if (messageKind !== "done") {
@@ -1151,7 +1151,8 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   if (!judged || judged.commit !== inspection.commit) return undefined;
   // An approval of a change the owner was not shown in full does not spare the review at integration.
   const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && judgedTheCheckedCommit(decisions, inspection.commit) && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
-  return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
+  const approvedBy = isReviewable(inspection) ? decisions.filter((decision) => decision.decision === "approve" && !decision.unseen?.length && decision.judgedCommit === inspection.commit).map((decision) => decision.ownerId) : [];
+  return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), personAccepted: false };
 }
 
 const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";

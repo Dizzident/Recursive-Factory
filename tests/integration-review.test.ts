@@ -10,7 +10,8 @@ vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await orig
 
 import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { answerDecision, withdrawDecision } from "@/lib/autonomy/decisions";
-import { carryPoints } from "@/lib/autonomy/carried-escalations";
+import { carryPoints, unansweredPoints } from "@/lib/autonomy/carried-escalations";
+import { acceptedBy, ownersOperatorAnswered } from "@/lib/autonomy/who-accepted";
 import { checkFinishedTurn, defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
@@ -20,6 +21,7 @@ import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review"
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
 import { pushSessionBranch } from "@/lib/git-runtime";
+import { getDb } from "@/lib/db/connection";
 import { getLogger } from "@/lib/logging/logger";
 import { sessionStepSentence } from "@/lib/session-step";
 import { ensureDeliveryRun } from "@/lib/workflows/delivery";
@@ -52,11 +54,12 @@ import {
   setProjectMaxParallelSessions,
   setSessionPlan,
   transitionSessionStatus,
-  writeMetadataValue
+  writeMetadataValue,
+  setDecisionOutcome
 } from "@/lib/mock-db";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { ownerMatches, readSessionChange, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
-import type { SessionReviewRecord } from "@/lib/types";
+import type { Session, SessionReviewRecord } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 import { approve, changes, ownerVerdicts } from "./workflows-helpers";
@@ -131,12 +134,30 @@ function queue(branch: string, record?: Partial<SessionReviewRecord>) {
   const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Work on ${branch}` });
   setSessionPlan(session.id, "Steps:\n1. Do it");
   patchSession(session.id, { branchName: branch });
-  transitionSessionStatus(session.id, "completed");
   if (record) patchSession(session.id, { reviewRecord: recordFor(branch, record) });
+  const decisionId = record?.personAccepted ? answered(session.id, getSessionById(session.id)!.reviewRecord!.commit).id : undefined;
+  transitionSessionStatus(session.id, "completed", { decisionId });
   enqueueIntegration(session.id);
   queued += 1;
   patchSession(session.id, { integrationState: { ...getSessionById(session.id)!.integrationState!, queuedAt: new Date(Date.UTC(2030, 0, 1, 0, 0, queued)).toISOString() } });
   return session.id;
+}
+
+const OPERATOR = "u-operator";
+let questions = 0;
+/** A question about this finished work, answered the way `answerDecision` stores it. */
+function answered(sessionId: string, reviewedCommit: string | undefined, by = "u-admin", optionId = "accept", more: { ruleId?: string; action?: object; at?: string } = {}) {
+  const { item } = requestDecision({
+    projectId: PROJECT,
+    dedupeKey: `accept:${sessionId}:made-${(questions += 1)}`,
+    title: "Review finished work",
+    question: "Accept it?",
+    context: "",
+    options: [{ id: "accept", label: "Accept", description: "" }],
+    ruleId: more.ruleId ?? "session_acceptance",
+    action: { type: "accept_work", sessionId, reviewedCommit, ...more.action }
+  });
+  return answerDecisionItem(item.id, { optionId, answeredByUserId: by, answeredAt: more.at ?? new Date().toISOString() })!;
 }
 
 function recordFor(branch: string, extra: Partial<SessionReviewRecord> = {}): SessionReviewRecord {
@@ -231,6 +252,415 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+});
+
+describe("whose acceptance counts at the merge", () => {
+  const PLAIN = { [AUTH]: "export const a = 2;\n" };
+  const GUARDED = { [PROTECTED]: "export const t = 2;\n" };
+  const BEFORE = "2026-12-26T03:15:59.999Z";
+  const storedAccount = (id: string) => JSON.parse((getDb().prepare("SELECT json FROM records WHERE type = 'user' AND id = ?").get(id) as { json: string }).json);
+  /** Writes the account as stored, past every function that guards it. */
+  const setKind = (id: string, kind: string) => void getDb().prepare("UPDATE records SET json = ? WHERE type = 'user' AND id = ?").run(JSON.stringify({ ...storedAccount(id), kind }), id);
+  const storedItem = (id: string) => (getDb().prepare("SELECT json FROM records WHERE type = 'attention_item' AND id = ?").get(id) as { json: string }).json;
+  const member = (kind = "person") => {
+    const { id } = inviteUser(`member-${(questions += 1)}@t.invalid`, "standard");
+    setKind(id, kind);
+    return id;
+  };
+
+  /** Finished work, accepted the way the app does it. */
+  async function accepted(by: string, files: Record<string, string> = PLAIN, more: Parameters<typeof answered>[4] = {}, before: Partial<Session> = {}) {
+    setupRepo();
+    branchWith("rf/session-a", files);
+    const { id } = executingSession();
+    patchSession(id, { branchName: "rf/session-a", reviewRecord: recordFor("rf/session-a"), ...before });
+    const item = answered(id, recordFor("rf/session-a").commit, by, "accept", more);
+    const outcome = await runDecisionContinuation(item, item.decision!.options[0], undefined, { id: by, role: "standard" }, { gitMode: "real" });
+    expect(outcome).toContain("Work accepted");
+    return { id, item, outcome };
+  }
+  /** Completed by older code, which did not store which answer did it. */
+  const withoutCompletion = (id: string) => void getDb().prepare("UPDATE records SET json = json_remove(json, '$.completedByDecisionId') WHERE type = 'session' AND id = ?").run(id);
+  /** An owner of the changed file. */
+  const asker = () => ownerMatches(PROJECT, [AUTH])[0].playbook.id;
+  /** The question of an owner that asked for a person about nothing that needs one. */
+  const owned = (commit: string, more: object = {}) => ({ ownerId: asker(), ownerName: "Security", kind: "escalate" as const, text: "OWNER-ASKS.", commit, ownQuestion: true as const, ...more });
+  /** Accepted by older code, which wrote a person's acceptance whoever answered. */
+  function acceptedBefore(by: string, files: Record<string, string>, more: Parameters<typeof answered>[4] = {}) {
+    setupRepo();
+    branchWith("rf/session-a", files);
+    const id = queue("rf/session-a");
+    patchSession(id, { reviewRecord: recordFor("rf/session-a", { personAccepted: true }) });
+    const item = answered(id, recordFor("rf/session-a").commit, by, "accept", more);
+    setDecisionOutcome(item.id, "Work accepted; the session is completed and its branch was published for review.");
+    withoutCompletion(id);
+    return { id, item };
+  }
+  async function merge(verdict: Verdict = APPROVE) {
+    const fake = owners(verdict);
+    const main = git(shared(), "rev-parse", "HEAD");
+    const [result] = await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+    if (result.result === "held") expect(tip()).toBe(main);
+    return { result: result.result, asked: fake.seen.length };
+  }
+
+  describe("the operator's yes to an owner's own question", () => {
+    /** Accepted by the operator; the question showed `points`, and the other owners approved unless `record` says otherwise. */
+    async function operatorAnswered(points: (commit: string) => object[], more: { action?: object; files?: Record<string, string>; record?: Partial<SessionReviewRecord> } = {}) {
+      setupRepo();
+      branchWith("rf/session-a", more.files ?? PLAIN);
+      const { id } = executingSession();
+      const record = recordFor("rf/session-a", { approvedBy: ownerIds().filter((owner) => owner !== asker()), ...more.record });
+      patchSession(id, { branchName: "rf/session-a", reviewRecord: record });
+      const item = answered(id, record.commit, OPERATOR, "accept", { ruleId: "owner_review", action: { points: points(record.commit), ...more.action } });
+      expect(await runDecisionContinuation(item, item.decision!.options[0], undefined, { id: OPERATOR, role: "standard" }, { gitMode: "real" })).toContain("Work accepted");
+      return id;
+    }
+
+    it("overrides that owner at the merge, and is recorded as the operator's", async () => {
+      const id = await operatorAnswered((commit) => [owned(commit)]);
+      expect(getSessionById(id)!.reviewRecord).toMatchObject({ operatorAccepted: true, personAccepted: false });
+      expect(await merge(ESCALATE)).toEqual({ result: "merged", asked: 0 });
+    });
+
+    const other = { waiting: [{ ownerId: "x", ownerName: "Architect", kind: "request", text: "R.", commit: "d".repeat(40) }] };
+    it.each<[string, Parameters<typeof operatorAnswered>[0], Parameters<typeof operatorAnswered>[1]?]>([
+      ["the question showed none", () => []],
+      ["the app asked it, not the owner", (commit) => [owned(commit, { ownQuestion: undefined })]],
+      ["an owner's request for changes is open beside it", (commit) => [owned(commit), owned(commit, { kind: "request", text: "R." })]],
+      ["a review could not run", (commit) => [owned(commit), owned(commit, { kind: "unavailable", text: "U." })]],
+      ["an earlier request is still open", (commit) => [owned(commit)], { action: other }],
+      ["it was about another commit", () => [owned("d".repeat(40))]],
+      ["the question had another reason too", (commit) => [owned(commit)], { action: { otherReason: "The agent needs a person." } }],
+      ["the merge gives another result", (commit) => [owned(commit)], { record: { tree: "b".repeat(40) } }],
+      ["another owner has not approved this commit", (commit) => [owned(commit)], { record: { approvedBy: [] }, files: { ...PLAIN, "docs/architecture/notes.md": "# Notes\n" } }]
+    ])("asks the owners when %s", async (_name, points, more) => {
+      await operatorAnswered(points, more);
+      const { result, asked } = await merge(ESCALATE);
+      expect(result).toBe("held");
+      expect(asked).toBeGreaterThan(0);
+    });
+
+    it("never stands in for a point that needs a person, whatever else the point says", async () => {
+      const { id } = executingSession();
+      const commit = "a".repeat(40);
+      const record = { commit, tree: "b".repeat(40), from: "c".repeat(40), ownersApproved: false, ownerIds: [], personAccepted: false, operatorAccepted: true };
+      answered(id, commit, OPERATOR, "accept", { action: { points: [owned(commit)] } });
+      expect(ownersOperatorAnswered(getSessionById(id)!, record)).toEqual([asker()]);
+      answered(id, commit, OPERATOR, "accept", { action: { points: [owned(commit, { needsPerson: true })] }, at: new Date(Date.now() + 1000).toISOString() });
+      expect(ownersOperatorAnswered(getSessionById(id)!, record)).toBeUndefined();
+    });
+
+    it("does nothing when a delegate gave it", async () => {
+      const { id } = executingSession();
+      const commit = "a".repeat(40);
+      answered(id, commit, member("delegate"), "accept", { action: { points: [owned(commit)] } });
+      expect(ownersOperatorAnswered(getSessionById(id)!, { commit, tree: "b".repeat(40), from: "c".repeat(40), ownersApproved: false, ownerIds: [], personAccepted: true, operatorAccepted: true })).toBeUndefined();
+    });
+
+    it("still holds a protected file", async () => {
+      await operatorAnswered((commit) => [owned(commit)], { files: GUARDED });
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+
+    it("asks the owners about a file that cannot be read, and holds", async () => {
+      await operatorAnswered((commit) => [owned(commit)], { files: { [AUTH]: "export const a = 2; // \u0000\n" } });
+      const { result, asked } = await merge();
+      expect(result).toBe("held");
+      expect(asked).toBeGreaterThan(0);
+    });
+  });
+
+  it("asks the owners after the operator's yes to work an owner did not approve, and holds what they leave to a person", async () => {
+    const { id } = await accepted(OPERATOR);
+    expect(getSessionById(id)!.reviewRecord).toMatchObject({ operatorAccepted: true, personAccepted: false });
+    const { result, asked } = await merge(ESCALATE);
+    expect(result).toBe("held");
+    expect(asked).toBeGreaterThan(0);
+  });
+
+  describe("an answer given after the session was completed", () => {
+    const HELD = { integrationState: { status: "changes_requested" as const, attempts: 1, queuedAt: "2030-01-01T00:00:00.000Z", updatedAt: "2030-01-01T00:00:00.000Z", personMustAccept: true } };
+    const later = () => new Date(Date.now() + 60_000).toISOString();
+    const OTHER = "e".repeat(40);
+
+    it.each<[string, string, string, string | undefined]>([
+      ["the operator's stop to an older question", OPERATOR, "stop", OTHER],
+      ["a person's yes to a question about another commit", "u-admin", "accept", OTHER],
+      ["a person's yes to an older question about this commit", "u-admin", "accept", undefined]
+    ])("lifts no hold of work the operator accepted: %s", async (_name, by, option, commit) => {
+      const { id } = await accepted(OPERATOR, PLAIN, {}, HELD);
+      answered(id, commit ?? recordFor("rf/session-a").commit, by, option, { at: later() });
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+    });
+
+    it.each(["accept", "stop", "keep_going"])("takes nothing from a person's yes: the operator's %s", async (option) => {
+      const { id } = await accepted("u-admin", GUARDED);
+      answered(id, recordFor("rf/session-a").commit, OPERATOR, option, { at: later() });
+      expect(await merge()).toEqual({ result: "merged", asked: 0 });
+    });
+
+    it.each(["stop", "accept"])("is known by its outcome where older code completed the session: %s", async (option) => {
+      const { id } = acceptedBefore(OPERATOR, PLAIN);
+      patchSession(id, { integrationState: { ...state(id), personMustAccept: true } });
+      const item = answered(id, recordFor("rf/session-a").commit, "u-admin", option, { at: later() });
+      setDecisionOutcome(item.id, "The session is no longer executing; nothing to do.");
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+    });
+
+    it("is not looked for when the app itself completed the session after an earlier yes", async () => {
+      const { id } = await accepted("u-admin", GUARDED);
+      transitionSessionStatus(id, "executing");
+      expect(getSessionById(id)!.completedByDecisionId).toBeUndefined();
+      transitionSessionStatus(id, "completed");
+      expect(getSessionById(id)!.completedByDecisionId).toBeNull();
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+
+    it("the yes that completed it counts only for the commit it was about", async () => {
+      const { id } = await accepted("u-admin", PLAIN, {}, HELD);
+      git(shared(), "checkout", "-q", "rf/session-a");
+      write(shared(), "lib/auth/later.ts", "export {};\n");
+      git(shared(), "add", "-A");
+      git(shared(), "commit", "-q", "-m", "after the yes");
+      git(shared(), "checkout", "-q", defaultBranch());
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      expect(openReviews()[0].detail).toContain("no person accepted the commit that would be combined");
+      expect(getSessionById(id)!.status).toBe("completed");
+    });
+  });
+
+  it.each([["the operator", OPERATOR], ["nobody", undefined]])("asks the owners about work accepted during a recheck by %s, although they approved it", async (_name, by) => {
+    setupRepo();
+    branchWith("rf/session-a", PLAIN);
+    const { id } = executingSession();
+    const record = recordFor("rf/session-a", { ownersApproved: true, ownerIds: ownerIds(), acceptedDuringRecheck: true, ...(by ? { operatorAccepted: true } : {}) });
+    patchSession(id, { branchName: "rf/session-a", reviewRecord: record });
+    const decisionId = by && answered(id, record.commit, by).id;
+    transitionSessionStatus(id, "completed", { decisionId });
+    enqueueIntegration(id);
+    const { result, asked } = await merge(ESCALATE);
+    expect(result).toBe("held");
+    expect(asked).toBeGreaterThan(0);
+  });
+
+  it("counts a person's yes as before, for a protected file too", async () => {
+    const { id } = await accepted("u-admin", GUARDED);
+    expect(getSessionById(id)!.reviewRecord).toMatchObject({ personAccepted: true });
+    expect(getSessionById(id)!.reviewRecord!.operatorAccepted).toBeUndefined();
+    expect(await merge()).toEqual({ result: "merged", asked: 0 });
+  });
+
+  it("holds a protected file the operator accepted, and says why", async () => {
+    await accepted(OPERATOR, GUARDED);
+    expect(await merge()).toMatchObject({ result: "held" });
+    expect(openReviews()[0].detail).toContain("changes protected files");
+  });
+
+  it("asks the owners again when the result is not the one the operator accepted", async () => {
+    const { id } = await accepted(OPERATOR);
+    patchSession(id, { reviewRecord: { ...getSessionById(id)!.reviewRecord!, tree: "b".repeat(40) } });
+    const { result, asked } = await merge(ESCALATE);
+    expect(result).toBe("held");
+    expect(asked).toBeGreaterThan(0);
+  });
+
+  it.each(["delegate", "operator-by-hand"])("keeps no acceptance of an account that is a %s's", async (kind) => {
+    const { id } = await accepted(member(kind), GUARDED);
+    expect(getSessionById(id)!.reviewRecord).toMatchObject({ personAccepted: false });
+    expect(getSessionById(id)!.reviewRecord!.operatorAccepted).toBeUndefined();
+    expect(await merge()).toMatchObject({ result: "held" });
+  });
+
+  describe("a question that needs a person", () => {
+    const point = { ownerId: "o", ownerName: "Security", kind: "escalate" as const, text: "NEEDS-PERSON.", needsPerson: true as const };
+    const cases: Array<[string, Parameters<typeof answered>[4], string]> = [
+      ["about a hard stop", { ruleId: "hard_stop:human_request", action: { otherReason: "THE-AGENT-ASKED" } }, "THE-AGENT-ASKED"],
+      ["about a weakened policy", { action: { weakenings: ["docs/security/policy.md"] } }, "docs/security/policy.md"],
+      ["about instructions to planners and builders", { action: { instructionVersions: ["v1"], otherReason: "INSTRUCTIONS" } }, "INSTRUCTIONS"],
+      ["whose Security review found a weakening", { action: { securityReview: [{ ownerId: "o", decision: "escalate", files: [], weakened: ["docs/security/hosts.md"] }] } }, "docs/security/hosts.md"],
+      ["with an owner's point that needs one", { action: { points: [point] } }, "NEEDS-PERSON."]
+    ];
+
+    it.each(cases)("%s stays open after the operator's yes, and holds the merge", async (_name, more, text) => {
+      const { id, outcome } = await accepted(OPERATOR, PLAIN, more);
+      expect(outcome).toContain("needs a person");
+      expect(getSessionById(id)!.carriedEscalations).toMatchObject([{ needsPerson: true, text: expect.stringContaining(text) }]);
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      expect(openReviews()[0].detail).toContain(text);
+    });
+
+    it.each(cases)("%s holds the merge when older code stored the operator's yes as a person's", async (_name, more) => {
+      acceptedBefore(OPERATOR, PLAIN, more);
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      expect(openReviews()[0].detail).toContain("needs a person");
+    });
+
+    it.each(cases)("%s is settled by a person's yes", async (_name, more) => {
+      const { id, outcome } = await accepted("u-admin", PLAIN, more);
+      expect(outcome).not.toContain("needs a person");
+      expect(getSessionById(id)!.carriedEscalations).toBeUndefined();
+      expect(await merge()).toEqual({ result: "merged", asked: 0 });
+    });
+
+    it("is not settled by the operator's note to the agent, nor twice by its yes, but by a person's", async () => {
+      const { id } = executingSession();
+      const say = async (by: string, optionId: string, action: object) => {
+        if (getSessionById(id)!.status !== "executing") transitionSessionStatus(id, "executing");
+        const item = answered(id, "a".repeat(40), by, optionId, { action });
+        await runDecisionContinuation(item, { id: optionId, label: "", description: "" }, "note", { id: by, role: "standard" }, { gitMode: "real" });
+        return getSessionById(id)!.carriedEscalations ?? [];
+      };
+      const [entry] = await say(OPERATOR, "keep_going", { points: [point] });
+      expect(entry).toMatchObject({ text: "NEEDS-PERSON.", needsPerson: true });
+      const { id: _id, at: _at, ...shown } = entry;
+      const question = { escalations: [entry.id], points: [], waiting: [shown] };
+      expect(await say(OPERATOR, "accept", question)).toEqual([entry]);
+      expect(holdForUnanswered(getSessionById(id)!)).toBeDefined();
+      expect(await say("u-admin", "accept", question)).toEqual([]);
+    });
+
+    it("is accepted by nobody after the operator's yes, and what it showed counts as unanswered", async () => {
+      const commit = "a".repeat(40);
+      const record = { commit, tree: "b".repeat(40), from: "c".repeat(40), ownersApproved: false, ownerIds: [], personAccepted: true };
+      const { id } = executingSession();
+      answered(id, commit, OPERATOR, "accept", { action: { points: [point] } });
+      expect(acceptedBy(getSessionById(id)!, record)).toBeUndefined();
+      expect(unansweredPoints(id, [point], commit)).toMatchObject([{ text: "NEEDS-PERSON." }]);
+      answered(id, commit, "u-admin", "accept", { action: { points: [point] }, at: new Date(Date.now() + 1000).toISOString() });
+      expect(acceptedBy(getSessionById(id)!, record)).toBe("person");
+      expect(unansweredPoints(id, [point], commit)).toEqual([]);
+    });
+
+    it("asks for nothing more when the operator only sent a note about a hard stop", async () => {
+      const { id } = executingSession();
+      const item = answered(id, "a".repeat(40), OPERATOR, "keep_going", { ruleId: "hard_stop:human_request", action: { otherReason: "STOP" } });
+      await runDecisionContinuation(item, { id: "keep_going", label: "", description: "" }, "note", { id: OPERATOR, role: "standard" }, { gitMode: "real" });
+      expect(getSessionById(id)!.carriedEscalations).toBeUndefined();
+    });
+
+    it("stays open in an older hard stop question when the operator accepts a newer one", async () => {
+      const { id } = executingSession();
+      const older = requestDecision({ projectId: PROJECT, dedupeKey: `accept:${id}:older`, title: "Older", question: "?", context: "", options: [], ruleId: "hard_stop:human_request", action: { type: "accept_work", sessionId: id, reviewedCommit: "a".repeat(40), points: [], otherReason: "OLDER-STOP" } }).item;
+      const item = answered(id, "a".repeat(40), OPERATOR, "accept", { action: { points: [], otherReason: "OLDER-STOP" } });
+      await runDecisionContinuation(item, item.decision!.options[0], undefined, { id: OPERATOR, role: "standard" }, { gitMode: "real" });
+      expect(getAttentionItem(older.id)!.status).toBe("open");
+      expect(getSessionById(id)!.carriedEscalations).toMatchObject([{ needsPerson: true, text: expect.stringContaining("OLDER-STOP") }]);
+    });
+  });
+
+  describe("work that was held or sent back before", () => {
+    const HELD = { integrationState: { status: "changes_requested" as const, attempts: 1, queuedAt: "2030-01-01T00:00:00.000Z", updatedAt: "2030-01-01T00:00:00.000Z", personMustAccept: true } };
+
+    it("keeps what only a new yes of a person lifts", async () => {
+      const { id } = await accepted(OPERATOR, PLAIN, {}, { integrationState: { ...HELD.integrationState, reacceptanceRequired: true } });
+      expect(state(id).reacceptanceRequired).toBe(true);
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+    });
+
+    it("is not combined because someone completed the session on its page", async () => {
+      setupRepo();
+      branchWith("rf/session-a", PLAIN);
+      const id = queue("rf/session-a");
+      patchSession(id, { integrationState: { ...state(id), personMustAccept: true } });
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+    });
+
+    it("still waits for a person after the operator's yes", async () => {
+      await accepted(OPERATOR, PLAIN, {}, HELD);
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      expect(openReviews()[0].detail).toContain("held or sent back before");
+    });
+
+    it("is reviewed again and combined after a person's yes", async () => {
+      const { id } = await accepted("u-admin", PLAIN, {}, { integrationState: { ...HELD.integrationState, reacceptanceRequired: true } });
+      expect(state(id).reacceptanceRequired).toBeUndefined();
+      const { result, asked } = await merge();
+      expect(result).toBe("merged");
+      expect(asked).toBeGreaterThan(0);
+    });
+  });
+
+  describe("a yes stored by older code as a person's", () => {
+    it.each<[string, string, Parameters<typeof answered>[4]]>([
+      ["given by the operator's account", OPERATOR, {}],
+      ["given through the admin account while the operator used it", "u-admin", { at: BEFORE }],
+      ["given through the admin account at a time that cannot be read", "u-admin", { at: "unknown" }]
+    ])("is the operator's when %s, and is not rewritten", async (_name, by, more) => {
+      const { id, item } = acceptedBefore(by, GUARDED, more);
+      const stored = [storedItem(item.id), getSessionById(id)!.reviewRecord];
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect([storedItem(item.id), getSessionById(id)!.reviewRecord]).toEqual(stored);
+    });
+
+    it("is a person's when given through the admin account later", async () => {
+      acceptedBefore("u-admin", GUARDED, { at: "2026-12-26T03:16:00.000Z" });
+      expect(await merge()).toEqual({ result: "merged", asked: 0 });
+    });
+
+    it("counts for nothing without an answer to this commit", async () => {
+      setupRepo();
+      branchWith("rf/session-a", GUARDED);
+      const id = queue("rf/session-a");
+      patchSession(id, { reviewRecord: recordFor("rf/session-a", { personAccepted: true }) });
+      answered(id, "e".repeat(40));
+      withoutCompletion(id);
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+
+    it("counts for nothing when the record does not say a person accepted it", async () => {
+      const { id } = acceptedBefore("u-admin", GUARDED);
+      patchSession(id, { reviewRecord: { ...getSessionById(id)!.reviewRecord!, personAccepted: false, operatorAccepted: true } });
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+
+    it("counts for nothing when a later answer sent the work back", async () => {
+      const { id } = acceptedBefore("u-admin", GUARDED);
+      const later = answered(id, recordFor("rf/session-a").commit, "u-admin", "keep_going", { at: new Date(Date.now() + 1000).toISOString() });
+      setDecisionOutcome(later.id, "Your note was sent to the agent.");
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+  });
+
+  describe("ways around it", () => {
+    it("a restart: a merge that starts over reads the same stored answer", async () => {
+      const { id } = await accepted(OPERATOR, GUARDED);
+      patchSession(id, { integrationState: { ...state(id), status: "merging" } });
+      runDataUpgrades();
+      enqueueIntegration(id);
+      patchSession(id, { integrationState: { ...state(id), status: "queued" } });
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+
+    it.each(["operator", "delegate"])("an account that became a %s's after its yes is no person's any more", async (kind) => {
+      const by = member();
+      await accepted(by, GUARDED);
+      setKind(by, kind);
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+
+    it("an account that became a person's after its yes", async () => {
+      const by = member("delegate");
+      const { id } = await accepted(by, GUARDED);
+      setKind(by, "person");
+      patchSession(id, { reviewRecord: { ...getSessionById(id)!.reviewRecord!, personAccepted: true } });
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+
+    it("the operator's own account changed to a person's", async () => {
+      setKind(OPERATOR, "person");
+      const { id } = await accepted(OPERATOR, GUARDED);
+      expect(getSessionById(id)!.reviewRecord).toMatchObject({ personAccepted: false });
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+
+    it("a deleted account", async () => {
+      const by = member();
+      await accepted(by, GUARDED);
+      getDb().prepare("DELETE FROM records WHERE type = 'user' AND id = ?").run(by);
+      expect(await merge()).toMatchObject({ result: "held" });
+    });
+  });
 });
 
 describe("the review of a merge, with real git", () => {
@@ -687,8 +1117,8 @@ describe("the review of a merge, with real git", () => {
     expect(await again()).toMatchObject([{ result: "held" }]);
     await answer("send_back");
     patchSession(id, { reviewRecord: recordFor("rf/session-a") });
-    const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", "rf/session-a") } } };
-    await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+    const item = answered(id, git(shared(), "rev-parse", "rf/session-a"));
+    await runDecisionContinuation(item, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
     expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "merged" }]);
   });
 
@@ -696,8 +1126,8 @@ describe("the review of a merge, with real git", () => {
     /** Accepts the session's work on a finished-work decision that names the commit its branch is at. */
     async function acceptFinished(id: string, branch: string) {
       patchSession(id, { reviewRecord: recordFor(branch) });
-      const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", branch) } } };
-      await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+      const item = answered(id, git(shared(), "rev-parse", branch));
+      await runDecisionContinuation(item, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
       expect(getSessionById(id)!.reviewRecord!.personAccepted).toBe(true);
       expect(getSessionById(id)!.status).toBe("completed");
     }
@@ -828,8 +1258,8 @@ describe("the review of a merge, with real git", () => {
     const accept = async (reviewedCommit: string) => {
       const session = executingSession();
       patchSession(session.id, { branchName: "rf/session-a", reviewRecord: recordFor("rf/session-a") });
-      const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: session.id, reviewedCommit } } };
-      await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+      const item = answered(session.id, reviewedCommit);
+      await runDecisionContinuation(item, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
       return getSessionById(session.id)!.reviewRecord!.personAccepted;
     };
     expect(await accept("b".repeat(40))).toBe(false);
@@ -844,8 +1274,8 @@ describe("the review of a merge, with real git", () => {
     branchWith("rf/session-a", { "a.txt": "a\n" });
     const session = executingSession();
     patchSession(session.id, { reviewRecord: recordFor("rf/session-a", { ownersApproved: true }) });
-    const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: session.id } } };
-    await runDecisionContinuation(item as never, { id: "keep_going", label: "Go on", description: "" }, "more", { id: "u-admin", role: "admin" });
+    const item = answered(session.id, undefined, "u-admin", "keep_going");
+    await runDecisionContinuation(item, { id: "keep_going", label: "Go on", description: "" }, "more", { id: "u-admin", role: "admin" });
     expect(getSessionById(session.id)!.reviewRecord).toBeUndefined();
   });
 
@@ -1205,7 +1635,7 @@ describe("what finished work records and shows", () => {
       const item = listAttentionItems({ status: "open" }).find((entry) => entry.id === result.decisionId)!;
       const accept = () => {
         answerDecisionItem(item.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
-        return runDecisionContinuation(item, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+        return runDecisionContinuation(getAttentionItem(item.id)!, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
       };
       return { id: session.id, item, accept };
     }
@@ -1424,7 +1854,9 @@ describe("what finished work records and shows", () => {
         },
         "Nothing new."
       ],
-      ["was resumed after its acceptance", (id) => void patchSession(id, { reviewRecord: { ...getSessionById(id)!.reviewRecord!, personAccepted: true } }), "Nothing new."]
+      ["was resumed after its acceptance", (id) => void patchSession(id, { reviewRecord: { ...getSessionById(id)!.reviewRecord!, personAccepted: true } }), "Nothing new."],
+      // The operator's yes does not outlive a later turn, whoever ends that one.
+      ["was resumed after the operator's acceptance", (id) => void patchSession(id, { reviewRecord: { ...getSessionById(id)!.reviewRecord!, operatorAccepted: true } }), "Nothing new."]
     ])("drops the earlier approval at once when the agent %s", async (_name, prepare, lastText) => {
       const { id } = await waiting();
       expect(getSessionById(id)!.reviewRecord).toBeTruthy();

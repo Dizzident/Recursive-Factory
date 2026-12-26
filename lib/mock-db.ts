@@ -4394,7 +4394,7 @@ export function pushSessionWork(
 export function transitionSessionStatus(
   sessionId: string,
   status: "refining" | "approved" | "executing" | "completed" | "failed",
-  options?: { errorSummary?: string; skipReflection?: boolean; endReason?: Session["endReason"] }
+  options?: { errorSummary?: string; skipReflection?: boolean; endReason?: Session["endReason"]; decisionId?: string }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   // A plan the app closed stays closed: nothing may reopen, complete or fail it again.
@@ -4413,6 +4413,7 @@ export function transitionSessionStatus(
     status,
     // Set when the session first fails; a repeat failure keeps what is there, and any other status clears it.
     endReason: status !== "failed" ? undefined : session.status === "failed" ? session.endReason : options?.endReason,
+    completedByDecisionId: status === "completed" ? (options?.decisionId ?? null) : undefined,
     // Opened again: a check of its last turn that is still running must not conclude it (lib/autonomy/finished-work.ts).
     ...(status === "executing" && (session.status === "completed" || session.status === "failed") && session.agentTurn ? { agentTurn: { ...session.agentTurn, id: randomUUID() } } : {}),
     updatedAt: new Date().toISOString()

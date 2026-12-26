@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+import { answererKind } from "@/lib/autonomy/who-accepted";
 import { areasFromPaths, changedPathsFromPlanText, predictAreasFromText, SHARED_AREA_PREFIX } from "@/lib/dispatch/areas";
 import { runGit } from "@/lib/git-runtime";
 import { handBackBranch } from "@/lib/integration-handback";
@@ -8,12 +9,15 @@ import {
   createAttentionItem,
   getPlaybook,
   getSessionById,
+  listAllProjects,
   listAttentionItems,
   listInstructionProposals,
   listPlaybooks,
   patchSession,
+  readMetadataValue,
   saveInstructionProposal,
-  setPlaybookBuilderInstructions
+  setPlaybookBuilderInstructions,
+  writeMetadataValue
 } from "@/lib/mock-db";
 import { isOwnerPlaybook, matchesPattern, normalizePattern } from "@/lib/playbooks/ownership";
 import { redactText } from "@/lib/playbooks/text";
@@ -245,7 +249,7 @@ export function describeInstructionCandidates(candidates: readonly InstructionCa
     .join("\n\n");
 }
 
-/** A person's yes on the decision that showed exactly this version. */
+/** A person's yes on the decision that showed exactly this version. Another account's, the operator's included, is none. */
 function acceptedByPerson(session: Session, key: string): boolean {
   return listAttentionItems({ projectIds: [session.projectId] }).some((item) => {
     const decision = item.decision;
@@ -255,7 +259,7 @@ function acceptedByPerson(session: Session, key: string): boolean {
       decision.action.sessionId === session.id &&
       Boolean(decision.action.instructionVersions?.includes(key)) &&
       decision.answer?.optionId === "accept" &&
-      Boolean(decision.answer.answeredByUserId)
+      answererKind(decision.answer) === "person"
     );
   });
 }
@@ -269,6 +273,8 @@ function blobAt(projectId: string, commit: string, path: string): string | null 
   return match ? match[1] : undefined;
 }
 
+const NO_PERSON = "No person accepted this version on a decision that showed its changes. It waits: a person's yes to a question about the finished work that shows them puts it in force.";
+
 function refusal(session: Session, owner: Playbook, candidate: InstructionCandidate): string | undefined {
   if (owner.projectId !== session.projectId || instructionsPath(owner) !== candidate.path) return "The owner no longer owns that file.";
   if (owner.builderInstructions?.blobId !== candidate.previousBlobId) return "Another change to the same file was accepted after this one was reviewed. The next change to the file must include both.";
@@ -276,7 +282,7 @@ function refusal(session: Session, owner: Playbook, candidate: InstructionCandid
   const found = commit && OBJECT_ID.test(commit) ? blobAt(session.projectId, commit, candidate.path) : undefined;
   if (found === undefined) return "The app could not read the accepted work.";
   if (found !== (candidate.blobId ?? null)) return "The accepted work no longer contains the version the owner reviewed.";
-  if (candidate.needsPerson && !acceptedByPerson(session, instructionVersionKey(candidate))) return "No person accepted this version on a decision that showed its changes.";
+  if (candidate.needsPerson && !acceptedByPerson(session, instructionVersionKey(candidate))) return NO_PERSON;
   return undefined;
 }
 
@@ -292,11 +298,13 @@ function markApplied(owner: Playbook, content: string): void {
 
 /**
  * Puts the versions an owner review accepted into force when their session is completed. One that no longer matches, or
- * needs a person who did not answer for it, is dropped: the old rules stay and a person is told.
+ * needs a person who did not answer for it, is not: the old rules stay and a person is told. The second kind stays on the
+ * session, so a person's yes after it was sent back can still count; the first is dropped.
  */
 export function activateInstructionCandidates(sessionId: string): void {
   const session = getSessionById(sessionId);
   if (!session?.instructionCandidates?.length || session.status !== "completed") return;
+  const waiting: InstructionCandidate[] = [];
   for (const candidate of session.instructionCandidates) {
     const owner = getPlaybook(candidate.ownerId);
     if (!owner) continue;
@@ -306,6 +314,7 @@ export function activateInstructionCandidates(sessionId: string): void {
       const content = !reason && candidate.blobId ? readBlob(session.projectId, candidate.blobId) : undefined;
       if (!reason && candidate.blobId && (content === undefined || parseInstructions(content).errors.length)) reason = "The reviewed version could not be read.";
       if (reason) {
+        if (reason === NO_PERSON) waiting.push(candidate);
         logger.warn("builder instructions not activated", { ...context, reason });
         createAttentionItem({
           projectId: session.projectId,
@@ -331,5 +340,45 @@ export function activateInstructionCandidates(sessionId: string): void {
       logger.error("builder instructions activation failed", { ...context, error: serializeError(error) });
     }
   }
-  patchSession(sessionId, { instructionCandidates: undefined });
+  patchSession(sessionId, { instructionCandidates: waiting.length ? waiting : undefined });
+}
+
+/** Set when `reportInstructionsWithoutPerson` ran: a yes given since puts nothing into force, so it is not looked for. */
+const WITHOUT_PERSON_LISTED = "builder_instructions_without_person_listed";
+
+/**
+ * Lists once, for a person, the owners' instructions in force that took effect with a yes that was not a person's: until
+ * this was checked, any account's yes activated a version that needs one. Nothing is changed: they stay in force. Runs at
+ * the first start of a version with that check, and never again.
+ */
+export function reportInstructionsWithoutPerson(): number {
+  if (readMetadataValue(WITHOUT_PERSON_LISTED)) return 0;
+  let reported = 0;
+  for (const { id: projectId } of listAllProjects()) {
+    const items = listAttentionItems({ projectIds: [projectId] });
+    const accepted = items.flatMap(({ id, decision }) => {
+      if (decision?.action.type !== "accept_work" || decision.answer?.optionId !== "accept") return [];
+      const { sessionId, instructionVersions = [] } = decision.action;
+      return instructionVersions.map((version) => ({ id, sessionId, version, answer: decision.answer!, person: answererKind(decision.answer) === "person" }));
+    });
+    const byPerson = new Set(accepted.filter((entry) => entry.person).map((entry) => entry.version));
+    const lines = listPlaybooks({ projectIds: [projectId] }).flatMap((owner) => {
+      const path = owner.builderInstructions?.path;
+      return accepted
+        .filter((entry) => entry.version.startsWith(`${owner.id}:${path}:`) && !byPerson.has(entry.version))
+        .map((entry) => `- ${path} (${owner.name}): session ${entry.sessionId}, answered ${entry.answer.answeredAt.slice(0, 16).replace("T", " ")} UTC, decision ${entry.id}`);
+    });
+    if (!lines.length) continue;
+    createAttentionItem({
+      projectId,
+      severity: "warning",
+      title: "Instructions in force that no person accepted",
+      detail: `These changes to the instructions planners and builders follow needed a person, and were accepted by an account that is not a person's or not known to be. What took effect stays in force; nothing was changed. This is listed once.\n${lines.join("\n")}`,
+      recommendation: "Read these files as they are in force, and ask their owner for a change if a rule should not hold."
+    });
+    reported += lines.length;
+  }
+  writeMetadataValue(WITHOUT_PERSON_LISTED, new Date().toISOString());
+  if (reported) logger.warn("instructions in force without a person's acceptance listed", { reported });
+  return reported;
 }

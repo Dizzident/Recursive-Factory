@@ -313,7 +313,7 @@ describe("an acceptance carries forward", () => {
   it("lists each carried acceptance in the next digest once", async () => {
     // A fixed clock, so no step falls on the other side of midnight UTC.
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-12-24T12:00:00.000Z"));
+    vi.setSystemTime(new Date("2026-12-27T12:00:00.000Z"));
     const { session, commitId } = await accepted();
     commit({ "tests/a.test.ts": "it();\n" });
     await turn(session);
@@ -566,6 +566,21 @@ describe("it asks again, showing what changed since", () => {
     expect(latestAcceptance(session)).toBeUndefined();
   });
 
+  it.each<[string, string, string]>([
+    ["the operator's", "u-operator", "2031-01-01T00:00:00.000Z"],
+    ["the operator's, given through the admin account it used then", "u-admin", "2026-12-26T03:15:59.999Z"],
+    ["of an account that is gone", "u-gone", "2031-01-01T00:00:00.000Z"]
+  ])("when the only yes is %s", async (_name, answeredByUserId, answeredAt) => {
+    const session = newSession();
+    commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22"), [LOG]: `${read(LOG)}${WEAKENING}` }, "work");
+    await turn(session, { security: APPROVE });
+    answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId, answeredAt });
+    expect(latestAcceptance(session)).toBeUndefined();
+    commit({ "tests/a.test.ts": "it();\n" });
+    expect((await turn(session)).action).toBe("asked");
+    expect(carried()).toEqual([]);
+  });
+
   it("when the latest answer has no answering user", async () => {
     const { session } = await accepted();
     commit({ [CODE]: "export const changed = 1;\n" });
@@ -628,7 +643,7 @@ describe("work that touches a protected file is never carried", () => {
     commit({ "tests/a.test.ts": "it();\n" });
     expect((await turn(session)).action).toBe("asked");
     // answerDecision reads git in the test mode, so the continuation is run with real git to record the acceptance.
-    const item = openDecision(session)!;
+    const item = answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() })!;
     handOver();
     await runDecisionContinuation(item, item.decision!.options.find((option) => option.id === "accept")!, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
     expect(getSessionById(session.id)!.status).toBe("completed");

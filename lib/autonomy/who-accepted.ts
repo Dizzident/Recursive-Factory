@@ -1,0 +1,104 @@
+/**
+ * Whose yes to finished work it was, for the review of its merge (docs/decisions/0053-account-kinds.md, gap 89). Only a
+ * person's yes combines work without another look. The operator's overrides an owner's ordinary question at the merge
+ * (`ownersOperatorAnswered`) and nothing else: never a request for changes, a missing review, or what needs a person. A change to this file needs a person (`GATE_CODE_FILES`).
+ */
+import { getSessionById, getUserById, listAttentionItems, OPERATOR_USER_ID } from "@/lib/mock-db";
+import type { ActorKind, AttentionItem, DecisionRecord, Session, SessionReviewRecord } from "@/lib/types";
+
+/**
+ * Until the operator had an account of its own, it answered through the owner's (`u-admin`). Those stored answers are
+ * the operator's. They are read this way here and never rewritten.
+ */
+const OPERATOR_USED_ADMIN_UNTIL = Date.parse("2026-12-26T03:16:00.000Z");
+const ADMIN_USER_ID = "u-admin";
+
+/** How the outcomes begin that lib/autonomy/continuations.ts stores with an answer that was carried out. */
+export const ACCEPTED_OUTCOME = "Work accepted";
+export const NOTE_SENT_OUTCOME = "Your note was sent";
+
+/**
+ * Whose answer it was. A person's only if it was recorded as one and the account still exists as a person's: a kind that
+ * was changed later, in either direction, or an account that is gone makes nothing a person's.
+ */
+export function answererKind(answer: DecisionRecord["answer"]): ActorKind {
+  if (!answer) return "unknown";
+  if (answer.answeredByUserId === OPERATOR_USER_ID) return "operator";
+  // An answer without a readable time could be from before.
+  if (answer.answeredByUserId === ADMIN_USER_ID && !(Date.parse(answer.answeredAt) >= OPERATOR_USED_ADMIN_UNTIL)) return "operator";
+  if (answer.answeredByKind !== "person") return answer.answeredByKind ?? "unknown";
+  return getUserById(answer.answeredByUserId)?.kind ?? "unknown";
+}
+
+/** Whether a question about finished work, or something an owner said in it, waits for a person whoever else answers. */
+export function questionNeedsPerson(decision: Pick<DecisionRecord, "ruleId" | "action"> | undefined): boolean {
+  const action = decision?.action;
+  if (action?.type !== "accept_work") return false;
+  return (
+    decision!.ruleId.startsWith("hard_stop:") ||
+    Boolean(action.weakenings?.length || action.instructionVersions?.length) ||
+    Boolean(action.securityReview?.some((review) => review.weakened.length)) ||
+    [...(action.points ?? []), ...(action.waiting ?? [])].some((point) => point.needsPerson)
+  );
+}
+
+/**
+ * The answer that completed the session, by the id stored when it did. An answer given later changes nothing, and is not
+ * read. Undefined when no answer did. Sessions completed by older code store no id: there it is the last accepted question
+ * whose answer was carried out, unless a later one sent the work back.
+ */
+function completingDecision(session: Pick<Session, "id" | "projectId">): DecisionRecord | undefined {
+  const stored = getSessionById(session.id)?.completedByDecisionId;
+  if (stored === null) return undefined;
+  const answered = listAttentionItems({ projectIds: [session.projectId] })
+    .filter(({ decision }) => decision?.answer && decision.action.type === "accept_work" && decision.action.sessionId === session.id)
+    .sort((a, b) => a.decision!.answer!.answeredAt.localeCompare(b.decision!.answer!.answeredAt));
+  const decision = (stored ? answered.find((item) => item.id === stored) : answered.filter(wasCarriedOut).at(-1))?.decision;
+  return decision?.answer?.optionId === "accept" ? decision : undefined;
+}
+
+/** An "accept" or a note that reached the agent, by the outcome stored with it. An "accept" without one may have been. */
+function wasCarriedOut({ decision }: AttentionItem): boolean {
+  const { optionId, outcome } = decision!.answer!;
+  return optionId === "accept" ? !outcome || outcome.startsWith(ACCEPTED_OUTCOME) : optionId === "keep_going" && Boolean(outcome?.startsWith(NOTE_SENT_OUTCOME));
+}
+
+/**
+ * Who accepted the commit this record is about, from the stored answer and not from the record alone: older code wrote
+ * `personAccepted` for any account. The operator's yes to a question that needs a person counts as nobody's. Undefined
+ * when the session was not completed by an acceptance of that commit.
+ */
+export function acceptedBy(session: Pick<Session, "id" | "projectId">, record: SessionReviewRecord | undefined): "person" | "operator" | undefined {
+  if (!record?.personAccepted && !record?.operatorAccepted) return undefined;
+  const decision = completingDecision(session);
+  if (decision?.action.type !== "accept_work" || decision.action.reviewedCommit !== record.commit) return undefined;
+  const kind = answererKind(decision.answer);
+  if (kind === "person") return record.personAccepted ? "person" : undefined;
+  return kind === "operator" && !questionNeedsPerson(decision) ? "operator" : undefined;
+}
+
+/**
+ * The owners whose review of the recorded commit the operator's yes stands in for at the merge: each asked for a person
+ * itself, about nothing that needs one, and the accepted question showed that (`ownQuestion`). Undefined, so that every
+ * owner is asked, when the operator did not accept that commit, or when the question showed or gave anything else: a request
+ * for changes, a review that did not run or saw only a part, what the app itself asked, or another reason.
+ */
+export function ownersOperatorAnswered(session: Pick<Session, "id" | "projectId">, record: SessionReviewRecord | undefined): string[] | undefined {
+  if (acceptedBy(session, record) !== "operator") return undefined;
+  const action = completingDecision(session)!.action;
+  if (action.type !== "accept_work" || action.otherReason || !action.points?.length) return undefined;
+  if (![...action.points, ...(action.waiting ?? [])].every((point) => point.kind === "escalate" && point.ownQuestion)) return undefined;
+  return action.points.filter((point) => point.commit === record!.commit).map((point) => point.ownerId);
+}
+
+/**
+ * Whether the merge has to wait for a person although the session was completed. Work that was held or sent back before
+ * (`heldBefore`) needs a person's yes to `commit`, the one being merged; completing the session on its page is none. Other
+ * work needs a person's when the accepted question said so.
+ */
+export function waitsForPerson(session: Pick<Session, "id" | "projectId">, heldBefore: boolean, commit: string | undefined): boolean {
+  const decision = completingDecision(session);
+  if (decision?.action.type !== "accept_work") return heldBefore && getSessionById(session.id)?.completedByDecisionId === null;
+  const person = answererKind(decision.answer) === "person";
+  return heldBefore ? !person || decision.action.reviewedCommit !== commit : !person && questionNeedsPerson(decision);
+}

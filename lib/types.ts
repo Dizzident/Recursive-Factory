@@ -188,6 +188,8 @@ export interface Session {
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
   reviewRecord?: SessionReviewRecord;
+  /** The question about finished work whose "accept" completed the session; null when none did. Absent on sessions completed by older code. */
+  completedByDecisionId?: string | null;
   /** Owners' questions for a person that went back to the agent with other owners' requests, until a person is asked. */
   carriedEscalations?: CarriedEscalation[];
   /** The last `npm ci` the app ran in the session's worktree. */
@@ -238,8 +240,15 @@ export interface SessionReviewRecord extends JudgedChange {
   /** Every owner the finished-work review asked approved exactly this commit; `ownerIds` names them. */
   ownersApproved: boolean;
   ownerIds: string[];
-  /** A person answered "accept" on the finished-work decision while the branch was still at `commit`. */
+  /** The owners that approved exactly this commit and saw all of it, also where another owner did not approve. */
+  approvedBy?: string[];
+  /**
+   * A person answered "accept" on the finished-work decision while the branch was still at `commit`. Older records say so
+   * for any account: read it through `acceptedBy` (lib/autonomy/who-accepted.ts).
+   */
   personAccepted: boolean;
+  /** The same, by the operator's account: it overrides only what `ownersOperatorAnswered` (same file) says, and is never a person's acceptance. */
+  operatorAccepted?: boolean;
   /** This commit is being reviewed again and that review has not been concluded: until then the record spares no owner at the merge. */
   recheck?: true;
   /**
@@ -267,11 +276,15 @@ export interface CarriedEscalation {
   text: string;
   /** The commit that review was about, when it could be told. */
   commit?: string;
+  /** Only a person's answer settles it: the owner found a hard stop or a weakened security policy, or the question itself needed a person. */
+  needsPerson?: true;
+  /** The owner itself asked for a person, was shown everything, and nothing in it needs one: the operator's answer to it counts at the merge. */
+  ownQuestion?: true;
   at: string;
 }
 
 /** One thing an owner said that is not an approval, as a question shows it. */
-export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit">;
+export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "ownQuestion">;
 
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";

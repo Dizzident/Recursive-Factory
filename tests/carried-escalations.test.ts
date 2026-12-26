@@ -10,7 +10,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 const agentStart = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
-import { carriedEscalations, carryEscalations, carryPoints, closeTakenOver, linesForAgent, takeOverEarlier } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryEscalations, carryPoints, closeTakenOver, linesForAgent, pointsOf, takeOverEarlier } from "@/lib/autonomy/carried-escalations";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
@@ -628,6 +628,65 @@ describe("only an answer to a question that showed it settles it", () => {
   });
 });
 
+describe("what only a person settles", () => {
+  const owner = { ownerId: "o", ownerName: "Security", decision: "escalate" as const, summary: "S" };
+  const flagOf = (more: object) => pointsOf({ status: "escalate", decisions: [{ ...owner, ...more }], summary: "", recommendation: "" } as never)[0].needsPerson;
+
+  it.each<[string, object]>([
+    ["weakens a policy", { weakens: ["docs/security/policy.md"] }],
+    ["weakens one by Security's own check", { security: { ownAnswer: "approve", weakened: ["docs/security/policy.md"] } }],
+    ["does what a hard stop covers", { hardStops: [{ category: "deletion", finding: "acts", reason: "" }] }],
+    ["does so and only makes it stricter", { hardStops: [{ category: "access", finding: "tightens", reason: "" }] }]
+  ])("marks what an owner said about work that %s", (_name, more) => {
+    expect(flagOf(more)).toBe(true);
+  });
+
+  it("marks what is neither, or only mentions it, as anybody's to answer", () => {
+    expect(flagOf({ security: { ownAnswer: "escalate", weakened: [] }, hardStops: [{ category: "access", finding: "mentions_only", reason: "" }] })).toBeUndefined();
+  });
+
+  it("marks an owner's own question, but never beside something that needs a person", () => {
+    const own = (more: object) => pointsOf({ status: "escalate", decisions: [{ ...owner, ownQuestion: true, ...more }], summary: "", recommendation: "" } as never)[0];
+    expect(own({}).ownQuestion).toBe(true);
+    expect(own({ weakens: ["docs/security/policy.md"] })).toMatchObject({ needsPerson: true });
+    expect(own({ weakens: ["docs/security/policy.md"] }).ownQuestion).toBeUndefined();
+  });
+
+  it("stores the owner's own question in what is asked and what waits, and which owners approved the commit", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    carryPoints(session.id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS", commit, ownQuestion: true }]);
+    const { action } = asked(await round(session.id, { architect: () => escalate(), security: approve })).decision!;
+    expect(action).toMatchObject({ points: [{ ownerName: "Architect", ownQuestion: true, commit }], waiting: [{ text: "WAITS", ownQuestion: true }] });
+    const security = listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.name.includes("Security"))!.id;
+    expect(getSessionById(session.id)!.reviewRecord).toMatchObject({ ownersApproved: false, ownerIds: [], approvedBy: [security] });
+  });
+
+  it.each<[string, string[] | undefined, object, object]>([
+    ["is recorded", ["o"], {}, {}],
+    ["is not when the owner did not see all of it", undefined, { unseen: ["lib/util.ts"] }, {}],
+    ["is not when it was about another commit", undefined, { judgedCommit: "b".repeat(40) }, {}],
+    ["is not when the checks failed", undefined, {}, { tests: "failed" }]
+  ])("an owner's approval beside another owner's question %s", async (_name, approvedBy, more, checks) => {
+    const session = executingSession();
+    const turn = getSessionById(session.id)!.agentTurn!;
+    const inspection = { commit, commitsAhead: 2, clean: true, dirtyFiles: [], typecheck: "passed", tests: "passed", lint: "passed", changedFiles: ["lib/util.ts"], ...checks } as unknown as Parameters<typeof concludeFinishedTurn>[2];
+    const decisions = [{ ownerId: "o", ownerName: "Security", decision: "approve" as const, summary: "Fine.", judgedCommit: commit, ...more }, { ...owner, ownerId: "p", judgedCommit: commit }];
+    const review = { status: "escalate" as const, decisions, summary: "S", recommendation: "", judged: { commit, tree: "c".repeat(40), from: "d".repeat(40) } };
+    const result = await concludeFinishedTurn(session.id, { id: turn.id, endedAt: turn.endedAt!, lastText: "A person should decide about the old folder." }, inspection, review, { runner: fakeRunner().runner, startAgent: agentStart as never });
+    expect(result.action).toBe("asked");
+    expect(getSessionById(session.id)!.reviewRecord!.commit).toBe(commit);
+    expect(getSessionById(session.id)!.reviewRecord!.approvedBy).toEqual(approvedBy);
+  });
+
+  it("marks what a question shows as waiting the same way", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    carryPoints(session.id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS", commit, needsPerson: true }]);
+    expect(asked(await round(session.id, APPROVED)).decision!.action).toMatchObject({ waiting: [{ text: "WAITS", needsPerson: true }] });
+  });
+});
+
 describe("the stored entries", () => {
   it("drops a request once that owner reviewed a later round, and sends it on without calling it a person's", async () => {
     const session = executingSession();
@@ -671,6 +730,6 @@ describe("the stored entries", () => {
   });
 
   it("are written by protected code", () => {
-    expect(GATE_CODE_FILES).toEqual(expect.arrayContaining(["lib/autonomy/carried-escalations.ts", "lib/playbooks/review-reuse.ts"]));
+    expect(GATE_CODE_FILES).toEqual(expect.arrayContaining(["lib/autonomy/carried-escalations.ts", "lib/autonomy/who-accepted.ts", "lib/playbooks/review-reuse.ts"]));
   });
 });

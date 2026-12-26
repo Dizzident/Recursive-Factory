@@ -110,7 +110,7 @@ function record(sessionId: string, extra: { commit: string; personAccepted?: boo
 }
 
 let decisions = 0;
-let clock = Date.parse("2026-12-25T10:00:00Z");
+let clock = Date.parse("2026-12-26T10:00:00Z");
 
 interface Decide {
   /** Any string: a type the code does not know is stored too. */
@@ -411,6 +411,13 @@ describe("finished work: case (b), accepted by a person on this session", () => 
   it("refuses an approval answered from the operator's account, which is an AI's", async () => {
     const session = newSession();
     await refuses(session, decide(session, { user: OPERATOR_USER_ID }));
+  });
+
+  it("refuses an approval the operator gave through the admin account before it had its own", async () => {
+    const session = newSession();
+    const id = decide(session);
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.answer.answeredAt', '2026-12-26T03:15:59.999Z') WHERE type = 'attention_item' AND id = ?").run(id);
+    await refuses(session, id);
   });
 
   it("refuses an approval whose answer does not record who made it", async () => {
