@@ -21,6 +21,7 @@ import { getDb } from "@/lib/db/connection";
 import { upsertRuntimeSessionByComposite, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
 import * as runtimeSessions from "@/lib/claude/runtime-session-service";
 import { sessionWorktreePath } from "@/lib/git-worktrees";
+import { __resetLoggerForTests, getLogDirectory } from "@/lib/logging/logger";
 import { checkDiskUsage, DISK_ALERT_TITLE } from "@/lib/maintenance/disk-alert";
 import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
 import { emptyTrash, NODE_MODULES_PER_RUN, sweepNodeModules, TRASH_PER_PROJECT } from "@/lib/maintenance/node-modules-sweep";
@@ -40,7 +41,7 @@ import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { prepareSessionWorkspace, PREPARATION_GRACE_MS, resetWorkspacePreparationsForTests, workspaceRecentlyPrepared } from "@/lib/session-workspace";
 import { makeFactoryProject } from "./playbooks-helpers";
-import { makePassableTempDir } from "./temp";
+import { makePassableTempDir, makeTempDir } from "./temp";
 
 const PROJECT = "p-recursive-core";
 const DAY = 24 * 60 * 60_000;
@@ -367,6 +368,37 @@ describe("disk alert", () => {
     expect(checkDiskUsage(full(99))).toBe("quiet");
   });
 
+  it("updates the open critical alert to the current reading after the warning before it was dismissed", () => {
+    checkDiskUsage(full(90));
+    resolveAttentionItem(items()[0].id, "dismissed", "u-admin");
+    expect(checkDiskUsage(full(96))).toBe("raised");
+    expect(checkDiskUsage(full(90))).toBe("raised");
+    expect(items().filter((item) => item.status === "open")).toMatchObject([
+      { severity: "critical", detail: "data: 90% used, code: 90% used, logs: 90% used" }
+    ]);
+  });
+
+  it("raises one item for three folders on one filesystem, asking the filesystem itself", () => {
+    const root = makeTempDir("rf-disk-");
+    const [data, code, logs] = ["data", "code", "logs"].map((name) => {
+      mkdirSync(join(root, name));
+      return join(root, name);
+    });
+    vi.stubEnv("RF_RUNTIME_DATA_ROOT", data!);
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", code!);
+    vi.stubEnv("RF_LOG_DIR", logs!);
+    __resetLoggerForTests();
+    try {
+      expect(getSystemSettings()).toMatchObject({ runtimeDataRoot: data, sourceCodeRoot: code });
+      expect(getLogDirectory()).toBe(logs);
+      expect(checkDiskUsage({ usage: () => 90 })).toBe("raised");
+      expect(items()).toMatchObject([{ key: "disk/data", detail: "data: 90% used, code: 90% used, logs: 90% used" }]);
+    } finally {
+      vi.unstubAllEnvs();
+      __resetLoggerForTests();
+    }
+  });
+
   type Label = "data" | "code" | "logs";
   const labelOf = (path: string): Label => (path === getSystemSettings().runtimeDataRoot ? "data" : path === getSystemSettings().sourceCodeRoot ? "code" : "logs");
   /** `disks` gives each volume's filesystem (null: it cannot be read), `percent` how full each volume is. */
@@ -424,20 +456,21 @@ describe("disk alert", () => {
     expect(shown()).toEqual([["disk/code", "code: 92% used"], ["disk/data", "data: 90% used, code: 90% used"]]);
   });
 
-  it("does not bring a closed alert back through the item left over when two filesystems become one", () => {
+  it("updates the item left over when two filesystems become one, also after a person closed the other", () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-12-01T10:00:00Z"));
     checkDiskUsage(volumes(apart, { data: 90, code: 90, logs: 90 }));
     const one = { data: 1, code: 1, logs: 1 };
     const merged = volumes(one, { data: 91, code: 91, logs: 91 });
+    const current = "data: 91% used, code: 91% used, logs: 91% used";
     vi.setSystemTime(new Date("2026-12-01T11:00:00Z"));
     checkDiskUsage(merged);
-    const updated = openItems().find((item) => item.detail === "data: 91% used, code: 91% used, logs: 91% used")!;
+    const updated = openItems().find((item) => item.detail === current)!;
     const [leftOver] = openItems().filter((item) => item.id !== updated.id);
     vi.setSystemTime(new Date("2026-12-01T12:00:00Z"));
     resolveAttentionItem(updated.id, "dismissed", "u-admin");
-    expect(checkDiskUsage(merged)).toBe("quiet");
-    expect(openItems()).toEqual([leftOver]);
+    expect(checkDiskUsage(merged)).toBe("raised");
+    expect(openItems()).toMatchObject([{ id: leftOver!.id, detail: current }]);
   });
 
   it("is not quieted by an item closed without a person", () => {

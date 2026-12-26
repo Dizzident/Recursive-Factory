@@ -50,7 +50,10 @@ function byFilesystem(volumes: Volume[], device: DeviceOf): Volume[][] {
   return [...groups.values()];
 }
 
-/** Raises or updates the one open item of a filesystem, unless nothing changed or a person just closed it. */
+/**
+ * Updates the filesystem's open item with the current readings, or raises one unless a person just closed it. A closed
+ * item only stops a new one: it never holds back an update of an open one.
+ */
 function checkFilesystem(group: Volume[], usage: DiskUsage, now: number): "raised" | "quiet" {
   const read: Array<{ label: VolumeLabel; percent: number }> = [];
   for (const { label, path } of group) {
@@ -85,9 +88,7 @@ function checkFilesystem(group: Volume[], usage: DiskUsage, now: number): "raise
     now - Date.parse(item.updatedAt) < QUIET_AFTER_RESOLVE_MS &&
     read.every((volume) => names(item.detail, volume.label)) &&
     RANK[item.severity] >= RANK[severity];
-  // Also with an open item, if that one was last written before the person closed the other: after two filesystems
-  // become one, the item left over must not bring back what was just closed.
-  if (items.some((item) => closedForThis(item) && (!open || item.updatedAt >= open.updatedAt))) {
+  if (!open && items.some(closedForThis)) {
     return "quiet";
   }
   createAttentionItem({
