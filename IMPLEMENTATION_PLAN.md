@@ -1287,3 +1287,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] `npm test` runs up to 4 test files at the same time, each with its own database, `RF_*` paths and `TMPDIR` (`vitest.config.ts`, `tests/env-setup-lib.ts`, `tests/env-setup.ts`, `tests/global-setup.ts`; `tests/parallel-isolation.test.ts`); one at a time with `VITEST_MAX_WORKERS=1`, as root, or when an `RF_*` path is already set
 - [ ] The root runs (`scripts/ci-local.sh`, GitHub CI, `docker:test`) still run one file at a time
+## it-1011: the start-up check's change-log line (s-1603, 2026-12-26)
+
+- [x] it-1011: the 2026-12-23 change-log line about `scripts/bootstrap-project-users.mjs` says it is a weakening in part that no person has accepted yet, and states what is let through (`docs/security/change-log.md`; wording only, no code change)
+- [ ] it-1011 (person): accept or reject the 2026-12-23 loosening of the start-up check. If accepted, who and when are added to that change-log line. If rejected, a separate task makes the check stricter, for example by stopping when the database lists no projects but project folders exist on disk. Neither is built.
