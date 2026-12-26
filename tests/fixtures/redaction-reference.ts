@@ -46,17 +46,19 @@ function redactTokenShapes(text: string): string {
 }
 
 // --- lib/playbooks/text.ts ---
-// Changed on purpose on 2026-12-26: what follows a secret key can be another key, whose value goes with it.
+// Changed on purpose on 2026-12-26: what follows a secret key can be another key, whose value goes with it; the long
+// words after an Authorization value go too; and the rules run until nothing changes.
 const KEY = `["']?${SECRET_KEY_SOURCE}["']?\\s*[:=]\\s*`;
 const VALUE = `(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`;
 const KEYED_VALUE = `(?:[[{(]{0,3}${KEY}){1,9}${VALUE}`;
 const LONG_WORD = `(?=[A-Za-z0-9._~+/=-]{8})(?:${KEYED_VALUE}|[A-Za-z0-9._~+/=-]+)`;
+const MORE_LONG_WORDS = `(?:\\s+(?=[A-Za-z0-9._~+/=-]{8})[A-Za-z0-9._~+/=-]+(?![A-Za-z0-9._~+/=-]|["']?\\s*[:=]))*`;
 
 const PATTERNS: Array<[RegExp, string]> = [
   // Private key blocks first so nothing inside them is half-matched
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED],
   // Authorization headers: "Authorization: Bearer x" as a whole, then bare Bearer/Basic tokens
-  [new RegExp(`\\b(authorization["']?\\s*[:=]\\s*["']?)(?:${KEYED_VALUE}|(?:Bearer|Basic|Token)?\\s*(?:${KEYED_VALUE}|[^\\s"',;}]+))(?:\\s+${LONG_WORD})?`, "gi"), `$1${REDACTED}`],
+  [new RegExp(`\\b(authorization["']?\\s*[:=]\\s*["']?)(?:${KEYED_VALUE}|(?:Bearer|Basic|Token)?\\s*(?:${KEYED_VALUE}|[^\\s"',;}]+))(?:\\s+${LONG_WORD}${MORE_LONG_WORDS})?`, "gi"), `$1${REDACTED}`],
   [new RegExp(`\\b(Bearer|Basic)\\s+${LONG_WORD}`, "gi"), `$1 ${REDACTED}`],
   // key=value, key: value and "key":"value" for secret-looking keys
   [new RegExp(`(${KEY})(?:${KEYED_VALUE}|${VALUE})`, "gi"), `$1${REDACTED}`]
@@ -90,6 +92,12 @@ function isGitRemote(address: string, offset: number, text: string): boolean {
 
 /** Removes secrets from free text before it is placed in a prompt. Defence in depth: logs are already redacted by key. */
 function redactText(text: string): string {
+  let result = text;
+  for (let pass = 0; pass < 20; pass += 1) result = redactOnce(result);
+  return result;
+}
+
+function redactOnce(text: string): string {
   let result = text;
   for (const [pattern, replacement] of [...TOKEN_SHAPE_PATTERNS, ...PATTERNS]) {
     result = result.replace(pattern, replacement);
