@@ -122,7 +122,7 @@ describe("a Team Manager run", () => {
     expect(readState(FACTORY).advice?.notices).toEqual([{ noticeId: two.id, sameAs: one.id }]);
     for (const item of [one, two, three, hidden]) expect(getAttentionItem(item.id)).toEqual(item);
     const digest = teamManagerDigestLines(FACTORY, later(3)).join("\n");
-    expect(digest).toContain(`Leaking token (${two.id}) and Token leaks (${one.id})`);
+    expect(digest).toContain(`"Leaking token" (${two.id}) and "Token leaks" (${one.id})`);
     expect(digest).not.toContain("Paste the token");
   });
 

@@ -1,10 +1,10 @@
 /**
- * Whether a playbook's finding is one more report of a notice the same playbook filed. The app decides from the two texts,
- * and in doubt the finding is a notice of its own. Both ways in have the same limits: a finding that names the notice
- * (lib/notices/findings.ts) and one with the notice's title (`createAttentionItem`). Pure: text in, answer out.
+ * Whether a playbook's finding is one more report of a notice the same playbook filed. With the notice's title, apart from
+ * numbers, it is (`createAttentionItem`). Under another title the app decides from the two texts, and in doubt the finding
+ * is a notice of its own. Every joined text that says something else is shown in the notice. Pure: text in, answer out.
  */
 import { descriptionWords } from "@/lib/autonomy/task-similarity";
-import type { AttentionSeverity } from "@/lib/types";
+import type { AttentionItem, AttentionSeverity } from "@/lib/types";
 
 const DATA = "(?:data|work|records?|databases?|files?|commits?|backups?|branch(?:es)?|rows?|tables?)";
 /**
@@ -76,8 +76,8 @@ interface Reported extends NoticeText {
   severity: AttentionSeverity;
 }
 
-/** Why a finding with the notice's title, but other words, is a notice of its own. The title alone is never enough. */
-export function newUnderSameTitle(finding: Reported, notice: Reported): string | undefined {
+/** Why a finding under another title is not surely about the notice's condition. */
+function inDoubt(finding: Reported, notice: Reported): string | undefined {
   if (mayBeCut(finding) || mayBeCut(notice)) return "a text may have been cut";
   if (finding.severity === "critical" && notice.severity !== "critical") return "it is critical and the notice is not";
   if (isSensitive(finding) || isSensitive(notice)) return "findings on such a topic are never put together";
@@ -89,16 +89,30 @@ export function newUnderSameTitle(finding: Reported, notice: Reported): string |
 const MIN_SHARED_WORDS = 0.5;
 const NEGATION = /\b(?:not?|never|none|nobody|nothing|without|cannot|cant|dont|wont|\w+n['’]t)\b/i;
 
+/**
+ * A text without its numbers: "Disk 93% full" and "Disk 94% full" are one title. A number that is part of a name stays
+ * (`s-12`, `#12`, `CVE-2026-1`, `runner2.ts`), because another one names another thing.
+ */
+export const withoutNumbers = (text: string) => text.toLowerCase().replace(/(?<![\w#./@-])\d+(?:[.,:/-]\d+)*(?=\b|[a-z]{1,3}\b)/g, "0");
+
 /** Whether any finding could ever join the notice by naming it: only such a notice is shown to a run. */
 export const takesReports = (notice: NoticeText) => !mayBeCut(notice) && !isSensitive(notice) && namedThings(notice).size > 0;
 
 /** Why a finding under another title stays a notice of its own although its report names this notice. */
 export function keptApartBecause(finding: Reported, notice: Reported): string | undefined {
-  const doubt = newUnderSameTitle(finding, notice);
+  const doubt = inDoubt(finding, notice);
   if (doubt) return doubt;
   if (NEGATION.test(finding.title) !== NEGATION.test(notice.title)) return "one title says no or not and the other does not";
   const words = descriptionWords(finding.title);
   const shown = descriptionWords(whole(notice));
   if (!words.size || [...words].filter((word) => shown.has(word)).length / words.size < MIN_SHARED_WORDS) return "it shares too few words with the notice";
   return undefined;
+}
+
+/** The later reports a notice holds in other words, oldest first, and how many more there were. */
+export function laterReports(item: Pick<AttentionItem, "history" | "versionCount">) {
+  const history = item.history ?? [];
+  const shown = history.filter((version) => version.joined);
+  const leftOut = shown.length ? Math.max(0, (item.versionCount ?? 1) - 1 - history.length) : 0;
+  return { shown, leftOut, count: shown.length + leftOut };
 }

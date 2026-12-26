@@ -4,6 +4,8 @@ import { acknowledgeAttentionAction, dismissAttentionAction } from "@/app/(works
 import type { ReactNode } from "react";
 
 import { EmptyState } from "@/components/empty-state";
+import { laterReports } from "@/lib/notices/same-condition";
+import { AGENT_TEXT_HEADING, inQuotes, splitAgentText } from "@/lib/playbooks/text";
 import { MAX_ATTENTION_VERSION_CHARS, type AttentionItem, type AttentionVersion } from "@/lib/types";
 
 const SEVERITY_STYLES: Record<AttentionItem["severity"], string> = {
@@ -20,38 +22,52 @@ export interface AttentionNote {
   userAction?: string;
   /** The playbook whose finding it is. */
   reportedBy?: string;
+  /** For a rollup: the open notices it lists, most severe first. */
+  lists?: Array<{ id: string; title: string; severity: AttentionItem["severity"] }>;
   /** A notice the Team Manager thinks is about the same condition. */
   sameAs?: { id: string; title: string };
 }
 
 const EVENT_LABELS = { closed: "Closed", reopened: "Opened again", raised: "Raised" } as const;
 
-/** Later reports of the same condition, and what happened to the notice. */
+/** Notices a rollup shows at once; its link leads to all of them. */
+const MAX_LISTED = 50;
+
+/** What happened to the notice. */
 function Trail({ item }: { item: AttentionItem }) {
-  const reports = item.history?.filter((version) => version.joined) ?? [];
   const events = item.events ?? [];
+  if (!events.length) return null;
   return (
-    <>
-      {reports.length ? (
-        <details className="mt-1">
-          <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">Later reports ({reports.length}
-            {(item.versionCount ?? 1) - 1 > item.history!.length ? ", older ones not kept" : ""})</summary>
-          <Wordings versions={reports} />
-        </details>
+    <details className="mt-1">
+      <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">What happened to it ({events.length})</summary>
+      <ul className="mt-2 space-y-2 border-l border-neutral-900 pl-3">
+        {[...events].reverse().map((event, index) => (
+          <li key={`${event.at}-${index}`}>
+            {when(event.at)} • {EVENT_LABELS[event.what]} by {event.by === "app" ? "the app" : event.by} • {event.note}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/** What later runs reported for the same notice in other words: always open, so a new problem is never behind an old text. */
+function LaterReports({ item }: { item: AttentionItem }) {
+  const { shown: reports, leftOut, count } = laterReports(item);
+  if (!reports.length) return null;
+  return (
+    <div className="mt-2 border border-neutral-900 p-3 text-xs text-muted">
+      <p className="text-text">
+        {count} later {count === 1 ? "report" : "reports"} in other words, the latest of {when(reports.at(-1)!.date)}. Newest first:
+      </p>
+      <Wordings versions={reports} />
+      {leftOut > 0 ? (
+        <p className="mt-2">
+          {leftOut} older {leftOut === 1 ? "report is" : "reports are"} left out here.{" "}
+          {item.sourcePlaybookId ? <Link href={`/playbooks/${item.sourcePlaybookId}`} className="underline hover:text-accent">Read them in this playbook&apos;s runs</Link> : null}
+        </p>
       ) : null}
-      {events.length ? (
-        <details className="mt-1">
-          <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">What happened to it ({events.length})</summary>
-          <ul className="mt-2 space-y-2 border-l border-neutral-900 pl-3">
-            {[...events].reverse().map((event, index) => (
-              <li key={`${event.at}-${index}`}>
-                {when(event.at)} • {EVENT_LABELS[event.what]} by {event.by === "app" ? "the app" : event.by} • {event.note}
-              </li>
-            ))}
-          </ul>
-        </details>
-      ) : null}
-    </>
+    </div>
   );
 }
 
@@ -65,6 +81,7 @@ function Wordings({ versions }: { versions: AttentionVersion[] }) {
           </p>
           <p className="whitespace-pre-line">{version.detail}</p>
           {version.recommendation ? <p>Next: {version.recommendation}</p> : null}
+          {version.joined && version.link ? <Link href={version.link} className="uppercase tracking-wider hover:text-accent">View report</Link> : null}
         </li>
       ))}
     </ul>
@@ -83,7 +100,7 @@ function Repeats({ item }: { item: AttentionItem }) {
     updated ? `Updated ${when(item.textUpdatedAt!)} (${item.versionCount ?? all.length + 1} versions)` : "",
     seen > 1 ? `Seen ${seen} times, last seen ${when(item.lastSeenAt ?? item.updatedAt)}` : ""
   ].filter(Boolean);
-  if (!facts.length && !all.length && !item.events?.length) return null;
+  if (!facts.length && !history.length && !item.events?.length) return null;
   return (
     <div className="mt-2 text-xs text-muted">
       {facts.length ? <p>{facts.join(" • ")}</p> : null}
@@ -108,15 +125,31 @@ function sameDescription(version: AttentionVersion, current: string): boolean {
   return stored === MAX_ATTENTION_VERSION_CHARS && version.detail.endsWith("…") && current.startsWith(version.detail.slice(0, -1));
 }
 
+/** The app's own part as text, an agent's part in a frame of its own: however a line wraps, it cannot pass for the app's. */
+function DetailText({ item }: { item: AttentionItem }) {
+  // Only the app writes such a detail; in a finding the heading would be an agent's words too.
+  const parts = item.appNotice ? splitAgentText(item.detail) : undefined;
+  if (!parts) return item.detail;
+  return (
+    <>
+      {parts.app}
+      <span className="mt-2 block border-l-2 border-neutral-700 pl-3">
+        <span className="block text-xs uppercase tracking-wider">{AGENT_TEXT_HEADING}</span>
+        {parts.agent}
+      </span>
+    </>
+  );
+}
+
 /** The description, or "Was: … / Now: …" when the last repeat changed the title or the description. */
 function Description({ item }: { item: AttentionItem }) {
   const was = item.history?.filter((version) => !version.joined).at(-1);
   const titleChanged = Boolean(was) && was!.title !== item.title;
+  // A digest or a run that did not finish is another one each time: what it was before is under "Earlier versions".
+  const changed = was && !item.appNotice && (titleChanged || !sameDescription(was, item.detail));
   return (
     <p className="mt-2 whitespace-pre-line text-muted">
-      {was && (titleChanged || !sameDescription(was, item.detail))
-        ? `Was: ${titleChanged ? `${was.title} • ` : ""}${was.detail}\nNow: ${item.detail}`
-        : item.detail}
+      {changed ? `Was: ${titleChanged ? `${was.title} • ` : ""}${was.detail}\nNow: ${item.detail}` : <DetailText item={item} />}
     </p>
   );
 }
@@ -161,6 +194,7 @@ export function AttentionPanel({
             <li key={item.id} className="border border-neutral-900 bg-black p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${SEVERITY_STYLES[item.severity]}`}>{item.severity}</span>
+                {item.high ? <span className="border border-warning px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-warning">High</span> : null}
                 {note?.userAction ? <span className="border border-warning bg-warning/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-warning">Only you</span> : null}
                 <p className="font-semibold text-text">{item.title}</p>
                 <span className="ml-auto text-[10px] uppercase text-muted">
@@ -170,24 +204,42 @@ export function AttentionPanel({
               <Description item={item} />
               {note?.userAction ? <p className="mt-1 text-xs text-warning">What you have to do: {note.userAction}</p> : null}
               {item.recommendation && !note?.userAction ? <p className="mt-1 text-xs text-text">Next: {item.recommendation}</p> : null}
-              {note?.sameAs ? <p className="mt-1 text-xs text-muted">The Team Manager thinks this is the same condition as &quot;{note.sameAs.title}&quot; ({note.sameAs.id}).</p> : null}
+              {note?.sameAs ? <p className="mt-1 text-xs text-muted">The Team Manager thinks this is the same condition as {inQuotes(note.sameAs.title, 200)} ({note.sameAs.id}).</p> : null}
               {note?.reportedBy ? <p className="mt-1 text-xs text-muted">Reported by the playbook {note.reportedBy}. The app has not checked it.</p> : null}
+              {note?.lists ? (
+                <ul className="mt-2 space-y-1 border-l border-neutral-900 pl-3 text-xs text-muted">
+                  {note.lists.slice(0, MAX_LISTED).map((listed) => (
+                    <li key={listed.id}>
+                      {listed.severity} • <Link href={`/dashboard?att_q=${listed.id}#attention`} className="text-text hover:text-accent">{listed.title}</Link>
+                    </li>
+                  ))}
+                  <li>
+                    {note.lists.length > MAX_LISTED ? `${note.lists.length - MAX_LISTED} more are not listed here. ` : ""}
+                    <Link href={`/dashboard?att_q=${item.id}#attention`} className="uppercase tracking-wider hover:text-accent">Show all {note.lists.length} in full</Link>
+                  </li>
+                </ul>
+              ) : null}
+              <LaterReports item={item} />
               <Repeats item={item} />
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <form action={acknowledgeAttentionAction}>
-                  <input type="hidden" name="itemId" value={item.id} />
-                  <input type="hidden" name="returnTo" value={returnTo} />
-                  <button type="submit" className="rf-button-secondary">
-                    Acknowledge
-                  </button>
-                </form>
-                <form action={dismissAttentionAction}>
-                  <input type="hidden" name="itemId" value={item.id} />
-                  <input type="hidden" name="returnTo" value={returnTo} />
-                  <button type="submit" className="rf-button-secondary">
-                    Dismiss
-                  </button>
-                </form>
+                {note?.lists?.length ? null : (
+                  <>
+                    <form action={acknowledgeAttentionAction}>
+                      <input type="hidden" name="itemId" value={item.id} />
+                      <input type="hidden" name="returnTo" value={returnTo} />
+                      <button type="submit" className="rf-button-secondary">
+                        Acknowledge
+                      </button>
+                    </form>
+                    <form action={dismissAttentionAction}>
+                      <input type="hidden" name="itemId" value={item.id} />
+                      <input type="hidden" name="returnTo" value={returnTo} />
+                      <button type="submit" className="rf-button-secondary">
+                        Dismiss
+                      </button>
+                    </form>
+                  </>
+                )}
                 {item.link ? (
                   <Link href={item.link} className="text-xs uppercase tracking-wider text-muted hover:text-accent">
                     {item.link.includes("/sessions/") ? "View session" : "View report"}

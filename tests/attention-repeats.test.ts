@@ -77,10 +77,10 @@ describe("a repeat with an identical title", () => {
     ]);
   });
 
-  it("does not fold on the title alone", () => {
+  it("folds other words under the title, and keeps both texts", () => {
     raise({ title: "Same", detail: "one" });
     raise({ title: "Same", detail: "two" });
-    expect(open()).toHaveLength(2);
+    expect(only()).toMatchObject({ detail: "one", seenCount: 2, history: [{ detail: "two", joined: true }] });
   });
 
   it("does not fold the finding of another playbook", () => {
@@ -146,9 +146,9 @@ describe("retention", () => {
     // As a record stored before this change would be.
     const { textRedacted: _flag, ...stored } = only();
     getDb().prepare("UPDATE records SET json = ? WHERE type = 'attention_item' AND id = ?").run(JSON.stringify({ ...stored, detail: `old ${TOKEN}` }), stored.id);
-    // Text about a credential takes in no other finding; an app notice's own text still moves into its history.
-    raise({ title: "Same", detail: "new" });
-    expect(open()).toHaveLength(2);
+    raise({ title: "Same", detail: `new ${TOKEN}` });
+    expect(only().history).toHaveLength(1);
+    expect(JSON.stringify(only().history)).not.toContain(TOKEN);
     for (const item of open()) resolveAttentionItem(item.id, "dismissed", "u-admin");
     const alert = () => createAttentionItem({ projectId: PROJECT, severity: "info", title: "Alert", detail: "new", key: "test/one" }).item;
     const { textRedacted: _old, ...unmarked } = alert();
@@ -198,7 +198,7 @@ describe("retention", () => {
 
 describe("what never folds", () => {
   it.each([
-    ["Volume is 93% full", "Volume is 94% full"],
+    ["Step s-93 failed", "Step s-94 failed"],
     ["Stored secret unreadable", "Stored secret is unreadable"],
     ["Git push failed", "Git push failed."],
     ["Disk usage high on data", "Disk usage high on code"]
@@ -306,7 +306,7 @@ describe("titles that redaction changes", () => {
     resolveAttentionItem(only().id, "dismissed", "u-admin");
     raiseRunFailure(playbook({ name: "Secret: rotation" }), run("run-a"), "one");
     raiseRunFailure(playbook({ name: "Secret: rotation" }), run("run-b"), "two");
-    expect(only()).toMatchObject({ detail: "two", seenCount: 2 });
+    expect(only()).toMatchObject({ detail: expect.stringContaining(";> two"), seenCount: 2 });
   });
 
   it("keeps in the history exactly the text that was shown", () => {

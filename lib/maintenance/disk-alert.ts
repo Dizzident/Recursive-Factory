@@ -3,13 +3,14 @@
 import { statfsSync, statSync } from "node:fs";
 
 import { getLogDirectory, getLogger, serializeError } from "@/lib/logging/logger";
-import { createAttentionItem, getProjectById, getSystemSettings, listAttentionItems } from "@/lib/mock-db";
+import { changeNotice, createAttentionItem, getProjectById, getSystemSettings, listAttentionItems } from "@/lib/mock-db";
 import { closedByPerson, noteOver, noteStillThere, noteUnsure } from "@/lib/notices/store";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 
 const logger = getLogger("maintenance.disk-alert");
 
 export const DISK_ALERT_TITLE = "Disk volume above 85%";
+export const DISK_KEY_PREFIX = "disk/";
 const WARNING_PERCENT = 85;
 const CRITICAL_PERCENT = 95;
 const QUIET_AFTER_RESOLVE_MS = 24 * 60 * 60_000;
@@ -79,7 +80,7 @@ function checkFilesystem(group: Volume[], usage: DiskUsage, now: number, reading
     (item) => !item.sourcePlaybookId && !item.appNotice && !item.membersOnly && item.kind !== "decision" && item.title === DISK_ALERT_TITLE
   );
   const openItems = items.filter((item) => item.status === "open");
-  const keys = group.map((volume) => `disk/${volume.label}`);
+  const keys = group.map((volume) => `${DISK_KEY_PREFIX}${volume.label}`);
   const open =
     openItems.find((item) => item.key !== undefined && keys.includes(item.key)) ??
     openItems.find((item) => !item.key && group.some((volume) => names(item.detail, volume.label)));
@@ -116,12 +117,26 @@ function noteFreedVolumes(readings: ReadonlyMap<VolumeLabel, number>, now: numbe
   const labels: VolumeLabel[] = ["data", "code", "logs"];
   for (const item of listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID] })) {
     if (item.title !== DISK_ALERT_TITLE || item.sourcePlaybookId || item.appNotice || item.membersOnly || item.kind === "decision" || item.status === "cleared") continue;
-    const named = labels.filter((label) => names(item.detail, label) || item.key === `disk/${label}`);
+    const named = labels.filter((label) => names(item.detail, label) || item.key === `${DISK_KEY_PREFIX}${label}`);
     if (!named.length || named.some((label) => (readings.get(label) ?? 100) >= WARNING_PERCENT)) {
       noteUnsure(item.id);
       continue;
     }
     noteOver(item.id, `Below ${WARNING_PERCENT}% again (${named.map((label) => `${label}: ${Math.floor(readings.get(label)!)}% used`).join(", ")}).`, new Date(now));
+  }
+}
+
+/**
+ * After a cleanup: whether the app can still free space by itself. When a pass freed nothing, or could not run, only a
+ * person can, and the open disk notices say so (`userActionOf`, lib/notices/user-list.ts).
+ */
+export function noteCleanup(freed: number): void {
+  for (const item of listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID], status: "open" })) {
+    if (!item.key?.startsWith(DISK_KEY_PREFIX) || item.sourcePlaybookId) continue;
+    // All it deletes is on the code volume.
+    const needsPerson = freed === 0 || !names(item.detail, "code");
+    if (Boolean(item.needsPerson) === needsPerson) continue;
+    changeNotice(item.id, (current) => ({ ...current, needsPerson }));
   }
 }
 

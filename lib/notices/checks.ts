@@ -3,19 +3,18 @@
  * condition is over. A test that fails or cannot tell changes nothing, so the notice stays open. No Claude call is made.
  */
 import { createHash } from "node:crypto";
-import { join } from "node:path";
 
 import { getAgentHostHealth } from "@/lib/agent-host/update";
 import type { AgentHostHealth } from "@/lib/agent-host/update";
-import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getPlaybookRun, getProjectById, getSessionById, getUserById, getSystemSettings, listAttentionItems, listPlaybookRuns, listSessionsForProject, listStoredSecretStates, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { getPlaybook, getPlaybookRun, getProjectById, getSessionById, getUserById, listAttentionItems, listPlaybookRuns, listPlaybookRunsForProject, listSessionsForProject, listStoredSecretStates, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import type { StoredSecretState } from "@/lib/mock-db";
-import { noteOver, noteUnsure, QUIET_AFTER_CLOSE_MS, reportCondition } from "@/lib/notices/store";
+import { rollUpAllNotices } from "@/lib/notices/rollup";
+import { noteOver, noteUnsure, reportCondition } from "@/lib/notices/store";
 import type { Condition } from "@/lib/notices/store";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
-import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
-import type { AttentionItem } from "@/lib/types";
+import { TEAM_MANAGER_KEYS } from "@/lib/team-manager/gates";
+import type { AttentionItem, PlaybookRun } from "@/lib/types";
 
 const logger = getLogger("notices.checks");
 
@@ -34,7 +33,7 @@ const GITHUB_APP_SETTINGS = ["github_client_id", "github_client_secret", "github
 export interface NoticeCheckDeps {
   secrets?: () => StoredSecretState[];
   hostHealth?: () => Promise<AgentHostHealth>;
-  loginWorks?: (projectId: string) => Promise<boolean>;
+  claudeAnswered?: typeof claudeAnswered;
   now?: Date;
 }
 
@@ -136,34 +135,24 @@ export async function checkAgentHost(deps: NoticeCheckDeps, now: Date): Promise<
   );
 }
 
-/** The check every Claude call of the app starts with, on its own: `claude auth status` as the project's user, no model call. */
-async function loginWorks(projectId: string): Promise<boolean> {
-  const identity = ensureProjectUnixIdentity(projectId);
-  const auth = await resolveClaudeRuntimeAuth({
-    env: withProjectEnv(projectId),
-    uid: identity.uid,
-    gid: identity.gid,
-    cwd: join(getSystemSettings().sourceCodeRoot, projectId, "repo")
-  });
-  return auth.mode !== "unavailable";
+/** A playbook run that began after `since` and got its answer from Claude. Left out are the Team Manager's, which finish also when their call failed, and owners' reviews, whose refusals are not reported here. */
+function claudeAnswered(projectId: string, since: string): PlaybookRun | undefined {
+  return listPlaybookRunsForProject(projectId).find(
+    (run) => run.status === "completed" && !run.owner && (run.startedAt ?? "") > since && Boolean(run.claudeSessionId) && (run.costUsd ?? 0) > 0 && !TEAM_MANAGER_KEYS.has(getPlaybook(run.playbookId)?.templateKey ?? "")
+  );
 }
 
 /**
- * A login notice is over when that same check finds a login again. Only projects with such a notice are checked; one a
- * person closed is followed while its closing keeps the condition quiet.
+ * A login notice is over only when a call of the kind that failed worked since the last refusal: a playbook run, which
+ * calls Claude as the project's user with the same login. That a login is stored does not show that it works. One a
+ * person closed is followed until then, so that a later refusal opens it again at once.
  */
-export async function checkClaudeLogins(deps: NoticeCheckDeps, now: Date): Promise<void> {
+export function checkClaudeLogins(deps: NoticeCheckDeps, now: Date): void {
   for (const item of listAttentionItems()) {
-    if (!ownNotice(item) || item.sourcePlaybookId || item.key !== LOGIN_KEY || item.status === "cleared") continue;
-    if (item.status !== "open" && (item.clearedAt || now.getTime() - Date.parse(item.closed?.at ?? item.updatedAt) >= QUIET_AFTER_CLOSE_MS)) continue;
-    try {
-      if (await (deps.loginWorks ?? loginWorks)(item.projectId)) noteOver(item.id, "The app's login check finds a Claude login for this project again.", now);
-      else noteUnsure(item.id);
-    } catch (error) {
-      // One project's failed check leaves its notice open and does not keep the others from being checked.
-      noteUnsure(item.id);
-      logger.warn("a login check failed; its notice stays open", { projectId: item.projectId, itemId: item.id, error: serializeError(error) });
-    }
+    if (!ownNotice(item) || item.sourcePlaybookId || item.key !== LOGIN_KEY || item.status === "cleared" || (item.status !== "open" && item.clearedAt)) continue;
+    const refusedAt = [item.createdAt, item.lastSeenAt ?? ""].sort().at(-1)!;
+    const run = (deps.claudeAnswered ?? claudeAnswered)(item.projectId, refusedAt);
+    if (run) noteOver(item.id, `A Claude call of this project worked after the last refusal (${run.id}).`, now, true);
   }
 }
 
@@ -211,7 +200,8 @@ export async function runNoticeChecks(deps: NoticeCheckDeps = {}): Promise<{ fai
     ["stored_secrets", () => checkStoredSecrets(deps, now), SECRET_KEY_PREFIX],
     ["agent_host", () => checkAgentHost(deps, now), HOST_KEY],
     ["claude_login", () => checkClaudeLogins(deps, now)],
-    ["failures", () => checkFailuresSincePassed(now)]
+    ["failures", () => checkFailuresSincePassed(now)],
+    ["rollups", () => rollUpAllNotices(now)]
   ];
   for (const [name, check, prefix] of checks) {
     try {
@@ -225,7 +215,11 @@ export async function runNoticeChecks(deps: NoticeCheckDeps = {}): Promise<{ fai
   return { failed };
 }
 
-/** Whether a failed Claude run was refused for its login: only by the code of the app's own check, never by a text. */
+/**
+ * Whether a failed Claude run was refused for its login: only by the code, never by a text. The code says so when no login
+ * is stored. A stored login that Claude itself refuses comes as `claude_error`, like any other failed call:
+ * `parseOneShotOutput` (lib/claude/one-shot.ts) passes no status of the refusal on.
+ */
 export const isLoginFailure = (failure: { code: string }): boolean => failure.code === "auth_unavailable";
 
 export function reportLoginFailure(projectId: string, now: Date): AttentionItem | undefined {

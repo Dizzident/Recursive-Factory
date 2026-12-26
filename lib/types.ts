@@ -786,6 +786,8 @@ export type AttentionSeverity = "info" | "warning" | "critical";
 
 export interface PlaybookFinding {
   severity: AttentionSeverity;
+  /** The report rated it "high", which `severity` cannot say. */
+  high?: true;
   title: string;
   detail: string;
   recommendation: string;
@@ -1232,7 +1234,13 @@ export interface AttentionItem {
   lastSeenAt?: string;
   /** The last runs that raised it, so one run is counted once. */
   seenRunIds?: string[];
-  /** When a repeat last changed the shown text. */
+  /** The report rated it high, which `severity` cannot say: it is never listed only in a rollup. */
+  high?: boolean;
+  /** The app's notice that lists this one, which stays open (`lib/notices/rollup.ts`). */
+  rollupId?: string;
+  /** On the disk alert: the app's own cleanup freed nothing in its last pass, so only a person can. */
+  needsPerson?: boolean;
+  /** When a repeat last changed the shown text, or was added to the later reports. */
   textUpdatedAt?: string;
   /** Wordings the item has had, the shown one included. */
   versionCount?: number;

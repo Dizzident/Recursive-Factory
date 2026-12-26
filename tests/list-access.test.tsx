@@ -37,6 +37,7 @@ vi.mock("@/lib/startup", async (importOriginal) => ({ ...(await importOriginal<t
 
 import { updateFeedbackStatusAction } from "@/app/(workspace)/feedback/actions";
 import AdminPage from "@/app/(workspace)/admin/page";
+import { rollUpNotices } from "@/lib/notices/rollup";
 import DashboardPage from "@/app/(workspace)/dashboard/page";
 import { approvePlaybookProposalAction, rejectPlaybookProposalAction, updateTaskStatusAction } from "@/app/(workspace)/improvement-pipeline/actions";
 import PipelinePage from "@/app/(workspace)/improvement-pipeline/page";
@@ -551,6 +552,17 @@ describe("nothing is silently lost on the screens", () => {
     const html = await renderPage(AdminPage({ searchParams: params({ tab: "feedback" as const, subjectType: "plan" }) }));
     expect(html).toContain("ABOUT-A-PLAN");
     expect(html).not.toContain("ABOUT-A-SESSION");
+  });
+
+  it("the dashboard lists what a playbook's rollup holds, by severity, title and link", async () => {
+    const sourcePlaybookId = "pb-many";
+    const items = Array.from({ length: 12 }, (_, index) => createAttentionItem({ projectId: CORE, severity: index ? "warning" : "info", title: `Page p${index} is slow`, detail: "", sourcePlaybookId }).item);
+    rollUpNotices(CORE, sourcePlaybookId, new Date());
+    await signIn("admin");
+    const html = await renderPage(DashboardPage({ searchParams: params({ att_projectId: CORE, att_type: "warning" }) }));
+    expect(html).toContain("More notices from a deleted playbook");
+    expect(html).toContain(`href="/dashboard?att_q=${items[0]!.id}#attention"`);
+    expect(html).toContain("in full");
   });
 
   it("the dashboard says how many running sessions its list leaves out, and the new-session page that its picker is capped", async () => {

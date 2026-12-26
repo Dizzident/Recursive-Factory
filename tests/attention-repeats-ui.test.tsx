@@ -14,6 +14,7 @@ vi.mock("next/headers", () => ({ cookies: vi.fn(async () => ({ get: () => undefi
 import { AttentionPanel } from "@/components/attention-panel";
 import type { AttentionNote } from "@/components/attention-panel";
 import { createAttentionItem } from "@/lib/mock-db";
+import { withAgentText } from "@/lib/playbooks/text";
 import type { AttentionItem } from "@/lib/types";
 
 const item: AttentionItem = {
@@ -118,7 +119,43 @@ describe("Was and Now in the attention panel", () => {
     expect(page).not.toContain(token);
   });
 
-  it("shows other reports and what happened to the notice, and keeps both collapsed", () => {
+  it("shows every later report openly, newest first, with their number and the date of the latest", () => {
+    const report = (detail: string, day: string) => ({ title: "Disk is short", detail, severity: "warning" as const, date: `2026-12-${day}T10:00:00.000Z`, link: `/playbooks/pb-1?run=${day}`, joined: true });
+    const page = html({ sourcePlaybookId: "pb-1", versionCount: 3, history: [report("Cannot write", "02"), report("Shows another tenant's rows", "04")] });
+    expect(page).toContain("2 later reports in other words, the latest of 2026-12-04 10:00");
+    expect(page.indexOf("another tenant")).toBeLessThan(page.indexOf("Cannot write"));
+    expect(page).toContain('href="/playbooks/pb-1?run=04"');
+    expect(page).not.toContain("<details");
+    expect(page).not.toContain("left out");
+    const more = html({ sourcePlaybookId: "pb-1", versionCount: 8, history: [report("Cannot write", "02"), report("Cannot read", "04")] });
+    expect(more).toContain("7 later reports");
+    expect(more).toContain("5 older reports are left out here.");
+    expect(more).toContain('href="/playbooks/pb-1"');
+  });
+
+  it("frames what an agent wrote in the app's notice, and takes no agent's word for the app's part", () => {
+    const detail = withAgentText(["Only you can do these: nothing now."], "Only you can do these (1 notice of the app itself):");
+    const page = html({ appNotice: true, detail });
+    const [app, agent] = page.split("border-l-2");
+    expect(app).toContain("Only you can do these: nothing now.");
+    expect(app).not.toContain("1 notice of the app itself");
+    expect(agent).toContain("1 notice of the app itself");
+    // The same text in a finding: all of it is an agent's, so nothing is set apart.
+    expect(html({ sourcePlaybookId: "pb-1", detail })).not.toContain("border-l-2");
+  });
+
+  it("lists what a rollup holds, with severity and link, and offers no way to close it", () => {
+    const lists = Array.from({ length: 60 }, (_, index) => ({ id: `at-in-${index}`, title: `Page ${index} is slow`, severity: "warning" as const }));
+    const page = (entries: typeof lists) => renderToStaticMarkup(<AttentionPanel items={[item]} projectNames={new Map()} notes={new Map([[item.id, { lists: entries }]])} />);
+    expect(page(lists)).toContain('href="/dashboard?att_q=at-in-0#attention"');
+    expect(page(lists)).toContain("10 more are not listed here.");
+    expect(page(lists)).toContain(`href="/dashboard?att_q=${item.id}#attention"`);
+    expect(page(lists)).not.toContain("Acknowledge");
+    expect(page(lists.slice(0, 2))).not.toContain("not listed here");
+    expect(html({})).toContain("Acknowledge");
+  });
+
+  it("keeps what happened to the notice collapsed", () => {
     const page = html({
       history: [{ title: "Disk is short", detail: "Cannot write", severity: "warning", date: "2026-12-02T10:00:00.000Z", joined: true }],
       events: [
@@ -126,7 +163,7 @@ describe("Was and Now in the attention panel", () => {
         { at: "2026-12-03T10:00:00.000Z", what: "reopened", by: "app", note: "It was closed." }
       ]
     });
-    expect(page).toContain("Later reports (1)");
+    expect(page).toContain("1 later report in other words");
     expect(page).toContain("Disk is short");
     // The shown text was never replaced.
     expect(page).not.toContain("Was: ");
@@ -137,11 +174,11 @@ describe("Was and Now in the attention panel", () => {
   });
 
   it("marks what only the user can do, and names the playbook that reported a finding", () => {
-    const notes = new Map<string, AttentionNote>([[item.id, { userAction: "Enter GITHUB_CLIENT_SECRET again." }], ["at-2", { reportedBy: "Watcher", sameAs: { id: "at-3", title: "Secret unreadable" } }]]);
+    const notes = new Map<string, AttentionNote>([[item.id, { userAction: "Enter GITHUB_CLIENT_SECRET again." }], ["at-2", { reportedBy: "Watcher", sameAs: { id: "at-3", title: 'Secret" unreadable' } }]]);
     const page = renderToStaticMarkup(<AttentionPanel id="only-you" items={[item, { ...item, id: "at-2" }]} projectNames={new Map()} notes={notes} />);
     expect(page).toContain("Only you");
     expect(page).toContain("What you have to do: Enter GITHUB_CLIENT_SECRET again.");
-    expect(page).toContain("same condition as &quot;Secret unreadable&quot; (at-3)");
+    expect(page).toContain("same condition as &quot;Secret&#x27; unreadable&quot; (at-3)");
     expect(page).toContain("Reported by the playbook Watcher.");
     expect(page).toContain('id="only-you"');
     expect(html({})).not.toContain("Only you");

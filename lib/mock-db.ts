@@ -25,8 +25,8 @@ import { deploymentPathOverrides, resolveRuntimeDataRoot, resolveSourceCodeRoot,
 import { decryptSecret, encryptSecret, type EncryptedSecret } from "@/lib/security/secrets";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
-import { mayBeCut, newUnderSameTitle } from "@/lib/notices/same-condition";
-import { redactText } from "@/lib/playbooks/text";
+import { mayBeCut, withoutNumbers } from "@/lib/notices/same-condition";
+import { inQuotes, redactLines, redactText } from "@/lib/playbooks/text";
 import { DEFAULT_ROLE_MODEL, modelChoiceErrors } from "@/lib/claude/models";
 import { NEW_PLAYBOOK_COSTS, normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
@@ -5466,7 +5466,7 @@ export function listAttentionItemsForUser(userId: string, status?: AttentionItem
   }
   const memberOf = new Set(listProjectsForUser(userId).map((project) => project.id));
   const projectIds = user.role === "admin" ? undefined : Array.from(memberOf);
-  return listAttentionItems({ projectIds, status }).filter((item) => !item.membersOnly || memberOf.has(item.projectId));
+  return listAttentionItems({ projectIds, status }).filter((item) => (!item.membersOnly || memberOf.has(item.projectId)) && !item.rollupId);
 }
 
 export function countOpenAttentionForUser(userId: string): number {
@@ -5477,6 +5477,14 @@ export function countOpenAttentionForUser(userId: string): number {
 export const RUN_FAILURE_RECOMMENDATION = "Open the run to see what happened; raise the budget or timeout if it was cut off.";
 /** The same for the digest the app composes when the orchestrator's report has none. */
 export const APP_DIGEST_RECOMMENDATION = "Open the run report for the details.";
+
+/** Keys of the notices that list what is over a playbook's number of open notices (lib/notices/rollup.ts). */
+export const ROLLUP_KEY_PREFIX = "agent-notices/";
+
+/** All of the changes, or none when one throws. */
+export function inTransaction<T>(work: () => T): T {
+  return db().transaction(work)();
+}
 
 const MAX_EARLIER_VERSIONS = 10;
 const MAX_VERSION_RECOMMENDATION_CHARS = 500;
@@ -5533,29 +5541,55 @@ export function reopenedNotice(item: AttentionItem, severity: AttentionItem["sev
 }
 
 /**
- * One more report of an open notice by the playbook that filed it. It goes into the history with its source: the title,
- * description and advice shown stay, and a more severe report raises the severity.
+ * When a notice holds too many texts: first the older of two that differ only in numbers goes, then the oldest of the
+ * least severe, and never the last one. `versionCount` still counts it, so the page can say how many are left out.
  */
-export function addReport(item: AttentionItem, report: Pick<AttentionVersion, "title" | "detail" | "recommendation" | "severity" | "link" | "sourceRunId">, at: string): AttentionItem {
-  const title = redactText(report.title.trim()).slice(0, MAX_ATTENTION_TITLE_CHARS);
-  const detail = redactText(report.detail);
-  const recommendation = redactText(report.recommendation ?? "");
+function keptTexts(history: AttentionVersion[]): AttentionVersion[] {
+  const kept = [...history];
   const rank = { info: 0, warning: 1, critical: 2 } as const;
-  const raised = rank[report.severity] > rank[item.severity];
-  const seen = item.seenRunIds ?? (item.sourceRunId ? [item.sourceRunId] : []);
-  const counted = report.sourceRunId !== undefined && seen.includes(report.sourceRunId);
+  const words = (version: AttentionVersion) => withoutNumbers(`${version.title}\n${version.detail}\n${version.recommendation ?? ""}`);
+  while (kept.length > MAX_EARLIER_VERSIONS) {
+    const older = kept.findIndex((version, index) => kept.slice(index + 1).some((later) => words(later) === words(version)));
+    const least = Math.min(...kept.slice(0, -1).map((version) => rank[version.severity]));
+    kept.splice(older >= 0 ? older : kept.findIndex((version) => rank[version.severity] === least), 1);
+  }
+  return kept;
+}
+
+/**
+ * One more report of an open notice by the playbook that filed it. The title, description and advice shown stay, and a more
+ * severe report raises the severity. A report that says word for word the same is only counted; any other goes into the
+ * history with its source, and the page shows it. Where redaction or a length limit changed one of the texts, the words
+ * that differ may be gone, so it is not taken for the same.
+ */
+export function addReport(
+  item: AttentionItem,
+  report: Pick<AttentionVersion, "title" | "detail" | "recommendation" | "severity" | "link" | "sourceRunId"> & { high?: boolean },
+  at: string
+): AttentionItem {
+  const given = { title: report.title.trim(), detail: report.detail, recommendation: report.recommendation ?? "" };
+  const title = redactText(given.title).slice(0, MAX_ATTENTION_TITLE_CHARS);
+  const detail = redactText(given.detail);
+  const recommendation = redactText(given.recommendation);
+  const changed = title !== given.title || detail !== given.detail || recommendation !== given.recommendation || mayBeCut(given);
   const says = (version: Pick<AttentionVersion, "title" | "detail" | "recommendation">) =>
-    version.title.toLowerCase() === title.toLowerCase() && version.detail === detail && (version.recommendation ?? "") === recommendation;
-  let next: AttentionItem = { ...item, updatedAt: at };
-  if (!counted) {
+    !changed &&
+    !`${version.title}${version.detail}${version.recommendation ?? ""}`.includes(REDACTED) &&
+    version.title.toLowerCase() === title.toLowerCase() &&
+    version.detail === detail &&
+    (version.recommendation ?? "") === recommendation;
+  const rank = { info: 0, warning: 1, critical: 2 } as const;
+  const seen = item.seenRunIds ?? (item.sourceRunId ? [item.sourceRunId] : []);
+  let next: AttentionItem = { ...item, ...(report.high ? { high: true } : {}), updatedAt: at };
+  if (report.sourceRunId === undefined || !seen.includes(report.sourceRunId)) {
     next = { ...next, seenCount: (item.seenCount ?? 1) + 1, lastSeenAt: at, ...(report.sourceRunId ? { seenRunIds: [...seen, report.sourceRunId].slice(-MAX_SEEN_RUN_IDS) } : {}) };
   }
-  if (raised) {
-    next = withNoticeEvent({ ...next, severity: report.severity }, { at, what: "raised", by: item.sourcePlaybookId ?? "app", note: `From ${item.severity} to ${report.severity}, by the report "${title}"${report.sourceRunId ? ` of ${report.sourceRunId}` : ""}.` });
+  if (rank[report.severity] > rank[item.severity]) {
+    next = withNoticeEvent({ ...next, severity: report.severity }, { at, what: "raised", by: item.sourcePlaybookId ?? "app", note: `From ${item.severity} to ${report.severity}, by the report ${inQuotes(title, MAX_ATTENTION_TITLE_CHARS)}${report.sourceRunId ? ` of ${report.sourceRunId}` : ""}.` });
   }
   if (says(item) || item.history?.some((version) => version.joined && says(version))) return next;
   const version = earlierVersion({ ...item, title, detail, recommendation, severity: report.severity, link: report.link, sourceRunId: report.sourceRunId, textRedacted: true, textUpdatedAt: at });
-  return { ...next, textUpdatedAt: at, versionCount: (item.versionCount ?? 1) + 1, history: [...(item.history ?? []), { ...version, joined: true }].slice(-MAX_EARLIER_VERSIONS) };
+  return { ...next, textUpdatedAt: at, versionCount: (item.versionCount ?? 1) + 1, history: keptTexts([...(item.history ?? []), { ...version, joined: true }]) };
 }
 
 /** A condition key: lowercase words separated by `/`, at most 64 characters, that redaction leaves as it is. */
@@ -5595,6 +5629,8 @@ export function createAttentionItem(input: {
   membersOnly?: boolean;
   /** A notice the app raises for a playbook: the digest and a run that did not finish. */
   appNotice?: boolean;
+  /** The report rated it high. */
+  high?: boolean;
   /** The condition this alert reports; an invalid key is ignored. */
   key?: string;
   /** A keyless item from before keys existed that a keyed call takes over. */
@@ -5605,13 +5641,14 @@ export function createAttentionItem(input: {
   const timestamp = new Date().toISOString();
   const rawTitle = input.title.trim();
   const title = redactText(rawTitle).slice(0, MAX_ATTENTION_TITLE_CHARS);
-  const detail = redactText(input.detail);
+  const detail = input.appNotice ? redactLines(input.detail) : redactText(input.detail);
   const recommendation = input.recommendation === undefined ? undefined : redactText(input.recommendation);
   const fromPlaybook = Boolean(input.sourcePlaybookId);
   // Items stored before `appNotice` existed are known by the app's own title and advice together.
   const isNotice = (item: AttentionItem) =>
     Boolean(item.appNotice) ||
     ((item.recommendation === RUN_FAILURE_RECOMMENDATION || item.recommendation === APP_DIGEST_RECOMMENDATION) && /^(Playbook run did not finish: |Daily digest)/.test(item.title));
+  const ordinary = fromPlaybook && !input.appNotice;
   const wholeTitle = title === rawTitle && rawTitle.length < MAX_ATTENTION_TITLE_CHARS && !rawTitle.includes(REDACTED);
   const sameText = (item: AttentionItem) =>
     wholeTitle ||
@@ -5624,33 +5661,21 @@ export function createAttentionItem(input: {
     (item) => item.kind !== "decision" && item.projectId === input.projectId && Boolean(item.membersOnly) === Boolean(input.membersOnly)
   );
   const sameTitle = (item: AttentionItem) => item.title.toLowerCase() === title.toLowerCase();
+  const takes = (item: AttentionItem) => !item.key && item.sourcePlaybookId === input.sourcePlaybookId && (!fromPlaybook || (isNotice(item) === Boolean(input.appNotice) && sameText(item)));
   const ownAlert = (item: AttentionItem) => !item.sourcePlaybookId && !isNotice(item);
-  // An ordinary finding of a playbook: word for word the same, or with no doubt about the same thing. The words are
-  // checked as they came in, before redaction. One run adds other words to a notice once.
-  const reported = { title: rawTitle, detail: input.detail, recommendation: input.recommendation, severity: input.severity };
-  const oneMoreReport = (item: AttentionItem) =>
-    item.detail === detail && (item.recommendation ?? "") === (recommendation ?? "")
-      ? !mayBeCut(reported)
-      : newUnderSameTitle(reported, item) === undefined && !(input.sourceRunId && (item.seenRunIds ?? [item.sourceRunId]).includes(input.sourceRunId));
   const matching = (candidates: AttentionItem[]) =>
     key
       ? (candidates.find((item) => ownAlert(item) && item.key === key) ??
         candidates.find((item) => item.id === input.adoptItemId && ownAlert(item) && !item.key && sameTitle(item)))
-      : candidates.find(
-          (item) =>
-            !item.key &&
-            sameTitle(item) &&
-            item.sourcePlaybookId === input.sourcePlaybookId &&
-            (!fromPlaybook || ((input.appNotice ? isNotice(item) : !isNotice(item) && oneMoreReport(item)) && sameText(item)))
-        );
+      : (candidates.find((item) => sameTitle(item) && takes(item)) ?? (ordinary ? candidates.find((item) => withoutNumbers(item.title) === withoutNumbers(title) && takes(item)) : undefined));
   const duplicate = matching(inScope.filter((item) => item.status === "open"));
   const returning = duplicate
     ? undefined
     : ((key ? inScope.find((item) => item.id === input.reopenItemId && ownAlert(item) && item.key === key) : undefined) ??
       matching(inScope.filter((item) => item.status === "cleared").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
   const earlier = duplicate ?? returning;
-  if (duplicate && fromPlaybook && !input.appNotice) {
-    const joined = addReport(duplicate, { title, detail, recommendation, severity: input.severity, link: input.link, sourceRunId: input.sourceRunId }, timestamp);
+  if (duplicate && ordinary) {
+    const joined = addReport(duplicate, { title: input.title, detail: input.detail, recommendation: input.recommendation, severity: input.severity, high: input.high, link: input.link, sourceRunId: input.sourceRunId }, timestamp);
     upsertRecord(TYPE_ATTENTION_ITEM, joined.id, joined);
     return { item: joined, created: false };
   }
@@ -5701,6 +5726,7 @@ export function createAttentionItem(input: {
     sourcePlaybookId: input.sourcePlaybookId,
     ...(input.membersOnly ? { membersOnly: true } : {}),
     ...(input.appNotice ? { appNotice: true } : {}),
+    ...(input.high ? { high: true } : {}),
     ...(key ? { key } : {}),
     textRedacted: true,
     ...(fromPlaybook && input.sourceRunId ? { seenRunIds: [input.sourceRunId] } : {}),
@@ -5715,13 +5741,14 @@ export function createAttentionItem(input: {
 export function resolveAttentionItem(itemId: string, status: "acknowledged" | "dismissed", userId: string): AttentionItem | undefined {
   const item = getAttentionItem(itemId);
   // Decision requests are answered (lib/autonomy/decisions.ts), never acknowledged or dismissed away.
-  if (!userId || !item || item.kind === "decision") {
+  // A rollup lists open notices that the inbox shows nowhere else: it closes only when they are gone.
+  if (!userId || !item || item.kind === "decision" || (item.key?.startsWith(ROLLUP_KEY_PREFIX) && listOpenNotices(item.projectId).some((listed) => listed.rollupId === item.id))) {
     return undefined;
   }
   const at = new Date().toISOString();
   const reason = `${status} in the app`;
   const updated: AttentionItem = withNoticeEvent(
-    { ...withoutHistory(item), status, acknowledgedByUserId: userId, closed: { at, by: userId, reason }, updatedAt: at },
+    { ...withoutHistory(item), rollupId: undefined, status, acknowledgedByUserId: userId, closed: { at, by: userId, reason }, updatedAt: at },
     { at, what: "closed", by: userId, note: reason }
   );
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
@@ -6969,7 +6996,9 @@ function attentionSegment(scope: ListScope, filters: AttentionListFilters, order
   whereEquals(where, field("severity"), filters.type);
   if (filters.kind) add(where, `COALESCE(${field("kind")}, 'info') ${filters.kind === "decision" ? "=" : "<>"} 'decision'`);
   whereCreated(where, filters);
-  whereSearch(where, filters, [field("title"), field("detail"), field("recommendation"), "r.id"]);
+  whereSearch(where, filters, [field("title"), field("detail"), field("recommendation"), "r.id", field("rollupId")]);
+  // What a rollup lists is counted and shown as that one notice, and found by a search or by its own severity.
+  if (!filters.q && !filters.type) add(where, `${field("rollupId")} IS NULL`);
   segment.keys = [{ sql: ATTENTION_RANK, desc: true, shape: "n" }, { sql: ATTENTION_CHANGED, desc: true, shape: "s" }, CREATED_DESC[1]!];
   return segment;
 }

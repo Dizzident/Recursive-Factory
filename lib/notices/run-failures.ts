@@ -8,5 +8,5 @@ export function raiseRunProblem(playbook: Playbook, run: PlaybookRun, message: s
   if (failure && isLoginFailure(failure)) reportLoginFailure(playbook.projectId, now);
   // The failed digest still lists what only the user can do.
   const lines = playbook.category === "orchestrator" ? noticeDigestLines(playbook.projectId, now) : [];
-  raiseRunFailure(playbook, run, lines.length ? `${message}\n\n${lines.join("\n")}` : message, now);
+  raiseRunFailure(playbook, run, message, now, lines);
 }

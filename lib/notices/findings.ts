@@ -4,7 +4,7 @@
  * joins only adds to the notice's history.
  */
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { addReport, changeNotice, getAttentionItem, getImprovementTask, listOpenNotices } from "@/lib/mock-db";
+import { addReport, changeNotice, getAttentionItem, getImprovementTask, listOpenNotices, ROLLUP_KEY_PREFIX } from "@/lib/mock-db";
 import { keptApartBecause, takesReports } from "@/lib/notices/same-condition";
 import { oneLine } from "@/lib/playbooks/text";
 import { isHeldBackSession, isHeldBackTask } from "@/lib/team-manager/held-back";
@@ -33,7 +33,7 @@ function noticeList(candidates: readonly AttentionItem[], heading: string, instr
   const items: AttentionItem[] = [];
   const lines: string[] = [];
   for (const item of candidates) {
-    if (item.membersOnly || item.appNotice) continue;
+    if (item.membersOnly || item.appNotice || item.key?.startsWith(ROLLUP_KEY_PREFIX)) continue;
     const line = `- ${item.id} [${item.severity}, open since ${item.createdAt.slice(0, 10)}] ${oneLine(item.title, 150)}: ${oneLine(item.detail, 160)}`;
     if (frame([...lines, line]).length > MAX_NOTICES_PROMPT_CHARS) break;
     if (namesHeldBackWork(item)) continue;

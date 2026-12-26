@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import {
+  APP_DIGEST_RECOMMENDATION,
   getPlaybookRun,
   listAttentionItems,
   listImprovementTasks,
@@ -229,7 +230,7 @@ describe("running a playbook", () => {
     for (const [index, result] of stops.entries()) {
       const { run, item } = await runStopped(result, { name: `stop ${index}`, collectors: ["app_logs"] });
       expect(run.error).toBe(result.ok ? "" : result.reason);
-      expect(item.detail).toBe(run.error);
+      expect(item.detail).toContain(`;> ${run.error}\n`);
     }
   });
 
@@ -345,7 +346,9 @@ describe("output mapping", () => {
     expect(applyPlaybookReport(playbook, run, report, now)).toEqual({ attentionItems: 1, improvementTasks: 0 });
     const items = listAttentionItems();
     expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ title: digestTitle(now), detail: "Everything is calm.", recommendation: "Approve it-501" });
+    expect(items[0]).toMatchObject({ title: digestTitle(now), recommendation: APP_DIGEST_RECOMMENDATION });
+    // What the agent wrote, its advice too, stands marked below the app's own lines.
+    expect(items[0]!.detail).toMatch(/^Only you can do these: nothing now\.[^;]*\nAn agent wrote what follows, [^\n]*\n;> Everything is calm\.\n;> \n;> Advice: Approve it-501\n;> \(end of quoted text\)$/);
     expect(digestTitle(now)).toBe("Daily digest — 2026-12-21");
   });
 

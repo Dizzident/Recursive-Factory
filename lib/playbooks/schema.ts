@@ -197,12 +197,14 @@ export function parsePlaybookReport(raw: string, owner?: Pick<Playbook, "ownedPa
     if (!title) {
       continue;
     }
+    const severity = String(item.severity).trim().toLowerCase();
     findings.push({
-      severity: SEVERITIES.includes(String(item.severity)) ? (item.severity as PlaybookFinding["severity"]) : "info",
+      severity: SEVERITIES.includes(severity) ? (severity as PlaybookFinding["severity"]) : "info",
       title,
       detail: text(item.detail, REPORT_LIMITS.detail),
       recommendation: text(item.recommendation, REPORT_LIMITS.recommendation),
       kind: KINDS.includes(String(item.kind)) ? (item.kind as PlaybookFinding["kind"]) : "info",
+      ...(severity === "high" ? { high: true as const } : {}),
       ...(NOTICE_ID.test(text(item.sameNotice, 40)) ? { sameNotice: text(item.sameNotice, 40) } : {})
     });
   }

@@ -22,6 +22,7 @@ import {
   pageInvestigations,
   pageSessions
 } from "@/lib/mock-db";
+import { isRollup, rolledUpNotices } from "@/lib/notices/rollup";
 import { noticeHints, reportedBy, userActionOf } from "@/lib/notices/user-list";
 import { isSlotReserved, planWaitsForPerson } from "@/lib/parallel/capacity";
 import { sessionStatusLabel, STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
@@ -86,7 +87,7 @@ export default async function DashboardPage({
   const decisions = panel("dec_", "decision", 50);
   const information = panel("att_", "info", 10);
   const hints = new Map([...new Set(information.page.items.map((item) => item.projectId))].map((projectId) => [projectId, noticeHints(projectId)]));
-  const notes = new Map(information.page.items.map((item) => [item.id, { reportedBy: reportedBy(item), sameAs: hints.get(item.projectId)?.get(item.id) }]));
+  const notes = new Map(information.page.items.map((item) => [item.id, { reportedBy: reportedBy(item), sameAs: hints.get(item.projectId)?.get(item.id), lists: isRollup(item) ? rolledUpNotices(item).map(({ id, title, severity }) => ({ id, title, severity })) : undefined }]));
   // The app's own notices only, on their own and never cut, so nothing an agent reports can push one out of view.
   const userOnly = listOpenAppNotices(inbox).filter((item) => userActionOf(item) !== undefined);
   const userNotes = new Map(userOnly.map((item) => [item.id, { userAction: userActionOf(item) }]));

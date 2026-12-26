@@ -152,17 +152,18 @@ orphaned by a restart are failed at boot.
 
 ### Output mapping
 
-- `attention` findings become attention items. A repeat by the same playbook is added to its open item, whose text stays,
-  and never lowers its severity: when it is word for word the same, or when both name the same files, settings or records
-  and neither touches security, credentials, money, personal data or data loss. The prompt lists the playbook's open
-  notices that a finding can join; a finding under another title may name one (`sameNotice`), and the app decides
-  (`decisions/0059-notices-by-condition.md`). Everything else is a new item.
+- `attention` findings become attention items. A repeat by the same playbook, with the same title apart from
+  free-standing numbers, is added to its open item, whose text stays, and never lowers its severity. Its text is shown
+  below, unless it is word for word the same. The prompt lists the playbook's open notices that a finding can join; a
+  finding under another title may name one (`sameNotice`), and the app decides. Everything else is a new item. At most
+  10 open items of a playbook, and all critical and high ones, stand on their own; one notice of the app lists the rest
+  (`decisions/0059-notices-by-condition.md`).
 - `improvement` findings become queued improvement tasks (the same records the reflection path creates; source session
   `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
   orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.
 - `info` findings stay in the stored report.
-- The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the agent's digest finding when present,
-  otherwise a generated one from the summary and health.
+- The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the app's own lines, then the agent's digest
+  finding with every line marked, or its summary when there is none.
 
 ## Context collectors
 
