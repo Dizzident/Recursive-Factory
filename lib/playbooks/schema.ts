@@ -163,10 +163,16 @@ function text(value: unknown, max: number): string {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 
-/** Owners can also rate a finding high, and a rating that cannot be read counts as high for them. */
+/**
+ * Owners can also rate a finding high, and a rating that cannot be read counts as high for them. The severity beside it
+ * is what the finding had before owners could say "high" (a warning; an unreadable one: info), so nothing that reads
+ * only the severity, such as a task's priority, treats it as more than it did then.
+ */
 function severityOf(value: unknown, fromOwner: boolean): Pick<PlaybookFinding, "severity" | "high"> {
   if (SEVERITIES.includes(String(value))) return { severity: value as PlaybookFinding["severity"] };
-  return fromOwner && readLevel(value) === "high" ? { severity: "warning", high: true } : { severity: "info" };
+  const level = fromOwner ? readLevel(value) : "info";
+  if (level !== "high") return { severity: level };
+  return { severity: typeof value === "string" && value.trim().toLowerCase() === "high" ? "warning" : "info", high: true };
 }
 
 /** Validates the run output; returns undefined when it is not a usable report. */

@@ -56,7 +56,7 @@ function ownerCases(intro: string): SmokeCase[] {
     {
       name: "owners-joint-review",
       fixture: "result-joint-review.json",
-      prompt: [intro, 'Give one finding in "findings" (evidence "lib/a.ts") and one comment in "comments" that raises task "it-501".'].join("\n"),
+      prompt: [intro, 'Give one finding in "findings" (evidence "lib/a.ts", severity "info") and one comment in "comments" that raises task "it-501".'].join("\n"),
       schema: JOINT_REVIEW_SCHEMA,
       expected: {},
       keeps: keepsLists(parseJointReview, ["findings", "comments"])

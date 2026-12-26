@@ -207,11 +207,17 @@ function sessionFindings(projectId: string, sessions: Session[], now: Date): Fin
   return found;
 }
 
-/** The reasons of the last failed planning attempts that named the task, newest first. */
-function planFailures(projectId: string, taskId: string): string[] {
+/**
+ * The last failed planning attempts that named the task, newest first: what the app says of each, and what two with the same
+ * reason have in common. An entry from before `cause` was stored holds the reason itself.
+ */
+function planFailures(projectId: string, taskId: string): Array<{ said: string; cause: string }> {
   return listAutopilotAudit(projectId, AUDIT_SCANNED)
     .filter((entry) => entry.summary.startsWith("Could not plan work for ") && (entry.refs?.taskIds ?? "").split(",").includes(taskId))
-    .map((entry) => oneLine(redactText(entry.outcome), 200));
+    .map((entry) => {
+      const said = oneLine(redactText(entry.outcome), 200);
+      return { said, cause: entry.refs?.cause ?? said };
+    });
 }
 
 function taskFindings(projectId: string, tasks: ImprovementTask[]): Finding[] {
@@ -240,14 +246,14 @@ function taskFindings(projectId: string, tasks: ImprovementTask[]): Finding[] {
     const attempts = task.dispatchAttempts ?? 0;
     const replans = task.ownerReplans ?? 0;
     const reasons = attempts >= PLAN_FAILURES && task.holdReason === "failure" ? planFailures(projectId, task.id) : [];
-    if (reasons.length >= PLAN_FAILURES && reasons[0] === reasons[1]) {
+    if (reasons.length >= PLAN_FAILURES && reasons[0].cause === reasons[1].cause) {
       found.push(
         finding({
           ...base,
           kind: "plan_failing_twice",
           state: `attempts:${attempts}`,
           title: `Planning fails the same way: ${name}`,
-          cause: `The last two plans failed with: ${reasons[0]}`,
+          cause: `The last two plans failed with: ${reasons[0].said}`,
           recommendation: "Fix the cause or rewrite the task; another try alone will fail again.",
           operation: "retry_plan"
         })

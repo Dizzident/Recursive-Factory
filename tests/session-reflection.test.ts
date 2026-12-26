@@ -190,6 +190,19 @@ describe("runSessionReflection", () => {
     expect(input.prompt).toContain("The tests failed twice.");
   });
 
+  it("shortens an over-long message instead of losing it and everything before it", () => {
+    const sessionId = endedSession("failed");
+    const { run } = startRun({ definition: builtinDefinition("p-recursive-core", CHANGE_DELIVERY)!, trigger: { kind: "manual", key: `session:${sessionId}:long` }, title: "Add caching", subject: { sessionId } });
+    postMessage(run, { stepId: "plan_review", role: "Architect", kind: "step", summary: "OLDER-MARKER: the plan touched the cache layer twice." });
+    for (const name of ["FIRST-MARKER", "SECOND-MARKER"]) {
+      postMessage(run, { stepId: "owner_review", role: "Security", kind: "step", verdict: "changes_requested", summary: name, reasons: Array.from({ length: 7 }, (_, index) => `Reason ${index}: ${"detail ".repeat(280)}`) } as never);
+    }
+    const summary = sessionSummary({ ...getSessionById(sessionId)!, id: sessionId });
+    for (const marker of ["OLDER-MARKER", "FIRST-MARKER", "SECOND-MARKER", "Reason 0"]) expect(summary).toContain(marker);
+    expect(summary).toMatch(/more characters omitted|truncated/);
+    expect(summary.length).toBeLessThan(SUMMARY_LIMITS.delivery + 3_000);
+  });
+
   it("bounds a long delivery record", async () => {
     const sessionId = endedSession();
     const { run } = startRun({

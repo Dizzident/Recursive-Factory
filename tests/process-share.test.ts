@@ -10,7 +10,8 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
 import { policyVersion, textsOf } from "@/lib/autonomy/start-approval";
 import { dispatchApprovedTasks, dispatchProject, getWaitingBatches, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
 import { admitProcessTasks, DEFAULT_PROCESS_SHARE_PERCENT, isProcessTask, PROCESS_SHARE_WINDOW_MS, processSharePercent } from "@/lib/autonomy/process-share";
-import { createDocumentationTask, createImprovementTaskFromPlaybook, createSession, getImprovementTask, patchImprovementTask, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { CI_ROOT_NOTE } from "@/lib/ci-watch/root-note";
+import { CI_WATCH_SOURCE, createDocumentationTask, createImprovementTaskFromPlaybook, createSession, getImprovementTask, patchImprovementTask, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { holdNewTasks, releaseNewTasks } from "@/lib/dispatch/pause";
 import type { ImprovementTask } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
@@ -60,6 +61,22 @@ describe("what counts as a process task", () => {
 
   it.each([["Fix lib/scheduler.ts and tick IMPLEMENTATION_PLAN.md"], ["Make the page faster"], ["Fix tests/scheduler.test.ts"], ["Fix app/page.tsx; read AGENTS.md first"]])("does not count %s", (text) => {
     expect(of(text)).toBe(false);
+  });
+
+  it("never counts a fix of the CI watch, whatever it names", () => {
+    expect(of("Change AGENTS.md", { sourceSessionId: CI_WATCH_SOURCE })).toBe(false);
+    expect(of("Change AGENTS.md", { labels: ["ci-watch"] })).toBe(false);
+  });
+
+  it("never counts a finding of the Security owner, but counts its document updates and a policy proposal", () => {
+    expect(of("Close the gap in lib/autonomy/policy.ts", { labels: ["security"] })).toBe(false);
+    expect(of("Update docs/security/policy.md", { labels: ["security"], type: "documentation_update" })).toBe(true);
+    expect(of("Security decides", { labels: ["team-manager", "security", "policy-proposal"] })).toBe(true);
+  });
+
+  it("does not take the files of the CI note for the task's own", () => {
+    expect(of(`Fix tests/scheduler.test.ts\n${CI_ROOT_NOTE}`)).toBe(false);
+    expect(of(`Fix tests/scheduler.test.ts\n${CI_ROOT_NOTE}\nChange AGENTS.md`)).toBe(true);
   });
 
   it("goes by type and label too, and never counts an urgent fix", () => {
@@ -171,6 +188,17 @@ describe("a pass", () => {
     const other = task("Change lib/integration.ts and lib/bbb/two.ts");
     await dispatchProject(PROJECT, deps);
     expect([isStarted(own), isStarted(other)]).toEqual([false, true]);
+  });
+
+  it.each([
+    ["a CI fix", { sourceSessionId: CI_WATCH_SOURCE, runId: undefined, labels: ["ci-watch"] }, `CI failed.\n${CI_ROOT_NOTE}\nFAIL tests/scheduler.test.ts`],
+    ["a Security finding in gate code", { labels: ["security"] }, "Close the gap in lib/autonomy/policy.ts"]
+  ])("starts %s beside ready work, although the share is used up", async (_name, extra, text) => {
+    for (let index = 0; index < 4; index += 1) dispatched(processTask());
+    const fix = task(text, { priority: 95, planAlone: true, ...extra });
+    const [own, other] = [processTask({ priority: 90 }), task("Change lib/bbb/two.ts")];
+    await dispatchProject(PROJECT, deps);
+    expect([fix, own, other].map(isStarted)).toEqual([true, false, true]);
   });
 
   it("starts process work alone under the usual limits only", async () => {

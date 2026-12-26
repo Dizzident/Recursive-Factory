@@ -7,7 +7,9 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
   runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" }))
 }));
 
-import { answerDecision } from "@/lib/autonomy/decisions";
+import { spawnSync } from "node:child_process";
+
+import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import {
   BACKFILLS_PER_WAITING_PLAN,
   dispatchApprovedTasks,
@@ -23,7 +25,7 @@ import {
   waitForPlanningForTests
 } from "@/lib/autonomy/dispatcher";
 import { failureCount } from "@/lib/autonomy/guards";
-import { areNewTasksHeld, holdNewTasks, releaseNewTasks } from "@/lib/dispatch/pause";
+import { areNewTasksHeld, holdNewTasks, holdTasksForRollback, releaseNewTasks, ROLLBACK_HOLD_UNTIL } from "@/lib/dispatch/pause";
 import { runProjectPass } from "@/lib/dispatch/pass";
 import {
   createDocumentationTask,
@@ -34,13 +36,16 @@ import {
   getSessionById,
   incrementAutopilotCounter,
   listAttentionItems,
+  newTaskHoldKey,
   patchImprovementTask,
   patchSession,
+  readMetadataValue,
   setProjectMaxParallelSessions,
   setSessionPlan,
   transitionSessionStatus,
   writeMetadataValue
 } from "@/lib/mock-db";
+import { buildAgentHostBundle } from "./agent-host-build";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
 
 const answerText = (steps = ["Edit lib/a.ts"], changedPaths = ["lib/a.ts"]) => JSON.stringify({ summary: "s", steps, newRepositories: [], filesToModify: 1, changedPaths, testSuites: 1, assumptions: [] });
@@ -199,6 +204,109 @@ function waitingPlan(owned = task({ priority: 50, recommendation: "Change lib/sc
   const urgent = task({ priority: 90, recommendation: "Change lib/scheduler.ts" });
   return { session, urgent: urgent.id, owned: owned.id };
 }
+
+describe("going back to a version without the switch", () => {
+  /** What an earlier version sees: no switch. Its passes know only the holds on the tasks. */
+  const withoutTheSwitch = async () => {
+    const stored = readMetadataValue(newTaskHoldKey(PROJECT))!;
+    writeMetadataValue(newTaskHoldKey(PROJECT), "");
+    await wholePass();
+    return () => writeMetadataValue(newTaskHoldKey(PROJECT), stored);
+  };
+  const wholePass = async () => {
+    await pass();
+    await waitForPlanningForTests();
+  };
+  const holdOf = (id: string) => ({ until: getImprovementTask(id)!.holdUntil, reason: getImprovementTask(id)!.holdReason });
+  const started = (id: string) => Boolean(getImprovementTask(id)!.dispatchSessionId);
+
+  beforeEach(() => {
+    clearBusyProject();
+    clearQueuedTasks();
+    setPolicy("autonomous");
+    setProjectMaxParallelSessions(PROJECT, 6);
+  });
+
+  it("holds the queue there, and gives back each task's own hold when the switch is released", async () => {
+    const [free, heldLong, heldShort] = [task(), task(), task()];
+    const [long, short] = [inDays(9), inDays(1)];
+    patchImprovementTask(heldLong.id, { holdUntil: long, holdReason: "spend" });
+    patchImprovementTask(heldShort.id, { holdUntil: short, holdReason: "failure" });
+    holdNewTasks(PROJECT, "rework");
+    expect(holdTasksForRollback(PROJECT)).toEqual({ held: 3, missed: 0, plansOpen: 0 });
+    // A second run changes nothing and forgets no earlier hold.
+    expect(holdTasksForRollback(PROJECT)).toEqual({ held: 3, missed: 0, plansOpen: 0 });
+    const backAgain = await withoutTheSwitch();
+    expect([free, heldLong, heldShort].map((entry) => started(entry.id))).toEqual([false, false, false]);
+    backAgain();
+    releaseNewTasks(PROJECT);
+    expect([free, heldLong, heldShort].map((entry) => holdOf(entry.id))).toEqual([{ until: undefined, reason: undefined }, { until: long, reason: "spend" }, { until: short, reason: "failure" }]);
+    await wholePass();
+    expect([free, heldLong, heldShort].map((entry) => started(entry.id))).toEqual([true, false, false]);
+  });
+
+  it("gives the holds back when the switch is set again, and the switch then holds the tasks", async () => {
+    const free = task();
+    holdNewTasks(PROJECT, "rework");
+    holdTasksForRollback(PROJECT);
+    writeMetadataValue(newTaskHoldKey(PROJECT), "");
+    holdNewTasks(PROJECT, "again");
+    expect(holdOf(free.id).until).toBeUndefined();
+    await wholePass();
+    expect(started(free.id)).toBe(false);
+  });
+
+  it("leaves a hold that the earlier version or a person changed meanwhile", () => {
+    const [changed, ended] = [task(), task()];
+    patchImprovementTask(changed.id, { holdUntil: inDays(2), holdReason: "spend" });
+    holdNewTasks(PROJECT, "rework");
+    holdTasksForRollback(PROJECT);
+    const other = inDays(3);
+    patchImprovementTask(changed.id, { holdUntil: other, holdReason: "failure" });
+    patchImprovementTask(ended.id, { holdUntil: undefined, holdReason: undefined });
+    releaseNewTasks(PROJECT);
+    expect([holdOf(changed.id), holdOf(ended.id)]).toEqual([{ until: other, reason: "failure" }, { until: undefined, reason: undefined }]);
+  });
+
+  it("changes nothing while the switch is off", () => {
+    const free = task();
+    expect(holdTasksForRollback(PROJECT)).toBeUndefined();
+    expect(holdOf(free.id).until).toBeUndefined();
+  });
+
+  it("says when a plan is still being written, whose task an earlier version would queue again", () => {
+    const [marked, planning, asked] = [task(), task(), task()];
+    patchImprovementTask(marked.id, { dispatchState: "planning" });
+    const sessionFor = (id: string) => {
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "x" });
+      patchSession(session.id, { dispatchedTaskIds: [id] });
+      patchImprovementTask(id, { status: "testing", dispatchSessionId: session.id });
+      return session.id;
+    };
+    sessionFor(planning.id);
+    const waiting = sessionFor(asked.id);
+    requestDecision({ projectId: PROJECT, dedupeKey: `plan:${waiting}`, title: "p", question: "?", context: "", options: [], ruleId: "x", action: { type: "approve_plan", sessionId: waiting } });
+    holdNewTasks(PROJECT, "rework");
+    expect(holdTasksForRollback(PROJECT)).toEqual({ held: 1, missed: 0, plansOpen: 2 });
+  });
+
+  it("is one command for the operator, which ends by itself", () => {
+    const bundle = buildAgentHostBundle();
+    try {
+      const run = () => spawnSync(process.execPath, [bundle.holdForRollback], { encoding: "utf8", env: process.env, timeout: 60_000 });
+      const free = task();
+      expect(run()).toMatchObject({ status: 0, stdout: expect.stringContaining("No project holds new tasks") });
+      expect(holdOf(free.id).until).toBeUndefined();
+      holdNewTasks(PROJECT, "rework");
+      expect(run()).toMatchObject({ status: 0, stdout: expect.stringContaining(`${PROJECT}: 1 queued task(s) held.`) });
+      expect(holdOf(free.id).until).toBe(ROLLBACK_HOLD_UNTIL);
+      patchImprovementTask(free.id, { dispatchState: "planning" });
+      expect(run()).toMatchObject({ status: 2, stdout: expect.stringContaining("NOT YET: 1 task(s) have a plan") });
+    } finally {
+      bundle.remove();
+    }
+  }, 120_000);
+});
 
 describe("the longer hold wins", () => {
   const LONG = inDays(30);

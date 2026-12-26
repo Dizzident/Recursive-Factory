@@ -184,6 +184,8 @@ async function nudge(request: OperationRequest, ctx: OperationContext): Promise<
 }
 
 function retryPlan(request: OperationRequest, ctx: OperationContext): OperationResult {
+  // For a session's plan and a task's alike.
+  if (areNewTasksHeld(ctx.projectId)) return refuse(NEW_TASKS_HELD_REASON);
   const session = ownSession(request.targetId, ctx);
   if (session) {
     const job = session.planJob;
@@ -199,7 +201,6 @@ function retryPlan(request: OperationRequest, ctx: OperationContext): OperationR
   }
   const task = getImprovementTask(request.targetId);
   if (!task || improvementTaskProjectId(task) !== ctx.projectId) return refuse("The task is not in this project.");
-  if (areNewTasksHeld(ctx.projectId)) return refuse(NEW_TASKS_HELD_REASON);
   if (task.status !== "queued" || task.dispatchState || task.dispatchSessionId || task.holdReason !== "failure" || !isHeld(task, ctx.now)) return refuse("The task is not held after a failed plan.");
   if (checkEscalation(loadPolicy(ctx.projectId).rules, "task", task.id).outcome === "ask") return refuse("It failed too often; a person decides.");
   if (decisionAbout(ctx.projectId, { taskId: task.id })) return refuse("A decision about it waits for a person.");

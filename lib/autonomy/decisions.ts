@@ -200,12 +200,15 @@ export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolea
   if (item.decision.action.type === "workflow_change") {
     return user.role === "admin";
   }
-  // Closing a task changes the improvement queue, which only power users, admins and the project's operator manage.
-  if (item.decision.action.type === "close_task") {
+  // Closing a task, or letting slices of a design go on or dropping them, changes the improvement queue, which only power users, admins and the project's operator manage.
+  if (item.decision.action.type === "close_task" || isSliceQuestion(item)) {
     return user.role === "admin" || ((user.role === "power_user" || user.kind === "operator") && hasProjectAccess(user.id, item.projectId));
   }
   return user.role === "admin" || hasProjectAccess(user.id, item.projectId);
 }
+
+/** Later slices of a design wait for one that will not be merged (lib/autonomy/slice-order.ts). */
+const isSliceQuestion = (item: AttentionItem): boolean => item.decision?.action.type === "record_only" && item.decision.action.topic === "earlier_slice";
 
 /** The person who asked for a workflow change may approve it only when there is no other active administrator. */
 function isOwnRequest(userId: string, action: DecisionAction): boolean {
@@ -263,8 +266,13 @@ export async function answerDecision(input: {
 
   let outcome: string;
   try {
-    const { runDecisionContinuation } = await import("@/lib/autonomy/continuations");
-    outcome = await runDecisionContinuation(answered, option, text, input.user);
+    if (isSliceQuestion(answered)) {
+      const { answerSliceQuestion } = await import("@/lib/autonomy/slice-order");
+      outcome = answerSliceQuestion(answered, option.id);
+    } else {
+      const { runDecisionContinuation } = await import("@/lib/autonomy/continuations");
+      outcome = await runDecisionContinuation(answered, option, text, input.user);
+    }
   } catch (error) {
     outcome = "The answer was recorded, but continuing failed. See the logs.";
     logger.error("decision continuation failed", {

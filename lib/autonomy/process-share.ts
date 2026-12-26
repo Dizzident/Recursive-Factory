@@ -4,7 +4,9 @@
  * applies the share only while other work can start now, so a project does not stand idle for it.
  */
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
-import { getImprovementTask, listSessionsForProject } from "@/lib/mock-db";
+import { CI_ROOT_NOTE } from "@/lib/ci-watch/root-note";
+import { CI_WATCH_SOURCE, getImprovementTask, listSessionsForProject } from "@/lib/mock-db";
+import { OWNER_TASK_LABELS } from "@/lib/playbooks/owner-templates";
 import type { ImprovementTask } from "@/lib/types";
 
 export const DEFAULT_PROCESS_SHARE_PERCENT = 25;
@@ -23,14 +25,20 @@ const NAMED_FILE = /(?<![\w./-])(?:(?:lib|app|components|tests|docs|scripts|scre
 
 const isProcessFile = (path: string) => PROCESS_DOCUMENTS.test(path) || GATE_CODE_FILES.includes(path);
 
+type Judged = Pick<ImprovementTask, "type" | "labels" | "description" | "proposedChange"> & Partial<Pick<ImprovementTask, "sourceSessionId">>;
+
 /**
- * Whether a task is about the process: by its type or label, or because every file its text names, test files aside, is
- * a document or gate code. A task that names no file is not. An urgent fix never is, so an incident does not wait.
+ * Whether a task is about the process. Where it came from decides first: an urgent fix, a fix of the CI watch and a
+ * finding of the Security owner never are, whatever files they name, so none of them waits. A document update is (the
+ * Security owner's too), and so is what the Team Manager files. For any other task, it is when every file its text names
+ * is a document or gate code, test files aside. A task that names no file is not.
  */
-export function isProcessTask(task: Pick<ImprovementTask, "type" | "labels" | "description" | "proposedChange">): boolean {
-  if (task.labels?.includes("urgent")) return false;
+export function isProcessTask(task: Judged): boolean {
+  if (task.labels?.includes("urgent") || task.sourceSessionId === CI_WATCH_SOURCE || task.labels?.includes("ci-watch")) return false;
   if (task.type !== "application_update" || task.labels?.some((label) => PROCESS_LABELS.has(label))) return true;
-  const named = [...new Set(`${task.description}\n${task.proposedChange}`.match(NAMED_FILE) ?? [])].filter((path) => !path.startsWith("tests/"));
+  if (task.labels?.includes(OWNER_TASK_LABELS["security-owner"])) return false;
+  const text = `${task.description}\n${task.proposedChange}`.replaceAll(CI_ROOT_NOTE, "");
+  const named = [...new Set(text.match(NAMED_FILE) ?? [])].filter((path) => !path.startsWith("tests/"));
   return named.length > 0 && named.every(isProcessFile);
 }
 

@@ -12,7 +12,7 @@ import {
 } from "@/lib/mock-db";
 import { askWords } from "@/lib/playbooks/ask-words";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
-import { countOwnerTask, findingLevel, findLeftOut, leaveOut, mustBeFiled, ownerTasksLeft, ownerTasksPerDay, readLevel, settleLeftOut } from "@/lib/playbooks/filing-cap";
+import { countOwnerTask, FINDING_LEVELS, findingLevel, findLeftOut, leaveOut, mustBeFiled, ownerTasksLeft, ownerTasksPerDay, readLevel, settleLeftOut } from "@/lib/playbooks/filing-cap";
 import type { FindingLevel } from "@/lib/playbooks/filing-cap";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
@@ -23,7 +23,8 @@ import { supervisionDigestLines } from "@/lib/playbooks/supervision-metrics";
 import { redactText } from "@/lib/playbooks/text";
 import { teamManagerDigestLines } from "@/lib/team-manager/digest";
 import { MAX_NEW_TASKS } from "@/lib/workflows/owners-review/data";
-import type { AttentionItem, ImprovementTask, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
+import { droppedDigestLines } from "@/lib/workflows/owners-review/dropped";
+import type { AttentionItem, ImprovementTask, Playbook, PlaybookFinding, PlaybookReport, PlaybookRun } from "@/lib/types";
 
 const MAX_ATTENTION_ITEMS_PER_RUN = 10;
 const logger = getLogger("playbooks.output");
@@ -32,8 +33,13 @@ function ownerLabels(playbook: Pick<Playbook, "templateKey">): string[] | undefi
   const label = playbook.templateKey ? OWNER_TASK_LABELS[playbook.templateKey] : undefined;
   return label ? [label] : undefined;
 }
-/** The UX Designer's and Quality Manager's findings carry their severity as the task's priority; others set none. */
-const LEVEL_PRIORITY: Record<FindingLevel, number> = { critical: 80, high: 70, warning: 60, info: 40 };
+/**
+ * The UX Designer's and Quality Manager's findings carry their severity as the task's priority; others set none. "high" is
+ * not a severity (`severityOf` in lib/playbooks/schema.ts), so it gives no priority of its own: a higher one could pass a
+ * project's threshold and start work that a person was asked about before that rating existed.
+ */
+const SEVERITY_PRIORITY: Record<AttentionItem["severity"], number> = { critical: 80, warning: 60, info: 40 };
+const mostSeriousFirst = (a: PlaybookFinding, b: PlaybookFinding) => FINDING_LEVELS.indexOf(findingLevel(a)) - FINDING_LEVELS.indexOf(findingLevel(b));
 const DIGEST_PREFIX = "Daily digest";
 
 /**
@@ -98,7 +104,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   // Computed here, so installed orchestrators report them without a change to their prompts.
   const loosened = isOrchestrator ? profileLooseningDigestLines(playbook.projectId, now) : [];
   const carried = isOrchestrator ? carriedAcceptanceDigestLines(playbook.projectId, now) : [];
-  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now), ...carried] : [];
+  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now), ...droppedDigestLines(playbook.projectId, now), ...carried] : [];
   const withMeasures = (detail: string) => (measures.length ? `${detail}\n\n${measures.join("\n")}` : detail);
 
   const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
@@ -152,12 +158,12 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       logger.info("quality findings without a file and line dropped", { projectId: playbook.projectId, playbookId: playbook.id, runId: run.id, dropped: improvements.length - cited.length });
     }
     // Most severe first, so the cap drops the least severe.
-    improvements = cited.sort((a, b) => LEVEL_PRIORITY[findingLevel(b)] - LEVEL_PRIORITY[findingLevel(a)]);
+    improvements = cited.sort(mostSeriousFirst);
   }
   // An owner's scheduled review files at most what is left of the project's daily number, the most serious first. A high
   // or critical finding is always filed. What gets no task is listed for the owners' next reviews.
   const daily = Boolean(playbook.owner) && run.trigger !== "manual";
-  if (daily) improvements = [...improvements].sort((a, b) => LEVEL_PRIORITY[findingLevel(b)] - LEVEL_PRIORITY[findingLevel(a)]);
+  if (daily) improvements = [...improvements].sort(mostSeriousFirst);
   const mayFile = () => !daily || ownerTasksLeft(playbook.projectId, now) > 0;
   const filed = (task: ImprovementTask | undefined) => {
     if (!task) return;
@@ -186,7 +192,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       recommendation: finding.recommendation,
       ...(playbook.owner && !quality ? { ownerPlaybookId: playbook.id } : {}),
       ...(playbook.owner ? { labels: ownerLabels(playbook) } : {}),
-      ...(quality || playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: LEVEL_PRIORITY[level] } : {}),
+      ...(quality || playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: SEVERITY_PRIORITY[finding.severity] ?? SEVERITY_PRIORITY.info } : {}),
       askBeforeStart: askBeforeStart ?? (playbook.owner ? findLeftOut(playbook.projectId, finding.title)?.askBeforeStart : undefined)
     });
     if (playbook.owner) settleLeftOut(playbook.projectId, finding.title);

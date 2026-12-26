@@ -46,10 +46,14 @@ import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
 import { listOwnerReviews } from "@/lib/playbooks/consult";
 import { leftOutFindings } from "@/lib/playbooks/filing-cap";
 import { JOINT_CHAIR_SCHEMA, JOINT_REPLY_SCHEMA, JOINT_REVIEW_SCHEMA, parseJointReply, parseJointReview } from "@/lib/playbooks/joint-review";
+import { applyPlaybookReport } from "@/lib/playbooks/output";
 import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
 import { advanceRun, cancelRun, startRun } from "@/lib/workflows/engine";
+import { prioritiseData } from "@/lib/workflows/owners-review/data";
+import { droppedDigestLines } from "@/lib/workflows/owners-review/dropped";
 import { installWorkflowTemplates } from "@/lib/workflows/resume";
 import { getDefinition, getRun, saveDefinition, updateRun } from "@/lib/workflows/store";
+import { listThread } from "@/lib/workflows/thread";
 import { startFromTrigger } from "@/lib/workflows/triggers";
 import type { WorkflowDeps } from "@/lib/workflows/deps";
 import type { ImprovementTask, Playbook, UserRole } from "@/lib/types";
@@ -388,6 +392,66 @@ describe("the discussion and who wins", () => {
     expect(created().map((task) => [task.description, task.priority])).toEqual([["Rotate logs sooner", 70]]);
   });
 
+  describe("a high or critical finding that is dropped", () => {
+    const serious = (extra: Partial<Finding> = {}): Finding => ({ title: "Session cookie leaks", severity: "critical", evidence: ["lib/scheduler.ts"], ...extra });
+    const digest = (now = new Date()) => droppedDigestLines(PROJECT, now).join("\n");
+
+    const WAYS: Array<[string, Script, RegExp]> = [
+      ["the chair, with its reason", { review: { architect: { findings: [serious()] } }, chair: [{ ref: "F1", action: "none", reason: "Known already." }] }, /from Architect\. Dropped by the chair, \w+( \w+)*\. Why: Known already\./],
+      ["the chair, by not ranking it", { review: { architect: { findings: [serious()] } }, chair: [] }, /Dropped by the chair, .*Why: it left the finding out of its ranking and gave no reason/],
+      ["its author, after an objection", { review: { architect: { findings: [serious()] } }, reply: { architect: [{ ref: "F1", stance: "agree" }], security: [{ ref: "F1", stance: "object", reason: "Not a cookie." }] }, second: { security: [{ ref: "F1", stance: "object", reason: "Not a cookie." }] } }, /Withdrawn by its author, Architect, after an objection\. Why: Security: Not a cookie\./],
+      ["the objection of the owner of the area", { review: { architect: { findings: [serious({ evidence: ["docs/security/policy.md"] })] } }, reply: { security: [{ ref: "F1", stance: "object", reason: "The policy is right." }] }, second: { security: [{ ref: "F1", stance: "object", reason: "The policy is right." }] } }, /Dropped on the objection of Security, which owns the area\. Why: The policy is right\./]
+    ];
+
+    it.each(WAYS)("by %s is listed in the result, the chat and the daily digest, and still gets no task", async (_name, script, said) => {
+      const { run } = await review(script);
+      expect(created()).toEqual([]);
+      expect(prioritiseData(run).outcome!.dropped).toEqual([expect.objectContaining({ ref: "F1", level: "critical", owner: "Architect", title: "Session cookie leaks" })]);
+      expect(listThread(run.id).map((message) => message.summary).join("\n")).toContain("1 high or critical finding(s) dropped");
+      for (const text of [chatText(), digest()]) {
+        expect(text).toMatch(said);
+        expect(text).toContain('[critical] "Session cookie leaks"');
+      }
+      expect(digest()).toContain(run.id);
+      expect(digest(new Date(Date.now() + 3 * 24 * 3_600_000))).toBe("");
+    });
+
+    it("is in the item the Daily Orchestrator writes", async () => {
+      await review(WAYS[0]![1]);
+      const orchestrator: Playbook = { ...owners.architect, category: "orchestrator", owner: undefined };
+      const started = createPlaybookRun({ playbookId: orchestrator.id, trigger: "schedule" })!;
+      applyPlaybookReport(orchestrator, started, { summary: "s", health: "ok", findings: [] });
+      const item = listAttentionItems({ projectIds: [PROJECT] }).find((entry) => entry.title.startsWith("Daily digest"))!;
+      expect(item.detail).toContain('[critical] "Session cookie leaks" from Architect. Dropped by the chair');
+    });
+
+    it("is not listed when it is medium, when it got its task, or when a person decides about it", async () => {
+      await review({ review: { architect: { findings: [{ title: "Medium one" }] } }, chair: [] });
+      await review({ review: { architect: { findings: [serious()] } } });
+      expect(created()).toHaveLength(1);
+      expect(digest()).toBe("");
+    });
+
+    it.each([
+      ["the chair fails", { chair: "down" }],
+      ["only one owner takes part", { reply: { security: "down", ux: "down" } }]
+    ] as Array<[string, Script]>)("counts as not ranked when %s", async (_name, script) => {
+      await review({ review: { architect: { findings: [serious()] } }, ...script });
+      expect(created()).toEqual([]);
+      expect(digest()).toContain('[critical] "Session cookie leaks" from Architect. Not ranked, because the review ended first');
+      expect(chatText()).toContain("Not ranked, because the review ended first");
+    });
+
+    it("has no text in the result or the digest after a person's chat message", async () => {
+      postOwnersChat({ projectId: PROJECT, authorType: "person", authorName: "dev", userId: "u-standard", text: "Hello" });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const { run } = await review({ review: { architect: { findings: [serious({ title: "purple-elephant cookie" })] } }, chair: [{ ref: "F1", action: "none", reason: "purple-elephant is fine" }] });
+      expect(JSON.stringify(prioritiseData(run).outcome)).not.toContain("purple-elephant");
+      expect(digest()).toContain("- [critical] F1 (text held back) from Architect. Dropped by the chair");
+      expect(digest()).not.toContain("purple-elephant");
+    });
+  });
+
   it("never lets the chair turn an item into something its author did not propose", async () => {
     const task = automaticTask("Speed up the list page", { priority: 50 });
     await review({ review: { architect: { comments: [{ taskId: task.id, action: "comment" }] } }, chair: [{ ref: "C1", action: "lower", priority: 1 }] });
@@ -511,6 +575,22 @@ describe("tasks the review may not change", () => {
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it.each([
+      ["with findings", { review: { security: { findings: [{ title: "Serious", severity: "high" }] } } }],
+      ["without any", {}]
+    ] as Array<[string, Script]>)("is not shown again once a review %s that its owner took part in has judged it", async (_name, judges) => {
+      await fill([{ title: "Stale header", severity: "warning" }]);
+      const shown = (calls: ClaudeOneShotInput[]) => calls.filter((call) => call.jsonSchema === JOINT_REVIEW_SCHEMA).every((call) => call.prompt.includes('"Stale header"'));
+      // Its author did not answer, so nobody has judged it.
+      expect(shown((await review({ review: { architect: "down", security: { findings: [{ title: "Other" }] } } }, undefined, "cron")).calls)).toBe(true);
+      // Nor when the review ended before its last step.
+      expect(shown((await review({ chair: "down", review: { security: { findings: [{ title: "Other" }] } } }, undefined, "cron")).calls)).toBe(true);
+      expect(leftOutFindings(PROJECT).map((entry) => entry.title)).toContain("Stale header");
+      expect(shown((await review(judges, undefined, "cron")).calls)).toBe(true);
+      expect(leftOutFindings(PROJECT).map((entry) => entry.title)).not.toContain("Stale header");
+      expect((await review({}, undefined, "cron")).calls[0]!.prompt).not.toContain('"Stale header"');
     });
 
     it("written after a person's chat message is listed without its text, and still asks when it is filed", async () => {

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { noteHostUnreachable, resetHostBackoffForTests } from "@/lib/agent-host/backoff";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { failureCount, recordFailure } from "@/lib/autonomy/guards";
-import { holdNewTasks, NEW_TASKS_HELD_REASON, pauseDispatch } from "@/lib/dispatch/pause";
+import { holdNewTasks, NEW_TASKS_HELD_REASON, pauseDispatch, releaseNewTasks } from "@/lib/dispatch/pause";
 import { noteUsageLimit } from "@/lib/dispatch/usage-limit";
 import { isSlotReserved, resetReservedSlotsForTests } from "@/lib/parallel/capacity";
 import { createImprovementTaskFromPlaybook, deactivateUser, getAttentionItem, getImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, patchSession, recordClaudeUsage, teamManagerStateKey, transitionSessionStatus, writeMetadataValue, readMetadataValue, createSession, getSystemSettings, setProjectMaxParallelSessions, updateSystemSettings } from "@/lib/mock-db";
@@ -173,6 +173,15 @@ describe("the operation list", () => {
     expect(await runOperation(running.request, ctx())).toMatchObject({ ok: false, reason: expect.stringContaining("no longer has access") });
     expect(await runOperation(failed.request, ctx())).toMatchObject({ ok: false, reason: expect.stringContaining("no longer has access") });
     expect(planned).toEqual([]);
+  });
+
+  it("retries no failed plan of a session while the project holds new tasks", async () => {
+    const { request } = ready("retry_plan");
+    holdNewTasks(FACTORY, "rework");
+    expect(await runOperation(request, ctx())).toEqual({ ok: false, reason: NEW_TASKS_HELD_REASON });
+    expect(planned).toEqual([]);
+    releaseNewTasks(FACTORY);
+    expect((await runOperation(request, ctx())).ok).toBe(true);
   });
 
   it("does not retry a manual plan while a decision about the session is open", async () => {

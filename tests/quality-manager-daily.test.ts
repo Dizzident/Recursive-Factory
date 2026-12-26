@@ -7,10 +7,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
-import { createImprovementTaskFromPlaybook, createPlaybookRun, deleteProjectWithOptions, getProjectById, installOwnerTemplatesForProject, listAutopilotAudit, listImprovementTasks, listPlaybooks, ownerFindingsLeftKey, ownerTasksFiledKey, patchSession, readMetadataValue, testRerunsKey, updatePlaybookRun, writeMetadataValue } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, createPlaybookRun, deleteProjectWithOptions, getProjectById, holdsBeforeRollbackKey, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listImprovementTasks, listPlaybooks, ownerFindingsLeftKey, ownerTasksFiledKey, patchSession, readMetadataValue, testRerunsKey, updatePlaybookRun, writeMetadataValue } from "@/lib/mock-db";
 import { collectQualitySignals } from "@/lib/playbooks/collectors/quality-signals";
 import { areNewTasksHeld, holdNewTasks } from "@/lib/dispatch/pause";
-import { DEFAULT_OWNER_TASKS_PER_DAY, leftOutFindings, MAX_LEFT_OUT, ownerTasksPerDay } from "@/lib/playbooks/filing-cap";
+import { runAutopilotScan } from "@/lib/autonomy/autopilot";
+import { DEFAULT_OWNER_TASKS_PER_DAY, describeLeftOut, leaveOut, leftOutFindings, MAX_LEFT_OUT, ownerTasksPerDay } from "@/lib/playbooks/filing-cap";
+import type { LeftOutFinding } from "@/lib/playbooks/filing-cap";
+import { noteUnreadEnding } from "@/lib/playbooks/left-out-notice";
 import { applyPlaybookReport, citesFileLine } from "@/lib/playbooks/output";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { executePlaybookRun } from "@/lib/playbooks/runner";
@@ -71,6 +74,15 @@ describe("the daily pass's tasks", () => {
       expect(task.ownerApproved).toBeFalsy();
       expect(task.askBeforeStart).toBeUndefined();
     }
+  });
+
+  it.each([
+    ["high", { severity: "warning", high: true }, 60],
+    ["in a way that cannot be read", { severity: "info", high: true }, 40]
+  ] as Array<[string, Partial<PlaybookFinding>, number]>)("gives a finding rated %s no more priority than it had before owners could say high", (_name, rating, priority) => {
+    // A project may ask below any priority, 61 to 70 included: a higher one would start work that was asked about.
+    const { tasks } = apply([{ ...finding("Test the queue", "lib/queue.ts:4 is untested."), ...rating }]);
+    expect(tasks.map((task) => task.priority)).toEqual([priority]);
   });
 
   it.each([
@@ -183,6 +195,103 @@ describe("the daily number of tasks from the owners' own reviews", () => {
     expect(titles().filter((title) => title === "Stale header")).toHaveLength(1);
   });
 
+  /** One run of an owner that says `answer`; returns the prompt it was given. */
+  async function ownerRun(name: string, now: Date, answer: unknown): Promise<string> {
+    const started = createPlaybookRun({ playbookId: owner(name).id, trigger: "schedule" })!;
+    let prompt = "";
+    await executePlaybookRun(started.id, {
+      now: () => now,
+      collectors: Object.fromEntries(owner(name).collectors.map((id) => [id, () => "(none)"])),
+      oneShot: async (input) => {
+        prompt = input.prompt;
+        return { ok: true, text: typeof answer === "string" ? answer : JSON.stringify({ summary: "s", health: "ok", findings: answer }), costUsd: 0 };
+      }
+    });
+    return prompt;
+  }
+  const hour = (count: number) => new Date(NEXT_DAY.getTime() + count * 3_600_000);
+
+  it("shows a left-out finding until a run of its owner has judged it, not before and not after", async () => {
+    vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "0");
+    run("Security", [improvement("Stale header", "warning"), improvement("Odd name")]);
+    // A run without a usable report has judged nothing.
+    expect(await ownerRun("Security", hour(0), "no report")).toContain("Stale header");
+    // It still holds, but the day's number is used up again: listed anew. The other one was judged and dropped.
+    expect(await ownerRun("Security", hour(1), [improvement("Stale header", "warning")])).toContain("Odd name");
+    expect(left(hour(1))).toEqual(["Stale header"]);
+    const third = await ownerRun("Security", hour(2), []);
+    expect(third).toContain("Stale header");
+    expect(third).not.toContain("Odd name");
+    expect(await ownerRun("Security", hour(3), [])).not.toContain("Your earlier findings that got no task");
+  });
+
+  it("keeps the question of a judged finding for a task filed later", async () => {
+    vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "0");
+    run("Security", [{ ...improvement("Clean up"), recommendation: "Delete the production database." }]);
+    await ownerRun("Security", hour(0), []);
+    vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "5");
+    run("Security", [improvement("Clean up")], "schedule", hour(1));
+    expect(listImprovementTasks("queued").find((entry) => entry.description === "Clean up")!.askBeforeStart?.categories.length).toBeGreaterThan(0);
+  });
+
+  it("shows only what fits whole, and keeps the rest and what has no text for later", () => {
+    const entry = (title: string, extra: Partial<LeftOutFinding> = {}): LeftOutFinding => ({ title, detail: "d".repeat(400), recommendation: "r", level: "warning", ownerId: "pb", owner: "Security", runId: "wr-1", at: "2026-12-26T05:00:00.000Z", ...extra });
+    const { text, shown } = describeLeftOut([entry("Hidden", { personInfluenced: true }), entry("First"), entry("Second"), entry("Third")], 1500);
+    expect(shown.map((seen) => seen.title)).toEqual(["First", "Second"]);
+    expect(text).not.toContain("Hidden");
+    expect(text).not.toContain("Third");
+    expect(text).toContain("[1 more for a later review]");
+    expect(text!.length).toBeLessThanOrEqual(1500);
+    expect(describeLeftOut([], 1500)).toEqual({ shown: [] });
+  });
+
+  describe("a left-out finding whose text the owners are not shown", () => {
+    const DAY = 24 * 3_600_000;
+    const start = new Date("2026-12-26T05:00:00.000Z");
+    const at = (days: number) => new Date(start.getTime() + days * DAY);
+    const hidden = (title: string, now = start, personInfluenced = true) => leaveOut(FACTORY, { title, detail: "purple-elephant", recommendation: "r", level: "warning", ownerId: "pb", owner: "Security", runId: "wr-77", personInfluenced }, now);
+    const notices = () => listAttentionItems({ projectIds: [FACTORY] }).filter((item) => item.title.startsWith("Owners' findings that end unread"));
+
+    it("is told to the project's members once, shortly before it ends, without its text", () => {
+      hidden("Rotate the purple-elephant key");
+      hidden("Readable", start, false);
+      expect(noteUnreadEnding(FACTORY, at(11.9))).toBe(false);
+      expect(notices()).toEqual([]);
+      expect(noteUnreadEnding(FACTORY, at(12.1))).toBe(true);
+      expect(noteUnreadEnding(FACTORY, at(12.2))).toBe(false);
+      expect(noteUnreadEnding(FACTORY, at(13.2))).toBe(false);
+      const [notice, ...more] = notices();
+      expect(more).toEqual([]);
+      expect(notice).toMatchObject({ membersOnly: true, status: "open", link: `/projects/${FACTORY}/workflows/wr-77` });
+      expect(notice.detail).toContain("1 finding of the owners' reviews");
+      expect(notice.detail).toContain("Security, left out on 2026-12-26, ends on 2027-01-09");
+      expect(JSON.stringify(notice)).not.toContain("purple-elephant");
+    });
+
+    it("shares one notice a day with the others", () => {
+      hidden("One");
+      hidden("Two", at(0.3));
+      expect(noteUnreadEnding(FACTORY, at(12.1))).toBe(true);
+      // The second one ends within two days now, but this day has its notice.
+      expect(noteUnreadEnding(FACTORY, at(12.4))).toBe(false);
+      expect(noteUnreadEnding(FACTORY, at(13))).toBe(true);
+      expect(notices()).toHaveLength(2);
+      expect(notices().map((item) => item.detail.match(/ends on/g)!.length)).toEqual([1, 1]);
+    });
+
+    it("is not told of when it got a task meanwhile", () => {
+      hidden("Filed");
+      createImprovementTaskFromPlaybook({ projectId: FACTORY, title: "Filed", detail: "d", recommendation: "r" });
+      expect(noteUnreadEnding(FACTORY, at(13))).toBe(false);
+    });
+
+    it("is looked for by the periodic scan", async () => {
+      hidden("Old", new Date(Date.now() - 13 * DAY));
+      await runAutopilotScan();
+      expect(notices()).toHaveLength(1);
+    });
+  });
+
   it("lists a finding once, newest wording, and not when an open task has its title", () => {
     vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "1");
     run("Architect", [improvement("A1"), improvement("Again")]);
@@ -252,10 +361,12 @@ describe("the daily number of tasks from the owners' own reviews", () => {
     holdNewTasks(FACTORY, "rework");
     expect(readMetadataValue(ownerTasksFiledKey(FACTORY))).toBeTruthy();
     expect(readMetadataValue(ownerFindingsLeftKey(FACTORY))).toContain("A6");
+    writeMetadataValue(holdsBeforeRollbackKey(FACTORY), "{}");
     const name = getProjectById(FACTORY)!.name;
     expect((await deleteProjectWithOptions({ projectId: FACTORY, actorUserId: "u-admin", projectNameConfirmation: name, deleteRepositories: false })).ok).toBe(true);
     expect(readMetadataValue(ownerTasksFiledKey(FACTORY))).toBeFalsy();
     expect(readMetadataValue(ownerFindingsLeftKey(FACTORY))).toBeFalsy();
+    expect(readMetadataValue(holdsBeforeRollbackKey(FACTORY))).toBeFalsy();
     expect(areNewTasksHeld(FACTORY)).toBe(false);
   });
 });

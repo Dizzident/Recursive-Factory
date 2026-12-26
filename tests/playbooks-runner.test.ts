@@ -58,12 +58,17 @@ describe("report parsing", () => {
 
   it("lets owners rate a finding high, and reads a rating it does not know as high for them only", () => {
     const parse = (severity: unknown, owner: boolean) => parsePlaybookReport(JSON.stringify({ summary: "s", health: "ok", findings: [{ title: "T", severity, kind: "improvement" }] }), { ownedPaths: [], owner })!.findings[0]!;
-    for (const severity of ["high", "weird", undefined, null, 3]) {
-      expect(parse(severity, true)).toMatchObject({ severity: "warning", high: true });
+    // The severity is what it was before owners could say "high": it decides the task's priority.
+    for (const severity of ["high", "High", " HIGH ", "weird", "low", "", undefined, null, 3]) {
+      expect(parse(severity, true)).toMatchObject({ severity: String(severity).trim().toLowerCase() === "high" ? "warning" : "info", high: true });
       expect(parse(severity, false)).toMatchObject({ severity: "info" });
       expect(parse(severity, false).high).toBeUndefined();
     }
     for (const severity of ["info", "warning", "critical"]) expect(parse(severity, true)).toEqual(parse(severity, false));
+    for (const [severity, read] of [["medium", "warning"], ["Medium", "warning"], ["WARNING", "warning"], ["Info", "info"], ["Critical", "critical"]]) {
+      expect(parse(severity, true)).toMatchObject({ severity: read });
+      expect(parse(severity, true).high).toBeUndefined();
+    }
     const levels = (owner: boolean) => reportSchemaFor({ collectors: [], owner }).properties.findings.items.properties.severity.enum;
     expect([levels(true), levels(false)]).toEqual([["critical", "high", "warning", "info"], ["info", "warning", "critical"]]);
   });

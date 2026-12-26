@@ -5,8 +5,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
+import { answerDecision, canAnswerDecision } from "@/lib/autonomy/decisions";
 import { buildSessionBrief, dispatchApprovedTasks, dispatchProject, getWaitingBatches, launchBatch, groupTasks, planSentBackTasksAlone } from "@/lib/autonomy/dispatcher";
-import { createDesignSlices, designSummary, isDesignFirst, parseSlices, readAddedDesignRecords, waitsForEarlierSlice, type ReadDesignRecords } from "@/lib/autonomy/design-first";
+import { waitsForEarlierSlice } from "@/lib/autonomy/slice-order";
+import { createDesignSlices, designSummary, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
 import {
   createImprovementTaskFromPlaybook,
   getImprovementTask,
@@ -173,7 +175,7 @@ describe("the order of a design's slices", () => {
     expect(isStarted(two)).toBe(false);
   });
 
-  it("waits for a rejected or missing earlier slice, and goes on after one a person marked deployed", () => {
+  it("waits for a closed or missing earlier slice, and goes on after one a person marked deployed", () => {
     const [one, two, three] = threeSlices();
     mockDb.updateImprovementTaskStatus(one, "rejected");
     expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeTruthy();
@@ -194,6 +196,180 @@ describe("the order of a design's slices", () => {
 
   it("does not touch other tasks", () => {
     expect(waitsForEarlierSlice(task())).toBeUndefined();
+  });
+
+  describe("behind a slice that will not be merged", () => {
+    const user = { id: "u-admin" };
+    const questions = (status?: "open" | "answered") =>
+      listAttentionItems({ projectIds: [PROJECT], ...(status ? { status } : {}) }).filter((item) => item.decision?.action.type === "record_only" && item.decision.action.topic === "earlier_slice");
+    const other = (name: string) => createImprovementTaskFromPlaybook({ projectId: PROJECT, sourceSessionId: "s-origin", title: name, detail: "d", recommendation: `Change lib/${name}/a.ts` })!;
+    const reject = (id: string) => mockDb.updateImprovementTaskStatus(id, "rejected")!.id;
+    const waits = (id: string) => Boolean(waitsForEarlierSlice(getImprovementTask(id)!));
+    const later = { holdUntil: "2999-01-01T00:00:00.000Z" };
+
+    /** Every way slice 1 can be lost, with what the question says about it. */
+    const LOST: Array<[string, (one: string, two: string) => unknown, string]> = [
+      ["rejected", (one) => reject(one), "was closed without being built"],
+      ["dropped by a person's answer", (one) => patchImprovementTask(one, { dispatchState: "declined" }), "was turned down"],
+      ["merged into a task that was rejected", (one) => patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: reject(other("survivor").id) }), "was closed in favour of"],
+      ["merged into a task that is gone", (one) => patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: "it-none" }), "it-none, which is gone"],
+      ["merged into itself", (one) => patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: one }), "merged into itself"],
+      ["merged into a slice that waits for it", (one, two) => patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: two }), "a later slice that waits for it"],
+      ["closed as fixed by a task that was rejected", (one) => patchImprovementTask(one, { status: "rejected", closedAsFixedByTaskId: reject(other("fix").id) }), "was closed in favour of"],
+      ["marked deployed by a person after its session was deleted", (one) => (patchImprovementTask(one, { status: "testing", dispatchSessionId: "s-gone" }), mockDb.applyPipelineDecision(one, "deployed")), "has no session record any more"],
+      ["accepted in a project that ran one session at a time and now runs more", (one) => patchSession(accept(one, false), { integrationState: undefined }), "the app did not merge its work"],
+      ["kept out of the merged code by a person", (one) => patchSession(accept(one, false), { integrationState: { ...mergedState(), status: "escalated", reacceptanceRequired: true } }), "is kept out of the merged code"],
+      ["left behind by a failed session", (one) => patchImprovementTask(one, { status: "testing", dispatchSessionId: transitionSessionStatus(executingSession().id, "failed")!.id }), "ended without its work being accepted"]
+    ];
+
+    it.each(LOST)("%s: asks one question, while other work goes on, and starts nothing", async (_name, lose, said) => {
+      const [one, two, three] = threeSlices();
+      lose(one, two);
+      for (const name of ["first", "second", "third"]) {
+        const free = other(name);
+        expect(await dispatchProject(PROJECT, deps)).toMatchObject({ code: "dispatched" });
+        expect(isStarted(free.id)).toBe(true);
+      }
+      expect([two, three].map(isStarted)).toEqual([false, false]);
+      expect(questions()).toHaveLength(1);
+      const [item] = questions("open");
+      expect(item.decision!.options.map((option) => option.id)).toEqual(["go_on", "drop"]);
+      expect(item.detail).toContain(`Slice 1: ${one} `);
+      expect(item.detail).toContain(said);
+      expect(item.detail).toContain(`- ${two}: `);
+      expect(item.detail).toContain(`- ${three}: `);
+      expect(waitsForEarlierSlice(getImprovementTask(two)!)).toContain("A person is asked");
+    });
+
+    it.each([
+      ["is merged", (survivor: string) => accept(survivor, true), false],
+      ["was marked deployed by a person without a session", (survivor: string) => patchImprovementTask(survivor, { status: "deployed" }), false],
+      ["is only accepted", (survivor: string) => accept(survivor, false), true],
+      ["is still queued", (survivor: string) => patchImprovementTask(survivor, later), true]
+    ])("follows a slice that was merged into another task: that task %s", async (_name, act, stillWaits) => {
+      const [one, two, three] = threeSlices();
+      const [middle, survivor] = [other("middle"), other("survivor")];
+      patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: middle.id });
+      patchImprovementTask(middle.id, { status: "rejected", closedAsFixedByTaskId: survivor.id });
+      act(survivor.id);
+      expect(waits(two)).toBe(stillWaits);
+      await dispatchProject(PROJECT, deps);
+      expect([two, three].map(isStarted)).toEqual([!stillWaits, false]);
+      expect(questions()).toEqual([]);
+    });
+
+    it("names a slice that has no task, and asks nothing while the earlier slices are still to be built", async () => {
+      const [one, two, three] = threeSlices();
+      patchImprovementTask(one, later);
+      await dispatchProject(PROJECT, deps);
+      expect(questions()).toEqual([]);
+      patchImprovementTask(two, { ...later, design: { ...getImprovementTask(two)!.design!, slice: 1 } });
+      await dispatchProject(PROJECT, deps);
+      expect(questions().map((item) => item.detail)).toEqual([expect.stringContaining("Slice 2: it has no task.")]);
+      expect(isStarted(three)).toBe(false);
+    });
+
+    it("goes on without the lost slice only: the later ones keep their order, and the policy still asks", async () => {
+      const [one, two, three] = threeSlices();
+      reject(one);
+      setPolicy("guided");
+      await dispatchProject(PROJECT, deps);
+      expect(await answerDecision({ itemId: questions("open")[0].id, user, optionId: "go_on" })).toMatchObject({ ok: true, outcome: expect.stringContaining("Going on without slice 1") });
+      expect([waits(two), waits(three)]).toEqual([false, true]);
+      expect(getImprovementTask(two)!.startApproval).toBeUndefined();
+      await dispatchProject(PROJECT, deps);
+      expect([two, three].map(isStarted)).toEqual([false, false]);
+      expect(listAttentionItems({ status: "open" }).some((item) => item.decision?.action.type === "dispatch_tasks" && item.decision.action.taskIds.includes(two))).toBe(true);
+      expect(questions()).toHaveLength(1);
+      setPolicy("autonomous");
+      await dispatchProject(PROJECT, deps);
+      expect([two, three].map(isStarted)).toEqual([true, false]);
+    });
+
+    it("drops the slices that wait, and nothing else", async () => {
+      const [one, two, three] = threeSlices();
+      const free = other("free");
+      patchImprovementTask(free.id, later);
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      await answerDecision({ itemId: questions("open")[0].id, user, optionId: "drop" });
+      expect([two, three, free.id].map((id) => getImprovementTask(id)!.status)).toEqual(["rejected", "rejected", "queued"]);
+      await dispatchProject(PROJECT, deps);
+      expect(questions("open")).toEqual([]);
+    });
+
+    it.each(["go_on", "drop"])("does nothing with the answer %s once the slice is lost in another way", async (optionId) => {
+      const [one, two] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      patchImprovementTask(one, { mergedIntoTaskId: "it-none" });
+      expect(await answerDecision({ itemId: questions("open")[0].id, user, optionId })).toMatchObject({ outcome: expect.stringContaining("nothing changed") });
+      expect(getImprovementTask(two)!.status).toBe("queued");
+      expect(waits(two)).toBe(true);
+    });
+
+    it("counts a go-ahead for the slice and the state it was given for only", async () => {
+      const [one, two, three] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      await answerDecision({ itemId: questions("open")[0].id, user, optionId: "go_on" });
+      expect(waits(two)).toBe(false);
+      // Before any pass has looked again.
+      patchImprovementTask(one, { mergedIntoTaskId: "it-none" });
+      expect(waits(two)).toBe(true);
+      // Slices 1 and 2 without a task are lost for the same reason; only the first was given up.
+      for (const id of [one, two]) patchImprovementTask(id, { design: { ...getImprovementTask(id)!.design!, slice: 9 } });
+      patchImprovementTask(three, { design: { ...getImprovementTask(three)!.design!, goOnWithout: [{ slice: 1, why: "it has no task" }] } });
+      expect(waitsForEarlierSlice(getImprovementTask(three)!)).toContain("slice 2");
+    });
+
+    it("drops no slice that was started or turned down since the question", async () => {
+      const [one, two, three] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      const session = executingSession().id;
+      patchImprovementTask(two, { status: "testing", dispatchSessionId: session });
+      expect(await answerDecision({ itemId: questions("open")[0].id, user, optionId: "drop" })).toMatchObject({ outcome: `Dropped: ${three}.` });
+      expect(getImprovementTask(two)!.status).toBe("testing");
+    });
+
+    it("withdraws the question once the slice is queued again, and forgets a go-ahead given before that", async () => {
+      const [one, two] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      await answerDecision({ itemId: questions("open")[0].id, user, optionId: "go_on" });
+      expect(waits(two)).toBe(false);
+      mockDb.updateImprovementTaskStatus(one, "queued");
+      patchImprovementTask(one, later);
+      expect(waits(two)).toBe(true);
+      await dispatchProject(PROJECT, deps);
+      expect(isStarted(two)).toBe(false);
+      reject(one);
+      expect(waits(two)).toBe(true);
+      // Later than an answer takes to be carried out.
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10 * 60_000 });
+      try {
+        await dispatchProject(PROJECT, deps);
+        expect(questions("open")).toHaveLength(1);
+        mockDb.updateImprovementTaskStatus(one, "queued");
+        await dispatchProject(PROJECT, deps);
+        expect(questions("open")).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is answered by who may change the queue, as closing a task is", async () => {
+      const [one, two] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      const [item] = questions("open");
+      const member = mockDb.listUsers().find((entry) => entry.role === "standard" && entry.active && mockDb.hasProjectAccess(entry.id, PROJECT))!;
+      expect(canAnswerDecision(member, item)).toBe(false);
+      expect(await answerDecision({ itemId: item.id, user: member, optionId: "go_on" })).toEqual({ ok: false, error: "forbidden" });
+      expect(waits(two)).toBe(true);
+      expect(canAnswerDecision(user, item)).toBe(true);
+    });
   });
 });
 

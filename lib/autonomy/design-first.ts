@@ -1,10 +1,11 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { mergeMayCome } from "@/lib/autonomy/slice-order";
 import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, improvementTaskProjectId, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
+import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
 import { askForRisk } from "@/lib/playbooks/output";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
-import type { ImprovementTask, IntegrationState, Session } from "@/lib/types";
+import type { ImprovementTask, Session } from "@/lib/types";
 
 /**
  * Design first (docs/decisions/0043-design-first.md). A task marked design first is not built in one go: its session writes a
@@ -144,17 +145,6 @@ function sliceMarks(design: ImprovementTask, text: string): Pick<ImprovementTask
   return { askBeforeStart: mergeAskBeforeStart(askBeforeStart, askForRisk([text, ...carried].filter(Boolean).join("\n"))), askPlanApproval };
 }
 
-const SENT_BACK = new Set<string | undefined>(["conflict", "checks_failed", "changes_requested"] satisfies Array<IntegrationState["status"]>);
-
-/**
- * Whether accepted work may still be merged. Work without a state was never queued. Work that was sent back is queued
- * again when it is accepted, but not once the project runs one session at a time. Escalated work has its own question.
- */
-function mergeMayCome(session: Session): boolean {
-  const state = session.integrationState;
-  return state !== undefined && !(SENT_BACK.has(state.status) && getProjectMaxParallelSessions(session.projectId) <= 1);
-}
-
 /**
  * An accepted design that no merge will come for: its slices would never be made and nobody would know. A person is told once (`designSlices` is set last, and a repeat of the item is folded into the open one).
  * The app does not make the tasks itself: they would be planned against code without the design's record.
@@ -263,36 +253,6 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
     logger.info("design slices queued", { projectId, sessionId: session!.id, taskId: task.id, record: chosen.file.path, sliceTaskIds: taskIds });
   }
   return created;
-}
-
-/**
- * Whether the work of a slice is merged, or a person marked the task deployed without a session. A project that runs one
- * session at a time has no integration branch, so accepted work counts there.
- */
-function sliceIsMerged(slice: ImprovementTask): boolean {
-  if (!slice.dispatchSessionId) return slice.status === "deployed";
-  const session = getSessionById(slice.dispatchSessionId);
-  if (session?.integrationState) return session.integrationState.status === "merged";
-  return session?.status === "completed" && getProjectMaxParallelSessions(session.projectId) <= 1;
-}
-
-/**
- * Why a slice cannot start yet: each slice is built on the ones before it, so all of them must be merged. "deployed" is
- * not enough, because a task has that status once its work is accepted. A slice whose earlier slice was rejected, or has
- * no task, keeps waiting: only a person can say whether it still makes sense. Undefined for a first slice and any other task.
- */
-export function waitsForEarlierSlice(task: ImprovementTask): string | undefined {
-  const { design } = task;
-  if (!design || design.slice <= 1) return undefined;
-  const projectId = improvementTaskProjectId(task);
-  const slices = listImprovementTasks("all").filter((other) => other.design?.fromTaskId === design.fromTaskId && improvementTaskProjectId(other) === projectId);
-  for (let number = 1; number < design.slice; number += 1) {
-    const earlier = slices.filter((other) => other.design!.slice === number);
-    if (earlier.length && earlier.every(sliceIsMerged)) continue;
-    const which = earlier.length ? ` (${earlier.map((other) => other.id).join(", ")})` : ", which has no task";
-    return `Waiting for slice ${number} of the same design${which}: a slice starts only after the slices before it are merged.`;
-  }
-  return undefined;
 }
 
 /** For a task page or status: the design a slice belongs to, or the slices a design produced. */

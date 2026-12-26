@@ -67,6 +67,10 @@ export interface Resolved {
   objections: Array<{ ownerId: string; reason: string }>;
   /** The disagreement involves a hard stop: a person decides. */
   disputed: boolean;
+  /** Why nothing is done, when the chair did not decide it: "author" (withdrawn), or the id of the area owner that objected. */
+  droppedBy?: string;
+  /** What the chair wrote about it, if anything. */
+  chairReason?: string;
 }
 
 const areaRank = (owner: Pick<Playbook, "templateKey">) => {
@@ -154,16 +158,17 @@ export function resolveList(items: readonly ReviewItem[], discussion: Discussion
       reason: chair?.reason || (item.finding?.why ?? comment!.reason),
       dissent: [],
       objections: objections.map(({ ownerId, reason }) => ({ ownerId, reason })),
-      disputed: false
+      disputed: false,
+      ...(chair?.reason ? { chairReason: chair.reason } : {})
     };
-    if (discussion.conceded.includes(item.ref)) return { ...base, action: "none" as const, reason: "Withdrawn by its author." };
+    if (discussion.conceded.includes(item.ref)) return { ...base, action: "none" as const, reason: "Withdrawn by its author.", droppedBy: "author" };
     if (!objections.length) return base;
     const text = [base.title, base.why, base.proposedChange, task?.description, task?.proposedChange, ...objections.map((objection) => objection.reason)].join("\n");
     if (detectHardStops(text).length) return { ...base, action: own, disputed: true };
     // The highest-ranked area owner who is a party wins: one that stayed silent does not hide the next.
     const winner = areaOfEntry(owners, base).find((owner) => owner.id === item.ownerId || objections.some((objection) => objection.ownerId === owner.id));
     const objectorNames = [...new Set(objections.map((objection) => name(objection.ownerId)))];
-    if (winner && winner.id !== item.ownerId) return { ...base, action: "none" as const, dissent: [name(item.ownerId)] };
+    if (winner && winner.id !== item.ownerId) return { ...base, action: "none" as const, dissent: [name(item.ownerId)], droppedBy: winner.id };
     if (winner && winner.id === item.ownerId) return { ...base, action: own, priority: chair?.priority ?? item.finding?.priority ?? comment?.priority, dissent: objectorNames };
     return { ...base, dissent: objectorNames };
   });

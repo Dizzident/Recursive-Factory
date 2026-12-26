@@ -282,6 +282,28 @@ First deployment of this change: the app and host come up together (`docker comp
 was running in the old (in-process) app is interrupted by that one restart as before and is resumed by section 27
 recovery through the host.
 
+## Going back to an earlier version
+
+An app version from before 2026-12-26 knows neither the switch "Hold new tasks" nor the order of a design's slices. Put in place
+of a newer one, it starts every queued task it is allowed to start. The **operator** therefore does this before a rollback of
+the web app, while the newer version still runs:
+
+1. Where a project's queue must not start, and where slices of a design are queued, set "Hold new tasks" on its Autonomy page, if
+   it is not set.
+2. Run `docker compose exec -T app node dist/hold-for-rollback.js` (`scripts/hold-for-rollback.mjs`, bundled like the tool
+   above). For each project with the switch on it writes the hold on every queued task (`holdUntil` in the year 9999), which
+   every version understands, and keeps the holds the tasks had. It starts nothing and can be run again.
+3. Go on only when it ends with exit code 0. Code 2 means a plan is still being written: an earlier version would put its tasks
+   back in the queue without a hold. Wait until the plan is done, then run it again. Code 1 is an error.
+4. Roll back at once. A task queued after step 2, on either version, carries no such hold.
+
+On the earlier version no button releases these tasks. Approving an open question about starting one of them does: that ends its
+hold, there as here. After the newer version is back,
+the switch is still set: releasing it, or setting it again, gives each task the hold it had before, unless that hold was changed
+meanwhile. The same goes when the rollback is called off.
+
+An image from before the script was added has no `dist/hold-for-rollback.js`, and does not need it: it does not know the switch.
+
 ## When the host is unreachable
 
 - The browser gets a non-fatal stream frame (`code: agent_host_unreachable`, `retry: 5000`) and the session page shows

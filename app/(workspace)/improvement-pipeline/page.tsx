@@ -7,7 +7,7 @@ import { ListFilters, TRANSIENT_PARAMS, type RawParams } from "@/components/list
 import { ListPager, pageHref } from "@/components/list-pager";
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { ProposalCard } from "@/components/playbook-loop-panels";
-import { waitsForEarlierSlice } from "@/lib/autonomy/design-first";
+import { waitsForEarlierSlice } from "@/lib/autonomy/slice-order";
 import { getNewTaskHold } from "@/lib/dispatch/pause";
 import { errorSentences } from "@/lib/error-messages";
 import { allowedTaskActions } from "@/lib/improvement-actions";

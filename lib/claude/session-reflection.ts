@@ -225,6 +225,9 @@ export const SUMMARY_LIMITS = { request: 6_000, plan: 8_000, failure: 2_000, del
 
 type SummarySession = Pick<Session, "status" | "initialPrompt" | "plan"> & Partial<Pick<Session, "id" | "type" | "agentTurn">>;
 
+/** One message of the delivery record: a long verdict is shortened, so it does not empty the section. */
+const MAX_DELIVERY_MESSAGE_CHARS = 3_000;
+
 /** What the delivery runs' threads say happened, newest run first, within one budget for all of them. */
 function deliverySummary(session: SummarySession): string {
   if (!session.id) return "";
@@ -232,11 +235,11 @@ function deliverySummary(session: SummarySession): string {
   let left: number = SUMMARY_LIMITS.delivery;
   try {
     for (const run of listWorkflowRunsForSession(CHANGE_DELIVERY, session.id)) {
-      const text = capText(threadContext(run.id, undefined, left), left, "delivery record");
+      const text = capText(threadContext(run.id, undefined, left, [], Math.min(MAX_DELIVERY_MESSAGE_CHARS, left - 100)), left, "delivery record");
       if (!text.trim()) continue;
       parts.push(text);
       left -= text.length;
-      if (left <= 0) break;
+      if (left <= 200) break;
     }
   } catch (error) {
     logger.warn("could not read a session's delivery record for its reflection", { sessionId: session.id, error: serializeError(error) });

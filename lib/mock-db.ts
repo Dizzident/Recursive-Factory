@@ -570,6 +570,8 @@ export const teamManagerStateKey = (projectId: string) => `team_manager_state:${
 
 /** Metadata key of a project's "hold new tasks" switch (lib/dispatch/pause.ts); deleted with the project. */
 export const newTaskHoldKey = (projectId: string) => `new_tasks_held:${projectId}`;
+/** The holds its queued tasks had before that switch was written on each of them for a rollback; deleted with the project. */
+export const holdsBeforeRollbackKey = (projectId: string) => `holds_before_rollback:${projectId}`;
 
 /** Metadata key of how many tasks the owners' own reviews filed today (lib/playbooks/filing-cap.ts); deleted with the project. */
 export const ownerTasksFiledKey = (projectId: string) => `owner_tasks_filed:${projectId}`;
@@ -3345,6 +3347,7 @@ export async function deleteProjectWithOptions(input: {
       deleteMetadata(testRerunsKey(input.projectId));
       deleteMetadata(teamManagerStateKey(input.projectId));
       deleteMetadata(newTaskHoldKey(input.projectId));
+      deleteMetadata(holdsBeforeRollbackKey(input.projectId));
       deleteMetadata(ownerTasksFiledKey(input.projectId));
       deleteMetadata(ownerFindingsLeftKey(input.projectId));
       deleteDerivedRecordsForProject(input.projectId);
@@ -6367,7 +6370,7 @@ export function mergeAskBeforeStart(current: ImprovementTask["askBeforeStart"], 
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "startApproval" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "startApproval" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices" | "design">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {

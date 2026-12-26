@@ -1,6 +1,9 @@
+import { createHash } from "node:crypto";
+
 import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { createDesignSlices, designBriefLines, isDesignFirst, sliceBriefLines, waitsForEarlierSlice } from "@/lib/autonomy/design-first";
+import { createDesignSlices, designBriefLines, isDesignFirst, sliceBriefLines } from "@/lib/autonomy/design-first";
+import { syncSliceQuestions, waitsForEarlierSlice } from "@/lib/autonomy/slice-order";
 import { answerMayBeInProgress } from "@/lib/autonomy/decision-keys";
 import { requestDecision, requestDecisionAgain, withdrawDecision } from "@/lib/autonomy/decisions";
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
@@ -34,7 +37,7 @@ import type { PlannedDocument } from "@/lib/playbooks/plan-owners";
 import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
 import type { WeakeningDecision } from "@/lib/playbooks/weakening-clearance";
 import { architectOwners, consultPlanOwners, describeUnavailableOwners, isSensitivePath, knownBatchPaths, needsPlanningConsult, ownersToConsult, plannedSecurityChanges, securityOwners, uxDesigners } from "@/lib/playbooks/plan-owners";
-import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
+import { oneLine, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { listPersonPlanApprovals, planApprovalSentence } from "@/lib/playbooks/plan-decisions";
 import type { PlanConsult } from "@/lib/playbooks/plan-owners";
 import type { GateOutcome, HardStopCategory, PlanRisk } from "@/lib/autonomy/policy";
@@ -431,7 +434,7 @@ export type DispatchResult = (
   | { status: "waiting"; reason: string }
   | { status: "asked"; decisionIds: string[] }
   | { status: "dispatched"; sessionId: string; taskIds: string[]; plan: "approved" | "asked" | "waiting"; also?: Array<{ sessionId: string; taskIds: string[]; plan: "approved" | "asked" | "waiting" }> }
-  | { status: "failed"; reason: string; taskIds: string[] }
+  | { status: "failed"; reason: string; taskIds: string[]; /** What failed, as a fixed word: the only part of it that is logged. */ failure?: string }
 ) & {
   /** Why the pass ended this way, for the next-check cadence and the project page. */
   code?: ReasonCode;
@@ -509,10 +512,10 @@ export async function launchBatch(
   const project = getProjectById(projectId);
   const actor = autopilotActorUserId(projectId);
   if (!project || !actor) {
-    return { status: "failed", reason: "The project has no user for the autopilot to work as.", taskIds: tasks.map((task) => task.id) };
+    return { status: "failed", reason: "The project has no user for the autopilot to work as.", taskIds: tasks.map((task) => task.id), failure: "no_user" };
   }
   if (!hasUsableSetupRecord(projectId)) {
-    return { status: "failed", reason: SETUP_RECORD_MESSAGE, taskIds: tasks.map((task) => task.id) };
+    return { status: "failed", reason: SETUP_RECORD_MESSAGE, taskIds: tasks.map((task) => task.id), failure: "setup_record" };
   }
   // Before the approval below is used up: held work keeps it.
   const heldBack = startIsHeldBack(projectId, tasks);
@@ -563,6 +566,8 @@ function planFacts(plan: SessionPlanOk, owners?: PlanningOwners): PlanFacts {
 
 interface MadePlan {
   result: SessionPlanResult;
+  /** Set when there is no plan because no copy of the code could be prepared. */
+  noCheckout?: true;
   owners?: PlanningOwners;
   priorWork?: PriorWorkReference[];
 }
@@ -620,7 +625,7 @@ function makePlan(
     // Prepared when the plan's turn comes, so it reads the latest accepted work.
     const checkout = preparePlanCheckout({ projectId, userId: actor, brief, briefChoosesBranches: false, mode: deps.gitMode });
     if (!checkout.ok) {
-      return failed(checkout.reason);
+      return { ...failed(checkout.reason), noCheckout: true };
     }
     try {
       let owners: PlanningOwners | undefined;
@@ -724,18 +729,39 @@ function afterPlanCap(projectId: string, taskIds: string[], { cap, costUsd }: Pl
   return { status: "asked", decisionIds: [item.id], code: "decision_pending" };
 }
 
+/**
+ * What a failed plan is called outside its delivery run. The planner's own reason can be Claude's or the CLI's text, of any
+ * length, so it stays in the run's thread, which redacts and cuts it; logs, audit entries and results get these words.
+ */
+const PLAN_FAILURE_SENTENCES = {
+  usage_limit: "The Claude subscription is used up for now; the tasks wait until it can be used again.",
+  timeout: "The planner did not finish in time.",
+  auth_unavailable: "The planner could not sign in to Claude.",
+  no_checkout: "No copy of the code could be prepared for the planner.",
+  planner_failed: "The planner did not deliver a usable plan."
+};
+
+function describePlanFailure(planned: Extract<SessionPlanResult, { ok: false }>, limited: boolean, noCheckout?: true): { failure: string; said: string } {
+  // This reason is one of the app's own sentences (lib/role-models.ts), and it names the setting a person has to change.
+  if (planned.modelRefused && !limited) return { failure: "model_refused", said: planned.reason };
+  const failure = limited ? "usage_limit" : planned.timedOut ? "timeout" : planned.authUnavailable ? "auth_unavailable" : noCheckout ? "no_checkout" : "planner_failed";
+  return { failure, said: `${PLAN_FAILURE_SENTENCES[failure]} The delivery run of these tasks holds the details.` };
+}
+
 /** Phase 1: write the plan and create the session that carries it. */
 export async function planBatch(projectId: string, tasks: ImprovementTask[], deps: DispatchDeps = {}, hooks: { onSessionCreated?: () => void } = {}): Promise<PlanBatchResult> {
   const taskIds = tasks.map((task) => task.id);
   const actor = autopilotActorUserId(projectId)!;
   const allowedOverBudget = tasks.every((task) => task.spendApprovedAt);
   const brief = buildSessionBrief(tasks);
-  const { result: planResult, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
+  const { result: planResult, noCheckout, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
   if (!planResult.ok && planResult.stoppedAtCap) {
     return { ok: false, result: afterPlanCap(projectId, taskIds, planResult.stoppedAtCap), reason: planResult.reason };
   }
   if (!planResult.ok) {
+    // Read from the planner's own text, which goes no further than the run (`describePlanFailure`).
     const limit = noteUsageLimit(planResult.reason);
+    const { failure, said } = describePlanFailure(planResult, Boolean(limit), noCheckout);
     // Neither a used-up subscription nor a refused model is the task's fault: it waits, and nothing counts against its
     // retry limit. After a refused model no pass plans anything until a person sets another one (dispatchProject).
     for (const task of limit || planResult.modelRefused ? [] : tasks) {
@@ -749,10 +775,11 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
       ruleId: "escalation",
       kind: "blocked",
       summary: `Could not plan work for ${taskIds.join(", ")}`,
-      outcome: planResult.reason,
-      refs: { taskIds: taskIds.join(",") }
+      outcome: said,
+      // `cause` tells whether two failures had the same reason, without holding it (lib/team-manager/detect.ts).
+      refs: { taskIds: taskIds.join(","), failure, cause: planFailureCause(planResult.reason) }
     });
-    return { ok: false, reason: planResult.reason, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : planResult.modelRefused ? "model_refused" : "failures", until: limit?.until.toISOString() } };
+    return { ok: false, reason: planResult.reason, result: { status: "failed", reason: said, taskIds, failure, code: limit ? "usage_limit" : planResult.modelRefused ? "model_refused" : "failures", until: limit?.until.toISOString() } };
   }
 
   const session: Session = createSession({ projectId, userId: actor, initialPrompt: brief });
@@ -770,6 +797,9 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   hooks.onSessionCreated?.();
   return { ok: true, session, facts: planFacts(planResult, owners) };
 }
+
+/** A short fingerprint of the redacted reason, over as much of it as the Team Manager compared when the text itself was stored. */
+const planFailureCause = (reason: string): string => createHash("sha256").update(oneLine(redactText(reason), 200)).digest("hex").slice(0, 12);
 
 /** The files a batch changes as far as it is known: documentation changes and the plan's own list. */
 function plannedPaths(tasks: ImprovementTask[], facts: PlanFacts): string[] {
@@ -1641,7 +1671,7 @@ function planOutsideLock(projectId: string, tasks: ImprovementTask[], areas: str
     })
     .then((result) => {
       if (result.status === "failed") {
-        logger.warn("dispatch failed", { projectId, taskIds: result.taskIds, reason: result.reason });
+        logger.warn("dispatch failed", { projectId, taskIds: result.taskIds, code: result.code, failure: result.failure });
         holdAfterFailedLaunch(taskIds, new Date(), projectId);
       }
       return result;
@@ -1852,6 +1882,12 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   } catch (error) {
     logger.error("queue triage failed", { projectId, error: serializeError(error) });
   }
+  try {
+    // After triage, which may close a slice as a duplicate.
+    syncSliceQuestions(projectId);
+  } catch (error) {
+    logger.error("asking about stuck design slices failed", { projectId, error: serializeError(error) });
+  }
   const unchecked = checkRecordTasks(projectId, deps.gitMode).held;
   const policy = loadPolicy(projectId);
   // A held task is normally blocked already; one that could not be asked about is left out of this pass here.
@@ -2003,7 +2039,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     );
     for (const result of started) {
       if (result.status === "failed") {
-        logger.warn("dispatch failed", { projectId, taskIds: result.taskIds, reason: result.reason });
+        logger.warn("dispatch failed", { projectId, taskIds: result.taskIds, code: result.code, failure: result.failure });
       }
     }
     const dispatched = started.filter((result): result is Extract<DispatchResult, { status: "dispatched" }> => result.status === "dispatched");

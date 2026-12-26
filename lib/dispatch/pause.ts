@@ -1,5 +1,6 @@
-import { newTaskHoldKey, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { findDecisionByKey, getImprovementTask, holdsBeforeRollbackKey, improvementTaskProjectId, listImprovementTasks, listSessionsForProject, newTaskHoldKey, patchImprovementTask, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
+import type { ImprovementTask } from "@/lib/types";
 
 /**
  * Two switches of one project, set on the Autonomy page by an administrator of the project. Work already under way is
@@ -68,11 +69,70 @@ export function areNewTasksHeld(projectId: string): boolean {
 }
 
 export function holdNewTasks(projectId: string, reason: string, byUserId?: string, now: Date = new Date()): DispatchPause {
-  return switchOn(newTaskHoldKey(projectId), reason, byUserId, now);
+  const hold = switchOn(newTaskHoldKey(projectId), reason, byUserId, now);
+  restoreHolds(projectId);
+  return hold;
 }
 
 export function releaseNewTasks(projectId: string): void {
+  // First, so the queue looked at next has only the tasks' own holds.
+  restoreHolds(projectId);
   switchOff(projectId, newTaskHoldKey(projectId));
+}
+
+/** Longer than any hold the app sets, so an earlier version neither starts the task nor shows a date that comes. */
+export const ROLLBACK_HOLD_UNTIL = "9999-12-31T00:00:00.000Z";
+type StoredHold = Pick<ImprovementTask, "holdUntil" | "holdReason">;
+
+function readHolds(projectId: string): Record<string, StoredHold> {
+  try {
+    const stored = JSON.parse(readMetadataValue(holdsBeforeRollbackKey(projectId)) || "{}") as unknown;
+    return stored && typeof stored === "object" && !Array.isArray(stored) ? (stored as Record<string, StoredHold>) : {};
+  } catch {
+    return {};
+  }
+}
+
+const queuedOf = (projectId: string) => listImprovementTasks("queued").filter((task) => improvementTaskProjectId(task) === projectId);
+
+export interface RollbackHold {
+  /** Queued tasks that now carry the hold. */
+  held: number;
+  /** Queued tasks without it: one written at the same moment as another change. Zero, unless something is wrong. */
+  missed: number;
+  /** Tasks whose plan is still being written: an earlier version puts them back in the queue without a hold. */
+  plansOpen: number;
+}
+
+/**
+ * For the operator, before going back to a version without the switch, which would start the whole queue: writes the
+ * switch as a hold on each queued task, which every version understands, and keeps the hold each had. The switch stays
+ * set. Those holds come back when the switch is next set or released (`restoreHolds`). Undefined while the switch is off.
+ * Safe to run twice; `scripts/hold-for-rollback.mjs` runs it.
+ */
+export function holdTasksForRollback(projectId: string): RollbackHold | undefined {
+  if (!areNewTasksHeld(projectId)) return undefined;
+  const wanted = queuedOf(projectId).filter((task) => task.holdUntil !== ROLLBACK_HOLD_UNTIL);
+  // Stored before any task is changed, so an interrupted run loses no hold.
+  writeMetadataValue(holdsBeforeRollbackKey(projectId), JSON.stringify({ ...readHolds(projectId), ...Object.fromEntries(wanted.map((task) => [task.id, { holdUntil: task.holdUntil, holdReason: task.holdReason }])) }));
+  // Not "failure", which an earlier Team Manager may end, nor "spend", which it reads as a budget that is used up.
+  for (const task of wanted) patchImprovementTask(task.id, { holdUntil: ROLLBACK_HOLD_UNTIL, holdReason: "rejected_plan" });
+  const after = queuedOf(projectId);
+  const planned = new Set(after.filter((task) => task.dispatchState === "planning").map((task) => task.id));
+  // As `releaseInterruptedPlans` tells them (lib/autonomy/dispatcher.ts): a plan that a person is asked about, or that may start, is done.
+  const open = listSessionsForProject(projectId).filter((session) => (session.status === "refining" || session.status === "approved") && !session.autoStart && !findDecisionByKey(projectId, `plan:${session.id}`));
+  for (const id of open.flatMap((session) => session.dispatchedTaskIds ?? [])) planned.add(id);
+  const held = after.filter((task) => task.holdUntil === ROLLBACK_HOLD_UNTIL).length;
+  return { held, missed: after.length - held, plansOpen: planned.size };
+}
+
+/** Gives each task the hold it had before `holdTasksForRollback`, unless its hold has been changed since. */
+function restoreHolds(projectId: string): void {
+  if (!readMetadataValue(holdsBeforeRollbackKey(projectId))) return;
+  for (const [id, hold] of Object.entries(readHolds(projectId))) {
+    if (getImprovementTask(id)?.holdUntil === ROLLBACK_HOLD_UNTIL) patchImprovementTask(id, { holdUntil: hold.holdUntil, holdReason: hold.holdReason });
+  }
+  writeMetadataValue(holdsBeforeRollbackKey(projectId), "");
 }
 
 export const PAUSED_WAIT_REASON = "New work is paused for this project; it starts when the pause ends.";
