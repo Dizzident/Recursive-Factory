@@ -583,6 +583,112 @@ describe("finished work: case (b), accepted by a person on this session", () => 
     });
   });
 
+  // Each of these gets past every other condition of `citableAcceptances` and is stopped, or let through, by one.
+  describe("each condition on its own", () => {
+    const rewrite = (id: string, path: string, value: string) =>
+      expect(getDb().prepare("UPDATE records SET json = json_set(json, ?, ?) WHERE json_extract(json, '$.id') = ?").run(path, value, id).changes).toBe(1);
+
+    it("never cites a plain answer to the agent's question, note and all", async () => {
+      const session = newSession();
+      await refuses(session, decide(session, { type: "agent_question", option: "answer", text: "Yes, loosen it." }));
+    });
+
+    it("refuses a person's approval whose account is no longer a user of the app", async () => {
+      const session = newSession();
+      const id = decide(session);
+      rewrite(id, "$.decision.answer.answeredByUserId", "u-removed");
+      expect(listAttentionItems().find((item) => item.id === id)?.decision?.answer?.answeredByKind).toBe("person");
+      await refuses(session, id);
+    });
+
+    it("refuses a record that is not a decision request", async () => {
+      const session = newSession();
+      const id = decide(session);
+      rewrite(id, "$.kind", "alert");
+      await refuses(session, id);
+    });
+
+    // The app stores no such record: a settings question names no session. Its type never takes an approval back.
+    it.each([
+      ["policy_change", "approve"],
+      ["policy_change", "accept"],
+      ["workflow_change", "approve"],
+      ["workflow_change", "accept"]
+    ])("cites no %s answered %s, even one that names this session", async (type, option) => {
+      const session = newSession();
+      await refuses(session, decide(session, { type, option, text: "Yes, loosen it." }));
+    });
+
+    it("counts only an accepted finished work as the latest acceptance", async () => {
+      const session = newSession();
+      const id = decide(session);
+      decide(session, { type: "policy_change", option: "accept" });
+      await expectClears(session, diffs, approve(accepted(id)));
+    });
+
+    it("is not stopped by another question that is still open", async () => {
+      const session = newSession();
+      const id = decide(session);
+      decide(session, { type: "agent_question", open: true });
+      await expectClears(session, diffs, approve(accepted(id)));
+    });
+
+    it("keeps a finished-work acceptance citable after a later answer that accepts no work", async () => {
+      const session = newSession();
+      const id = decide(session);
+      decide(session, { type: "agent_question", option: "answer" });
+      await expectClears(session, diffs, approve(accepted(id)));
+    });
+
+    // The records come back newest first by creation, which is not the order they were answered in.
+    it("refuses an acceptance that a later one replaced, however the records are ordered", async () => {
+      const session = newSession();
+      const older = decide(session);
+      const newer = decide(session);
+      rewrite(older, "$.createdAt", "2020-01-01T00:00:00.000Z");
+      rewrite(newer, "$.createdAt", "2030-01-01T00:00:00.000Z");
+      await refuses(session, older);
+    });
+
+    it("goes by the last answer that took approvals back, however the records are ordered", async () => {
+      const session = newSession();
+      const first = decide(session, { type: "agent_question", option: "stop" });
+      const id = decide(session);
+      const last = decide(session, { type: "agent_question", option: "stop" });
+      rewrite(first, "$.createdAt", "2020-01-01T00:00:00.000Z");
+      rewrite(last, "$.createdAt", "2030-01-01T00:00:00.000Z");
+      await refuses(session, id);
+    });
+
+    it("refuses an approval answered at the same moment as a rejection", async () => {
+      const session = newSession();
+      const id = decide(session);
+      const rejection = decide(session, { type: "agent_question", option: "stop" });
+      rewrite(rejection, "$.decision.answer.answeredAt", listAttentionItems().find((item) => item.id === id)!.decision!.answer!.answeredAt);
+      await refuses(session, id);
+    });
+
+    it("refuses a plan approval for a session that holds no plan", async () => {
+      const session = setSessionPlan(executingSession().id, "")!;
+      expect(getSessionById(session.id)!.plan).toBe("");
+      await refuses(session, decide(session, { type: "approve_plan", context: "It weakens.\n\nPlan:\n\n\nApproving it." }));
+    });
+
+    it("gives the room to the latest answer, and what no longer fits is not citable", async () => {
+      const session = newSession();
+      const context = `It weakens.\n\nPlan:\n${session.plan}\n\nApproving it.`;
+      const ask = (text: string) => decide(session, { type: "approve_plan", context, text });
+      // Answered in the order they are asked, and stored as if created the other way round.
+      const earlier = ask("a".repeat(3500));
+      const later = ask("b".repeat(3500));
+      rewrite(earlier, "$.createdAt", "2030-01-01T00:00:00.000Z");
+      rewrite(later, "$.createdAt", "2020-01-01T00:00:00.000Z");
+      const { prompt } = await expectClears(session, diffs, approve(accepted(later)));
+      expect(prompt).not.toContain(`- ${earlier}:`);
+      await expectAsks(session, diffs, approve(accepted(earlier)));
+    });
+  });
+
   it("takes an approval given after the rejection", async () => {
     const session = newSession();
     decide(session, { type: "integration_review", option: "send_back" });
