@@ -301,10 +301,10 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
-  it("asks for file:line on every unchanged, kept or not-built claim", () => {
-    expect(sessionSection()).toContain(
-      "Every claim that something is unchanged, kept or not built, in a change-log line, a document or a report, cites `file:line` on the final commit.",
-    );
+  it("no longer asks for line citations, which the owner let go on 2026-12-25 (decision 0060)", () => {
+    const section = sessionSection();
+    expect(section).not.toContain("cites `file:line` on the final commit");
+    expect(section).not.toContain("for line citations of that file");
   });
 
   it("asks planners to split off person-only steps without clearing any hard stop", () => {
@@ -344,19 +344,6 @@ describe("AGENTS.md session rules", () => {
     for (const rules of [resolveDisallowedTools(), resolveDisallowedTools([]), resolveDisallowedTools(["Bash(curl *)"])]) {
       expect(rules).toContain("Bash(npm run smoke:reviewer-schemas *)");
       expect(rules).toContain("Bash(node *smoke-reviewer-schemas.mjs*)");
-    }
-  });
-
-  it("asks to re-take line citations to a file whose lines the change moved", () => {
-    const section = sessionSection();
-    for (const rule of [
-      "When your change adds or removes lines in a file, then after the final merge of `rf/integration` and before the final commit, search the tracked files (`docs/`, `IMPLEMENTATION_PLAN.md` and code comments included) for line citations of that file.",
-      "Search by the bare file name, which also matches the full path; check that each hit means your file, since names repeat across folders, and read the ranges (`:N-M`) and short `:N` references that follow it.",
-      "Re-take the numbers of each moved citation in a current rule, description or code comment, including decision records and Known gaps that describe today's code, changing the numbers only.",
-      "Leave earlier dated change-log lines as they are, although their numbers go stale and nothing checks them; the line your own change adds is not one of them.",
-      "In `IMPLEMENTATION_PLAN.md`, change only your own task's lines and report other stale citations.",
-    ]) {
-      expect(section).toContain(rule);
     }
   });
 });

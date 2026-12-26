@@ -100,3 +100,4 @@
 - [95](095.md): What a one-shot Claude call loads is limited by the CLI's own switches and a private home, not by a separate user
 - [96](096.md): An owner's earlier answer is used again for unchanged work
 - [97](097.md): Must-ask questions reach the delegate's trial, and its proposals can be read by those who read the database
+- [op-20261226-1](op-20261226-1.md): The app's change log is only as complete as its records and its record commit

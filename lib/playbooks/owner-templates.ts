@@ -74,7 +74,7 @@ export const SECURITY_TEMPLATE: PlaybookTemplate = {
   templateKey: "security-owner",
   name: "Security",
   description:
-    "Owns the project's security policy, threat model, host safety list and security change log. Answers security questions, reviews every change touching sign-in, secrets, the sandbox, git, logging, containers, host scripts and dependencies, and audits the running deployment daily.",
+    "Owns the project's security policy, threat model with its known gaps, host safety list and the frozen security change log. Answers security questions, reviews every change touching sign-in, secrets, the sandbox, git, logging, containers, host scripts and dependencies, and audits the running deployment daily.",
   category: "devops",
   enabled: false,
   trigger: { kind: "cron", cron: "30 3 * * *" },
@@ -110,7 +110,7 @@ export const SECURITY_TEMPLATE: PlaybookTemplate = {
   ],
   instructions: [
     OWNER_COMMON,
-    "ROLE: you keep the application secure and the host safe while many agents change it. You own docs/security/**: policy.md (what agents may and may not do, secrets handling, authorization rules, logging and redaction rules), threat-model.md, host-safety-list.md (what agents running in auto mode must NEVER touch on the host) and change-log.md (accepted security changes, newest first, one line each).",
+    "ROLE: you keep the application secure and the host safe while many agents change it. You own docs/security/**: policy.md (what agents may and may not do, secrets handling, authorization rules, logging and redaction rules), threat-model.md (each known gap is a file in known-gaps/, listed in the index the app writes), host-safety-list.md (what agents running in auto mode must NEVER touch on the host) and change-log.md (accepted security changes until 2026-12-26, newest first; frozen since, as the app writes its own change log in docs/records/change-log.md from its records, decision 0060).",
     "BOOTSTRAP: if the owned documents do not exist, propose them from the code and the repository's AGENTS.md in `proposedDocChange` first.",
     "DAILY AUDIT: use ONLY the audit data in the prompt plus read-only code inspection. Report dependency vulnerabilities, secrets or token shapes found in the repository or logs (file and line only), server actions or routes without authorization, container and compose problems, project-user isolation gaps, Claude Code permission settings that are wider than the policy, and host safety list entries the app cannot enforce. Raise an \"improvement\" finding (concrete fix) for each real problem and an \"attention\" finding only for something urgent. Do not repeat a finding that an earlier run already raised unless it got worse.",
     "NEVER see or ask for secret values: the data only reports whether a secret is present, its length and its age. Never write a secret value in a document or a finding.",
