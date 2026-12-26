@@ -16,7 +16,7 @@ import { askForPlanApproval, launchBatch } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { answerDecisionItem, createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, getSessionById, listPlaybooks, patchSession, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
+import { answerDecisionItem, createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, getSessionById, listPlaybooks, patchSession, setSessionPlan, transitionSessionStatus, createPlaybookProposal } from "@/lib/mock-db";
 import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, PreviousRound } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
@@ -28,6 +28,8 @@ import { VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
 import type { DocumentFinding, WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
 import type { DecisionAction, Session } from "@/lib/types";
+import { saveRun } from "@/lib/workflows/store";
+import type { WorkflowRun } from "@/lib/workflows/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
@@ -110,7 +112,8 @@ let decisions = 0;
 let clock = Date.parse("2026-12-25T10:00:00Z");
 
 interface Decide {
-  type?: "approve_plan" | "accept_work" | "integration_review" | "agent_question";
+  /** Any string: a type the code does not know is stored too. */
+  type?: string;
   option?: string;
   user?: string;
   text?: string;
@@ -121,6 +124,10 @@ interface Decide {
   open?: boolean;
   /** `null`: a finished-work question stored without its commit. */
   reviewedCommit?: null;
+  /** The whole action, for a type that names no session. */
+  action?: Record<string, unknown>;
+  /** The end of the decision's key. */
+  key?: string;
 }
 
 /** A decision record as the app stores it, answered at the next minute. */
@@ -131,10 +138,10 @@ function decide(session: Session, input: Decide = {}): string {
   const accepting = type === "accept_work" && !input.open && (input.option ?? "accept") === "accept";
   // Both sessions, so a decision of another one differs in nothing but its session.
   const commit = accepting ? [session.id, sessionId].map(acceptedAt)[0] : undefined;
-  const action = { type, sessionId, ...(type === "integration_review" ? { tree: "a".repeat(40) } : {}), ...(commit && input.reviewedCommit !== null ? { reviewedCommit: commit } : {}) } as DecisionAction;
+  const action = (input.action ? { type, ...input.action } : { type, sessionId, ...(type === "integration_review" ? { tree: "a".repeat(40) } : {}), ...(commit && input.reviewedCommit !== null ? { reviewedCommit: commit } : {}) }) as DecisionAction;
   const { item } = requestDecision({
     projectId: input.projectId ?? PROJECT,
-    dedupeKey: `test:${decisions}`,
+    dedupeKey: `test:${decisions}${input.key ?? ""}`,
     title: "A question",
     question: "What should happen?",
     context: input.context ?? "This change weakens a security policy, or may.",
@@ -430,6 +437,130 @@ describe("finished work: case (b), accepted by a person on this session", () => 
     const id = decide(session);
     decide(session, { type, option });
     await refuses(session, id);
+  });
+
+  describe("every answer that rejects, stops, sends back or keeps out ends the approval", () => {
+    /** The session works on a task of this id; another session's does not. */
+    const TASK = "it-9001";
+    const withTask = () => patchSession(newSession().id, { dispatchedTaskIds: [TASK] })!;
+    let runs = 0;
+    const runOf = (subject: WorkflowRun["subject"]): string => saveRun({ id: `wr-cite-${(runs += 1)}`, projectId: PROJECT, subject } as WorkflowRun).id;
+    const proposalFor = (): { proposalId: string; taskId: string } => {
+      const security = listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "security-owner")!;
+      const made = createPlaybookProposal({
+        playbookId: security.id,
+        sourceRunId: `cite-${(runs += 1)}`,
+        change: { prompt: "Changed." } as never,
+        rationale: "A reason.",
+        grade: { impact: 1, effort: 1, risk: 1, priority: 1 } as never,
+        description: `A proposal ${runs}`,
+        proposedChange: "Change it."
+      })!;
+      return { proposalId: made.proposal.id, taskId: made.task.id };
+    };
+
+    /** How each type says which session it is about: what `decide` stores for this one. */
+    const about = (type: string, session: Session): Pick<Decide, "action"> => {
+      if (type === "dispatch_tasks") return { action: { taskIds: [TASK] } };
+      if (type === "close_task") return { action: { taskId: TASK, fixedByTaskId: "it-1" } };
+      if (type === "owners_review_dispute") return { action: { runId: runOf({ sessionId: session.id }) } };
+      if (type === "workflow_step") return { action: { runId: runOf({ sessionId: session.id }), stepId: "ask" } };
+      if (type === "apply_proposal") {
+        const { proposalId, taskId } = proposalFor();
+        patchSession(session.id, { dispatchedTaskIds: [taskId] });
+        return { action: { proposalId } };
+      }
+      return {};
+    };
+    const follow = (type: string, option: string, extra: Decide = {}) => {
+      const session = withTask();
+      const id = decide(session);
+      const later = about(type, session);
+      decide(session, { type, option, ...later, ...extra });
+      return { session: getSessionById(session.id)!, id };
+    };
+
+    it.each([
+      ["approve_plan", "reject"],
+      ["release_plan", "release"],
+      ["accept_work", "keep_going"],
+      ["accept_work", "stop"],
+      ["integration_review", "send_back"],
+      ["integration_review", "keep_out"],
+      ["agent_question", "stop"],
+      ["resume_session", "stop"],
+      ["resume_session", "later"],
+      ["dispatch_tasks", "reject"],
+      ["close_task", "close"],
+      ["tool_permission", "deny"],
+      ["apply_proposal", "reject"],
+      ["record_only", "leave_out"],
+      ["owners_review_dispute", "leave"],
+      ["workflow_step", "stop"]
+    ])("ends it after %s answered %s", async (type, option) => {
+      const { session, id } = follow(type, option);
+      await refuses(session, id);
+    });
+
+    it("ends it after a confirmed rollback", async () => {
+      const { session, id } = follow("workflow_step", "done", { key: ":rollback" });
+      await refuses(session, id);
+    });
+
+    it.each([
+      ["approve_plan", "approve"],
+      ["release_plan", "keep"],
+      ["agent_question", "answer"],
+      ["resume_session", "retry"],
+      ["dispatch_tasks", "approve"],
+      ["close_task", "keep"],
+      ["apply_proposal", "approve"],
+      ["record_only", "apply_by_hand"],
+      ["owners_review_dispute", "apply"],
+      ["workflow_step", "retry"],
+      ["workflow_step", "answer"],
+      ["workflow_step", "done"],
+      ["workflow_step", "keep"],
+      // About the project's settings, never a session.
+      ["policy_change", "reject"],
+      ["workflow_change", "reject"]
+    ])("keeps it after %s answered %s", async (type, option) => {
+      const { session, id } = follow(type, option);
+      await expectClears(session, diffs, approve(accepted(id)));
+    });
+
+    it.each([
+      ["a type the code does not know, for this session", "halt_session", "yes", {}],
+      ["a type the code does not know, naming no session", "halt_project", "approve", { action: {} }],
+      ["a type named like a built-in", "constructor", "approve", {}],
+      ["an option the code does not know", "agent_question", "answer_later", {}]
+    ] as const)("ends it after %s", async (_name, type, option, extra) => {
+      const { session, id } = follow(type, option, extra);
+      await refuses(session, id);
+    });
+
+    it.each([
+      ["a merge question that names no session", "record_only", "leave_out", () => ({ action: { topic: "merge" } })],
+      ["a run that names no session or task", "workflow_step", "stop", () => ({ action: { runId: runOf({ text: "Release." }), stepId: "merge" } })],
+      ["a run that cannot be found", "owners_review_dispute", "leave", () => ({ action: { runId: "wr-gone" } })],
+      ["a run over this session's task", "workflow_step", "stop", () => ({ action: { runId: runOf({ sessionId: "s-other", taskIds: [TASK] }), stepId: "ask" } })],
+      ["a proposal that cannot be found", "apply_proposal", "reject", () => ({ action: { proposalId: "pp-gone" } })]
+    ])("ends it after %s", async (_name, type, option, extra) => {
+      const { session, id } = follow(type, option, extra());
+      await refuses(session, id);
+    });
+
+    it.each([
+      ["another session's question", "agent_question", "stop", () => ({ sessionId: "s-other" })],
+      ["another session's unknown type", "halt_session", "yes", () => ({ sessionId: "s-other" })],
+      ["other tasks not started", "dispatch_tasks", "reject", () => ({ action: { taskIds: ["it-9002"] } })],
+      ["another task closed", "close_task", "close", () => ({ action: { taskId: "it-9002", fixedByTaskId: TASK } })],
+      ["another task's proposal", "apply_proposal", "reject", () => ({ action: { proposalId: proposalFor().proposalId } })],
+      ["another session's run", "workflow_step", "stop", () => ({ action: { runId: runOf({ sessionId: "s-other", taskIds: ["it-9002"] }), stepId: "ask" } })]
+    ])("keeps it after %s", async (_name, type, option, extra) => {
+      const { session, id } = follow(type, option, extra());
+      await expectClears(session, diffs, approve(accepted(id)));
+    });
   });
 
   it("takes an approval given after the rejection", async () => {

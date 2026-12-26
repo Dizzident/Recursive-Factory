@@ -22,6 +22,7 @@ import {
   getPlaybook,
   getSessionById,
   improvementTaskProjectId,
+  getPlaybookProposal,
   listAttentionItems,
   listImprovementTasks,
   listPlaybooks,
@@ -45,7 +46,8 @@ import { changedLines, isVersionOnlyPackageChange } from "@/lib/playbooks/versio
 import { MAX_ASYNC_OUTPUT, runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
-import type { AcceptedSecurityReview, HardStopFinding, ImprovementTask, JudgedChange, OwnerVerdict, Playbook, Session } from "@/lib/types";
+import { getRun } from "@/lib/workflows/store";
+import type { AcceptedSecurityReview, DecisionAction, HardStopFinding, ImprovementTask, JudgedChange, OwnerVerdict, Playbook, Session } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-review");
 const GIT_TIMEOUT_MS = 60_000;
@@ -549,12 +551,61 @@ export function personPlanDecisions(session: Pick<Session, "id" | "projectId">):
 
 /** Room for the decisions Security may cite. One that does not fit whole is neither shown nor citable. */
 const MAX_ACCEPTANCE_CHARS = 6000;
-/** Answers that take back an earlier approval of the same session. */
-const TAKES_BACK: Partial<Record<string, readonly string[]>> = {
-  approve_plan: ["reject"],
-  accept_work: ["keep_going", "stop"],
-  integration_review: ["send_back", "keep_out"]
+/**
+ * The answers that leave an earlier approval of a session standing, by decision type. Every other answer takes it back:
+ * one that rejects, stops, sends back or keeps out (a "Not now" included), and any type or option not listed here.
+ * `null`: the type is about the project's settings, never a session.
+ */
+const LEAVES_APPROVALS: Record<DecisionAction["type"], readonly string[] | null> = {
+  approve_plan: ["approve"],
+  release_plan: ["keep"],
+  accept_work: ["accept"],
+  integration_review: [],
+  agent_question: ["answer"],
+  resume_session: ["retry"],
+  dispatch_tasks: ["approve"],
+  close_task: ["keep"],
+  tool_permission: [],
+  apply_proposal: ["approve"],
+  record_only: ["apply_by_hand"],
+  owners_review_dispute: ["apply"],
+  workflow_step: ["retry", "answer", "done", "keep"],
+  policy_change: null,
+  workflow_change: null
 };
+
+function takesBack(action: DecisionAction, dedupeKey: string, optionId: string): boolean {
+  const leaves = Object.hasOwn(LEAVES_APPROVALS, action.type) ? LEAVES_APPROVALS[action.type] : [];
+  if (leaves === null) return false;
+  // Confirming a rollback undoes the release; the same id on a merge or deploy question says it was done.
+  if (action.type === "workflow_step" && optionId === "done" && dedupeKey.endsWith(":rollback")) return true;
+  return !leaves.includes(optionId);
+}
+
+/** Whether a decision can concern this session, by itself or through its tasks. What cannot be told counts as concerning it. */
+function concernsSession(action: DecisionAction, session: Session): boolean {
+  const tasks = new Set(session.dispatchedTaskIds ?? []);
+  switch (action.type) {
+    case "dispatch_tasks":
+      return action.taskIds.some((id) => tasks.has(id));
+    case "close_task":
+      return tasks.has(action.taskId);
+    case "apply_proposal": {
+      const proposal = getPlaybookProposal(action.proposalId);
+      return !proposal || tasks.has(proposal.taskId);
+    }
+    case "owners_review_dispute":
+    case "workflow_step": {
+      const subject = getRun(action.runId)?.subject;
+      if (!subject?.sessionId && !subject?.taskIds?.length) return true;
+      return subject.sessionId === session.id || Boolean(subject.taskIds?.some((id) => tasks.has(id)));
+    }
+    default: {
+      const { sessionId } = action as { sessionId?: unknown };
+      return typeof sessionId !== "string" || sessionId === session.id;
+    }
+  }
+}
 
 /**
  * The commit the session's branch is at, read from the shared checkout; undefined when it cannot be told.
@@ -572,8 +623,8 @@ function sessionBranchHead(session: Session, gitMode?: GitRuntimeMode): string |
 /**
  * The decisions a change-log line may cite as a person's acceptance, with what Security is shown of them, from the app's
  * decision records and never from the session's text. One counts only if it is in this project and for this session, is
- * a plan approval or an accepted finished work, was answered by a user of the app, has no later answer on this session
- * that takes it back, and (a plan) still holds the session's plan. An accepted finished work must also be the latest
+ * a plan approval or an accepted finished work, was answered by a user of the app, has no later answer that concerns
+ * this session and takes it back (`concernsSession`, `takesBack`), and (a plan) still holds the session's plan. An accepted finished work must also be the latest
  * one, its commit the branch's head, and `reviewRecord` must still show a person's acceptance of that commit: the app
  * clears or replaces the record when a new turn is checked (before the owners can send it back), on "keep going" and
  * when the review of a merge sends the work back. Its note and each line of its question that says
@@ -582,12 +633,15 @@ function sessionBranchHead(session: Session, gitMode?: GitRuntimeMode): string |
 function citableAcceptances(session: Session, gitMode?: GitRuntimeMode): { ids: Set<string>; block: string } | undefined {
   try {
     const users = new Set(listUsers().map((user) => user.id));
-    const answered = listAttentionItems({ projectIds: [session.projectId] }).flatMap((item) => {
+    const decided = listAttentionItems({ projectIds: [session.projectId] }).flatMap((item) => {
       const action = item.decision?.action;
       const answer = item.decision?.answer;
-      return item.kind === "decision" && action && answer && "sessionId" in action && action.sessionId === session.id ? [{ item, type: action.type, answer }] : [];
+      return item.kind === "decision" && action && answer ? [{ item, action, type: action.type, answer }] : [];
     });
-    const takenBack = answered.filter(({ type, answer }) => TAKES_BACK[type]?.includes(answer.optionId)).map(({ answer }) => answer.answeredAt);
+    const takenBack = decided
+      .filter(({ item, action, answer }) => takesBack(action, item.decision!.dedupeKey, answer.optionId) && concernsSession(action, session))
+      .map(({ answer }) => answer.answeredAt);
+    const answered = decided.filter(({ action }) => "sessionId" in action && action.sessionId === session.id);
     const lastTakenBack = takenBack.sort().at(-1) ?? "";
     const lastAccepted = answered
       .filter(({ type, answer }) => type === "accept_work" && answer.optionId === "accept")
