@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
+import { pointsOf } from "@/lib/autonomy/carried-escalations";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
@@ -125,6 +126,38 @@ describe("no further pass", () => {
     expect(prompts).toHaveLength(1);
     expect(decision.decision).toBe("approve");
     expect(decision.unseen!.length).toBeGreaterThan(0);
+  });
+});
+
+describe("an owner's own question for a person", () => {
+  const big = (file: string) => sized(file, 60_000);
+  it("is marked when it was shown everything and nothing in it needs a person", async () => {
+    expect((await review(change(1, 300), [ASK])).decision).toMatchObject({ decision: "escalate", ownQuestion: true });
+  });
+
+  it.each<[string, ReturnType<typeof change>, Verdict]>([
+    ["was not shown a file in full", add(change(1, 300), "lib/auth/odd.ts", big("lib/auth/odd.ts")), ASK],
+    ["was shown a line with something hidden", add(change(1, 300), "lib/auth/odd.ts", diffOf("lib/auth/odd.ts", [`+-----BEGIN ${"PRIVATE"} KEY-----`, "+BODY"])), ASK],
+    ["names a hard stop", change(1, 300), { ...ASK, summary: "This will delete the user data." }],
+    ["names one in its recommendation", change(1, 300), { ...ASK, recommendation: "Decide whether to delete the user data." }],
+    ["approved, and the app asked", add(change(1, 300), "lib/auth/odd.ts", big("lib/auth/odd.ts")), APPROVE]
+  ])("is not marked when the owner %s", async (_name, of, verdict) => {
+    const { decision } = await review(of, [verdict]);
+    expect(decision.decision).toBe("escalate");
+    expect(decision.ownQuestion).toBeUndefined();
+  });
+
+  it("is not marked on a request for changes", async () => {
+    expect((await review(change(1, 300), [CHANGES])).decision).toMatchObject({ decision: "request_changes" });
+    expect((await review(change(1, 300), [CHANGES])).decision.ownQuestion).toBeUndefined();
+  });
+
+  it("is not marked when the change may weaken a security policy", async () => {
+    const file = "docs/security/policy.md";
+    const { decision } = await review(add(change(1, 300), file, diffOf(file, ["-Passwords are always hashed.", "+Passwords need not be hashed."])), [ASK]);
+    expect(decision.decision).toBe("escalate");
+    expect(decision.security!.weakened).toEqual([file]);
+    expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" } as never)[0].ownQuestion).toBeUndefined();
   });
 });
 

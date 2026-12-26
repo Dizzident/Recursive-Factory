@@ -14,7 +14,7 @@ A line of `docs/security/change-log.md` saying "weaken" or "loosen" asked a pers
 - The app reads the citable decisions from its own records (`citableAcceptances`, `lib/playbooks/owner-review.ts`, a protected file) and shows Security only those, quoted as data.
 - An accepted finished work counts only for its own commit (`reviewedCommit`): the latest acceptance, with the branch still there and `session.reviewRecord` still marked accepted by a person. The app clears or replaces that record on every later finished turn, on "keep going" and on every hand-back of the merge review.
 - A later answer takes an approval back unless the app lists it as leaving approvals standing, so a new decision type or option takes back until someone lists it. The cost is more questions to a person: a "Not now", a denied tool call, and a stopped release or left dispute that names no session also count.
-- Only an answer recorded as a person's can be cited (`0053-account-kinds.md`): the operator is an AI. Its rejections and stops still take approvals back.
+- Only an answer recorded as a person's can be cited (`0053-account-kinds.md`): the operator is an AI. That covers what it answered through `u-admin` before 2026-12-26 03:16 UTC, and an answer whose account is no longer a person's. Its rejections and stops still take approvals back.
 - The planning stage passes no citable decisions, so it asks as before.
 
 ## Consequences

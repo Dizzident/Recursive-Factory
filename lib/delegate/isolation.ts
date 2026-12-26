@@ -10,6 +10,7 @@ import { join, relative } from "node:path";
 import { buildOneShotArgs, isolationOf } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotDeps } from "@/lib/claude/one-shot";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { setDelegateIsolationCheck } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity, resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { resolveUserHomeRoot } from "@/lib/runtime-paths";
 
@@ -42,6 +43,8 @@ export function isolationMissing(real?: { projectId: string; args: readonly stri
     ...(real ? environmentMissing(real.projectId, real.env, isolation) : [])
   ];
 }
+
+setDelegateIsolationCheck(() => isolationMissing());
 
 /** The one-shot does not vouch for what HOME and CLAUDE_CONFIG_DIR point to, so that is looked at here. */
 function environmentMissing(projectId: string, env: NodeJS.ProcessEnv, isolation: Isolation): string[] {

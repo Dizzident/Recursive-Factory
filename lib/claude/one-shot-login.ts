@@ -76,17 +76,38 @@ function tellOnce(projectId: string, why: NotUsed, deployment: boolean): void {
   }
 }
 
+interface CallLogin {
+  env: NodeJS.ProcessEnv;
+  auth: ClaudeRuntimeAuthInfo;
+}
+
 /** The environment and login of one call. The CLI is not asked: its answer would not change what happens. */
-export function resolveOneShotLogin(projectId: string, identity: ProjectUnixIdentity): { env: NodeJS.ProcessEnv; auth: ClaudeRuntimeAuthInfo } {
+export function resolveOneShotLogin(projectId: string, identity: ProjectUnixIdentity): CallLogin {
+  const { why, deployment, ...login } = chooseLogin(projectId, identity);
+  if (why) tellOnce(projectId, why, deployment);
+  return login;
+}
+
+/**
+ * Tells whether a call made now would run on the same login and with the same environment as another one; its private home
+ * and the variables that isolate every call are left out. The login is one of the variables. Undefined when it could not run. Keyed, so it gives no secret away.
+ */
+export function oneShotCallFingerprint(projectId: string, identity: ProjectUnixIdentity): string | undefined {
+  const { env, auth } = chooseLogin(projectId, identity);
+  if (auth.mode === "unavailable") return undefined;
+  return keyedFingerprint("one-shot-call", JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1))));
+}
+
+function chooseLogin(projectId: string, identity: ProjectUnixIdentity): CallLogin & { why?: NotUsed; deployment: boolean } {
   const env = withProjectEnv(projectId, undefined, { storedLogin: false });
   const deployment = hasEnvironmentLogin(env);
   const stored = storedLogin(projectId, identity);
   if ("token" in stored) {
     // A process of the project's user can read the environment of a call, so the deployment's login stays out of one
     // that does not use it.
-    return { env: { ...withoutLogins(env), CLAUDE_CODE_OAUTH_TOKEN: stored.token }, auth: { mode: "cli_login" } };
+    return { env: { ...withoutLogins(env), CLAUDE_CODE_OAUTH_TOKEN: stored.token }, auth: { mode: "cli_login" }, deployment };
   }
-  if (stored.why) tellOnce(projectId, stored.why, deployment);
-  if (deployment) return { env, auth: { mode: env.CLAUDE_CODE_OAUTH_TOKEN ? "cli_login" : "api_key" } };
-  return { env, auth: { mode: "unavailable", reason: stored.why ? loginNotUsed(stored.why) : LOGIN_MISSING } };
+  const { why } = stored;
+  if (deployment) return { env, auth: { mode: env.CLAUDE_CODE_OAUTH_TOKEN ? "cli_login" : "api_key" }, why, deployment };
+  return { env, why, deployment, auth: { mode: "unavailable", reason: stored.why ? loginNotUsed(stored.why) : LOGIN_MISSING } };
 }

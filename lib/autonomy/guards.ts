@@ -1,6 +1,6 @@
 import { decideEscalation, decideSpend } from "@/lib/autonomy/policy";
 import type { GateOutcome, SpendSnapshot } from "@/lib/autonomy/policy";
-import type { AttentionItem, DecisionAction, PolicyRules } from "@/lib/types";
+import type { AttentionItem, DecisionAction, ImprovementTask, PolicyRules } from "@/lib/types";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import {
   findDecisionByKey,
@@ -70,6 +70,11 @@ export function failureCount(kind: FailureKind, refId: string): number {
 }
 
 /** Escalation guard: once the same thing failed N times in a row, stop retrying and ask. */
+/** The dispatcher stops trying such a task and asks whether to go on. */
+export function failedTooOften(task: Pick<ImprovementTask, "id" | "dispatchAttempts">, maxFailures: number): boolean {
+  return (task.dispatchAttempts ?? 0) >= maxFailures || failureCount("task", task.id) >= maxFailures;
+}
+
 export function checkEscalation(rules: PolicyRules, kind: FailureKind, refId: string): GateOutcome {
   return decideEscalation(rules, failureCount(kind, refId));
 }

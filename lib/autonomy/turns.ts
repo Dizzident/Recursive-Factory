@@ -1,4 +1,7 @@
+import { carryRequestOfTurn } from "@/lib/autonomy/carried-escalations";
 import { clearFailures, clearSpendAllowance, withdrawResumeSpendQuestion } from "@/lib/autonomy/guards";
+import { classifyAgentMessage } from "@/lib/autonomy/finished-work";
+import { personRequest } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
 import { getSessionById, recordAgentTurn } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
@@ -12,12 +15,25 @@ function isTestRuntime(): boolean {
   return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 }
 
+/**
+ * What is kept of the agent's last message: its end, redacted before it is cut, as `replyText` is. One that asks for a
+ * person, or says that the agent is stuck, is kept whole: a person must be shown all of it before an answer settles it.
+ */
+function keepEnd(text: string): string {
+  if (text.length <= MAX_TEXT) return text;
+  const whole = redactText(text);
+  // Decided on the text as written: the redaction can take the very words that ask.
+  if (personRequest(text)) return personRequest(whole) ? whole : `${whole}\n\nThe agent says that it needs a human decision; the words were redacted.`;
+  return classifyAgentMessage(text) === "blocker" ? whole : whole.slice(-MAX_TEXT);
+}
+
 /** The agent started (or resumed) working: the session is not finished. Cheap: writes only on a change of state. */
 export function noteAgentWorking(sessionId: string): void {
   const session = getSessionById(sessionId);
   if (!session || session.agentTurn?.state === "working") {
     return;
   }
+  carryRequestOfTurn(sessionId);
   recordAgentTurn(sessionId, { state: "working" });
 }
 
@@ -31,7 +47,8 @@ export function noteAgentTurnEnded(sessionId: string, result: { subtype: string;
     state: "idle",
     endedAt: new Date().toISOString(),
     subtype: result.subtype,
-    lastText: result.text?.slice(-MAX_TEXT),
+    lastText: result.text && keepEnd(result.text),
+    ...(session.status === "executing" && result.subtype === "success" ? { finished: true as const } : {}),
     // Redacted from the whole message: a cut through a secret leaves a fragment the patterns no longer recognise.
     ...(result.text ? { replyText: redactText(result.text.trim()).slice(-MAX_REPLY_TEXT) } : {})
   });

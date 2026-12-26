@@ -241,7 +241,7 @@ describe("accepting the work", () => {
   ] as const)("never calls an acceptance by the %s account a person's", async (answeredByKind, words) => {
     const accepted = question([review()]);
     const item = listAttentionItems({ projectIds: [PROJECT], status: "open" }).find((entry) => entry.decision?.dedupeKey.startsWith(`accept:${accepted.session.id}:`))!;
-    const answered = { ...item, decision: { ...item.decision!, answer: { optionId: "accept", answeredByUserId: "u-operator", answeredByKind, answeredAt: "2026-12-26T00:00:00.000Z" } } };
+    const answered = { ...item, decision: { ...item.decision!, answer: { optionId: "accept", answeredByUserId: `u-${answeredByKind}`, answeredByKind, answeredAt: "2026-12-26T00:00:00.000Z" } } };
     await runDecisionContinuation(answered, item.decision!.options[0], undefined, ADMIN, { gitMode: "real" });
     const task = onlyTask(accepted.session.id);
     expect(task.proposedChange).toContain(words);

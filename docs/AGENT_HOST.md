@@ -304,12 +304,20 @@ the web app, while the newer version still runs:
    every version understands, and keeps the holds the tasks had. It starts nothing and can be run again.
 3. Go on only when it ends with exit code 0. Code 2 means a plan is still being written: an earlier version would put its tasks
    back in the queue without a hold. Wait until the plan is done, then run it again. Code 1 is an error.
-4. Roll back at once. A task queued after step 2, on either version, carries no such hold.
+4. Read the two lists the command prints, ids only: the held tasks that have reached the failure limit, and the open questions
+   about starting work. The earlier version asks "Work keeps failing" about each task of the first list although it is held, and
+   about any other queued task that reaches the limit there.
+5. Roll back at once. A task queued after step 2, on either version, carries no such hold.
 
-On the earlier version no button releases these tasks. Approving an open question about starting one of them does: that ends its
-hold, there as here. After the newer version is back,
-the switch is still set: releasing it gives each task the hold it had before, unless that hold was changed meanwhile. Setting it
-again does not. To call the rollback off, release the switch, and set it again if the queue must still wait.
+On the earlier version no button releases these tasks. Approving a question about starting one of them does, one that the earlier
+version opened itself included: that ends its hold and starts it, there as here. **During a rollback the operator account answers
+none of these questions** ("Work keeps failing", "Start work on queued improvements", "Over budget"). No code stops it: the
+earlier version accepts its answer to the first two. A person who approves one starts that work knowingly.
+
+After the newer version is back, the switch is still set. Releasing it gives each task the hold it had before, or one the app
+set meanwhile (a rejected plan, a failure's waiting time, a failed launch), whichever ends later. A hold that was ended
+meanwhile stays ended. Setting the switch again does not do this. To call the rollback off, release the switch, and set it again if the
+queue must still wait.
 
 An image from before the script was added has no `dist/hold-for-rollback.js`, and does not need it: it does not know the switch.
 

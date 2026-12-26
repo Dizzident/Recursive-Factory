@@ -46,9 +46,13 @@ export function designBriefLines(): string[] {
 
 /** What a slice task's session is told about the design it builds part of. */
 export function sliceBriefLines(design: NonNullable<ImprovementTask["design"]>): string[] {
+  const missing = design.goOnWithout ?? [];
+  const before = missing.length
+    ? `Not merged: ${missing.map((skip) => `slice ${skip.slice} (${skip.why})`).join("; ")}. The answer to a question was to go on without ${missing.length === 1 ? "it" : "them"}: do not assume that code exists, check what is there, and say in the plan what is missing for this slice. The other earlier slices are merged.`
+    : "Earlier slices are merged.";
   return [
     "",
-    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. Earlier slices are merged.`,
+    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. ${before}`,
     "The owners reviewed and accepted this design when it was merged. Plan reviewers: check that the plan follows the design and is sound; a problem that blocks it still goes back as usual."
   ];
 }

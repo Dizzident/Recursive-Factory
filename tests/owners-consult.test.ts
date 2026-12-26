@@ -9,6 +9,7 @@ import { getPlaybookRun, installOwnerTemplatesForProject, listImprovementTasks, 
 import { askOwner, listConsults, startConsult } from "@/lib/playbooks/consult";
 import { runCollectors } from "@/lib/playbooks/collectors";
 import { collectOwnedDocuments } from "@/lib/playbooks/collectors/owned-documents";
+import { failureCount } from "@/lib/autonomy/guards";
 import { decideTaskDispatch, presetRules } from "@/lib/autonomy/policy";
 import { parseConsultAnswer } from "@/lib/playbooks/owner-run";
 import { makeFactoryProject } from "./playbooks-helpers";
@@ -113,8 +114,11 @@ describe("consult", () => {
     expect(listImprovementTasks().filter((t) => t.type === "documentation_update")).toHaveLength(0);
     const bad = await askOwner(project.id, architect.id, "q", { type: "system" }, { oneShot: async () => ({ ok: true, text: "not json" }), repoRoot });
     expect(bad).toMatchObject({ ok: false, reason: "failed" });
+    expect(failureCount("playbook", architect.id)).toBe(1);
     const down = await askOwner(project.id, architect.id, "q", { type: "system" }, { oneShot: async () => ({ ok: false, code: "auth_unavailable", reason: "no login" }), repoRoot });
     expect(down).toMatchObject({ ok: false, reason: "failed" });
+    // A login that is missing or was refused is not the owner's failure, so it does not bring the question about one that keeps failing nearer.
+    expect(failureCount("playbook", architect.id)).toBe(1);
   });
 
   it("enforces project access and valid owners, and queues user questions in the background", async () => {
