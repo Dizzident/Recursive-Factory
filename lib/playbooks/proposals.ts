@@ -234,15 +234,21 @@ export function proposalRaisesCost(proposal: PlaybookProposal): boolean {
   return proposalRaisesSpend(proposal.change, { budgetMaxUsd: maxBudgetUsd, maxTurns, timeoutMinutes, trigger: playbook.trigger });
 }
 
+/**
+ * Who decided on a proposal. The autopilot acts under a person's account, so the account alone does not tell. Left out,
+ * it counts as automatic.
+ */
+export type ProposalDecider = "answered" | "automatic";
+
 /** Approval applies the change as a new version (author "proposal:<id>") and marks the task deployed. */
-export function approveProposal(proposalId: string, userId: string): DecisionResult {
+export function approveProposal(proposalId: string, userId: string, decider: ProposalDecider = "automatic"): DecisionResult {
   const proposal = getPlaybookProposal(proposalId);
   if (!proposal) return { ok: false, error: "Proposal not found." };
   if (proposal.status !== "pending") return { ok: false, error: `This proposal was already ${proposal.status}.` };
   const playbook = getPlaybook(proposal.playbookId);
   if (!playbook) return { ok: false, error: "The playbook no longer exists." };
   // Checked again here: the playbook may have changed since the question was answered, and scripts call this directly.
-  if (isNonPersonAccount(userId) && proposalRaisesCost(proposal)) return { ok: false, error: "Only a person can make a playbook cost more." };
+  if ((decider !== "answered" || isNonPersonAccount(userId)) && proposalRaisesCost(proposal)) return { ok: false, error: "Only a person can make a playbook cost more." };
   const problems = validateProposedChange(playbook, proposal.change);
   if (problems.length) return refused(problems);
   const config = applyChangeToConfig(snapshotPlaybook(playbook), proposal.change);

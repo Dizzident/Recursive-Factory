@@ -65,7 +65,7 @@ export const ARCHITECT_TEMPLATE: PlaybookTemplate = {
   ].join("\n\n"),
   collectors: ["owned_documents", "sessions", "improvement_queue"],
   windowHours: 168,
-  budget: { maxBudgetUsd: 1.5, maxTurns: 25, timeoutMinutes: 15 },
+  budget: { maxBudgetUsd: 5, maxTurns: 100, timeoutMinutes: 15 },
   model: "claude-opus-5-6",
   effort: "high"
 };

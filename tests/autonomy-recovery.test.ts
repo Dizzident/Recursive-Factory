@@ -296,10 +296,10 @@ describe("the budget check before resuming", () => {
     expect(openQuestions()).toHaveLength(1);
   });
 
-  it("keeps the allowance when the agent host was unreachable, because nothing was attempted", async () => {
+  it.each([["unreachable", { hostUnreachable: true }], ["too old", { hostOutdated: true }]])("keeps the allowance when the agent host was %s, because nothing was attempted", async (_why, why) => {
     const session = overBudgetSession();
     await recoverInterruptedSessions({ start: vi.fn(started), now: later });
-    vi.mocked(startAgentInBackground).mockImplementationOnce(async () => ({ ok: false, reason: "down", authUnavailable: false, hostUnreachable: true }));
+    vi.mocked(startAgentInBackground).mockImplementationOnce(async () => ({ ok: false, reason: "down", authUnavailable: false, ...why }));
     await answer("retry");
     const start = vi.fn(started);
     expect(await recoverInterruptedSessions({ start, now: later })).toEqual([{ sessionId: session.id, outcome: "resumed" }]);

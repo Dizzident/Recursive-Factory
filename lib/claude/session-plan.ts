@@ -3,7 +3,6 @@ import { resolveDisallowedTools } from "@/lib/claude/claude-session";
 import { developerProfileSection, parseProfileContent } from "@/lib/developer-profile";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getDeveloperProfile } from "@/lib/mock-db";
-import { reportedAnother } from "@/lib/claude/models";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
@@ -26,7 +25,9 @@ const logger = getLogger("claude.session-plan");
 
 /** The planner's own run limits, above the one-shot defaults: large plans need them (docs/architecture/flows.md, "Planning"). */
 export const PLAN_TIMEOUT_MS = 600_000;
-export const PLAN_MAX_TURNS = 30;
+export const PLAN_MAX_TURNS = 50;
+/** Spend cap of one planner run. A plan that reaches it ends without a plan and says so. */
+export const PLAN_MAX_BUDGET_USD = 5;
 
 const MAX_STEPS = 30;
 const MAX_LIST_ITEMS = 10;
@@ -442,6 +443,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     projectId: input.projectId,
     timeoutMs: PLAN_TIMEOUT_MS,
     maxTurns: PLAN_MAX_TURNS,
+    maxBudgetUsd: PLAN_MAX_BUDGET_USD,
     ...choice,
     prompt: buildPlanPrompt(input, packageScripts, relatedWork),
     cwd: input.checkout?.cwd,
@@ -481,6 +483,13 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
     noteRoleModelRefused(input.projectId, "planner", choice.model);
     return { ok: false, reason: roleModelRefusedReason("planner", choice.model), authUnavailable: false, modelRefused: true };
   }
+  if (!result.ok && result.stopReason === "budget") {
+    return {
+      ok: false,
+      reason: `The planner was stopped at its spending cap of $${PLAN_MAX_BUDGET_USD} for one plan, so there is no plan. Split the work into smaller parts, or choose a cheaper model or less effort for the planner under Playbooks, Models and Effort.`,
+      authUnavailable: false
+    };
+  }
   if (!result.ok) {
     return { ok: false, reason: result.reason, authUnavailable: result.code === "auth_unavailable", ...(result.code === "timeout" ? { timedOut: true } : {}) };
   }
@@ -500,7 +509,7 @@ export async function generateSessionPlan(input: SessionPlanInput, runner: OneSh
   }
 
   logger.info("plan made", timing());
-  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit, planModel: reportedAnother(choice.model, result.models ?? []) ? { ...choice, reported: result.models![0] } : choice };
+  return { ok: true, plan, planText: formatPlanText(plan), summary: summarizePlan(plan), planCommit: input.checkout?.baseCommit, planModel: { ...choice, ...(result.models?.[0] ? { reported: result.models[0] } : {}) } };
 }
 
 /** `Bash(rm *)` reads as `rm`; any other rule shape is quoted as it is. */

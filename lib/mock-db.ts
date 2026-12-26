@@ -6232,7 +6232,7 @@ export function setRoleModelRefused(projectId: string, role: ModelRole, model: s
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

@@ -340,7 +340,8 @@ export async function startOrQueueSession(sessionId: string, deps: DispatchDeps 
     if (!result.ok) {
       patchSession(sessionId, { autoStart: true, waitReason: result.reason, waitingSince });
       noteUsageLimit(result.reason);
-      noteStartFailure(sessionId);
+      // A host that is too old is no failure of this session: it starts on the first pass after the update.
+      if (!result.hostOutdated) noteStartFailure(sessionId);
       logger.warn("could not start an approved session", { projectId: session.projectId, sessionId, reason: result.reason });
       return "failed";
     }

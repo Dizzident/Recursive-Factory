@@ -321,6 +321,9 @@ describe("the operation list", () => {
     const down = async () => ({ ok: false as const, reason: "no socket", hostUnreachable: true });
     await expectRefused({ operation: "resume", targetId: s.id }, "The agent host is unreachable.", ctx({ start: { start: down } }));
     expect(failureCount("resume", s.id)).toBe(0);
+    const old = async () => ({ ok: false as const, reason: "The agent host is too old.", hostOutdated: true });
+    await expectRefused({ operation: "resume", targetId: s.id }, "The agent host is too old.", ctx({ start: { start: old } }));
+    expect(failureCount("resume", s.id)).toBe(0);
   });
 
   it("does not nudge an agent idle for too short a time, one being integrated, or one whose owner lost access", async () => {

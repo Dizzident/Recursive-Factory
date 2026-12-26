@@ -169,7 +169,7 @@ export async function runDecisionContinuation(
       }
       const result =
         option.id === "approve"
-          ? approveProposalAndSchedule(action.proposalId, user.id)
+          ? approveProposalAndSchedule(action.proposalId, user.id, "answered")
           : rejectProposal(action.proposalId, user.id, text || "Rejected from a decision request.");
       return result.ok ? (option.id === "approve" ? "Applied as a new playbook version." : "Rejected; the reviewer will see the reason.") : result.error;
     }

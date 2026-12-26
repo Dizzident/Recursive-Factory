@@ -148,6 +148,7 @@ async function resume(request: OperationRequest, ctx: OperationContext): Promise
   // Nothing is awaited between the check above and restartSession marking the session as restarting.
   const started = await restartSession(session, { overBudget: false, start: ctx.deps?.start });
   if (!started.ok && started.hostUnreachable) return refuse("The agent host is unreachable.");
+  if (!started.ok && started.hostOutdated) return refuse(started.reason);
   recordFailure("resume", session.id);
   return started.ok ? { ok: true, summary: `Resumed interrupted session ${session.id}` } : refuse(`It could not be resumed: ${started.reason}`);
 }

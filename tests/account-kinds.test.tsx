@@ -73,6 +73,7 @@ import {
 } from "@/lib/mock-db";
 import { createAuthorizationCode, exchangeAuthorizationCode, getUserFromAccessToken, introspectAccessToken, refreshAccessToken } from "@/lib/oauth";
 import { approveProposal } from "@/lib/playbooks/proposals";
+import { approveProposalAndSchedule } from "@/lib/playbooks/service";
 import type { AttentionItem, DecisionAction, PlaybookChange, PlaybookTrigger, User } from "@/lib/types";
 import { ask } from "@/lib/workflows/steps/generic";
 
@@ -529,11 +530,15 @@ describe("spending is for people only", () => {
     ["schedule", schedule({ kind: "cron", cron: "0 * * * *" })],
     ["model", { field: "model", value: "claude-opus-5-6" } as PlaybookChange],
     ["effort", { field: "effort", value: "high" } as PlaybookChange]
-  ])("refuses a raise the operator applies without a question, but not a person's (%s)", (_what, change) => {
+  ])("refuses a raise the operator or the app applies, but not a person's (%s)", (_what, change) => {
     const { id } = proposal(change);
-    expect(approveProposal(id, OPERATOR)).toEqual({ ok: false, error: "Only a person can make a playbook cost more." });
+    const refused = { ok: false, error: "Only a person can make a playbook cost more." };
+    expect(approveProposal(id, OPERATOR, "answered")).toEqual(refused);
+    // The autopilot acts under a person's account; a caller that does not say who decided counts as automatic.
+    expect(approveProposal(id, "u-admin", "automatic")).toEqual(refused);
+    expect(approveProposalAndSchedule(id, "u-admin")).toEqual(refused);
     expect(listPlaybookProposals({ projectId: FACTORY, status: "pending" }).map((entry) => entry.id)).toEqual([id]);
-    expect(approveProposal(id, "u-admin")).toMatchObject({ ok: true });
+    expect(approveProposal(id, "u-admin", "answered")).toMatchObject({ ok: true });
   });
 
   it("refuses a policy change from an account that is not a person's, whatever its role", () => {

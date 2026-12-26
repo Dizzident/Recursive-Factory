@@ -11,7 +11,7 @@ import {
   updateRuntimeClaudeSessionId
 } from "@/lib/claude/runtime-session-service";
 import type { ClaudeEvent } from "@/lib/claude/types";
-import { isModelRefusal, reportedAnother } from "@/lib/claude/models";
+import { modelRefusal, modelSettingsSentence, reportedAnother } from "@/lib/claude/models";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, patchSession, updateSessionClaudeRuntime } from "@/lib/mock-db";
 import { MODEL_REFUSED, noteRoleModelRefused } from "@/lib/role-models";
@@ -36,6 +36,9 @@ function noteReportedModel(appSessionId: string, reported: unknown): void {
     logger.warn("claude uses another model than the one asked for", { sessionId: appSessionId, model: session.agentModel?.model, reported });
   }
 }
+
+/** The turn's subtype when a settings file, and not the account, kept the model from being used. */
+const MODEL_SETTINGS = "model_settings";
 
 const recorded = new WeakSet<object>();
 
@@ -91,11 +94,19 @@ export function attachRuntimeRecorder(input: {
       case "result": {
         dropPermissionRequests(runtimeSessionId);
         const failed = event.raw?.is_error === true || (event.subtype !== undefined && event.subtype !== "success");
-        if (failed && isModelRefusal(event.result)) {
+        const asked = getSessionById(appSessionId)?.agentModel?.model;
+        const refusal = failed ? modelRefusal(event.result, asked) : undefined;
+        if (refusal === "settings") {
+          // Only this session's settings stand in the way: it fails like any other, and the project's work goes on.
+          transitionSession(appSessionId, "failed", { errorSummary: modelSettingsSentence(asked) });
+          noteAgentTurnEnded(appSessionId, { subtype: MODEL_SETTINGS, text: event.result });
+          break;
+        }
+        if (refusal) {
           // The session is not finished and has not failed: it goes on once a person chooses another model. Its process
           // was started with the refused one, so it ends here (recovery starts a new one when the setting is saved).
           noteAgentTurnEnded(appSessionId, { subtype: MODEL_REFUSED, text: event.result });
-          noteRoleModelRefused(input.projectId, "builder", getSessionById(appSessionId)?.agentModel?.model);
+          noteRoleModelRefused(input.projectId, "builder", asked);
           void Promise.resolve(manager.stop?.()).catch((error: unknown) => logger.warn("could not stop a session whose model was refused", { sessionId: appSessionId, error: serializeError(error) }));
           break;
         }

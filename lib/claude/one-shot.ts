@@ -3,7 +3,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
-import { isModelRefusal, modelRefusedSentence, reportedAnother } from "@/lib/claude/models";
+import { modelRefusal, modelRefusedSentence, modelSettingsSentence, reportedAnother } from "@/lib/claude/models";
 import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSystemSettings, recordClaudeUsage } from "@/lib/mock-db";
@@ -63,7 +63,7 @@ export type ClaudeOneShotFailureCode = "auth_unavailable" | "timeout" | "process
 export type ClaudeOneShotStopReason = "budget" | "turns" | "timeout";
 
 export type ClaudeOneShotResult =
-  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number; usage?: ClaudeTokenUsage; numTurns?: number; /** The models the CLI reports it used. */ models?: string[] }
+  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number; usage?: ClaudeTokenUsage; numTurns?: number; /** The models the CLI reports it used, the one that cost most first: small helper calls can run on another one. */ models?: string[] }
   | {
       ok: false;
       code: ClaudeOneShotFailureCode;
@@ -214,6 +214,14 @@ export function parseResultUsage(result: { usage?: unknown; modelUsage?: unknown
   return parseTokenUsage(result.usage);
 }
 
+/** The models of a run's `modelUsage`, the main one (most cost, then most output) first. */
+function usedModels(modelUsage: object): string[] {
+  const share = (value: unknown, field: string) => numberOrZero((value as Record<string, unknown> | null)?.[field]);
+  return Object.entries(modelUsage)
+    .sort(([, a], [, b]) => share(b, "costUSD") - share(a, "costUSD") || share(b, "outputTokens") - share(a, "outputTokens"))
+    .map(([model]) => model);
+}
+
 function stopReasonForSubtype(subtype: unknown): ClaudeOneShotStopReason | undefined {
   if (subtype === "error_max_budget_usd") {
     return "budget";
@@ -273,7 +281,7 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
     costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
     usage: parseResultUsage(result),
     numTurns: typeof result.num_turns === "number" ? result.num_turns : undefined,
-    ...(result.modelUsage && typeof result.modelUsage === "object" ? { models: Object.keys(result.modelUsage) } : {})
+    ...(result.modelUsage && typeof result.modelUsage === "object" ? { models: usedModels(result.modelUsage) } : {})
   };
 }
 
@@ -330,10 +338,18 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
         return;
       }
       settled = true;
-      const refused = !outcome.ok && !outcome.stopReason && (outcome.code === "claude_error" || outcome.code === "process_error") && isModelRefusal(outcome.reason);
-      const result: ClaudeOneShotResult = refused
-        ? { ...outcome, code: "model_refused", reason: modelRefusedSentence(input.model?.trim(), input.modelSetting ?? "this kind of run in the app's code") }
-        : outcome;
+      const asked = input.model?.trim();
+      const refusal =
+        !outcome.ok && !outcome.stopReason && (outcome.code === "claude_error" || outcome.code === "process_error")
+          ? modelRefusal(outcome.reason, asked, outcome.code === "process_error")
+          : undefined;
+      let result: ClaudeOneShotResult = outcome;
+      if (!outcome.ok && refusal === "refused") {
+        result = { ...outcome, code: "model_refused", reason: modelRefusedSentence(asked, input.modelSetting ?? "this kind of run in the app's code") };
+      } else if (!outcome.ok && refusal === "settings") {
+        // An ordinary failure of this run: another run may read other settings.
+        result = { ...outcome, reason: modelSettingsSentence(asked) };
+      }
       if (result.ok && reportedAnother(input.model, result.models ?? [])) {
         logger.warn("claude used another model than the one asked for", { ...context, model: input.model, reported: result.models });
       }

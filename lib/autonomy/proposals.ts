@@ -37,7 +37,7 @@ export function routeProposal(proposal: PlaybookProposal): ProposalOutcome {
   if (gate.outcome === "auto") {
     const actor = autopilotActorUserId(proposal.projectId);
     if (actor) {
-      const result = approveProposalAndSchedule(proposal.id, actor);
+      const result = approveProposalAndSchedule(proposal.id, actor, "automatic");
       recordAutopilotEvent({
         projectId: proposal.projectId,
         ruleId: gate.ruleId,

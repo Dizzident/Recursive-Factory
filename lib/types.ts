@@ -170,6 +170,8 @@ export interface Session {
   waitReason?: string;
   /** When an approved session was first queued to start; cleared once it starts. */
   waitingSince?: string;
+  /** When a person was told that its agent has cost a lot; told once a session. */
+  costNoticeAt?: string;
   /**
    * The app closed this plan before it started (status "failed"): it made way for more urgent work after a person said
    * so, or it was too large and was split. Never restarted, and not counted as a failure.
