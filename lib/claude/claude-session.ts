@@ -16,7 +16,9 @@ export const DEFAULT_DISALLOWED_TOOLS = [
   "Bash(sudo *)",
   // The paid smoke check (docs/PLAYBOOKS.md), run by a person only. These catch the usual spellings, not every one.
   "Bash(npm run smoke:reviewer-schemas *)",
-  "Bash(node *smoke-reviewer-schemas.mjs*)"
+  "Bash(node *smoke-reviewer-schemas.mjs*)",
+  "Bash(node *isolation-smoke.js*)",
+  "Bash(bash *smoke-in-container.sh*)"
 ];
 
 /** The only place a session's deny list is computed. The defaults are always kept: a custom list only adds to them. */

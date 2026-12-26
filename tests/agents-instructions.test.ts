@@ -368,7 +368,9 @@ describe("AGENTS.md session rules", () => {
       "Bash(rm *)": "rm",
       "Bash(sudo *)": "sudo",
       "Bash(npm run smoke:reviewer-schemas *)": "npm run smoke:reviewer-schemas",
-      "Bash(node *smoke-reviewer-schemas.mjs*)": "scripts/smoke-reviewer-schemas.mjs"
+      "Bash(node *smoke-reviewer-schemas.mjs*)": "scripts/smoke-reviewer-schemas.mjs",
+      "Bash(node *isolation-smoke.js*)": "dist/isolation-smoke.js",
+      "Bash(bash *smoke-in-container.sh*)": "scripts/smoke-in-container.sh"
     };
 
     for (const rule of DEFAULT_DISALLOWED_TOOLS) {
@@ -382,6 +384,8 @@ describe("AGENTS.md session rules", () => {
     for (const rules of [resolveDisallowedTools(), resolveDisallowedTools([]), resolveDisallowedTools(["Bash(curl *)"])]) {
       expect(rules).toContain("Bash(npm run smoke:reviewer-schemas *)");
       expect(rules).toContain("Bash(node *smoke-reviewer-schemas.mjs*)");
+      expect(rules).toContain("Bash(node *isolation-smoke.js*)");
+      expect(rules).toContain("Bash(bash *smoke-in-container.sh*)");
     }
   });
 

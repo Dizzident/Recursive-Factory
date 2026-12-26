@@ -51,7 +51,7 @@ describe("ClaudeSessionManager", () => {
       return args[args.indexOf("--disallowedTools") + 1]!.split(",");
     };
 
-    const defaults = ["Bash(rm *)", "Bash(sudo *)", "Bash(npm run smoke:reviewer-schemas *)", "Bash(node *smoke-reviewer-schemas.mjs*)"];
+    const defaults = ["Bash(rm *)", "Bash(sudo *)", "Bash(npm run smoke:reviewer-schemas *)", "Bash(node *smoke-reviewer-schemas.mjs*)", "Bash(node *isolation-smoke.js*)", "Bash(bash *smoke-in-container.sh*)"];
     expect(deniedFor(undefined)).toEqual(defaults);
     expect(deniedFor([])).toEqual(defaults);
     expect(deniedFor(["Bash(curl *)", "Bash(rm *)"])).toEqual([...defaults, "Bash(curl *)"]);
