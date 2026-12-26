@@ -543,7 +543,13 @@ export async function launchBatch(
   const result = await launchDelivery(projectId, tasks, deps, hooks);
   // Held when its turn came (`makePlan`): nothing was started, so the approval is as unused as before.
   if (result.heldBack) {
-    for (const [id, startApproval] of usedUp) if (getImprovementTask(id)?.status === "queued") patchImprovementTask(id, { startApproval });
+    for (const [id, startApproval] of usedUp) {
+      const task = getImprovementTask(id);
+      // Every answer about its start since then, "Not now" included, replaced or removed what was left: that one stands.
+      const left = task?.startApproval;
+      const unanswered = left && !left.unused && left.text === startApproval!.text && left.by === startApproval!.by && left.policy === startApproval!.policy;
+      if (task?.status === "queued" && unanswered) patchImprovementTask(id, { startApproval });
+    }
   }
   return result;
 }

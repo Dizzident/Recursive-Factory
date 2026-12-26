@@ -12,6 +12,7 @@ import { spawnSync } from "node:child_process";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import {
   BACKFILLS_PER_WAITING_PLAN,
+  declineTasks,
   dispatchApprovedTasks,
   dispatchProject,
   GIVE_WAY_AFTER_MS,
@@ -162,6 +163,29 @@ describe("holding new tasks", () => {
     expect(getImprovementTask(queued.id)!.dispatchAttempts ?? 0).toBe(0);
     expect(getImprovementTask(queued.id)!.dispatchState).toBeUndefined();
     expect(getImprovementTask(queued.id)!.startApproval?.unused).toBe(true);
+  });
+
+  it.each<[string, (id: string) => void, object]>([
+    ["\"Not now\"", (id) => void holdTasksForBudget(PROJECT, [id]), { startApproval: undefined }],
+    ["a refusal", (id) => declineTasks([id]), { dispatchState: "declined", startApproval: undefined }],
+    ["a yes to other words", (id) => void patchImprovementTask(id, { startApproval: { text: "new", by: "person", unused: true } }), { startApproval: { text: "new", unused: true } }]
+  ])("leaves %s that came while its plan waited as it is", async (_name, answer, left) => {
+    setBackgroundJobCapsProvider(() => ({ general: 1, plan: 1 }));
+    let finish = () => {};
+    const first = vi.fn(() => new Promise<never>((resolve) => (finish = () => resolve({ ok: true, text: answerText() } as never))));
+    const [ahead, waiting] = [task(), task()];
+    patchImprovementTask(waiting.id, { startApproval: { text: "t", by: "person", unused: true } });
+    const running = launchBatch(PROJECT, [ahead], { planRunner: first, startAgent });
+    await vi.waitFor(() => expect(first).toHaveBeenCalled(), 20_000);
+    const behind = launchBatch(PROJECT, [getImprovementTask(waiting.id)!], deps);
+    await vi.waitFor(() => expect(getImprovementTask(waiting.id)!.startApproval?.unused).toBeUndefined(), 20_000);
+    holdNewTasks(PROJECT, "rework");
+    answer(waiting.id);
+    finish();
+    expect(await behind).toMatchObject({ status: "waiting", code: "tasks_held" });
+    await running;
+    const { startApproval, dispatchState } = getImprovementTask(waiting.id)!;
+    expect({ startApproval, dispatchState }).toMatchObject(left);
   });
 
   it("refuses a batch whose plan still waited for another when the switch was set, and gives its approval back", async () => {
