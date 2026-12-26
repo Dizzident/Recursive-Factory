@@ -1263,6 +1263,8 @@ export interface AttentionItem {
   sourcePlaybookId?: string;
   /** Shown only to members of the project, not to other administrators. */
   membersOnly?: boolean;
+  /** Only a person's account may acknowledge or dismiss it (`resolveAttentionItem`, lib/mock-db.ts). */
+  personOnly?: boolean;
   status: "open" | "acknowledged" | "dismissed" | "answered";
   acknowledgedByUserId?: string;
   /** A notice the app raises for a playbook (digest, run that did not finish); ordinary findings never fold into it. */

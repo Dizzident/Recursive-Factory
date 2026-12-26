@@ -574,6 +574,15 @@ describe("whose acceptance counts at the merge", () => {
       expect(openReviews()[0].detail).toContain("held or sent back before");
     });
 
+    it("gives a reason that agrees with the question when a protected file means a merge by hand", async () => {
+      await accepted(OPERATOR, GUARDED, {}, HELD);
+      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      const [{ detail }] = openReviews();
+      expect(detail).toContain("no person accepted the commit that would be combined, so it waits for a person.");
+      expect(detail).toContain("also not after a person accepts it: a person has to have its branch merged into rf/integration by hand");
+      expect(detail).not.toMatch(/person has to accept/);
+    });
+
     it("is reviewed again and combined after a person's yes", async () => {
       const { id } = await accepted("u-admin", PLAIN, {}, { integrationState: { ...HELD.integrationState, reacceptanceRequired: true } });
       expect(state(id).reacceptanceRequired).toBeUndefined();

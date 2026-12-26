@@ -156,9 +156,10 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   // nothing to combine, and no second parent to compare with.
   const parent = input.merged === input.before ? undefined : input.git(["--no-replace-objects", "rev-parse", "--verify", `${input.merged}^2`]);
   if (waitsForPerson(session, heldBefore, parent?.status === 0 ? parent.stdout.trim() : undefined)) {
-    logger.info("integration holds work: a person has to accept it, and no person accepted this commit", { ...context, heldBefore });
+    logger.info("integration holds work: it waits for a person, and no person accepted this commit", { ...context, heldBefore });
     const why = heldBefore ? "This work was held or sent back before" : "The question about this work needs a person";
-    return hold(`${why}, so a person has to accept it, and no person accepted the commit that would be combined.`, stored?.integrationState?.reviewRequests ?? []);
+    // Not "a person has to accept it": with a protected file, accepting it now combines nothing (`whatFollows`).
+    return hold(`${why}, and no person accepted the commit that would be combined, so it waits for a person.`, stored?.integrationState?.reviewRequests ?? []);
   }
   const record = heldBefore ? undefined : stored?.reviewRecord;
   // Nor does an approval whose commit was being reviewed again when it was accepted: that review may say otherwise.

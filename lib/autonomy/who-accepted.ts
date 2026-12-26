@@ -3,6 +3,7 @@
  * person's yes combines work without another look. The operator's overrides an owner's ordinary question at the merge
  * (`ownersOperatorAnswered`) and nothing else: never a request for changes, a missing review, or what needs a person. A change to this file needs a person (`GATE_CODE_FILES`).
  */
+import { describeRule } from "@/lib/autonomy/labels";
 import { getSessionById, getUserById, listAttentionItems, OPERATOR_USER_ID } from "@/lib/mock-db";
 import type { ActorKind, AttentionItem, DecisionRecord, Session, SessionReviewRecord } from "@/lib/types";
 
@@ -30,16 +31,38 @@ export function answererKind(answer: DecisionRecord["answer"]): ActorKind {
   return getUserById(answer.answeredByUserId)?.kind ?? "unknown";
 }
 
-/** Whether a question about finished work, or something an owner said in it, waits for a person whoever else answers. */
-export function questionNeedsPerson(decision: Pick<DecisionRecord, "ruleId" | "action"> | undefined): boolean {
+type Question = Pick<DecisionRecord, "ruleId" | "action">;
+
+/** What in a question about finished work, or in what an owner said in it, waits for a person whoever else answers. */
+function personNeededFor(decision: Question | undefined): string | undefined {
   const action = decision?.action;
-  if (action?.type !== "accept_work") return false;
-  return (
-    decision!.ruleId.startsWith("hard_stop:") ||
-    Boolean(action.weakenings?.length || action.instructionVersions?.length) ||
-    Boolean(action.securityReview?.some((review) => review.weakened.length)) ||
-    [...(action.points ?? []), ...(action.waiting ?? [])].some((point) => point.needsPerson)
+  if (action?.type !== "accept_work") return undefined;
+  if (decision!.ruleId.startsWith("hard_stop:")) return `${describeRule(decision!.ruleId)}.`;
+  if (action.instructionVersions?.length) return "It changes the instructions planners and builders follow in a way that needs a person.";
+  if (action.weakenings?.length || action.securityReview?.some((review) => review.weakened.length)) return "It weakens a security policy, or may.";
+  const point = [...(action.points ?? []), ...(action.waiting ?? [])].find((entry) => entry.needsPerson);
+  return point && `${point.ownerName} named something in it that needs a person.`;
+}
+
+export const questionNeedsPerson = (decision: Question | undefined): boolean => personNeededFor(decision) !== undefined;
+
+/**
+ * Why only a person may say yes to this question about finished work now; undefined when the operator may too. Not only
+ * for what the question itself says: a yes completes the session, so it would also pass over what is open beside it, and
+ * its merge would be held. Held work that changes a protected file can then only be combined by hand.
+ */
+export function whyPersonAccepts(decision: Question | undefined): string | undefined {
+  if (decision?.action.type !== "accept_work") return undefined;
+  const { sessionId } = decision.action;
+  const own = personNeededFor(decision);
+  if (own) return own;
+  const session = getSessionById(sessionId);
+  if (session?.integrationState?.personMustAccept) return "The review of its merge held this work or sent it back before.";
+  if (session?.carriedEscalations?.some((entry) => entry.needsPerson)) return "Something about this work that needs a person is not answered yet.";
+  const beside = listAttentionItems({ projectIds: session ? [session.projectId] : [], status: "open" }).some(
+    (item) => item.decision?.action.type === "accept_work" && item.decision.action.sessionId === sessionId && questionNeedsPerson(item.decision)
   );
+  return beside ? "Another open question about this work needs a person." : undefined;
 }
 
 /**

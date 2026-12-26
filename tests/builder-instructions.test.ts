@@ -36,6 +36,7 @@ vi.mock("@/lib/logging/logger", async (original) => {
   };
 });
 
+import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { holdForUnanswered } from "@/lib/integration-review";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
@@ -46,8 +47,10 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getDb } from "@/lib/db/connection";
 import {
   answerDecisionItem,
+  createAttentionItem,
   CURRENT_DATA_SCHEMA_VERSION,
   deletePlaybook,
+  getAttentionItem,
   getDataSchemaVersionForTests,
   getPlaybook,
   getSessionById,
@@ -60,6 +63,7 @@ import {
   resolveAttentionItem,
   runDataUpgrades,
   saveInstructionProposal,
+  setDecisionOutcome,
   setPlaybookBuilderInstructions,
   updatePlaybook
 } from "@/lib/mock-db";
@@ -507,6 +511,34 @@ describe("activation", () => {
     expect(inForce(architect.id)).toBe(git("rev-parse", `HEAD:${ARCH_FILE}`));
   });
 
+  /** The operator's yes as it was carried out before the app refused it (`whyPersonAccepts`). */
+  async function operatorAccepted(itemId: string) {
+    const item = answerDecisionItem(itemId, { optionId: "accept", answeredByUserId: "u-operator", answeredAt: new Date().toISOString() })!;
+    setDecisionOutcome(itemId, await runDecisionContinuation(item, item.decision!.options.find((option) => option.id === "accept")!, undefined, { id: "u-operator" }));
+  }
+
+  // Found by an adversarial review (ADV8).
+  it.each<[string, (sessionId: string, itemId: string) => Promise<unknown>]>([
+    ["the operator completed the session", (_id, itemId) => operatorAccepted(itemId)],
+    ["the session was stopped", async (id) => void transitionSession(id, "failed")]
+  ])("is not put into force by a person's yes that did nothing because %s, when somebody completes it later", async (_name, end) => {
+    const { architect } = owners();
+    const session = sessionChanging(ARCH_FILE, file(RULE_A));
+    await evaluate(session.id, both);
+    const [first] = decisionsFor(session.id);
+    recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt: new Date(Date.now() + 60_000).toISOString(), lastText: "Done." });
+    await evaluate(session.id, both);
+    const second = decisionsFor(session.id).find((item) => item.id !== first.id && item.status === "open")!;
+    await end(session.id, first.id);
+    const late = await answerDecision({ itemId: second.id, user: { id: "u-admin", role: "admin" }, optionId: "accept" });
+    expect(late).toMatchObject({ ok: true, outcome: expect.stringContaining("nothing to do") });
+    transitionSession(session.id, "executing");
+    transitionSession(session.id, "completed");
+    expect(getSessionById(session.id)!.status).toBe("completed");
+    expect(inForce(architect.id)).toBeUndefined();
+    expect(getSessionById(session.id)!.instructionCandidates).toMatchObject([{ ownerId: architect.id, needsPerson: true }]);
+  });
+
   it("waits after the operator's yes, and takes effect with a person's once the work was sent back", async () => {
     const { architect } = owners();
     const session = sessionChanging(ARCH_FILE, file(RULE_A));
@@ -515,7 +547,9 @@ describe("activation", () => {
     // The operator is no member of this test project, and only a member or an administrator may answer.
     const membership = JSON.stringify({ id: "pm-operator", projectId: PROJECT, userId: "u-operator" });
     getDb().prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES ('project_member', 'pm-operator', ?, '', '')").run(membership);
-    expect((await answerDecision({ itemId: first.id, user: { id: "u-operator", role: "standard" }, optionId: "accept" })).ok).toBe(true);
+    expect(await answerDecision({ itemId: first.id, user: { id: "u-operator", role: "standard" }, optionId: "accept" })).toEqual({ ok: false, error: "needs_person", why: expect.stringContaining("instructions planners and builders follow") });
+    expect(getSessionById(session.id)!.status).toBe("executing");
+    await operatorAccepted(first.id);
     expect(getSessionById(session.id)!.status).toBe("completed");
     expect(inForce(architect.id)).toBeUndefined();
     expect(buildInstructionSection(PROJECT, "build", ["*"])).toEqual([]);
@@ -534,8 +568,9 @@ describe("activation", () => {
     expect(getSessionById(session.id)!.instructionCandidates).toBeUndefined();
   });
 
-  describe("instructions in force through a yes that was not a person's", () => {
-    const listed = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title === "Instructions in force that no person accepted");
+  describe("instructions accepted by a yes that was not a person's", () => {
+    const TITLE = "Changes to builder instructions that no person is known to have accepted";
+    const listed = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title === TITLE);
     function accepted(ownerId: string, by: string, version = "c1:none:b1", more: { option?: string; at?: string } = {}) {
       const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `v-${Math.random()}`, title: "t", question: "?", context: "", options: [], ruleId: "owner_review", action: { type: "accept_work", sessionId: "s-old", instructionVersions: [`${ownerId}:${ARCH_FILE}:${version}`] } });
       answerDecisionItem(item.id, { optionId: more.option ?? "accept", answeredByUserId: by, answeredAt: more.at ?? new Date().toISOString() });
@@ -553,6 +588,7 @@ describe("activation", () => {
       expect(listed()[0].detail).toContain(`${ARCH_FILE} (${architect.name}): session s-old`);
       expect(listed()[0].detail).toContain(item.id);
       expect(listed()[0].detail).toContain(early.id);
+      expect(listed()[0].detail).not.toContain("This version is in force now.");
       expect(getPlaybook(architect.id)).toEqual(stored);
       resolveAttentionItem(listed()[0].id, "dismissed", "u-admin");
       expect(reportInstructionsWithoutPerson()).toBe(0);
@@ -571,6 +607,46 @@ describe("activation", () => {
       prepare(architect.id);
       expect(reportInstructionsWithoutPerson()).toBe(0);
       expect(listed()).toEqual([]);
+    });
+
+    it("are listed with whether that version is in force", () => {
+      const { architect } = owners();
+      const blob = putInForce(architect.id, ARCH_FILE, file(RULE_A));
+      const [now, replaced] = [accepted(architect.id, "u-operator", `c1:none:${blob}`), accepted(architect.id, "u-operator", "c2:none:b2")];
+      expect(reportInstructionsWithoutPerson()).toBe(2);
+      expect(listed()[0].detail).toContain(`decision ${now.id}. This version is in force now.`);
+      expect(listed()[0].detail).toContain(`decision ${replaced.id}. Another version is in force now.`);
+    });
+
+    it("are on a list that only a person's account can close, and that no other alert replaces", () => {
+      const { architect } = owners();
+      putInForce(architect.id, ARCH_FILE, file(RULE_A));
+      accepted(architect.id, "u-operator");
+      createAttentionItem({ projectId: PROJECT, severity: "info", title: TITLE, detail: "ordinary" });
+      reportInstructionsWithoutPerson();
+      const [list] = listed().filter((item) => item.personOnly);
+      createAttentionItem({ projectId: PROJECT, severity: "info", title: TITLE, detail: "ordinary" });
+      for (const by of ["u-operator", "u-gone"]) {
+        for (const status of ["acknowledged", "dismissed"] as const) expect(resolveAttentionItem(list.id, status, by)).toBeUndefined();
+      }
+      expect(getAttentionItem(list.id)).toEqual(list);
+      expect(resolveAttentionItem(list.id, "acknowledged", "u-admin")).toMatchObject({ status: "acknowledged", acknowledgedByUserId: "u-admin" });
+      const ordinary = listed().find((item) => !item.personOnly)!;
+      expect(ordinary.detail).toBe("ordinary");
+      expect(resolveAttentionItem(ordinary.id, "dismissed", "u-operator")).toMatchObject({ status: "dismissed" });
+    });
+
+    it("do not keep the app from starting when a stored record cannot be read, and are listed at the next start", () => {
+      const { architect } = owners();
+      putInForce(architect.id, ARCH_FILE, file(RULE_A));
+      const item = accepted(architect.id, "u-operator");
+      const versions = (value: string) => getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.action.instructionVersions', json(?)) WHERE id = ?").run(value, item.id);
+      versions("[null]");
+      expect(reportInstructionsWithoutPerson()).toBe(0);
+      expect(listed()).toEqual([]);
+      versions(JSON.stringify([`${architect.id}:${ARCH_FILE}:c1:none:b1`]));
+      expect(reportInstructionsWithoutPerson()).toBe(1);
+      expect(listed()).toHaveLength(1);
     });
 
     it("are looked for once: a later yes of the operator put nothing into force", () => {

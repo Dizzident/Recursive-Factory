@@ -5,6 +5,7 @@ import { answerMayBeInProgress, latestQuestion } from "@/lib/autonomy/decision-k
 import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildRecommendation } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
+import { whyPersonAccepts } from "@/lib/autonomy/who-accepted";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -214,7 +215,9 @@ function isOwnRequest(userId: string, action: DecisionAction): boolean {
 
 export type AnswerResult =
   | { ok: true; alreadyAnswered: boolean; item: AttentionItem; outcome?: string }
-  | { ok: false; error: "not_found" | "forbidden" | "invalid_option" | "text_required" };
+  | { ok: false; error: "not_found" | "forbidden" | "invalid_option" | "text_required" }
+  /** Only a person may give this answer; the question stays open. */
+  | { ok: false; error: "needs_person"; why: string };
 
 /**
  * Answers a decision and continues the flow it was blocking. Safe to call twice: the first answer wins and the second
@@ -242,6 +245,13 @@ export async function answerDecision(input: {
   }
   if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
     return { ok: false, error: "forbidden" };
+  }
+  // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
+  // nothing, so other accounts than a person's may still do that.
+  const why = option.id === "accept" && getUserById(input.user.id)?.kind !== "person" ? whyPersonAccepts(item.decision) : undefined;
+  if (why) {
+    logger.info("an answer was refused: only a person may accept this work", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
+    return { ok: false, error: "needs_person", why };
   }
   // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.
   const redacted = input.text ? redactText(input.text.trim()) : undefined;

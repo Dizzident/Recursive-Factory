@@ -249,12 +249,15 @@ export function describeInstructionCandidates(candidates: readonly InstructionCa
     .join("\n\n");
 }
 
-/** A person's yes on the decision that showed exactly this version. Another account's, the operator's included, is none. */
+/**
+ * A person's yes on the decision that showed exactly this version and completed the session. Another account's, the
+ * operator's included, is none, and neither is one that did nothing or was given for an earlier completion.
+ */
 function acceptedByPerson(session: Session, key: string): boolean {
   return listAttentionItems({ projectIds: [session.projectId] }).some((item) => {
     const decision = item.decision;
     return (
-      item.kind === "decision" &&
+      item.id === session.completedByDecisionId &&
       decision?.action.type === "accept_work" &&
       decision.action.sessionId === session.id &&
       Boolean(decision.action.instructionVersions?.includes(key)) &&
@@ -343,15 +346,26 @@ export function activateInstructionCandidates(sessionId: string): void {
   patchSession(sessionId, { instructionCandidates: waiting.length ? waiting : undefined });
 }
 
-/** Set when `reportInstructionsWithoutPerson` ran: a yes given since puts nothing into force, so it is not looked for. */
+/** Set when `listInstructionsWithoutPerson` was done: a yes given since puts nothing into force, so it is not looked for. */
 const WITHOUT_PERSON_LISTED = "builder_instructions_without_person_listed";
 
 /**
- * Lists once, for a person, the owners' instructions in force that took effect with a yes that was not a person's: until
- * this was checked, any account's yes activated a version that needs one. Nothing is changed: they stay in force. Runs at
- * the first start of a version with that check, and never again.
+ * Lists once, for a person, the versions of the owners' instructions that a yes other than a person's accepted: until this
+ * was checked, any account's yes activated a version that needs one. Some were replaced since or never took effect, and
+ * the list says which are in force. Nothing is changed: those stay in force. Only a person's account can close the
+ * list. Runs at the first start of a version with that check, and never again once it was done. The scheduler starts right
+ * after it, so a failure is logged and tried again at the next start.
  */
 export function reportInstructionsWithoutPerson(): number {
+  try {
+    return listInstructionsWithoutPerson();
+  } catch (error) {
+    logger.error("could not list the instructions accepted without a person", { error: serializeError(error) });
+    return 0;
+  }
+}
+
+function listInstructionsWithoutPerson(): number {
   if (readMetadataValue(WITHOUT_PERSON_LISTED)) return 0;
   let reported = 0;
   for (const { id: projectId } of listAllProjects()) {
@@ -363,22 +377,23 @@ export function reportInstructionsWithoutPerson(): number {
     });
     const byPerson = new Set(accepted.filter((entry) => entry.person).map((entry) => entry.version));
     const lines = listPlaybooks({ projectIds: [projectId] }).flatMap((owner) => {
-      const path = owner.builderInstructions?.path;
+      const { path, blobId } = owner.builderInstructions ?? {};
       return accepted
         .filter((entry) => entry.version.startsWith(`${owner.id}:${path}:`) && !byPerson.has(entry.version))
-        .map((entry) => `- ${path} (${owner.name}): session ${entry.sessionId}, answered ${entry.answer.answeredAt.slice(0, 16).replace("T", " ")} UTC, decision ${entry.id}`);
+        .map((entry) => `- ${path} (${owner.name}): session ${entry.sessionId}, answered ${entry.answer.answeredAt.slice(0, 16).replace("T", " ")} UTC, decision ${entry.id}. ${entry.version.endsWith(`:${blobId ?? "deleted"}`) ? "This version is in force now." : "Another version is in force now."}`);
     });
     if (!lines.length) continue;
     createAttentionItem({
       projectId,
       severity: "warning",
-      title: "Instructions in force that no person accepted",
-      detail: `These changes to the instructions planners and builders follow needed a person, and were accepted by an account that is not a person's or not known to be. What took effect stays in force; nothing was changed. This is listed once.\n${lines.join("\n")}`,
-      recommendation: "Read these files as they are in force, and ask their owner for a change if a rule should not hold."
+      personOnly: true,
+      title: "Changes to builder instructions that no person is known to have accepted",
+      detail: `These changes to the instructions planners and builders follow needed a person, and the yes to them came from an account that is not a person's or not known to be. What is in force stays in force; nothing was changed. This is listed once, and only a person's account can close it.\n${lines.join("\n")}`,
+      recommendation: "Read these files as they are now, and ask their owner for a change if a rule should not hold."
     });
     reported += lines.length;
   }
   writeMetadataValue(WITHOUT_PERSON_LISTED, new Date().toISOString());
-  if (reported) logger.warn("instructions in force without a person's acceptance listed", { reported });
+  if (reported) logger.warn("instructions accepted without a person listed", { reported });
   return reported;
 }
