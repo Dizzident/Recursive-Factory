@@ -523,10 +523,11 @@ export interface ImprovementTask {
   /** A person allowed going over the budget once for this task; cleared when a session is created for it. */
   spendApprovedAt?: string;
   /**
-   * A question about starting this task was approved. `text` identifies what the task asked for then; `unused` until a
-   * plan is started on it, and again when that plan is split into its tasks (lib/autonomy/start-approval.ts).
+   * A question about starting this task was approved. `text` identifies what the task asked for then, `by` the kind of
+   * account that answered and `policy` the project's policy at the answer; `unused` until a plan is started on it, and
+   * again when that plan is split into its tasks (lib/autonomy/start-approval.ts).
    */
-  startApproval?: { text: string; unused?: true };
+  startApproval?: { text: string; by?: ActorKind; policy?: string; unused?: true };
   /** What the owners still asked for when a plan for this task ran out of revisions; the next plan's brief carries it. */
   ownerNotes?: string[];
   /** How many plans for this task the owners sent back after their revisions ran out; at the limit a person is asked. */

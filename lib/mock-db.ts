@@ -5007,6 +5007,7 @@ export function updatePlaybook(
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, playbookId)];
   const modelChanged = (normalized.model || undefined) !== (existing.model || undefined) || (normalized.effort || undefined) !== (existing.effort || undefined);
   if (modelChanged && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
+  if (normalized.budget.maxBudgetUsd > existing.budget.maxBudgetUsd && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_RAISES_COST);
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -6230,6 +6231,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
   return updated;
 }
 
+export const ONLY_PERSON_RAISES_COST = "Only a person can make a playbook cost more.";
 export const ONLY_PERSON_SETS_MODEL = "Only a person can change a model or effort.";
 
 /** A person's account that can still act. An unknown id is refused, like the operator's and a delegate's account. */

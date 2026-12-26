@@ -5,6 +5,7 @@ import type { Answerer } from "@/lib/autonomy/decisions";
 import { allowSessionOverBudget, clearFailures } from "@/lib/autonomy/guards";
 import { allowOverBudget, declineTasks, dispatchApprovedTasks, holdTasksForBudget, onSessionFailed, releaseRejectedSession, releaseWaitingPlan, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import { isRestarting, RESTART_MESSAGE, restartSession } from "@/lib/autonomy/recovery";
+import { policyVersion } from "@/lib/autonomy/start-approval";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { denyFromDecision } from "@/lib/claude/permission-requests";
 import { hasHostOwnedRuntimeForAppSession, hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
@@ -132,7 +133,8 @@ export async function runDecisionContinuation(
         allowOverBudget(action.taskIds);
       }
       const tryAgain = action.taskIds.length === 1 && isQuestionKey(item.decision!.dedupeKey, `escalate:task:${action.taskIds[0]}`);
-      const result = await dispatchApprovedTasks(action.taskIds, {}, { tryAgain, texts: item.decision!.taskTexts });
+      const answer = { texts: item.decision!.taskTexts, by: item.decision!.answer?.answeredByKind, policy: policyVersion(item.projectId) };
+      const result = await dispatchApprovedTasks(action.taskIds, {}, { ...answer, tryAgain });
       return result.status === "dispatched"
         ? `Work planned as session ${result.sessionId}.`
         : result.status === "failed"

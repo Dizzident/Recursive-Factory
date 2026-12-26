@@ -8,6 +8,7 @@ import {
   getPlaybookProposal,
   listPlaybookProposals,
   listFinishedPlaybookRunsByVersion,
+  ONLY_PERSON_RAISES_COST,
   updateImprovementTaskStatus,
   updatePlaybookProposal
 } from "@/lib/mock-db";
@@ -248,7 +249,7 @@ export function approveProposal(proposalId: string, userId: string, decider: Pro
   const playbook = getPlaybook(proposal.playbookId);
   if (!playbook) return { ok: false, error: "The playbook no longer exists." };
   // Checked again here: the playbook may have changed since the question was answered, and scripts call this directly.
-  if ((decider !== "answered" || isNonPersonAccount(userId)) && proposalRaisesCost(proposal)) return { ok: false, error: "Only a person can make a playbook cost more." };
+  if ((decider !== "answered" || isNonPersonAccount(userId)) && proposalRaisesCost(proposal)) return { ok: false, error: ONLY_PERSON_RAISES_COST };
   const problems = validateProposedChange(playbook, proposal.change);
   if (problems.length) return refused(problems);
   const config = applyChangeToConfig(snapshotPlaybook(playbook), proposal.change);

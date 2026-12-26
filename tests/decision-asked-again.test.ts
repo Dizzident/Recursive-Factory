@@ -14,15 +14,18 @@ vi.mock("@/lib/claude/one-shot", async (importOriginal) => ({
 import { ANSWER_SETTLES_MS, isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { answerDecision, requestDecision, requestDecisionAgain } from "@/lib/autonomy/decisions";
 import type { DecisionDraft } from "@/lib/autonomy/decisions";
+import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { declineTasks, dispatchApprovedTasks, dispatchProject, holdTasksForBudget, waitForPlanningForTests } from "@/lib/autonomy/dispatcher";
 import { clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { shownAdvice } from "@/lib/autonomy/recommendation";
 import { routeProposal } from "@/lib/autonomy/proposals";
 import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
+import { approvalOf, policyVersion, startIsApproved, textsOf } from "@/lib/autonomy/start-approval";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { getDb } from "@/lib/db/connection";
 import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import {
   answerDecisionItem,
@@ -31,6 +34,7 @@ import {
   getAttentionItem,
   getImprovementTask,
   getSessionById,
+  inviteUser,
   listAttentionItems,
   patchImprovementTask,
   transitionSessionStatus,
@@ -39,7 +43,7 @@ import {
 } from "@/lib/mock-db";
 import { createProposalsFromReport } from "@/lib/playbooks/proposals";
 import { sessionStepSentence } from "@/lib/session-step";
-import type { AttentionItem } from "@/lib/types";
+import type { AttentionItem, ImprovementTask } from "@/lib/types";
 import { ensureDeliveryRun } from "@/lib/workflows/delivery";
 import { advanceRun, cancelRun, startRun } from "@/lib/workflows/engine";
 import type { StepContext } from "@/lib/workflows/engine";
@@ -258,9 +262,32 @@ describe("a start a person approved", () => {
 
 /** Questions about starting tasks; a plan may ask on its own. */
 const starts = () => open().filter((item) => item.decision!.action.type === "dispatch_tasks");
-const approve = async (item: AttentionItem) => {
-  expect(await answerDecision({ itemId: item.id, user: admin, optionId: "approve" })).toMatchObject({ ok: true });
+type Answers = "person" | "operator" | "delegate" | "no recorded kind";
+const approve = async (item: AttentionItem, by: Answers = "person") => {
+  if (by === "no recorded kind") {
+    answerOnly(item, "approve", new Date().toISOString());
+    const answered = getAttentionItem(item.id)!;
+    const { answeredByKind: _kind, ...answer } = answered.decision!.answer!;
+    void _kind;
+    await runDecisionContinuation({ ...answered, decision: { ...answered.decision!, answer } }, item.decision!.options.find((option) => option.id === "approve")!, undefined, admin);
+  } else {
+    const user = by === "operator" ? { id: "u-operator" } : by === "delegate" ? inviteUser("delegate@t.invalid", "admin") : admin;
+    // The operator is no member of this test project, and only a member or an administrator may answer.
+    const membership = JSON.stringify({ id: "pm-operator", projectId: PROJECT, userId: user.id });
+    if (by === "operator") getDb().prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES ('project_member', 'pm-operator', ?, ?, ?)").run(membership, "2026-12-25T00:00:00.000Z", "2026-12-25T00:00:00.000Z");
+    if (by === "delegate") getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'delegate') WHERE type = 'user' AND id = ?").run(user.id);
+    expect(await answerDecision({ itemId: item.id, user, optionId: "approve" })).toMatchObject({ ok: true });
+    expect(getAttentionItem(item.id)!.decision!.answer!.answeredByKind).toBe(by);
+  }
   await waitForPlanningForTests();
+};
+const later = async (work: () => Promise<unknown>) => {
+  vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ANSWER_SETTLES_MS + 1000 });
+  try {
+    await work();
+  } finally {
+    vi.useRealTimers();
+  }
 };
 /** The planner of approved work and of later passes; how many tasks each plan covered. */
 function planner(answer: (input: ClaudeOneShotInput, tasks: number) => ClaudeOneShotResult) {
@@ -312,12 +339,12 @@ describe("the parts of an approved batch", () => {
   const many = planOf(Array.from({ length: 14 }, (_, index) => `lib/part-${index}.ts`));
   const batch = (first = "Tidy lib/a.ts", second = "Also tidy lib/a.ts") => [task(first).id, task(second).id];
   /** One question about both tasks is approved, and their common plan is split. */
-  async function splitApproved(ids: string[], whole: ClaudeOneShotResult, part: ClaudeOneShotResult = planOf(["lib/a.ts"])) {
+  async function splitApproved(ids: string[], whole: ClaudeOneShotResult, part: ClaudeOneShotResult = planOf(["lib/a.ts"]), by?: Answers) {
     const used = planner((_input, tasks) => (tasks > 1 ? whole : part));
     await dispatchProject(PROJECT, used.deps);
     expect(starts()).toHaveLength(1);
     expect(starts()[0].decision!.action).toMatchObject({ taskIds: expect.arrayContaining(ids) });
-    await approve(starts()[0]);
+    await approve(starts()[0], by);
     expect(used.plans).toEqual([2]);
     for (const id of ids) expect(getImprovementTask(id)).toMatchObject({ status: "queued", planAlone: true });
     return used;
@@ -348,11 +375,42 @@ describe("the parts of an approved batch", () => {
     expect(starts()).toHaveLength(1);
   });
 
-  it("ask when the task changed between the question and its answer", async () => {
-    const ids = batch();
-    const { plans, deps } = planner((_input, tasks) => (tasks > 1 ? capped("budget") : planOf(["lib/a.ts"])));
+  it.each(["operator", "delegate", "no recorded kind"] as const)("ask again when the batch was approved by: %s", async (by) => {
+    const { plans, deps } = await splitApproved(batch(), capped("budget"), undefined, by);
     await dispatchProject(PROJECT, deps);
-    for (const id of ids) patchImprovementTask(id, { reflectionText: "Changed." });
+    expect(plans).toEqual([2]);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("ask when the policy was saved since the answer, also when it is the same again", async () => {
+    const { plans, deps } = await splitApproved(batch(), capped("budget"));
+    setPolicy("autonomous", { taskDispatch: { application_update: { mode: "ask" } } });
+    setPolicy("guided");
+    await dispatchProject(PROJECT, deps);
+    expect(plans).toEqual([2]);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it.each([
+    ["the owners' notes", { ownerNotes: ["Also rotate the API key."] }],
+    ["the reflection", { reflectionText: "Someone should rotate the API key." }],
+    ["what the owners said about a larger plan", { askPlanApproval: { reasons: ["r"], concerns: ["Rotate the API key first."] } }]
+  ])("ask when a hard stop is only in %s, already when the question was raised", async (_name, patch) => {
+    const ids = batch();
+    for (const id of ids) patchImprovementTask(id, patch);
+    const { plans, deps } = await splitApproved(ids, capped("budget"));
+    await dispatchProject(PROJECT, deps);
+    expect(plans).toEqual([2]);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it("ask when they changed while the plan was written", async () => {
+    const ids = batch();
+    const { plans, deps } = planner((_input, tasks) => {
+      for (const id of ids) patchImprovementTask(id, { priority: 77 });
+      return tasks > 1 ? many : planOf(["lib/a.ts"]);
+    });
+    await dispatchProject(PROJECT, deps);
     await approve(starts()[0]);
     await dispatchProject(PROJECT, deps);
     expect(plans).toEqual([2]);
@@ -385,7 +443,7 @@ describe("the parts of an approved batch", () => {
   it("carry no approval when the batch started by itself, not even one from an earlier start", async () => {
     setPolicy("autonomous");
     const ids = batch();
-    for (const id of ids) patchImprovementTask(id, { startApproval: { text: "earlier" } });
+    for (const id of ids) patchImprovementTask(id, { startApproval: { text: textsOf([getImprovementTask(id)!])[id], by: "person", policy: policyVersion(PROJECT) } });
     const { deps } = planner(() => capped("budget"));
     await dispatchProject(PROJECT, deps);
     for (const id of ids) {
@@ -395,15 +453,41 @@ describe("the parts of an approved batch", () => {
   });
 });
 
+describe("what an approved start is compared with", () => {
+  const design = { record: "docs/decisions/1.md", fromTaskId: "it-1", slice: 1, title: "Part one" };
+  it.each<[string, Partial<ImprovementTask>]>([
+    ["type", { type: "scaffolding_update" }],
+    ["priority", { priority: 1 }],
+    ["description", { description: "x" }],
+    ["proposedChange", { proposedChange: "x" }],
+    ["reflectionText", { reflectionText: "x" }],
+    ["ownerNotes", { ownerNotes: ["x"] }],
+    ["designFirst", { designFirst: true }],
+    ["design", { design }],
+    ["askBeforeStart", { askBeforeStart: { reason: "x", categories: [] } }],
+    ["askPlanApproval", { askPlanApproval: { reasons: ["x"] } }]
+  ])("covers %s", (_field, patch) => {
+    const before = task("Tidy lib/a.ts");
+    const approved = (item: ImprovementTask) => startIsApproved({ ...item, startApproval: approvalOf(item, { texts: textsOf([before]), by: "person", policy: policyVersion(PROJECT) }) });
+    expect(approved(before)).toBe(true);
+    expect(approved({ ...before, ...patch })).toBe(false);
+  });
+
+  it("finds a hard stop in the title of a design's part", () => {
+    const part = { ...task("Tidy lib/a.ts"), design: { ...design, title: "Rotate the API key" } };
+    expect(startIsApproved({ ...part, startApproval: approvalOf(part, { texts: textsOf([part]), by: "person", policy: policyVersion(PROJECT) }) })).toBe(false);
+  });
+});
+
 describe("a start approved while new work is paused", () => {
-  async function approvedInPause() {
+  async function approvedInPause(by?: Answers) {
     setPolicy("guided");
     const { id } = task("Tidy lib/a.ts");
     const { plans, deps } = planner(() => planOf(["lib/a.ts"]));
     await dispatchProject(PROJECT, deps);
     patchImprovementTask(id, { dispatchAttempts: 1 });
     pauseDispatch(PROJECT, "u-admin");
-    await approve(starts()[0]);
+    await approve(starts()[0], by);
     expect(plans).toHaveLength(0);
     expect(getImprovementTask(id)!.dispatchAttempts).toBe(1);
     resumeDispatch(PROJECT);
@@ -419,20 +503,35 @@ describe("a start approved while new work is paused", () => {
   });
 
   it.each([
+    ["the policy was saved", () => setPolicy("guided")],
     ["the task changed", (id: string) => void patchImprovementTask(id, { ownerNotes: ["Do more."] })],
     ["it was held for the budget since", (id: string) => (holdTasksForBudget(PROJECT, [id]), void patchImprovementTask(id, { holdUntil: undefined }))],
     ["a person closed and requeued it since", (id: string) => (updateImprovementTaskStatus(id, "rejected"), void updateImprovementTaskStatus(id, "queued"))]
   ])("does not start by itself when %s", async (_name, change) => {
     const { id, plans, deps } = await approvedInPause();
     change(id);
-    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + ANSWER_SETTLES_MS + 1000 });
-    try {
-      await dispatchProject(PROJECT, deps);
-    } finally {
-      vi.useRealTimers();
-    }
+    await later(() => dispatchProject(PROJECT, deps));
     expect(plans).toHaveLength(0);
     expect(starts()).toHaveLength(1);
+  });
+
+  it.each(["operator", "delegate", "no recorded kind"] as const)("does not start by itself when it was approved by: %s", async (by) => {
+    const { plans, deps } = await approvedInPause(by);
+    await later(() => dispatchProject(PROJECT, deps));
+    expect(plans).toHaveLength(0);
+    expect(starts()).toHaveLength(1);
+  });
+
+  it.each(["spend", "rejected_plan", "gave_way"] as const)("keeps a hold of a task that is not blocked (%s), and clears it for a blocked one", async (holdReason) => {
+    const waiting = task("Tidy lib/a.ts").id;
+    const blocked = task("Tidy lib/b.ts").id;
+    const hold = { holdUntil: new Date(Date.now() + 60 * 60_000).toISOString(), holdReason };
+    patchImprovementTask(waiting, hold);
+    patchImprovementTask(blocked, { ...hold, dispatchState: "blocked" });
+    pauseDispatch(PROJECT, "u-admin");
+    await dispatchApprovedTasks([waiting, blocked]);
+    expect(getImprovementTask(waiting)).toMatchObject(hold);
+    expect(getImprovementTask(blocked)!.holdUntil).toBeUndefined();
   });
 
   it("leaves a task alone that is being planned", async () => {
@@ -449,6 +548,39 @@ describe("a start approved while new work is paused", () => {
     expect(getImprovementTask(id)!.startApproval).toBeUndefined();
     await dispatchProject(PROJECT, deps);
     expect(plans).toHaveLength(0);
+  });
+});
+
+describe("an answer about work that changed since the question", () => {
+  it("starts nothing, and the app asks about the work as it is now", async () => {
+    setPolicy("guided");
+    const { id } = task("Tidy lib/a.ts");
+    const { plans, deps } = planner(() => planOf(["lib/a.ts"]));
+    await dispatchProject(PROJECT, deps);
+    const [first] = starts();
+    patchImprovementTask(id, { ownerNotes: ["Do more."] });
+    await approve(first);
+    expect(plans).toHaveLength(0);
+    expect(getAttentionItem(first.id)!.decision!.answer!.outcome).toContain("changed after the question was asked");
+    await later(() => dispatchProject(PROJECT, deps));
+    expect(starts()).toHaveLength(1);
+    await approve(starts()[0]);
+    expect(plans).toHaveLength(1);
+  });
+
+  it("does not leave a blocked task blocked, nor clear its failures", async () => {
+    const { id } = task("Tidy lib/a.ts");
+    const { deps, plans } = planner(() => broken);
+    const max = loadPolicy(PROJECT).rules.escalation.maxFailures;
+    patchImprovementTask(id, { dispatchAttempts: max });
+    await dispatchProject(PROJECT, deps);
+    patchImprovementTask(id, { ownerNotes: ["Do more."] });
+    await approve(starts()[0]);
+    expect(plans).toHaveLength(0);
+    expect(getImprovementTask(id)).toMatchObject({ dispatchAttempts: max });
+    expect(getImprovementTask(id)!.dispatchState).toBeUndefined();
+    await dispatchProject(PROJECT, deps);
+    expect(starts()).toHaveLength(1);
   });
 });
 

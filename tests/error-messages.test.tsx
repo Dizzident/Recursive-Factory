@@ -37,7 +37,7 @@ import NewPlaybookPage from "@/app/(workspace)/playbooks/new/page";
 import PlaybooksPage from "@/app/(workspace)/playbooks/page";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { ADMIN_ERROR_CODES, adminErrorSentence, ERROR_CODES, errorCodes, errorSentences, FALLBACK_ERROR_SENTENCE } from "@/lib/error-messages";
-import { createPlaybook, createPlaybookProposal, createPlaybookRun, setRoleModel } from "@/lib/mock-db";
+import { createPlaybook, createPlaybookProposal, createPlaybookRun, setRoleModel, updatePlaybook } from "@/lib/mock-db";
 import { setHumanGrade, validateGradeInput } from "@/lib/playbooks/grading";
 import { MAX_PATTERNS } from "@/lib/playbooks/ownership";
 import { approveProposal, rejectProposal } from "@/lib/playbooks/proposals";
@@ -125,6 +125,9 @@ function producedMessages(): string[] {
   for (const result of [reason, rejectProposal(decided.proposal.id, "u-admin", "no"), approveProposal("pp-missing", "u-admin")]) {
     if (!result.ok) messages.push(result.error);
   }
+  const { projectId: _projectId, ...dearer } = playbook;
+  void _projectId;
+  messages.push(...failures(updatePlaybook(playbook.id, { ...dearer, budget: { ...dearer.budget, maxBudgetUsd: dearer.budget.maxBudgetUsd + 1 } }, { author: "u-operator" })));
   for (const [role, author] of [["reviewer", "u-admin"], ["planner", "u-operator"]] as const) {
     const refused = setRoleModel("p-recursive-core", role as "planner", {}, author);
     if (!refused.ok) messages.push(...refused.errors);
