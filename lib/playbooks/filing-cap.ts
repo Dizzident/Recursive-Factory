@@ -1,9 +1,9 @@
 /**
  * How many tasks the owners' own reviews may add to a project's queue in one day (UTC): the scheduled runs of owner
  * playbooks and the daily owners' review together. A review a person started is neither limited nor counted. A finding
- * rated high or critical, or whose rating cannot be read, is always filed and counts; only the others wait. What is left
- * out is kept in one list, which the next review its owner takes part in reads: it files the finding if it still holds.
- * Once one has judged it, it is not shown again.
+ * rated high or critical, or whose rating cannot be read, is not held back by it and counts; only the others wait. What is left
+ * out, by it or by the limit per run, is kept in one list, which the next review its owner takes part in reads: it files the finding if it still holds.
+ * Once one has judged it, it is not shown again. One rated high or critical stays until then, however long that takes.
  */
 import { listOpenImprovementTasksForProject, ownerFindingsLeftKey, ownerTasksFiledKey, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { oneLine, redactText } from "@/lib/playbooks/text";
@@ -54,7 +54,10 @@ export function countOwnerTask(projectId: string, now: Date = new Date()): void 
   writeMetadataValue(ownerTasksFiledKey(projectId), JSON.stringify({ day: dayOf(now), count: filedToday(projectId, now) + 1 }));
 }
 
-/** The list keeps this many findings, the most serious and then the newest, each for this long after it was last raised. */
+/**
+ * The list keeps this many findings, the most serious and then the newest, each for this long after it was last raised.
+ * Neither limit ends one that is rated high or critical before a finished review has judged it (`mustStay`).
+ */
 export const MAX_LEFT_OUT = 40;
 export const LEFT_OUT_DAYS = 14;
 
@@ -68,13 +71,15 @@ export interface LeftOutFinding {
   runId: string;
   /** When it was last left out. */
   at: string;
+  /** Only for one that must stay: when it was first left out without having been judged since. */
+  since?: string;
   /** What the task would have asked before starting, judged on the full text. A task filed later under this title keeps it. */
   askBeforeStart?: AskBeforeStart;
   /** A person's chat message reached the review that wrote it: the owners' next reviews see no text of it. */
   personInfluenced?: boolean;
   /** A finished review of its owner was shown it: it is kept only for `askBeforeStart`. */
   judged?: true;
-  /** The day (UTC) a person was told that it ends without having been read (lib/playbooks/left-out-notice.ts). */
+  /** The day (UTC) the members were told that it has no task (lib/playbooks/left-out-notice.ts). */
   noticedOn?: string;
 }
 
@@ -94,10 +99,13 @@ function storedLeftOut(projectId: string): LeftOutFinding[] {
 
 const save = (projectId: string, entries: readonly LeftOutFinding[]) => writeMetadataValue(ownerFindingsLeftKey(projectId), JSON.stringify(entries));
 
+/** Neither its age nor the length of the list ends it: it is serious, or its rating cannot be read, and nobody has judged it. */
+export const mustStay = (entry: LeftOutFinding): boolean => !entry.judged && mustBeFiled(readLevel(entry.level));
+
 function currentLeftOut(projectId: string, now: Date): LeftOutFinding[] {
   const oldest = new Date(now.getTime() - LEFT_OUT_DAYS * 24 * 60 * 60_000).toISOString();
   const open = listOpenImprovementTasksForProject(projectId);
-  return storedLeftOut(projectId).filter((entry) => entry.at >= oldest && !open.some((task) => sameTitle(task.description, entry.title)));
+  return storedLeftOut(projectId).filter((entry) => (mustStay(entry) || entry.at >= oldest) && !open.some((task) => sameTitle(task.description, entry.title)));
 }
 
 /** What has no task and has not been judged since, most serious first, then the longest waiting. */
@@ -110,16 +118,22 @@ export function leftOutFindings(projectId: string, now: Date = new Date()): Left
 /** Lists a finding that got no task; false when an open task with its title exists already. Raised again, it is listed once. */
 export function leaveOut(projectId: string, finding: Omit<LeftOutFinding, "at">, now: Date = new Date()): boolean {
   if (listOpenImprovementTasksForProject(projectId).some((task) => sameTitle(task.description, finding.title))) return false;
+  const earlier = findLeftOut(projectId, finding.title);
+  const kept = earlier && mustStay(earlier) ? earlier : undefined;
+  // Another owner's milder finding under the same title does not judge it, so it takes nothing from it.
+  if (kept && kept.ownerId !== finding.ownerId && !mustBeFiled(finding.level)) return true;
   const entry: LeftOutFinding = {
     ...finding,
     title: redactText(finding.title.trim()),
     detail: redactText(finding.detail),
     recommendation: redactText(finding.recommendation),
-    askBeforeStart: finding.askBeforeStart ?? findLeftOut(projectId, finding.title)?.askBeforeStart,
-    at: now.toISOString()
+    askBeforeStart: finding.askBeforeStart ?? earlier?.askBeforeStart,
+    at: now.toISOString(),
+    ...(mustBeFiled(finding.level) ? { since: kept ? (kept.since ?? kept.at) : now.toISOString(), noticedOn: kept?.noticedOn } : {})
   };
   const others = currentLeftOut(projectId, now).filter((other) => !sameTitle(other.title, entry.title));
-  save(projectId, [entry, ...others].sort((a, b) => Number(Boolean(a.judged)) - Number(Boolean(b.judged)) || mostSeriousFirst(a, b) || b.at.localeCompare(a.at)).slice(0, MAX_LEFT_OUT));
+  const sorted = [entry, ...others].sort((a, b) => Number(Boolean(a.judged)) - Number(Boolean(b.judged)) || mostSeriousFirst(a, b) || b.at.localeCompare(a.at));
+  save(projectId, sorted.filter((other, index) => index < MAX_LEFT_OUT || mustStay(other)));
   return true;
 }
 
@@ -132,11 +146,17 @@ export function markJudged(projectId: string, shown: readonly ShownLeftOut[]): v
   save(projectId, storedLeftOut(projectId).map((entry) => (shown.some((seen) => seen.at === entry.at && sameTitle(seen.title, entry.title)) ? { ...entry, judged: true as const } : entry)));
 }
 
-/** The findings no review was shown the text of that end before `until`, or have ended, and that no person was told of. */
-export function unreadEnding(projectId: string, until: Date): LeftOutFinding[] {
+/**
+ * What the members were not told of yet: a serious finding that has waited since before `waitingSince` without being
+ * judged, and any other that no review is shown the text of and that ends before `until`, or has ended.
+ */
+export function untoldLeftOut(projectId: string, until: Date, waitingSince: Date): LeftOutFinding[] {
   const before = new Date(until.getTime() - LEFT_OUT_DAYS * 24 * 60 * 60_000).toISOString();
   const open = listOpenImprovementTasksForProject(projectId);
-  return storedLeftOut(projectId).filter((entry) => entry.personInfluenced && !entry.noticedOn && entry.at < before && !open.some((task) => sameTitle(task.description, entry.title)));
+  return storedLeftOut(projectId).filter((entry) => {
+    if (entry.noticedOn || open.some((task) => sameTitle(task.description, entry.title))) return false;
+    return mustStay(entry) ? (entry.since ?? entry.at) < waitingSince.toISOString() : Boolean(entry.personInfluenced) && entry.at < before;
+  });
 }
 
 export const noticedOn = (projectId: string, day: string): boolean => storedLeftOut(projectId).some((entry) => entry.noticedOn === day);
@@ -158,11 +178,12 @@ export function settleLeftOut(projectId: string, title: string): void {
  */
 export function describeLeftOut(entries: readonly LeftOutFinding[], maxChars: number): { text?: string; shown: ShownLeftOut[] } {
   if (!entries.length) return { shown: [] };
-  const intro = "These got no task because a limit on the owners' tasks was reached. Check each one of your own area: if it still holds, raise it again under exactly the same title; if not, leave it. You are shown each of them once.";
+  const intro = "These got no task because a limit on the owners' tasks, by the day or by the run, was reached. Check each one of your own area: if it still holds, raise it again under exactly the same title; if not, leave it. You are shown each of them once.";
   const lines = [intro];
   const shown: ShownLeftOut[] = [];
   let room = maxChars - intro.length - 60;
-  for (const entry of entries) {
+  // Those whose text is held back come last: they can stay for good, and must not keep one that can be judged from being shown.
+  for (const entry of [...entries.filter((one) => !one.personInfluenced), ...entries.filter((one) => one.personInfluenced)]) {
     const head = `- [${entry.level}] ${oneLine(entry.owner, 80)}, ${entry.at.slice(0, 10)}`;
     const line = entry.personInfluenced
       ? `${head}: (text held back; run ${entry.runId})`

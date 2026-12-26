@@ -161,7 +161,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
     improvements = cited.sort(mostSeriousFirst);
   }
   // An owner's scheduled review files at most what is left of the project's daily number, the most serious first. A high
-  // or critical finding is always filed. What gets no task is listed for the owners' next reviews.
+  // or critical finding does not wait for that number. What gets no task is listed for the owners' next reviews.
   const daily = Boolean(playbook.owner) && run.trigger !== "manual";
   if (daily) improvements = [...improvements].sort(mostSeriousFirst);
   const mayFile = () => !daily || ownerTasksLeft(playbook.projectId, now) > 0;

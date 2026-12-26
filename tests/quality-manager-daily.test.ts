@@ -11,9 +11,9 @@ import { createImprovementTaskFromPlaybook, createPlaybookRun, deleteProjectWith
 import { collectQualitySignals } from "@/lib/playbooks/collectors/quality-signals";
 import { areNewTasksHeld, holdNewTasks } from "@/lib/dispatch/pause";
 import { runAutopilotScan } from "@/lib/autonomy/autopilot";
-import { DEFAULT_OWNER_TASKS_PER_DAY, describeLeftOut, leaveOut, leftOutFindings, MAX_LEFT_OUT, ownerTasksPerDay } from "@/lib/playbooks/filing-cap";
+import { DEFAULT_OWNER_TASKS_PER_DAY, describeLeftOut, leaveOut, leftOutFindings, markJudged, MAX_LEFT_OUT, ownerTasksPerDay } from "@/lib/playbooks/filing-cap";
 import type { LeftOutFinding } from "@/lib/playbooks/filing-cap";
-import { noteUnreadEnding } from "@/lib/playbooks/left-out-notice";
+import { noteUnjudged } from "@/lib/playbooks/left-out-notice";
 import { applyPlaybookReport, citesFileLine } from "@/lib/playbooks/output";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { executePlaybookRun } from "@/lib/playbooks/runner";
@@ -240,7 +240,7 @@ describe("the daily number of tasks from the owners' own reviews", () => {
     expect(shown.map((seen) => seen.title)).toEqual(["First", "Second"]);
     expect(text).not.toContain("Hidden");
     expect(text).not.toContain("Third");
-    expect(text).toContain("[1 more for a later review]");
+    expect(text).toContain("[2 more for a later review]");
     expect(text!.length).toBeLessThanOrEqual(1500);
     expect(describeLeftOut([], 1500)).toEqual({ shown: [] });
   });
@@ -250,16 +250,16 @@ describe("the daily number of tasks from the owners' own reviews", () => {
     const start = new Date("2026-12-26T05:00:00.000Z");
     const at = (days: number) => new Date(start.getTime() + days * DAY);
     const hidden = (title: string, now = start, personInfluenced = true) => leaveOut(FACTORY, { title, detail: "purple-elephant", recommendation: "r", level: "warning", ownerId: "pb", owner: "Security", runId: "wr-77", personInfluenced }, now);
-    const notices = () => listAttentionItems({ projectIds: [FACTORY] }).filter((item) => item.title.startsWith("Owners' findings that end unread"));
+    const notices = () => listAttentionItems({ projectIds: [FACTORY] }).filter((item) => item.title.startsWith("Owners' findings without a task"));
 
     it("is told to the project's members once, shortly before it ends, without its text", () => {
       hidden("Rotate the purple-elephant key");
       hidden("Readable", start, false);
-      expect(noteUnreadEnding(FACTORY, at(11.9))).toBe(false);
+      expect(noteUnjudged(FACTORY, at(11.9))).toBe(false);
       expect(notices()).toEqual([]);
-      expect(noteUnreadEnding(FACTORY, at(12.1))).toBe(true);
-      expect(noteUnreadEnding(FACTORY, at(12.2))).toBe(false);
-      expect(noteUnreadEnding(FACTORY, at(13.2))).toBe(false);
+      expect(noteUnjudged(FACTORY, at(12.1))).toBe(true);
+      expect(noteUnjudged(FACTORY, at(12.2))).toBe(false);
+      expect(noteUnjudged(FACTORY, at(13.2))).toBe(false);
       const [notice, ...more] = notices();
       expect(more).toEqual([]);
       expect(notice).toMatchObject({ membersOnly: true, status: "open", link: `/projects/${FACTORY}/workflows/wr-77` });
@@ -271,10 +271,10 @@ describe("the daily number of tasks from the owners' own reviews", () => {
     it("shares one notice a day with the others", () => {
       hidden("One");
       hidden("Two", at(0.3));
-      expect(noteUnreadEnding(FACTORY, at(12.1))).toBe(true);
+      expect(noteUnjudged(FACTORY, at(12.1))).toBe(true);
       // The second one ends within two days now, but this day has its notice.
-      expect(noteUnreadEnding(FACTORY, at(12.4))).toBe(false);
-      expect(noteUnreadEnding(FACTORY, at(13))).toBe(true);
+      expect(noteUnjudged(FACTORY, at(12.4))).toBe(false);
+      expect(noteUnjudged(FACTORY, at(13))).toBe(true);
       expect(notices()).toHaveLength(2);
       expect(notices().map((item) => item.detail.match(/ends on/g)!.length)).toEqual([1, 1]);
     });
@@ -282,13 +282,90 @@ describe("the daily number of tasks from the owners' own reviews", () => {
     it("is not told of when it got a task meanwhile", () => {
       hidden("Filed");
       createImprovementTaskFromPlaybook({ projectId: FACTORY, title: "Filed", detail: "d", recommendation: "r" });
-      expect(noteUnreadEnding(FACTORY, at(13))).toBe(false);
+      expect(noteUnjudged(FACTORY, at(13))).toBe(false);
     });
 
     it("is looked for by the periodic scan", async () => {
       hidden("Old", new Date(Date.now() - 13 * DAY));
       await runAutopilotScan();
       expect(notices()).toHaveLength(1);
+    });
+  });
+
+  describe("a left-out finding rated high or critical, or without a readable rating", () => {
+    const DAY = 24 * 3_600_000;
+    const start = new Date("2026-12-26T05:00:00.000Z");
+    const at = (days: number) => new Date(start.getTime() + days * DAY);
+    const entry = (title: string, extra: Partial<LeftOutFinding> = {}) => ({ title, detail: "purple-elephant", recommendation: "r", level: "critical" as const, ownerId: owner("Security").id, owner: "Security", runId: "wr-77", ...extra });
+    const titles = (now: Date) => leftOutFindings(FACTORY, now).map((one) => one.title);
+    const notices = () => listAttentionItems({ projectIds: [FACTORY] }).filter((item) => item.title.startsWith("Owners' findings without a task"));
+
+    it.each(["critical", "high", undefined, "blocker"])("rated %s, left out by the limit per run, does not end by age and is still shown after months", async (level) => {
+      const quality = manager();
+      const findings = Array.from({ length: 9 }, (_, i) => ({ ...improvement(`Serious ${i}`), ...(level === undefined || level === "blocker" ? { severity: level as never } : level === "high" ? { severity: "warning" as const, high: true as const } : { severity: "critical" as const }) }));
+      const started = createPlaybookRun({ playbookId: quality.id, trigger: "schedule" })!;
+      updatePlaybookRun(started.id, { status: "completed" });
+      applyPlaybookReport(quality, started, { summary: "s", health: "ok", findings }, start);
+      expect(titles(at(100))).toHaveLength(1);
+      expect(await ownerRun(manager().name, at(100), [])).toContain("Serious ");
+      // One finished run was shown it: judged.
+      expect(titles(at(100))).toEqual([]);
+    });
+
+    it("stays when the list is full of newer ones, and ends like any other once it was judged", () => {
+      leaveOut(FACTORY, entry("First"), start);
+      for (let i = 0; i < MAX_LEFT_OUT + 3; i++) leaveOut(FACTORY, entry(`Later ${i}`), at(1));
+      leaveOut(FACTORY, entry("Mild", { level: "warning" }), at(1));
+      expect(titles(at(20))).toHaveLength(MAX_LEFT_OUT + 4);
+      expect(titles(at(20))).toContain("First");
+      expect(titles(at(20))).not.toContain("Mild");
+      markJudged(FACTORY, [{ title: "First", at: start.toISOString(), ownerId: "pb" }]);
+      expect(titles(at(1))).not.toContain("First");
+    });
+
+    it("is told to the members once after two days without a judgement, without its text, whichever limit left it out", () => {
+      leaveOut(FACTORY, entry("Rotate the purple-elephant key"), start);
+      expect(noteUnjudged(FACTORY, at(1.9))).toBe(false);
+      expect(noteUnjudged(FACTORY, at(2.1))).toBe(true);
+      expect(noteUnjudged(FACTORY, at(5))).toBe(false);
+      const [notice, ...more] = notices();
+      expect(more).toEqual([]);
+      expect(notice).toMatchObject({ membersOnly: true, status: "open" });
+      expect(notice.detail).toContain("5 a day, or 8 for one run");
+      expect(notice.detail).toContain("[critical] Security, left out on 2026-12-26, it stays listed until");
+      expect(JSON.stringify(notice)).not.toContain("purple-elephant");
+    });
+
+    it("is told of although every review raises it again and is stopped by the limit again", () => {
+      for (const day of [0, 1, 2, 3]) leaveOut(FACTORY, entry("Again"), at(day));
+      expect(noteUnjudged(FACTORY, at(3))).toBe(true);
+      leaveOut(FACTORY, entry("Again"), at(4));
+      expect(noteUnjudged(FACTORY, at(4))).toBe(false);
+      expect(notices()[0].detail).toContain("left out on 2026-12-26");
+    });
+
+    it("starts anew when it is raised again after it was judged", () => {
+      leaveOut(FACTORY, entry("Back"), start);
+      markJudged(FACTORY, [{ title: "Back", at: start.toISOString(), ownerId: "pb" }]);
+      expect(noteUnjudged(FACTORY, at(3))).toBe(false);
+      leaveOut(FACTORY, entry("Back"), at(3));
+      expect(noteUnjudged(FACTORY, at(4))).toBe(false);
+      expect(noteUnjudged(FACTORY, at(5.1))).toBe(true);
+    });
+
+    it("is not replaced by another owner's milder finding under its title, but by its own owner's", () => {
+      leaveOut(FACTORY, entry("Shared title"), start);
+      leaveOut(FACTORY, entry("Shared title", { level: "info", ownerId: "other", owner: "Architect" }), at(1));
+      expect(leftOutFindings(FACTORY, at(30))).toMatchObject([{ title: "Shared title", level: "critical", owner: "Security" }]);
+      leaveOut(FACTORY, entry("Shared title", { level: "info" }), at(1));
+      expect(leftOutFindings(FACTORY, at(1))).toMatchObject([{ level: "info" }]);
+      expect(leftOutFindings(FACTORY, at(30))).toEqual([]);
+    });
+
+    it("whose text is held back never keeps one that can be judged from being shown", () => {
+      const listed = (title: string, extra: Partial<LeftOutFinding> = {}): LeftOutFinding => ({ ...entry(title), at: start.toISOString(), ...extra });
+      const { shown } = describeLeftOut([...Array.from({ length: 30 }, (_, i) => listed(`Hidden ${i}`, { personInfluenced: true })), listed("Readable", { level: "warning" })], 1000);
+      expect(shown.map((one) => one.title)).toEqual(["Readable"]);
     });
   });
 
