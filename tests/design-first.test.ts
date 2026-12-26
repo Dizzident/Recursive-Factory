@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { buildSessionBrief, dispatchProject, groupTasks, planSentBackTasksAlone } from "@/lib/autonomy/dispatcher";
-import { createDesignSlices, designSummary, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
+import { MAX_SLICES, createDesignSlices, designSummary, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
 import {
   createImprovementTaskFromPlaybook,
   getImprovementTask,
@@ -20,6 +20,8 @@ import {
   transitionSessionStatus
 } from "@/lib/mock-db";
 import * as mockDb from "@/lib/mock-db";
+import { detectHardStops } from "@/lib/autonomy/policy";
+import { askWords } from "@/lib/playbooks/ask-words";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { ImprovementTask } from "@/lib/types";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -65,11 +67,11 @@ function task(overrides: Partial<ImprovementTask> = {}): ImprovementTask {
 }
 
 /** A design-first task whose session was accepted, and optionally merged. */
-function acceptedDesign(options: { merged?: boolean; label?: boolean } = {}) {
+function acceptedDesign(options: { merged?: boolean; label?: boolean; title?: string } = {}) {
   const made = createImprovementTaskFromPlaybook({
     projectId: PROJECT,
     sourceSessionId: "s-origin",
-    title: `Build the Release Manager ${Math.random()}`,
+    title: options.title ?? `Build the Release Manager ${Math.random()}`,
     detail: "why",
     recommendation: "how",
     priority: 90,
@@ -365,6 +367,253 @@ describe("a design's marks that ask a person", () => {
       expect(slice.askPlanApproval!.reasons).toEqual(expect.arrayContaining([...PLAN.reasons, expect.stringContaining("Too large.")]));
       expect(slice.askPlanApproval!.concerns).toEqual([...PLAN.concerns, "Split it."]);
     }
+  });
+});
+
+describe("the title of a slice task", () => {
+  const LONG = "Tidy the list so that people can find what they need. ".repeat(7).trim();
+  const TITLES = ["Read the list", "x".repeat(160), "Sort it", "Show it"];
+  const record = (titles: string[]) => `# Record\n\n## Slices\n${titles.map((title, index) => `### Slice ${index + 1}: ${title}\nDo part ${index + 1}.\n`).join("")}`;
+  const read = (titles: string[]) => reader([{ path: RECORD_FILE, content: record(titles) }]);
+  const notices = (designId: string) => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title.startsWith(`Design for ${designId}`));
+
+  it("keeps the slice's number and whole title when the design's description is long, so every slice is queued", () => {
+    expect(LONG.length).toBeGreaterThan(300);
+    const { task: design } = acceptedDesign({ title: LONG });
+    expect(createDesignSlices(PROJECT, { read: read(TITLES) })).toHaveLength(TITLES.length);
+    const slices = slicesOf(design.id);
+    expect(new Set(slices.map((slice) => slice.description)).size).toBe(TITLES.length);
+    slices.forEach((slice, index) => {
+      expect(slice.description.length).toBeLessThanOrEqual(300);
+      expect(slice.description.endsWith(`… (slice ${index + 1}: ${TITLES[index]})`)).toBe(true);
+      // Cut between words.
+      const start = slice.description.split("…")[0];
+      expect(LONG.startsWith(`${start} `)).toBe(true);
+      expect(start.length).toBeGreaterThan(100);
+    });
+    expect(getImprovementTask(design.id)!.designSlices).toEqual({ taskIds: slices.map((slice) => slice.id), record: RECORD_FILE, at: expect.any(String) });
+    expect(notices(design.id)).toEqual([]);
+    // The app's own words around the kept title name no risk themselves.
+    for (const slice of slices) {
+      expect(slice.askBeforeStart).toBeUndefined();
+      expect([...detectHardStops(slice.proposedChange), ...askWords(slice.proposedChange)]).toEqual([]);
+    }
+  });
+
+  it("is cut inside a word that leaves no other place, never inside a character", () => {
+    const { task: design } = acceptedDesign({ title: "😀".repeat(200) });
+    expect(createDesignSlices(PROJECT, { read: read(["Odd", "Even"]) })).toHaveLength(2);
+    for (const slice of slicesOf(design.id)) {
+      expect(slice.description.length).toBeLessThanOrEqual(300);
+      expect(slice.description).toMatch(/^(?:😀)+… \(slice \d: \S+\)$/u);
+    }
+  });
+
+  it("is unchanged, like the proposed change, when it fits: up to exactly 300 characters", () => {
+    const suffix = " (slice 1: Read the list)";
+    for (const title of ["Tidy the list", "y".repeat(300 - suffix.length)]) {
+      const { task: design } = acceptedDesign({ title });
+      createDesignSlices(PROJECT, { read: read(["Read the list"]) });
+      const [slice] = slicesOf(design.id);
+      expect(slice.description).toBe(`${title}${suffix}`);
+      expect(slice.proposedChange).toBe("Do part 1.");
+    }
+  });
+
+  /** What the task's title was before titles were shortened this way. */
+  const oldTitle = (description: string, suffix: string) => `${description}${suffix}`.slice(0, 300);
+
+  it("loses no words for later checks: what is cut from it stays in the proposed change", () => {
+    const description = `${"Tidy the list ".repeat(18)}then reset the password of every user ${"and tidy again ".repeat(10)}`.trim();
+    expect(description.indexOf("password")).toBeGreaterThan(260); // past what the title keeps
+    expect(description.indexOf("password")).toBeLessThan(290);
+    const { task: design } = acceptedDesign({ title: description });
+    createDesignSlices(PROJECT, { read: read(["Read the list"]) });
+    const [slice] = slicesOf(design.id);
+    expect(slice.description).not.toContain("password");
+    expect(slice.askBeforeStart?.reason).toContain("password");
+    expect(slice.proposedChange.startsWith("Do part 1.\n")).toBe(true);
+    expect(buildSessionBrief([slice])).toContain("password");
+    const before = detectHardStops(`${oldTitle(description, " (slice 1: Read the list)")}\nDo part 1.`);
+    expect(before).toEqual(["credentials"]);
+    expect(detectHardStops(`${slice.description}\n${slice.proposedChange}`)).toEqual(before);
+  });
+
+  it("loses no risk that only the description and the slice's title name together", () => {
+    const description = `${"Tidy the list ".repeat(18)}and then delete`;
+    const suffix = " (slice 1: Projects nobody uses)";
+    const padded = `${"Tidy ".repeat(2)}${description}`;
+    const { task: design } = acceptedDesign({ title: padded });
+    createDesignSlices(PROJECT, { read: read(["Projects nobody uses"]) });
+    const [slice] = slicesOf(design.id);
+    expect(slice.description).toContain("…");
+    const before = detectHardStops(`${oldTitle(padded, suffix)}\nDo part 1.`);
+    expect(before).toEqual(["deletion"]);
+    expect(detectHardStops(`${slice.description}\n${slice.proposedChange}`)).toEqual(before);
+  });
+});
+
+describe("slices that could not be queued", () => {
+  const record = (count: number, body = "Sort the list by name.") =>
+    `# Record\n\n## Slices\n${Array.from({ length: count }, (_, index) => `### Slice ${index + 1}: Part ${"abcdefghijkl"[index]}\n${index + 1 === 2 || index + 1 > MAX_SLICES ? body : "Sort the list by name."}\n`).join("")}`;
+  const read = (count: number, body?: string) => reader([{ path: RECORD_FILE, content: record(count, body) }]);
+  const notices = (designId: string) => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title.startsWith(`Design for ${designId}: `));
+  const blockSlice = (design: ImprovementTask, slice: number) =>
+    createImprovementTaskFromPlaybook({
+      projectId: PROJECT,
+      sourceSessionId: "s-o",
+      title: `${design.description} (slice ${slice}: Part ${"abcdefghijkl"[slice - 1]})`,
+      detail: "d",
+      recommendation: "r"
+    })!;
+  const PERSON = "check with a person";
+
+  it("are named in the task and in one inbox item when an open task has the same title, and the others are queued", () => {
+    const { task: design, session } = acceptedDesign();
+    blockSlice(design, 2);
+    const created = createDesignSlices(PROJECT, { read: read(3) });
+    expect(slicesOf(design.id).map((slice) => slice.design!.slice)).toEqual([1, 3]);
+    const stored = getImprovementTask(design.id)!.designSlices!;
+    expect(stored).toMatchObject({ taskIds: created, record: RECORD_FILE });
+    expect(stored.problem).toContain('“Part b”');
+    expect(stored.problem).toContain("same title");
+    expect(stored.problem).not.toContain("Part a");
+    expect(stored.problem).not.toContain("Part c");
+
+    const [item, ...more] = notices(design.id);
+    expect(more).toEqual([]);
+    expect(item).toMatchObject({ status: "open", severity: "warning", link: `/projects/${PROJECT}/sessions/${session.id}` });
+    expect(item.detail).toContain('“Part b”');
+    expect(item.detail).toContain(RECORD_FILE);
+    expect(item.recommendation).toContain("new session");
+    expect(item.recommendation).not.toContain(PERSON);
+
+    const summary = designSummary(design.id)!;
+    expect(summary).not.toContain("No build tasks");
+    for (const part of [RECORD_FILE, ...created, '“Part b”']) expect(summary).toContain(part);
+
+    const audited = mockDb.listAutopilotAudit(PROJECT).find((entry) => entry.summary.endsWith(`from the design for ${design.id}`))!;
+    expect(audited.summary).toContain("Queued 2 of 3 slices");
+    expect(audited.outcome).toContain("Not queued: slice 2.");
+    expect(audited.outcome).not.toContain("Part b");
+
+    // A later pass does nothing more.
+    expect(createDesignSlices(PROJECT, { read: read(3) })).toEqual([]);
+    expect(slicesOf(design.id)).toHaveLength(2);
+    expect(notices(design.id)).toHaveLength(1);
+  });
+
+  it("are named when they are past the limit, and no task is made for them", () => {
+    const { task: design } = acceptedDesign();
+    expect(createDesignSlices(PROJECT, { read: read(10) })).toHaveLength(MAX_SLICES);
+    expect(slicesOf(design.id).map((slice) => slice.design!.slice)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+    const { problem } = getImprovementTask(design.id)!.designSlices!;
+    const [item] = notices(design.id);
+    for (const text of [problem!, item.detail]) {
+      for (const title of ['“Part i”', '“Part j”', `at most ${MAX_SLICES}`]) expect(text).toContain(title);
+      expect(text).not.toContain('“Part h”');
+    }
+  });
+
+  it("keep their number, title and reason in the inbox when the title ends in a word that redaction looks for", () => {
+    const { task: design } = acceptedDesign();
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: `${record(MAX_SLICES)}### Slice 9: Rotate the token\nDo it.\n` }]) });
+    expect(notices(design.id)[0].detail).toContain(`Slice 9 (“Rotate the token”) was not queued because the app queues at most ${MAX_SLICES} slices`);
+  });
+
+  it.each(["Rotate the token:", "Rotate the token: 'new", 'Set password="'])("keep every number and reason in the inbox when a title could start a secret value (%s)", (title) => {
+    const { task: design } = acceptedDesign({ title: `Rework the token: ${Math.random()} "` });
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: `${record(MAX_SLICES)}### Slice 9: ${title}\nDo it.\n### Slice 10: Tell 'them' "now"\nDo it.\n` }]) });
+    const { detail } = notices(design.id)[0];
+    expect(detail).toContain("2 of 10 slices were not queued");
+    expect(detail).toContain("Slice 9 (");
+    expect(detail).toContain("Slice 10 (“Tell ’them’ ”now””) was not queued because");
+    expect(detail.match(/because the app queues at most/g)).toHaveLength(2);
+  });
+
+  it("are named when a second record the merge added has slices too", () => {
+    const { task: design } = acceptedDesign();
+    const other = "docs/decisions/0044-other.md";
+    const files = [{ path: RECORD_FILE, content: record(2) }, { path: other, content: "# Other\n\n## Slices\n### Slice 1: Extra\nChange the password rules.\n" }];
+    expect(createDesignSlices(PROJECT, { read: reader(files) })).toHaveLength(2);
+    expect(getImprovementTask(design.id)!.designSlices!.problem).toMatch(new RegExp(`^1 of 3 slices .*“Extra”.*${other}`));
+    expect(notices(design.id)).toHaveLength(1);
+    expect(notices(design.id)[0].detail).toContain(other);
+    expect(notices(design.id)[0].recommendation).toContain(PERSON);
+  });
+
+  it("are reported before the design counts as handled when its record has no slices at all", () => {
+    const { task: design } = acceptedDesign();
+    const patched = vi.spyOn(mockDb, "patchImprovementTask").mockImplementation(() => {
+      throw new Error("stopped");
+    });
+    try {
+      expect(() => createDesignSlices(PROJECT, { read: reader([]) })).toThrow("stopped");
+    } finally {
+      patched.mockRestore();
+    }
+    const title = `Design for ${design.id} was merged without slices`;
+    const items = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title === title);
+    expect(items()).toHaveLength(1);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(1);
+    expect(getImprovementTask(design.id)!.designSlices?.problem).toBeTruthy();
+  });
+
+  it("leave a design with no build tasks when none could be queued", () => {
+    const { task: design } = acceptedDesign();
+    for (const slice of [1, 2]) blockSlice(design, slice);
+    expect(createDesignSlices(PROJECT, { read: read(2) })).toEqual([]);
+    expect(getImprovementTask(design.id)!.designSlices).toMatchObject({ taskIds: [], problem: expect.stringContaining('“Part a”') });
+    expect(designSummary(design.id)).toContain("No build tasks from this design");
+    expect(notices(design.id)).toHaveLength(1);
+  });
+
+  it("are reported before the design counts as handled, so a stop in between loses nothing and repeats nothing", () => {
+    const { task: design } = acceptedDesign();
+    blockSlice(design, 2);
+    const patch = mockDb.patchImprovementTask;
+    const patched = vi.spyOn(mockDb, "patchImprovementTask").mockImplementation((id, change) => {
+      if (id === design.id) throw new Error("stopped");
+      return patch(id, change);
+    });
+    try {
+      expect(() => createDesignSlices(PROJECT, { read: read(3) })).toThrow("stopped");
+    } finally {
+      patched.mockRestore();
+    }
+    expect(getImprovementTask(design.id)!.designSlices).toBeUndefined();
+    expect(notices(design.id)).toHaveLength(1);
+    const made = slicesOf(design.id).map((slice) => slice.id);
+    expect(made).toHaveLength(2);
+
+    createDesignSlices(PROJECT, { read: read(3) });
+
+    expect(notices(design.id)).toHaveLength(1);
+    expect(slicesOf(design.id).map((slice) => slice.id)).toEqual(made);
+    expect(getImprovementTask(design.id)!.designSlices).toMatchObject({ taskIds: made, problem: expect.any(String) });
+  });
+
+  it.each([
+    ["the design asks before it starts", { askBeforeStart: { reason: "Marked.", categories: [] } }, undefined],
+    ["the design asks before its plan is approved", { askPlanApproval: { reasons: ["Marked."] } }, undefined],
+    ["a slice that was not queued names a risk", {}, "Change the password rules."]
+  ])("say to check with a person first when %s", (_when, marks, body) => {
+    const { task: design } = acceptedDesign();
+    patchImprovementTask(design.id, marks);
+    blockSlice(design, 2);
+    createDesignSlices(PROJECT, { read: read(3, body) });
+    expect(notices(design.id)[0].recommendation).toContain(PERSON);
+  });
+
+  it("say so for a risk in a slice past the limit too, but not for one in a slice that was queued", () => {
+    const past = acceptedDesign().task;
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: `${record(MAX_SLICES)}### Slice 9: Last\nChange the password rules.\n` }]) });
+    expect(notices(past.id)[0].recommendation).toContain(PERSON);
+    const queued = acceptedDesign().task;
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: record(9).replace("Sort the list by name.", "Change the password rules.") }]) });
+    expect(slicesOf(queued.id)[0].askBeforeStart).toBeDefined();
+    expect(notices(queued.id)[0].recommendation).not.toContain(PERSON);
   });
 });
 

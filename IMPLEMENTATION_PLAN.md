@@ -1322,3 +1322,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-1006: the cost summary says that runs with no recorded model are no baseline, and which models still have open tasks
 - [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
 - [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started
+
+## it-1017: slices of a design with a long description (s-1606, 2026-12-26)
+
+- [x] it-1017: every slice of a merged design becomes its own task however long the design's description is, because only the description is shortened in the title; a slice that still cannot be queued is named in `designSlices.problem` and in one inbox item (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`)
+- [ ] it-1017, person: check whether designs with long descriptions that were handled before this fix lost slices; the fix does not repair them
