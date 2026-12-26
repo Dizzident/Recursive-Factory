@@ -9,8 +9,10 @@ import { limitWork, plainText, tokenize, worked } from "./source";
 export const DEPLOY = /^scripts\/deploy-[^/]+\.sh$/;
 /** Run by a timer on the server; no deploy script names it. */
 const UPDATER = /^scripts\/host-updater\.sh$/;
-/** The Dockerfile starts it in each container. What it calls is not followed: a data upgrade has a check of its own (upgrade-guard.ts). */
+/** The Dockerfile starts it in each container. */
 const ENTRYPOINT = "scripts/container-entrypoint.sh";
+/** Not followed from there: every data upgrade changes it, and what an upgrade deletes has a check of its own (upgrade-guard.ts). */
+const UPGRADES = "scripts/run-data-upgrades.mjs";
 
 const COMMENT = /^\s*(?:#.*)?$/;
 /** Also an `echo` that can only say something: plain text, `$NAME` and `${NAME}`. Every other `${…}` can set or run something. */
@@ -77,12 +79,11 @@ export function scriptsCalled(path: string, text: string, tree: ReadonlySet<stri
 export async function serverScripts(tree: ReadonlySet<string>, read: (path: string) => Promise<string | undefined>): Promise<Set<string> | undefined> {
   const found = new Set([...tree].filter((path) => DEPLOY.test(path) || UPDATER.test(path) || path === ENTRYPOINT));
   for (const path of found) {
-    if (path === ENTRYPOINT) continue;
     const text = await read(path);
     if (text === undefined) return undefined;
     // Each file has the whole allowance: other checks may have counted since.
     limitWork();
-    for (const called of scriptsCalled(path, text, tree)) found.add(called);
+    for (const called of scriptsCalled(path, text, tree)) if (path !== ENTRYPOINT || called !== UPGRADES) found.add(called);
   }
   return found;
 }

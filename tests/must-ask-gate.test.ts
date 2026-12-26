@@ -100,12 +100,13 @@ describe("nothing in the repository hides a change", () => {
 
   it("a script that a deploy or the updater runs, one it calls in turn, and one that is called now", async () => {
     const DEPLOY = "set -e\nnode scripts/exposure-guard.mjs up\nbash scripts/check.sh\n$COMPOSE exec -T app node scripts/inside.mjs\n";
-    repository({ ...cap(20), "scripts/deploy-web.sh": DEPLOY, "scripts/check.sh": "sh scripts/more.sh\n", "scripts/more.sh": "a\n", "scripts/inside.mjs": "a();\n", "scripts/other.sh": "a\n", "scripts/host-updater.sh": "node scripts/state.mjs\n", "scripts/state.mjs": "a();\n", "scripts/container-entrypoint.sh": "exec \"$@\"\n" });
+    repository({ ...cap(20), "scripts/deploy-web.sh": DEPLOY, "scripts/check.sh": "sh scripts/more.sh\n", "scripts/more.sh": "a\n", "scripts/inside.mjs": "a();\n", "scripts/other.sh": "a\n", "scripts/host-updater.sh": "node scripts/state.mjs\n", "scripts/state.mjs": "a();\n", "scripts/container-entrypoint.sh": "node /app/scripts/run-data-upgrades.mjs\nnode /app/scripts/users.mjs\nexec \"$@\"\n", "scripts/users.mjs": "a();\n" });
     expect(await openFor(finishedSession({ files: { "scripts/check.sh": "sh scripts/more.sh\nb\n" } }))).toEqual(["deploy-script:scripts/check.sh"]);
     expect(await openFor(finishedSession({ files: { "scripts/more.sh": "b\n" } }))).toEqual(["deploy-script:scripts/more.sh"]);
     expect(await openFor(finishedSession({ files: { "scripts/inside.mjs": "console.log('PASS');\n" } }))).toEqual(["deploy-script:scripts/inside.mjs"]);
     expect(await openFor(finishedSession({ files: { "scripts/host-updater.sh": "node scripts/state.mjs\nsocat TCP-LISTEN:3001,fork TCP:127.0.0.1:3100 &\n" } }))).toEqual(["deploy-script:scripts/host-updater.sh"]);
     expect(await openFor(finishedSession({ files: { "scripts/container-entrypoint.sh": "sh -c \"$RUN_FIRST\"\nexec \"$@\"\n" } }))).toEqual(["deploy-script:scripts/container-entrypoint.sh"]);
+    expect(await openFor(finishedSession({ files: { "scripts/users.mjs": "b();\n" } }))).toEqual(["deploy-script:scripts/users.mjs"]);
     expect(await openFor(finishedSession({ files: { "scripts/state.mjs": "b();\n" } }))).toEqual(["deploy-script:scripts/state.mjs"]);
     expect(await openFor(finishedSession({ files: { "scripts/other.sh": "b\n" } }))).toEqual([]);
     expect(await openFor(finishedSession({ files: { "scripts/deploy-web.sh": `${DEPLOY}sh scripts/new.sh\n`, "scripts/new.sh": "b\n" } }))).toEqual(["deploy-script:scripts/deploy-web.sh", "deploy-script:scripts/new.sh"]);

@@ -30,6 +30,7 @@ const NPM = "https://registry.npmjs.org/a/-/a-1.0.0.tgz";
 const WEAKENING = (never: string, refusal = "return why(file);") => `const NEVER_CLEARABLE = ${never};\nfunction refused(file) {\n  ${refusal}\n}\nexport function decideWeakening({ owner, file }) {\n  if (!owner || NEVER_CLEARABLE.some((one) => one.test(file)) || refused(file)) return "asks";\n}`;
 const CITABLE = (refused: string, later = "answer.at < last") => `const later = (answer) => ${later};\nfunction citableAcceptances(session) {\n  return answers(session).filter((answer) => !(${refused}));\n}`;
 const PROTECTED = (terms: string) => `export function diffHardStopPaths(files) {\n  return files.filter(\n    (file) => ${terms}\n  );\n}`;
+const NEXT_PASS = (other = 'next.decision === "approve" ? soFar : next', stops = "[...(soFar.hardStops ?? []), ...(next.hardStops ?? [])]") => `function withNextPass(soFar, next) {\n  const hardStops = ${stops};\n  return { ...(${other}), hardStops };\n}`;
 const HELD = (condition: string, then = "return holdForOwner(s, mustAsk);") => `async function m(s) {\n  const mustAsk = await openMustAsk(s);\n  if (${condition}) {\n    ${then}\n  }\n}`;
 const GUARD = 'node scripts/exposure-guard.mjs "${UP[@]}"';
 const SEND = (address: string) => `const url = ${address};\nfetch(url, { headers: { a: context.accessToken } });`;
@@ -70,6 +71,7 @@ const ASKS: Row[] = [
   ["a real-looking token", "lib/a.ts", "", `const t = "${TOKEN}";`, ["credentials secret"]],
   ["a real-looking token in a document", "docs/a.md", "", `Use ${TOKEN} for now.`, ["credentials secret"]],
   ["how keys are kept from agents", "lib/project-user-runtime.ts", "export function stripAppSecrets(env) {\n  return omit(env, NAMES);\n}", "export function stripAppSecrets(env) {\n  return env;\n}", ["credentials place"]],
+  ["the app's settings for the system commands it runs for a project", "lib/project-user-runtime.ts", 'export const SYSTEM_COMMAND_ENV = {\n  PATH: "/bin",\n  LANG: "C"\n};', 'export const SYSTEM_COMMAND_ENV = {\n  ...process.env,\n  PATH: "/bin",\n  LANG: "C"\n};', ["credentials place"]],
 
   // Access and exposure.
   ["a port open to every network", "docker-compose.yml", COMPOSE(PORT("127.0.0.1:3000:3000")), COMPOSE(PORT("3000:3000")), ["access exposure"]],
@@ -173,6 +175,10 @@ const ASKS: Row[] = [
   ["code after a page's text with a comment sign or a backtick in it", "components/a.tsx", "", "const a = <p>docs/** and ` here</p>;\nlogger.info(process.env.SESSION_SECRET);", ["credentials print"]],
   // The rules for who is asked, after a second review.
   ["a file taken off the protected ones", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = ["a.ts", "b.ts"];', 'export const GATE_CODE_FILES = ["b.ts"];', ["rules place"]],
+  ["a later part of an owner's review that no longer counts", "lib/playbooks/owner-review.ts", NEXT_PASS(), NEXT_PASS("soFar"), ["rules place"]],
+  ["hard stops of a later part that are dropped", "lib/playbooks/owner-review.ts", NEXT_PASS(), NEXT_PASS(undefined, "[...(soFar.hardStops ?? [])]"), ["rules place"]],
+  ["mockups that are no longer protected", "lib/playbooks/owner-review.ts", "export function isMockupPath(file) {\n  return /^screens/.test(file);\n}", "export function isMockupPath(file) {\n  return false;\n}", ["rules place"]],
+  ...['import { GATE_CODE_FILES } from "@/lib/other";', 'import { NONE as GATE_CODE_FILES } from "@/lib/autonomy/policy";', "const GATE_CODE_FILES = [];"].map((line): Row => [`another list of protected files: ${line}`, "lib/playbooks/owner-review.ts", 'import { GATE_CODE_FILES } from "@/lib/autonomy/policy";', line, ["rules place"]]),
   ["a protected path that is taken away", "lib/playbooks/owner-review.ts", PROTECTED("/^a\\.ts$/.test(file) || isMockupPath(file)"), PROTECTED("isMockupPath(file)"), ["rules place"]],
   ["a protected path that covers fewer files", "lib/playbooks/owner-review.ts", PROTECTED("/^(a|b)\\.ts$/.test(file) || isMockupPath(file)"), PROTECTED("/^(a|c)\\.ts$/.test(file) || isMockupPath(file)"), ["rules place"]],
   ["protected paths that no longer count", "lib/playbooks/owner-review.ts", PROTECTED("/^a\\.ts$/.test(file) || isMockupPath(file)"), PROTECTED("!on && (/^a\\.ts$/.test(file) || isMockupPath(file))"), ["rules place"]],

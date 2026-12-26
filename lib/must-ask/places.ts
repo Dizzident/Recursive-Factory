@@ -80,6 +80,7 @@ export const PLACES: readonly Place[] = [
   // Keys, passwords and tokens.
   { path: "lib/project-user-runtime.ts", name: "stripAppSecrets", item: "credentials", about: "how the app's own keys are kept from the agents" },
   { path: "lib/project-user-runtime.ts", name: "withProjectEnv", item: "credentials", about: "which settings and logins the agents receive" },
+  { path: "lib/project-user-runtime.ts", name: "SYSTEM_COMMAND_ENV", item: "credentials", about: "which settings the system commands receive that the app runs for a project" },
   { path: "lib/security/secrets.ts", name: "encryptSecret", item: "credentials", about: "how stored keys are encrypted" },
   { path: "lib/logging/redaction-patterns.ts", name: "SECRET_KEY_PATTERNS", item: "credentials", about: "which passwords, keys and tokens are blanked out in logs", stricter: "grows" },
   // These replace one after the other: a new one could take the part of a key away that a later one knows it by.
@@ -101,6 +102,7 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy.ts", name: "OWNER_TIGHTENING_STOPS", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/autonomy/policy.ts", name: "clearStopsByOwners", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/playbooks/owner-review.ts", name: "combineOwnerDecisions", item: "rules", about: "when the owners' answers count as a yes", logs: true },
+  { path: "lib/playbooks/owner-review.ts", name: "withNextPass", item: "rules", about: "when the owners' answers count as a yes" },
   { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true },
   { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows" },
   { path: "lib/autonomy/policy.ts", name: "decidePlanApproval", item: "rules", about: "which plans the app starts without asking", logs: true, settle: true },
@@ -108,6 +110,9 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy.ts", name: "decideMergeOrDeploy", item: "rules", about: "what the app may combine or put live without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files", stricter: "grows", settle: true },
   { path: "lib/playbooks/owner-review.ts", name: "diffHardStopPaths", item: "rules", about: "the list of protected files", stricter: "widens", settle: true },
+  { path: "lib/playbooks/owner-review.ts", name: "isMockupPath", item: "rules", about: "the list of protected files" },
+  // The import: where `diffHardStopPaths` takes the list from.
+  { path: "lib/playbooks/owner-review.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files" },
   { path: "lib/playbooks/weakening-clearance.ts", name: "decideWeakening", item: "rules", about: "when a change that weakens the security rules needs a person", uses: true },
   { path: "lib/playbooks/owner-review.ts", name: "citableAcceptances", item: "rules", about: "which answers count as a person's yes to weakening the security rules", uses: true },
   { path: "lib/autonomy/continuations.ts", name: "markAccepted", item: "rules", about: "whose yes combines work without another look", uses: true },

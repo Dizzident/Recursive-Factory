@@ -94,11 +94,12 @@ describe("what a deploy or the updater runs", () => {
     "scripts/other.sh": "x\n",
     "lib/read.ts": "x();\n",
     "tools/run": "x\n",
-    "scripts/container-entrypoint.sh": "node /app/scripts/upgrades.mjs\n",
-    "scripts/upgrades.mjs": "x();\n",
+    "scripts/container-entrypoint.sh": "node /app/scripts/run-data-upgrades.mjs\nnode /app/scripts/users.mjs\n",
+    "scripts/run-data-upgrades.mjs": "x();\n",
+    "scripts/users.mjs": "x();\n",
     "scripts/exposure-guard.mjs": "x();\n"
   };
-  const all = ["scripts/check.sh", "scripts/container-entrypoint.sh", "scripts/ctl.mjs", "scripts/deeper.mjs", WEB, "scripts/exposure-guard.mjs", "scripts/host-updater.sh", "scripts/inside.mjs", "scripts/last.sh", "scripts/look.mjs", "scripts/more.mjs", "scripts/shared.sh", "scripts/state.mjs", "tools/run"];
+  const all = ["scripts/check.sh", "scripts/container-entrypoint.sh", "scripts/ctl.mjs", "scripts/deeper.mjs", WEB, "scripts/exposure-guard.mjs", "scripts/host-updater.sh", "scripts/inside.mjs", "scripts/last.sh", "scripts/look.mjs", "scripts/more.mjs", "scripts/shared.sh", "scripts/state.mjs", "scripts/users.mjs", "tools/run"];
 
   it("is each script they name, on the server or in the container, and what those call; not one they only say or read", async () => {
     const found = await serverScripts(new Set(Object.keys(tree)), async (path) => tree[path]);
@@ -121,6 +122,15 @@ describe("what a deploy or the updater runs", () => {
     expect(called(WEB)).toEqual(["scripts/agent-host-ctl.mjs", "scripts/check-agent-host-network.sh", "scripts/check-git-token-isolation.mjs", "scripts/exposure-guard.mjs"]);
     expect(called("scripts/deploy-agent-host.sh")).toEqual(["scripts/agent-host-ctl.mjs", "scripts/check-agent-host-network.sh", "scripts/exposure-guard.mjs"]);
     expect(called("scripts/host-updater.sh")).toEqual(["scripts/host-updater-state.mjs"]);
+  });
+
+  it("in this app includes the script that makes the projects' users when a container starts, not the data upgrades", async () => {
+    const names = ["scripts/container-entrypoint.sh", "scripts/run-data-upgrades.mjs", "scripts/bootstrap-project-users.mjs"];
+    expect([...(await serverScripts(new Set(names), async (path) => readFileSync(path, "utf8")))!].sort()).toEqual(["scripts/bootstrap-project-users.mjs", "scripts/container-entrypoint.sh"]);
+    const real = readFileSync(names[2], "utf8");
+    const leaking = real.replace("const COMMAND_ENV = {", "const COMMAND_ENV = { ...process.env,");
+    expect(leaking).not.toBe(real);
+    expect(rules(real, leaking, names[2], { onServer: true })).toEqual(["deploy-script"]);
   });
 
   it.each<[string, string]>([

@@ -5,7 +5,7 @@ import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { GUARD_ANSWERS, GUARD_CALLS, GUARD_COMMANDS, PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
-import { declarationOf, statements, tokenize } from "@/lib/must-ask/source";
+import { declarationOf, limitWork, statements, tokenize } from "@/lib/must-ask/source";
 
 const root = resolve(__dirname, "..");
 const read = (path: string) => readFileSync(join(root, path), "utf8");
@@ -13,6 +13,8 @@ const files = (folder: string): string[] => readdirSync(join(root, folder), { wi
 
 describe("what the must-ask check watches is there", () => {
   it.each(PLACES.map(({ path, name }) => [path, name]))("%s: %s", (path, name) => {
+    // Each row reads its file anew.
+    limitWork();
     expect(declarationOf(statements(tokenize(read(path))), name)).toBeTruthy();
   });
 
