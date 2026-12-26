@@ -50,7 +50,7 @@ describe("security collectors never expose secret values", () => {
     expect(out.container_config).toMatch(/SESSION_SECRET is present \(30 characters/);
     expect(out.container_config).toContain("secret-named variables with a literal value");
     expect(out.npm_audit).toContain("lodash [high]");
-    expect(out.authz_scan).toContain("app/x/actions.ts:3 open");
+    expect(out.authz_scan).toContain("- line 3 of app/x/actions.ts (open)");
     expect(out.authz_scan).toContain("app/api/open/route.ts");
     expect(out.authz_scan).not.toContain("safe");
     expect(out.claude_permissions).toContain("WIDE");
@@ -596,5 +596,56 @@ describe("authorization scan and same-file helpers", () => {
   it("finds nothing to report in the real playbook actions", () => {
     const file = "app/(workspace)/playbooks/actions.ts";
     expect(scanAuthz(file, readFileSync(join(process.cwd(), file), "utf8"))).toEqual([]);
+  });
+});
+
+describe("authorization scan locations survive the final redaction (it-1016)", () => {
+  /** The scan's report as the Security playbook gets it, for a checkout holding only `file`. */
+  async function report(file: string, text: string) {
+    const root = makeTempDir("rf-sec-authz-");
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), text);
+    const project = makeFactoryProject();
+    const out = await runCollectors(["authz_scan"], { project, playbook: { id: "x", windowHours: 1 }, now: new Date(), repoRoot: root });
+    return out.authz_scan!;
+  }
+  const findingLines = (text: string) => text.split("\n").filter((line) => line.startsWith("- "));
+  /** A server action without an authorization check, on line 3. */
+  const unchecked = (body = "return 1;") => `"use server";\n\nexport async function save() { ${body} }\n`;
+
+  it.each([
+    "lib/actions/token.ts",
+    "lib/actions/password-reset.ts",
+    "lib/actions/passwd-file.ts",
+    "lib/actions/client-secret.ts",
+    "lib/actions/cookie-jar.ts",
+    "lib/actions/authorization-header.ts",
+    "app/x/actions/api-key.ts"
+  ])("keeps the line number of an unchecked handler in %s", async (file) => {
+    const text = await report(file, unchecked());
+    expect(findingLines(text)).toEqual([`- line 3 of ${file} (save)`]);
+    expect(text).not.toContain("[REDACTED]");
+  });
+
+  // Format only: the redaction reads the name right before the colon (`route.ts`), so a secret word in a folder name
+  // never cost the line number.
+  it("prints a route handler under a secret-named folder in the same form", async () => {
+    const text = await report("app/api/token/route.ts", "// one\nexport async function GET() { return Response.json({}); }\n");
+    expect(findingLines(text)).toEqual(["- line 2 of app/api/token/route.ts (GET)"]);
+  });
+
+  it.each(["=", ":"])("still hides a value that follows a secret word and `%s` in a file name", async (separator) => {
+    // No known token shape, so only the key rule can hide it.
+    const value = "plantedfilenamevalue";
+    const text = await report(`lib/actions/token${separator}${value}.ts`, unchecked());
+    expect(findingLines(text)).toHaveLength(1);
+    expect(text).not.toContain(value);
+    expect(text).toContain("[REDACTED]");
+  });
+
+  it("never prints the source of a flagged handler", async () => {
+    const text = await report("lib/actions/token.ts", unchecked(`const password = "${PLANTED[2]}"; return password;`));
+    expect(findingLines(text)).toHaveLength(1);
+    expect(text).not.toContain(PLANTED[2]);
   });
 });

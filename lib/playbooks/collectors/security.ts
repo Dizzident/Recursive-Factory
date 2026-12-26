@@ -11,8 +11,8 @@ import { blankNonCode, functionBody, isCall, localFunctions } from "./source-sca
 import type { CollectorContext } from "./types";
 
 /**
- * Security audit collectors: FACTS for the Security owner, never secret values. Secrets are present / length / age; secrets
- * scan findings are line, file and pattern name only, line first so the final redaction does not take it for a secret's value.
+ * Security audit collectors: FACTS, never secret values. Secrets are present / length / age. Scan findings are line, file and
+ * pattern or handler name only, line first so the final redaction does not take the line number for a secret's value.
  */
 
 export const SECRET_ENV_NAMES = ["SESSION_SECRET", "APP_ENCRYPTION_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
@@ -217,7 +217,7 @@ export function collectAuthzScan(context: CollectorContext): string {
   }
   const lines = [`Scanned ${scanned} server-action and route files (static heuristic: looks for a require*/can*/authorize call in each exported handler, or in a function of the same file that it calls).`];
   lines.push(findings.length ? `Handlers with no visible authorization (${findings.length}); verify each, it may check access in an imported or deeper helper:` : "Every exported handler shows an authorization call.");
-  for (const f of findings.slice(0, 40)) lines.push(`- ${f.file}:${f.line} ${f.exportName}`);
+  for (const f of findings.slice(0, 40)) lines.push(`- line ${f.line} of ${f.file} (${f.exportName})`);
   return lines.join("\n");
 }
 
