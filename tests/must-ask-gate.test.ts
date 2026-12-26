@@ -19,6 +19,7 @@ import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
 import { createSession, getSessionById, listAttentionItems, patchSession, recordAgentTurn, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { openMustAsk } from "@/lib/must-ask/gate";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
 import { commit, defaultBranch, finishedSession, freshProject, git, handOver, repository, runner, shared } from "./gate-conformance/repository";
@@ -33,7 +34,7 @@ const evaluate = (id: string) => evaluateFinishedSession(id, { runner: runner(),
 /** What is still open for this session between the default branch and its last commit. */
 const openFor = async (work: Work, mode: "keys" | "words" = "keys") => {
   handOver();
-  const run = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000 });
+  const run = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
   const effects = await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") });
   return effects.map(({ key, what }) => (mode === "keys" ? key : what));
 };
@@ -81,6 +82,18 @@ describe("nothing in the repository hides a change", () => {
   it("a file name with unusual characters", async () => {
     const work = finishedSession({ files: { "lib/a \"b\"\t\n.ts": "db.exec(\"DELETE FROM records\");\n" } });
     expect(await openFor(work)).toHaveLength(1);
+  });
+
+  it("the size of a file: one that is too large to look at asks, a large one is read", async () => {
+    const lines = (count: number) => "some words of a document\n".repeat(count);
+    const large = finishedSession({ files: { "docs/large.md": lines(200_000) } });
+    expect(await openFor(large)).toEqual([]);
+    expect((await evaluate(large.id)).action).toBe("accepted");
+    const huge = finishedSession({ files: { "docs/huge.md": lines(400_000) } });
+    expect(await openFor(huge)).toEqual(["unread:docs/huge.md"]);
+    // The app reads finished work with the same limits.
+    expect(await evaluate(huge.id)).toMatchObject({ action: "asked" });
+    expect(questions()[0].detail).toContain("could not read docs/huge.md");
   });
 
   it("a commit that brings the change and one that takes the trace of it away", async () => {
@@ -149,6 +162,13 @@ describe("whose yes counts, and for what", () => {
     const broken = async () => ({ status: 128, stdout: "" });
     expect(await openMustAsk({ id: work.id, projectId: PROJECT }, broken, { from: "a".repeat(40), to: "b".repeat(40) })).toMatchObject([{ key: "unread:change" }]);
     expect(await openMustAsk({ id: work.id, projectId: PROJECT }, broken, undefined)).toMatchObject([{ key: "unread:change" }]);
+    // A yes to it is for this turn of the agent, or for these commits, only.
+    const unread = async (change?: { from: string; to: string }) => (await openMustAsk({ id: work.id, projectId: PROJECT }, broken, change))[0].fingerprint;
+    const first = await unread();
+    const [from, to, next] = ["a", "b", "c"].map((digit) => digit.repeat(40));
+    expect(await unread({ from, to })).not.toBe(await unread({ from, to: next }));
+    endTurn(work.id);
+    expect(await unread()).not.toBe(first);
     const cut = async (args: string[]) => (args.includes("diff-tree") ? { status: 0, stdout: `:100644 100644 ${"a".repeat(40)} ${"b".repeat(40)} M\0lib/a`, overflowed: false } : { status: 0, stdout: "" });
     expect(await openMustAsk({ id: work.id, projectId: PROJECT }, cut, { from: "a".repeat(40), to: "b".repeat(40) })).toMatchObject([{ key: "unread:change" }]);
   });

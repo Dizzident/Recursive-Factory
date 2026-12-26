@@ -4,6 +4,8 @@
  */
 import { createHash } from "node:crypto";
 
+import { worked } from "./source";
+
 export interface SecretValue {
   kind: string;
   digest: string;
@@ -53,6 +55,8 @@ export function looksRandom(text: string): boolean {
 
 /** `named`: also a long random value next to the name of a secret; test data is full of those. */
 export function secretsIn(text: string, own: readonly string[] = [], options: { named?: boolean } = {}): SecretValue[] {
+  // The pattern of a sign-in token looks at some thousand characters from each place one could start.
+  worked(text.length * 2 + (text.split("eyJ").length - 1) * 500);
   const found = new Map<string, string>();
   for (const { kind, pattern } of SHAPES) {
     for (const match of text.matchAll(pattern)) if (looksRandom(match[1])) found.set(id(match[0].replace(/\s/g, "")), kind);

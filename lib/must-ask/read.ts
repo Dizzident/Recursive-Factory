@@ -9,6 +9,12 @@ export type ReadGit = (args: string[]) => Promise<{ status: number | null; stdou
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const ENTRY = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) [ADMT]$/;
 const SUBMODULE = "160000";
+/** Of one file. The largest today, the security change log, has 0.3 MB and grows by about 0.07 MB a day. */
+export const MAX_FILE_BYTES = 8 * 1024 * 1024;
+/** What git may print for one of them, with room to tell a file that is too large from one that just fits. */
+export const MAX_READ_BYTES = 2 * MAX_FILE_BYTES;
+/** Of all files of a change together, before and after. */
+const MAX_CHANGE_BYTES = 64 * 1024 * 1024;
 /** Reads running at once: each is a git process of the project's user. */
 const PARALLEL = 8;
 
@@ -30,9 +36,13 @@ export async function readChangedFiles(git: ReadGit, from: string, to: string): 
     if (!entry || !path) return undefined;
     entries.push({ path, modes: [entry[1], entry[2]], ids: [entry[3], entry[4]] });
   }
+  let total = 0;
   const version = async (mode: string, id: string): Promise<FileVersion | undefined> => {
     if (/^0+$/.test(id) && /^0+$/.test(mode)) return undefined;
-    return { mode, text: mode === SUBMODULE ? undefined : await read(["cat-file", "blob", id]) };
+    const text = mode === SUBMODULE || total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "blob", id]);
+    total += text?.length ?? 0;
+    // A file that is too large is one that could not be read: it asks.
+    return { mode, id, text: text !== undefined && text.length > MAX_FILE_BYTES ? undefined : text };
   };
   const files: ChangedFile[] = new Array(entries.length);
   let next = 0;

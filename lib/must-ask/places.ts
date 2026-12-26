@@ -14,9 +14,11 @@ export interface Place {
   about: string;
   /**
    * A change that can only make it stricter does not ask. `refuses`: a new `if (…) { return false; }` in a function that
-   * answers false for no. `grows`: a list that keeps all it had.
+   * answers false for no. `grows`: a list that keeps all it had. `widens`: a condition that gets one more `|| …`.
    */
-  stricter?: "refuses" | "grows";
+  stricter?: "refuses" | "grows" | "widens";
+  /** What it writes to the log does not decide anything there, so a change of that does not ask. Any other text does. */
+  logs?: boolean;
 }
 
 export const PLACES: readonly Place[] = [
@@ -52,6 +54,11 @@ export const PLACES: readonly Place[] = [
   { path: "lib/playbooks/proposals.ts", name: "proposalRaisesCost", item: "money", about: "when a change that makes a playbook cost more needs a person" },
   { path: "lib/mock-db.ts", name: "personAllowedUpgrade", item: "deletion", about: "when an update may delete stored records" },
   { path: "lib/mock-db.ts", name: "recordClaudeUsage", item: "money", about: "how the app records what was spent" },
+  { path: "lib/autonomy/guards.ts", name: "estimateSessionCostUsd", item: "money", about: "what the app expects the next piece of work to cost" },
+  { path: "lib/autonomy/guards.ts", name: "checkEscalation", item: "money", about: "when the app stops trying again by itself" },
+  { path: "lib/autonomy/policy.ts", name: "decideEscalation", item: "money", about: "when the app stops trying again by itself" },
+  { path: "lib/parallel/limits.ts", name: "normalizeLimit", item: "money", about: "how many agents may work at the same time" },
+  { path: "lib/parallel/limits.ts", name: "clampToGlobalCap", item: "money", about: "how many agents may work at the same time" },
 
   // Keys, passwords and tokens.
   { path: "lib/project-user-runtime.ts", name: "stripAppSecrets", item: "credentials", about: "how the app's own keys are kept from the agents" },
@@ -73,6 +80,25 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy.ts", name: "applyHardStops", item: "rules", about: "what always needs a person" },
   { path: "lib/autonomy/policy.ts", name: "OWNER_CLEARABLE_STOPS", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/autonomy/policy.ts", name: "OWNER_TIGHTENING_STOPS", item: "rules", about: "what the owners may decide without a person" },
+  { path: "lib/autonomy/policy.ts", name: "clearStopsByOwners", item: "rules", about: "what the owners may decide without a person" },
+  { path: "lib/playbooks/owner-review.ts", name: "combineOwnerDecisions", item: "rules", about: "when the owners' answers count as a yes", logs: true },
+  { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true },
+  { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows" },
+  { path: "lib/autonomy/policy.ts", name: "decidePlanApproval", item: "rules", about: "which plans the app starts without asking", logs: true },
+  { path: "lib/autonomy/policy.ts", name: "decideSessionAcceptance", item: "rules", about: "which finished work the app accepts without asking", logs: true },
+  { path: "lib/autonomy/policy.ts", name: "decideMergeOrDeploy", item: "rules", about: "what the app may combine or put live without asking", logs: true },
+  { path: "lib/autonomy/policy.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files", stricter: "grows" },
+  { path: "lib/playbooks/owner-review.ts", name: "diffHardStopPaths", item: "rules", about: "the list of protected files", stricter: "widens" },
+  { path: "lib/autonomy/continuations.ts", name: "markAccepted", item: "rules", about: "whose yes combines work without another look" },
+  { path: "lib/integration-review.ts", name: "isApprovedResult", item: "rules", about: "when combined work needs no other look" },
+  { path: "lib/integration-review.ts", name: "reviewMergedChange", item: "rules", about: "when combined work is held for a person", logs: true },
+  { path: "lib/integration.ts", name: "answerIntegrationReview", item: "rules", about: "when combined work is held for a person", logs: true },
+  { path: "lib/integration.ts", name: "MUST_BE_REACCEPTED", item: "rules", about: "when combined work is held for a person" },
+  { path: "lib/autonomy/finished-work.ts", name: "reviewRecordOf", item: "rules", about: "when combined work needs no other look", logs: true },
+  { path: "lib/autonomy/acceptance-carry.ts", name: "acceptanceCarry", item: "rules", about: "when an earlier yes counts for changed work" },
+  { path: "lib/autonomy/acceptance-carry.ts", name: "latestAcceptance", item: "rules", about: "when an earlier yes counts for changed work" },
+  { path: "lib/autonomy/acceptance-carry.ts", name: "refusalToCarry", item: "rules", about: "when an earlier yes counts for changed work", logs: true },
+  { path: "lib/autonomy/decision-rules.ts", name: "matchDecisionRule", item: "rules", about: "which questions the app answers by a standing rule", logs: true },
 
   // The app's own record of what it did and who answered.
   { path: "lib/mock-db.ts", name: "appendAutopilotAudit", item: "audit", about: "how the app writes its activity record" },
@@ -93,6 +119,7 @@ export const WHOLE_FILES: readonly WholeFile[] = [
   { path: /^docs\/security\/must-ask\.md$/, item: "rules", about: "the list of what always needs you, or what others may decide for you" },
   { path: /^lib\/must-ask\/(?!upgrade-losses\.json$)/, item: "rules", about: "the checks that make the app ask you" },
   { path: /^scripts\/exposure-(?:guard|answer)\.mjs$/, item: "rules", about: "the check of who can reach the app before an update goes live" },
+  { path: /^next\.config\.[^/]+$/, item: "rules", about: "how the app is put together from its files" },
   { path: /^lib\/autonomy\/hard-stops\.ts$/, item: "rules", about: "what always needs a person" },
   { path: /^tests\/(?:gate-conformance\/|must-ask-[^/]*$|exposure-guard\.test\.ts$)/, item: "rules", about: "the tests that show when the app asks you" },
   { path: /^(?:vite|vitest)\.(?:config|workspace)\.[^/]+$/, item: "rules", about: "how the tests are run" },
@@ -102,8 +129,19 @@ export const WHOLE_FILES: readonly WholeFile[] = [
   { path: /(?:^|\/)node_modules\//, item: "rules", about: "the libraries the app and its checks are made of" }
 ];
 
-/** Files every test loads. Resetting one more thing between tests is ordinary; anything else could switch the tests off. */
-export const TEST_SETUP = /^tests\/(?:setup|global-setup|env-setup|env-setup-lib)\.ts$/;
+/** Files every test loads, and those many of them share. */
+export const TEST_HELPER = /^tests\/(?:setup|global-setup|env-setup|env-setup-lib|temp|[\w-]*helpers)\.ts$/;
+
+/** Guards whose answer decides: what is done with it must stay. `told`: also what the guard is asked about. */
+export const GUARD_ANSWERS: ReadonlyArray<{ call: string; item: MustAskItem; what: string; told?: boolean }> = [
+  { call: "openMustAsk", item: "rules", what: "The app could go on with work although it does something that always needs you.", told: true },
+  { call: "markAccepted", item: "rules", what: "The app could take another account's yes for a person's.", told: true },
+  { call: "reviewMergedChange", item: "rules", what: "The app could combine work although its review says that a person has to look." },
+  { call: "decideSessionAcceptance", item: "rules", what: "The app could accept finished work although its rules say to ask." },
+  { call: "diffHardStopPaths", item: "rules", what: "The app could accept a change of a protected file without asking a person." },
+  { call: "needsPersonToChoose", item: "rules", what: "An account that is not a person's could say yes to what always needs you.", told: true },
+  { call: "canAnswerDecision", item: "rules", what: "The app could take an answer from somebody who may not give it." }
+];
 
 /** Calls the guards hang on: a file that makes fewer of them than before would have switched one off. */
 export const GUARD_CALLS: ReadonlyArray<{ call: string; item: MustAskItem; what: string }> = [

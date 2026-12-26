@@ -126,7 +126,9 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     ? `The merge changes protected files, which always need a person: ${protectedFiles.slice(0, MAX_NAMED_FILES).join(", ")}${protectedFiles.length > MAX_NAMED_FILES ? `, and ${protectedFiles.length - MAX_NAMED_FILES} more` : ""}.${heldBefore ? " This work was held before, so no earlier acceptance counts for it." : ""}`
     : "";
   const matches = ownerMatches(projectId, change.files, { sessionId: session.id, change, log: true });
-  const ownersSkipped = Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
+  // The operator's yes to a protected file counts only with that of every owner, given on this very merge.
+  const ownersMustAgree = Boolean(approved?.operatorAccepted) && protectedFiles.length > 0;
+  const ownersSkipped = !ownersMustAgree && Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
   const quoted = change.files.filter((file) => file.startsWith('"'));
   if (quoted.length) return hold(`The app could not read all of the merge: ${quoted.slice(0, MAX_NAMED_FILES).join(", ")}.`);
   if (ownersSkipped || !matches.length) {
@@ -147,7 +149,9 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     ])
   ];
   const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
-  const personNeeded = Boolean(protectedNote || unreadNote);
+  // The Quality Manager alone is not the owner of a changed file.
+  const allAgreed = ownersMustAgree && decisions.every((decision) => decision.decision === "approve") && decisions.some((decision) => !decision.reviewsEverything);
+  const personNeeded = Boolean((protectedNote && !allAgreed) || unreadNote);
   const reversed = reversalNote(decisions);
   // The rule of finished work (lib/autonomy/finished-work.ts): a send-back carries requests only, so it does not go past
   // another owner's "ask a person" or missing review; and the Quality Manager, which takes every change, must not put off

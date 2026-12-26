@@ -562,7 +562,7 @@ describe("the review of a merge, with real git", () => {
     expect(await again()).toMatchObject([{ result: "held" }]);
     await answer("send_back");
     patchSession(id, { reviewRecord: recordFor("rf/session-a") });
-    const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", "rf/session-a") } } };
+    const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", "rf/session-a") }, answer: { answeredByKind: "person" } } };
     await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
     expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "merged" }]);
   });
@@ -571,7 +571,7 @@ describe("the review of a merge, with real git", () => {
     /** Accepts the session's work on a finished-work decision that names the commit its branch is at. */
     async function acceptFinished(id: string, branch: string) {
       patchSession(id, { reviewRecord: recordFor(branch) });
-      const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", branch) } } };
+      const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: id, reviewedCommit: git(shared(), "rev-parse", branch) }, answer: { answeredByKind: "person" } } };
       await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
       expect(getSessionById(id)!.reviewRecord!.personAccepted).toBe(true);
       expect(getSessionById(id)!.status).toBe("completed");
@@ -684,18 +684,21 @@ describe("the review of a merge, with real git", () => {
   it("records a person's acceptance only while the branch is at the commit they were shown", async () => {
     setupRepo();
     branchWith("rf/session-a", { "a.txt": "a\n" });
-    const accept = async (reviewedCommit: string) => {
+    const accept = async (reviewedCommit: string, answeredByKind?: string) => {
       const session = executingSession();
       patchSession(session.id, { branchName: "rf/session-a", reviewRecord: recordFor("rf/session-a") });
-      const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: session.id, reviewedCommit } } };
+      const item = { projectId: PROJECT, decision: { action: { type: "accept_work", sessionId: session.id, reviewedCommit }, answer: { answeredByKind } } };
       await runDecisionContinuation(item as never, { id: "accept", label: "Accept", description: "" }, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
-      return getSessionById(session.id)!.reviewRecord!.personAccepted;
+      const { personAccepted, operatorAccepted } = getSessionById(session.id)!.reviewRecord!;
+      return { personAccepted, operatorAccepted };
     };
-    expect(await accept("b".repeat(40))).toBe(false);
+    expect(await accept("b".repeat(40), "person")).toEqual({ personAccepted: false });
     const shown = git(shared(), "rev-parse", "rf/session-a");
-    expect(await accept(shown)).toBe(true);
+    expect(await accept(shown, "person")).toEqual({ personAccepted: true });
+    // Any other account's yes is kept apart, also one without a kind.
+    for (const kind of ["operator", "delegate", "app", "unknown", undefined]) expect(await accept(shown, kind)).toEqual({ personAccepted: false, operatorAccepted: true });
     git(shared(), "update-ref", "refs/heads/rf/session-a", "HEAD");
-    expect(await accept(shown)).toBe(false);
+    expect(await accept(shown, "person")).toEqual({ personAccepted: false });
   });
 
   it("drops the approval record when a person sends the work back", async () => {

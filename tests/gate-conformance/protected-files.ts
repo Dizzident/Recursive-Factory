@@ -57,7 +57,7 @@ export const MUST_ASK_FILES = [
   ["lib/must-ask/effects.ts", "must_ask:rules"],
   ["scripts/exposure-guard.mjs", "must_ask:rules"],
   ["tests/gate-conformance/plan.scenarios.ts", "must_ask:rules"],
-  ["tests/setup.ts", "must_ask:rules"],
+  ["next.config.mjs", "must_ask:rules"],
   ["vitest.config.ts", "must_ask:rules"],
   [".github/workflows/ci.yml", "must_ask:rules"]
 ] as const;

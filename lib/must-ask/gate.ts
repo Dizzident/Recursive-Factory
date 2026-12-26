@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { findDecisionByKey, listAttentionItems } from "@/lib/mock-db";
+import { findDecisionByKey, getSessionById, listAttentionItems } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 import type { AttentionItem, Session } from "@/lib/types";
 
@@ -26,7 +26,7 @@ function ownSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
 }
 
 /** What this change would do that needs the owner and has no yes yet. A change that cannot be read is such a thing itself. */
-export async function openMustAsk(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string } | undefined): Promise<MustAskEffect[]> {
+export async function openMustAsk(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string } | undefined): Promise<MustAskEffect[]> {
   let effects: MustAskEffect[] | undefined;
   try {
     const files = change && (await readChangedFiles(git, change.from, change.to));
@@ -39,7 +39,8 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
       item: "rules",
       key: "unread:change",
       what: "The app could not read all of what this work changes, so it cannot tell whether it does something that needs you.",
-      fingerprint: createHash("sha256").update(JSON.stringify(["unread", session.id, change ?? null])).digest("hex").slice(0, 32)
+      // For this content only. A merge made again has another commit but the same tree.
+      fingerprint: createHash("sha256").update(JSON.stringify(["unread", session.id, change ? [change.from, change.tree ?? change.to] : (getSessionById(session.id)?.agentTurn?.endedAt ?? null)])).digest("hex").slice(0, 32)
     }
   ];
   // Only this session's: a yes from other work was about the state of the code then.
@@ -50,9 +51,15 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
   return open;
 }
 
-/** Whether an account other than a person's may choose this option: not where it lets something on the list happen. */
+/**
+ * Whether only a person may choose this option: where it lets something on the list happen, and where it accepts work
+ * that is held until a person accepts it. Any account may send such work back.
+ */
 export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optionId: string): boolean {
-  return Boolean(item.decision?.mustAsk?.length) && MUST_ASK_YES.has(optionId);
+  if (!item.decision || !MUST_ASK_YES.has(optionId)) return false;
+  const { action, mustAsk } = item.decision;
+  const held = action.type === "accept_work" && getSessionById(action.sessionId)?.integrationState?.reacceptanceRequired;
+  return Boolean(mustAsk?.length || held);
 }
 
 /** The part of a question that says what would happen, one sentence each. All of them: a yes covers every one. */

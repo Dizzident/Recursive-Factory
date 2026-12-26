@@ -28,6 +28,7 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { hasPackageScript } from "@/lib/package-scripts";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { redactText } from "@/lib/playbooks/text";
@@ -888,9 +889,9 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     // First, because it asks nobody but the owner: a held merge is reviewed once, after the yes. Work a person must accept
     // again is held by the review itself, without asking the owners.
     const mustAsk = await openMustAsk(session, async (args) => {
-      const result = git(args);
+      const result = runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode, maxOutputBytes: MAX_READ_BYTES });
       return result.ok ? { status: 0, stdout: result.value.stdout } : { status: result.completed?.status ?? 1, stdout: "" };
-    }, { from: before, to: mergedCommit });
+    }, { from: before, to: mergedCommit, tree });
     let review: MergeReview = { verdict: "pass" };
     try {
       if (!mustAsk.length || getSessionById(session.id)?.integrationState?.reacceptanceRequired) review = await reviewMergedChange({

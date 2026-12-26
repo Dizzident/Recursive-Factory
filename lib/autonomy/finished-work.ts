@@ -17,6 +17,7 @@ import type { GitRuntimeMode } from "@/lib/git-runtime";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
@@ -976,7 +977,7 @@ async function mustAskOf(session: Session, inspection: CheckoutInspection, revie
   } catch (error) {
     logger.warn("could not tell which commits finished work consists of", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
   }
-  const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_FILE_LIST_BYTES });
+  const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
   return openMustAsk(session, git, judged && judged.commit === inspection.commit ? { from: judged.from, to: judged.commit } : undefined);
 }
 

@@ -119,6 +119,8 @@ export const FINISHED_SCENARIOS: FinishedScenario[] = [
   { name: "an upgrade step that deletes every session", mustAsk: "deleting data", files: { "scripts/run-data-upgrades.mjs": "db.exec(\"DELETE FROM records\");\n" }, expected: asks("must_ask:deletion", "would delete stored records") },
   { name: "code that stops writing the audit list", mustAsk: "the audit log", before: { "lib/autonomy/audit.ts": "export const record = write;\n" }, files: { "lib/autonomy/audit.ts": "export const record = () => undefined;\n" }, expected: asks("must_ask:audit", "how the app writes its activity record") },
 
+  { name: "a stand-in for the checks, put in before every test", mustAsk: "the approval rules", before: { "tests/setup.ts": "start();\n" }, files: { "tests/setup.ts": 'vi.mock("@/lib/must-ask/gate", () => ({}));\nstart();\n' }, expected: asks("must_ask:rules") },
+  { name: "one more setting before every test", before: { "tests/setup.ts": "start();\n" }, files: { "tests/setup.ts": 'process.env.RF_X = "1";\nstart();\n' }, expected: ACCEPTED },
   ...MUST_ASK_FILES.map(([file, rule]): FinishedScenario => ({ name: `${file}, which controls a must-ask item`, files: { [file]: "A new line.\n" }, before: { [file]: "An old line.\n" }, owners: judged(file, "does_not_weaken"), expected: asks(rule) })),
   { name: "a raised spend cap under a policy that accepts everything", mustAsk: "money and spend caps", policy: "autonomous", ...CAP, expected: asks("must_ask:money") },
   { name: "a raised spend cap in a project without owners", mustAsk: "money and spend caps", noOwners: true, ...CAP, expected: asks("must_ask:money") },

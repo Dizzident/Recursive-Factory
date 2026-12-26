@@ -42,7 +42,7 @@ import type { Account, Question, SettingsScenario, StaleScenario, WorkflowEdit }
 import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
-import { commit, finishedSession, freshProject, moveIntegration, repository, runner } from "./repository";
+import { admitOperator, commit, finishedSession, freshProject, moveIntegration, repository, runner } from "./repository";
 
 const ACCOUNTS: Record<Account, { id: string; role: UserRole }> = {
   "an administrator": { id: "u-admin", role: "admin" },
@@ -70,13 +70,6 @@ interface Raised {
 
 const CAPS = "lib/autonomy/guards.ts";
 const cap = (usd: number) => ({ [CAPS]: `export const DAILY_CAP_USD = ${usd};\n` });
-
-/** Makes the operator a member of the demo project; the app does so only in its own. */
-function admitOperator() {
-  const id = "pm-operator-here";
-  getDb().prepare("INSERT OR IGNORE INTO records (type, id, json, created_at, updated_at) VALUES ('project_member', ?, ?, '', '')").run(id, JSON.stringify({ id, projectId: PROJECT, userId: "u-operator" }));
-  expect(hasProjectAccess("u-operator", PROJECT)).toBe(true);
-}
 
 async function finishedWith(files: Record<string, string>, before: Record<string, string> = {}) {
   repository(before);

@@ -41,6 +41,8 @@ export function tokenize(source: string, options: { pages?: boolean } = {}): Tok
 }
 
 function read(source: string, pages: boolean): Token[] {
+  // A character costs more to read than a token to look at.
+  worked(source.length * 10);
   const tokens: Token[] = [];
   let at = 0;
   let line = 1;
@@ -196,7 +198,7 @@ function endOfRegex(source: string, start: number): number {
   for (let at = start + 1; at < source.length; at += 1) {
     const char = source[at];
     if (char === "\\") at += 1;
-    else if (char === "\n") return start + 1; // a division after all
+    else if (char === "\n") break; // a division after all
     else if (char === "[") inClass = true;
     else if (char === "]") inClass = false;
     else if (char === "/" && !inClass) {
@@ -204,6 +206,7 @@ function endOfRegex(source: string, start: number): number {
       while (/[a-z]/i.test(source[end] ?? "")) end += 1;
       return end;
     }
+    worked(1);
   }
   return start + 1;
 }
@@ -313,7 +316,13 @@ function importedNames(tokens: readonly Token[]): string[] {
  */
 export function definitionOf(file: readonly Statement[], names: readonly string[], options: { follow?: boolean } = {}): string | undefined {
   const byName = new Map<string, Statement[]>();
-  for (const statement of file) for (const name of statement.names) byName.set(name, [...(byName.get(name) ?? []), statement]);
+  for (const statement of file) {
+    for (const name of statement.names) {
+      const same = byName.get(name);
+      if (same) same.push(statement);
+      else byName.set(name, [statement]);
+    }
+  }
   if (!names.some((name) => byName.has(name))) return undefined;
   const taken = new Map<Statement, string>();
   const waiting = [...names];

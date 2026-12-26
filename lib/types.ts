@@ -229,6 +229,8 @@ export interface SessionReviewRecord extends JudgedChange {
   ownerIds: string[];
   /** A person answered "accept" on the finished-work decision while the branch was still at `commit`. */
   personAccepted: boolean;
+  /** The same, by an account that is not a person's (the operator, a delegate). It skips no review and lifts no hold. */
+  operatorAccepted?: boolean;
 }
 
 export interface IntegrationState {

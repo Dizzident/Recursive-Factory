@@ -8,7 +8,8 @@ import { expect, vi } from "vitest";
 import { clearFailures } from "@/lib/autonomy/guards";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
-import { createPlaybook, getParentRepositoryByProjectId, getSystemSettings, listPlaybooks, patchSession } from "@/lib/mock-db";
+import { getDb } from "@/lib/db/connection";
+import { createPlaybook, getParentRepositoryByProjectId, getSystemSettings, hasProjectAccess, listPlaybooks, patchSession } from "@/lib/mock-db";
 import { QUALITY_MANAGER_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "../autonomy-helpers";
@@ -39,6 +40,13 @@ export function freshProject(options: { owners?: boolean } = {}): void {
   const { templateKey, ...quality } = QUALITY_MANAGER_TEMPLATE;
   expect(createPlaybook({ ...quality, enabled: true, projectId: PROJECT, agentId: "a-fullstack" }, { id: QUALITY_MANAGER_ID, templateKey }).ok).toBe(true);
   for (const owner of listPlaybooks({ projectIds: [PROJECT] })) clearFailures("playbook", owner.id);
+}
+
+/** Makes the operator a member of the demo project; the app does so only in its own. */
+export function admitOperator(): void {
+  const id = "pm-operator-here";
+  getDb().prepare("INSERT OR IGNORE INTO records (type, id, json, created_at, updated_at) VALUES ('project_member', ?, ?, '', '')").run(id, JSON.stringify({ id, projectId: PROJECT, userId: "u-operator" }));
+  expect(hasProjectAccess("u-operator", PROJECT)).toBe(true);
 }
 
 export function handOver(): void {

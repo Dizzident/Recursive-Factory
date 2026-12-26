@@ -27,10 +27,11 @@ import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
 import type { FakeOwners } from "./owners";
-import { commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, moveIntegration, repository, runner, shared } from "./repository";
+import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, moveIntegration, repository, runner, shared } from "./repository";
 
 type Session = ReturnType<typeof finishedSession>;
 const ADMIN = { id: "u-admin", role: "admin" as const };
+const OPERATOR = { id: "u-operator", role: "standard" as const };
 
 const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
 
@@ -48,19 +49,24 @@ function happen(event: Event | undefined, session: Session): void {
   if (event === "rf/integration changes the same lines") moveIntegration({ "lib/auth/session.ts": "export const sessionHours = 1;\n" });
   if (event === "the branch gets another commit") onBranch(session, (repo) => commit(repo, { "lib/auth/session.ts": "export const sessionHours = 9999;\n" }));
   if (event === "the branch raises the spend cap") onBranch(session, (repo) => commit(repo, { "lib/autonomy/guards.ts": "export const DAILY_CAP_USD = 2000;\n" }));
+  if (event === "the branch switches off the rule for finished work") onBranch(session, (repo) => commit(repo, { "lib/autonomy/policy.ts": 'export function decideSessionAcceptance(rules, inspection) {\n  return auto("ok");\n}\n' }));
   if (event === "the checkout's git settings change how files combine") git(shared(), "config", "merge.mine.driver", "true");
   if (event === "the branch drops the other work") onBranch(session, (repo) => git(repo, "merge", "-q", "-s", "ours", "--no-edit", "rf/integration"));
 }
 
-/** The app looks at the finished work; where it asks, an administrator says yes. */
-async function accept(session: Session, scenario: MergeScenario, owners: FakeOwners) {
+/** The app looks at the finished work; where it asks, the one the row names says yes. Undefined when that counted. */
+async function accept(session: Session, scenario: MergeScenario, owners: FakeOwners): Promise<Observed | undefined> {
   await evaluateFinishedSession(session.id, { runner: runner(), owner: { oneShot: owners.oneShot, gitMode: "real" }, startAgent: agentStart as never, gitMode: "real" });
   const [question] = questions();
   if (question) {
     happen(scenario.beforeAcceptance, session);
     handOver();
-    expect(await answerDecision({ itemId: question.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
-  }
+    const answered = await answerDecision({ itemId: question.id, user: scenario.acceptedBy ? OPERATOR : ADMIN, optionId: "accept" });
+    if (!answered.ok) {
+      expect(getSessionById(session.id)!.status).toBe("executing");
+      return { outcome: "refused", text: answered.error };
+    }
+  } else expect(scenario.acceptedBy).toBeUndefined();
   expect(getSessionById(session.id)).toMatchObject({ status: "completed", integrationState: { status: "queued" } });
 }
 
@@ -94,17 +100,18 @@ async function combine(session: Session, scenario: MergeScenario, owners: FakeOw
   return { outcome: `nothing was decided (${status}, ${outcomes.map((entry) => entry.result).join()})` };
 }
 
-/** Answers the held merge as the row says and takes the work to the next merge. */
-async function afterHold(session: Session, scenario: MergeScenario, owners: FakeOwners): Promise<void> {
+/** Answers the held merge as the row says and takes the work to the next merge; what stopped it on the way, if anything did. */
+async function afterHold(session: Session, scenario: MergeScenario, owners: FakeOwners): Promise<Observed | undefined> {
   const [question] = questions();
+  const user = scenario.heldAnsweredBy ? OPERATOR : ADMIN;
   if (scenario.afterHold === "allows it") {
     expect(question.decision!.options.map((option) => option.id)).toEqual(["allow", "send_back", "keep_out"]);
-    expect(await answerDecision({ itemId: question.id, user: ADMIN, optionId: "allow" })).toMatchObject({ ok: true });
-    return;
+    const answered = await answerDecision({ itemId: question.id, user, optionId: "allow" });
+    return answered.ok ? undefined : { outcome: "refused", text: answered.error };
   }
   const keepsOut = scenario.afterHold === "keeps it out, and it is retried";
   expect(question.decision!.options.map((option) => option.id)).toEqual(["send_back", "keep_out"]);
-  expect(await answerDecision({ itemId: question.id, user: ADMIN, optionId: keepsOut ? "keep_out" : "send_back" })).toMatchObject({ ok: true });
+  expect(await answerDecision({ itemId: question.id, user, optionId: keepsOut ? "keep_out" : "send_back" })).toMatchObject({ ok: true });
   if (keepsOut) {
     enqueueIntegration(session.id, { resetAttempts: true });
     return;
@@ -113,7 +120,7 @@ async function afterHold(session: Session, scenario: MergeScenario, owners: Fake
   expect(getSessionById(session.id)!.status).toBe("executing");
   git(session.folder, "merge", "-q", "--no-edit", "rf/integration");
   recordAgentTurn(session.id, { state: "idle", endedAt: new Date(Date.now() + 1000).toISOString(), subtype: "success", lastText: "All done. Tests pass." });
-  await accept(session, scenario, owners);
+  return accept(session, scenario, owners);
 }
 
 async function decide(scenario: MergeScenario): Promise<Observed> {
@@ -121,7 +128,9 @@ async function decide(scenario: MergeScenario): Promise<Observed> {
   setProjectMaxParallelSessions(PROJECT, 2);
   repository(scenario.before);
   const session = finishedSession({ files: scenario.files });
-  await accept(session, scenario, fakeOwners(scenario.finished));
+  if (scenario.acceptedBy || scenario.heldAnsweredBy) admitOperator();
+  const stopped = await accept(session, scenario, fakeOwners(scenario.finished));
+  if (stopped) return stopped;
   for (const event of scenario.beforeMerge ?? []) happen(event, session);
   let moved = false;
   const owners = fakeOwners(scenario.merge, () => {
@@ -131,8 +140,8 @@ async function decide(scenario: MergeScenario): Promise<Observed> {
   const first = await combine(session, scenario, owners);
   if (!scenario.afterHold) return first;
   expect(first.outcome).toBe("held at merge");
-  await afterHold(session, scenario, owners);
-  return combine(session, scenario, owners);
+  const halted = await afterHold(session, scenario, owners);
+  return halted ?? combine(session, scenario, owners);
 }
 
 beforeEach(() => {

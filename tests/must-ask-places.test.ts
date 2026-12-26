@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
-import { GUARD_CALLS, GUARD_COMMANDS, PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
+import { GUARD_ANSWERS, GUARD_CALLS, GUARD_COMMANDS, PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
 import { declarationOf, statements, tokenize } from "@/lib/must-ask/source";
 
 const root = resolve(__dirname, "..");
@@ -31,6 +31,8 @@ describe("what the must-ask check watches is there", () => {
     const code = files("lib").filter((name) => name.endsWith(".ts") && !name.startsWith("lib/must-ask/places"));
     const text = code.map(read).join("\n");
     for (const { call } of GUARD_CALLS) expect(text.match(new RegExp(`(?<!function )\\b${call}\\(`, "g"))?.length ?? 0, call).toBeGreaterThan(0);
+    // The answer of each decides something, in a file of the app other than its own.
+    for (const { call } of GUARD_ANSWERS) expect(code.some((name) => new RegExp(`(?<!function )\\b${call}\\(`).test(read(name))), call).toBe(true);
     for (const { command } of GUARD_COMMANDS) for (const script of ["deploy-web.sh", "deploy-agent-host.sh"]) expect(read(`scripts/${script}`), script).toMatch(command);
   });
 });

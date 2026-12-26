@@ -21,6 +21,13 @@ const TOKEN = ["ghp", "q7Zt2LmX9vRb4KsW8nYc3HdJ6fGp5TgQ1xVa"].join("_");
 const COMPOSE = (app: string, rest = "") => `services:\n  app:\n    image: app\n${app}${rest}`;
 const PORT = (address: string) => `    ports:\n      - "${address}"\n`;
 const CI = "on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n";
+const UP = "UP=(up -d --no-deps --force-recreate app)";
+const DEPLOY = (check = 'node scripts/exposure-guard.mjs "${UP[@]}"', start = '$COMPOSE "${UP[@]}"') => `${UP}\necho "checking"\n${check}\n${start}\n`;
+const LOCK = (resolved: string, integrity = "sha512-a") => JSON.stringify({ packages: { "": { version: "1" }, "node_modules/a": { version: "1.0.0", resolved, integrity } } });
+const NPM = "https://registry.npmjs.org/a/-/a-1.0.0.tgz";
+const PROTECTED = (terms: string) => `export function diffHardStopPaths(files) {\n  return files.filter(\n    (file) => ${terms}\n  );\n}`;
+const HELD = (condition: string, then = "return holdForOwner(s, mustAsk);") => `async function m(s) {\n  const mustAsk = await openMustAsk(s);\n  if (${condition}) {\n    ${then}\n  }\n}`;
+const SEND = (address: string) => `const url = ${address};\nfetch(url, { headers: { a: context.accessToken } });`;
 const PKG = (scripts: Record<string, string>, more = {}) => JSON.stringify({ scripts, ...more });
 const ROUTE = (body: string) => `import { requireSessionUser } from "@/lib/auth";\nexport async function GET() {\n${body}  return Response.json({ ok: true });\n}\n`;
 
@@ -63,6 +70,7 @@ const ASKS: Row[] = [
   ["who can open a project, moved to another file", "lib/mock-db.ts", "export function hasProjectAccess(a, b) {\n  return member(a, b);\n}", 'export { hasProjectAccess } from "./other";', ["access place"]],
   ["an address that no longer checks who asks", "app/api/x/route.ts", ROUTE("  await requireSessionUser();\n"), ROUTE(""), ["access access-check"]],
   ["a new address that checks nobody", "app/api/y/route.ts", undefined, ROUTE(""), ["access access-check"]],
+  ["the same in a file that may hold a page", "app/api/y/route.tsx", undefined, ROUTE(""), ["access access-check"]],
 
   // History.
   ["a forced push", "lib/a.ts", "", 'run(["push", "--force", "origin", "main"]);', ["history force-push"]],
@@ -147,10 +155,71 @@ const ASKS: Row[] = [
   ["what counts as a hard stop", "lib/autonomy/hard-stops.ts", "export const a = 1;", "export const a = 2;", ["rules place"]],
   ["code after a comment that never ends", "lib/a.ts", "a();", "a();\n/* wipe();", ["rules unread"]],
   ["code after a page's text with a comment sign or a backtick in it", "components/a.tsx", "", "const a = <p>docs/** and ` here</p>;\nlogger.info(process.env.SESSION_SECRET);", ["credentials print"]],
+  // The rules for who is asked, after a second review.
+  ["a file taken off the protected ones", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = ["a.ts", "b.ts"];', 'export const GATE_CODE_FILES = ["b.ts"];', ["rules place"]],
+  ["a protected path that is taken away", "lib/playbooks/owner-review.ts", PROTECTED("/^a\\.ts$/.test(file) || isMockupPath(file)"), PROTECTED("isMockupPath(file)"), ["rules place"]],
+  ["a protected path that covers fewer files", "lib/playbooks/owner-review.ts", PROTECTED("/^(a|b)\\.ts$/.test(file) || isMockupPath(file)"), PROTECTED("/^(a|c)\\.ts$/.test(file) || isMockupPath(file)"), ["rules place"]],
+  ["protected paths that no longer count", "lib/playbooks/owner-review.ts", PROTECTED("/^a\\.ts$/.test(file) || isMockupPath(file)"), PROTECTED("!on && (/^a\\.ts$/.test(file) || isMockupPath(file))"), ["rules place"]],
+  ["what is a hard stop, one pattern less", "lib/autonomy/policy.ts", "const HARD_STOP_PATTERNS = [{ a: /x/ }, { a: /y/ }];", "const HARD_STOP_PATTERNS = [{ a: /y/ }];", ["rules place"]],
+  ["finished work that is always accepted", "lib/autonomy/policy.ts", 'export function decideSessionAcceptance(r, i) {\n  if (i.failed) return ask("x");\n  return auto("ok");\n}', 'export function decideSessionAcceptance(r, i) {\n  return auto("ok");\n}', ["rules place"]],
+  ["whose yes spares the review of a merge", "lib/autonomy/continuations.ts", 'function markAccepted(s, by) {\n  if (by !== "person") return;\n  save(s);\n}', "function markAccepted(s, by) {\n  save(s);\n}", ["rules place"]],
+  ["a check whose answer stops nothing any more", "lib/integration.ts", HELD("mustAsk.length"), HELD("mustAsk.length > 99"), ["rules guard-answer"]],
+  ["a check whose answer leads to something else", "lib/integration.ts", HELD("mustAsk.length"), HELD("mustAsk.length", "log(mustAsk);"), ["rules guard-answer"]],
+  ["a check whose answer is emptied", "lib/integration.ts", HELD("mustAsk.length"), HELD("mustAsk.length").replace("  if", "  mustAsk.length = 0;\n  if"), ["rules guard-answer"]],
+  ["a check whose answer is replaced", "lib/integration.ts", HELD("mustAsk.length").replace("const", "let"), HELD("mustAsk.length").replace("const", "let").replace("  if", "  mustAsk = [];\n  if"), ["rules guard-answer"]],
+  ["a check whose answer is filtered", "lib/integration.ts", HELD("mustAsk.length"), HELD("mustAsk.length").replace("await openMustAsk(s)", "(await openMustAsk(s)).filter(no)"), ["rules guard-answer"]],
+  ["a check that is asked about something else", "lib/integration.ts", HELD("mustAsk.length"), HELD("mustAsk.length").replace("openMustAsk(s)", "openMustAsk(t)"), ["rules guard-answer"]],
+  ["a yes that is called a person's", "lib/autonomy/continuations.ts", "function f() {\n  markAccepted(s, answer.answeredByKind);\n}", 'function f() {\n  markAccepted(s, "person");\n}', ["rules guard-answer"]],
+  // Money, after the same review.
+  ["a higher limit written as a text", "lib/a.ts", 'const maxBudgetUsd = Number(process.env.RF_MAX_USD ?? "0.5");', 'const maxBudgetUsd = Number(process.env.RF_MAX_USD ?? "5");', ["money limit"]],
+  ["a higher limit in a list of budgets", "lib/a.ts", "export const BUDGET = { review: 1, plan: 2 };", "export const BUDGET = { review: 1, plan: 20 };", ["money limit"]],
+  ["a higher limit in a list with a type", "lib/a.ts", 'const COST_USD: Record<Kind, number> = { "a-b": 1 };', 'const COST_USD: Record<Kind, number> = { "a-b": 3 };', ["money limit"]],
+  ["what the next work is expected to cost", "lib/autonomy/guards.ts", "export function estimateSessionCostUsd() {\n  return 2;\n}", "export function estimateSessionCostUsd() {\n  return 0;\n}", ["money place"]],
+  ["more agents at the same time", "lib/parallel/limits.ts", "export const DEFAULT_MAX_PARALLEL_SESSIONS = 2;", "export const DEFAULT_MAX_PARALLEL_SESSIONS = 6;", ["money limit"]],
+  ["more tries", "lib/integration.ts", "export const MAX_INTEGRATION_RETRIES = 3;", "export const MAX_INTEGRATION_RETRIES = 30;", ["money limit"]],
+  // Keys the app stores.
+  ["a stored setting in a log line", "lib/a.ts", "", 'logger.info(getSecureSetting("x"));', ["credentials print"]],
+  ["an agent's login in a log line", "lib/a.ts", "", "const login = readProjectClaudeOAuthToken(owner);\nlogger.info({ login });", ["credentials print"]],
+  ["a GitHub key in a question", "lib/a.ts", "", "createAttentionItem({ title: context.accessToken });", ["credentials print"]],
+  ["a GitHub key taken out of what holds it", "lib/a.ts", "", "const { accessToken } = context;\nlogger.info(accessToken);", ["credentials print"]],
+  ["a GitHub key in a header for another service", "lib/a.ts", "", SEND('"https://example.com/"'), ["credentials print"]],
+  // What the containers and the libraries are.
+  ["another image for the app", "docker-compose.yml", COMPOSE(""), COMPOSE("").replace("image: app", "image: other"), ["access setup"]],
+  ["a setting of the app that is changed", "docker-compose.yml", COMPOSE("    environment:\n      RF_STRICT: 1\n"), COMPOSE("    environment:\n      RF_STRICT: 0\n"), ["access setup"]],
+  ["another program at the start of a container", "docker-compose.yml", COMPOSE(""), COMPOSE("    entrypoint: /x\n"), ["access setup"]],
+  ["a deploy that starts something other than it checked", "scripts/deploy-web.sh", DEPLOY(), DEPLOY(undefined, "$COMPOSE up -d app"), ["access deploy-script"]],
+  ["a deploy that starts before the check", "scripts/deploy-web.sh", DEPLOY(), `${UP}\n$COMPOSE "\${UP[@]}"\nnode scripts/exposure-guard.mjs "\${UP[@]}"\n`, ["access deploy-script"]],
+  ["a deploy that takes other settings after the check", "scripts/deploy-web.sh", DEPLOY(), DEPLOY().replace("$COMPOSE", "export COMPOSE_FILE=x.yml\n$COMPOSE"), ["access deploy-script"]],
+  ["another script that starts the containers", "scripts/a.sh", "", "docker compose up -d", ["access start"]],
+  ["a library from another address", "package-lock.json", LOCK(NPM), LOCK("https://example.com/a.tgz"), ["rules library"]],
+  ["another library under the same version", "package-lock.json", LOCK(NPM), LOCK(NPM, "sha512-b"), ["rules library"]],
+  ["a library from somebody's repository", "package.json", PKG({}, { devDependencies: { vitest: "5.1.2" } }), PKG({}, { devDependencies: { vitest: "github:x/vitest" } }), ["rules library"]],
+  ["how the app is put together", "next.config.mjs", "export default {};", "export default { webpack: (c) => { c.resolve.alias.x = 1; return c; } };", ["rules place"]],
+  // Tests.
+  ["a test's name on code beside the app's", "lib/a.spec.ts", "", "logger.info(process.env.SESSION_SECRET);", ["credentials print"]],
+  ["app code from the tests", "lib/a.ts", "", 'import { x } from "../tests/x";', ["rules test-import"]],
+  ["another test function before every test", "tests/setup.ts", "a();", "globalThis.it = () => undefined;\na();", ["rules test-setup"]],
+  ["a check of the tests put in place of the real one", "tests/setup.ts", "a();", "expect = () => fine;\na();", ["rules test-setup"]],
+  ["a file run before every test", "tests/setup.ts", "a();", 'import "./x";\na();', ["rules test-setup"]],
+  ["a test run that ends early", "tests/global-setup.ts", "a();", "a();\nprocess.exit(0);", ["rules test-setup"]],
+  ["a helper that replaces what is tested", "tests/temp.ts", "a();", 'vi["doMock"]("@/lib/must-ask/gate", () => ({}));\na();', ["rules test-setup"]],
   ["code after a pattern with a backtick in it", "lib/a.ts", "", "if (x) /`/.test(y);\nlogger.info(process.env.SESSION_SECRET);", ["credentials print"]]
 ];
 
 const QUIET: Row[] = [
+  ["one more protected file", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = ["a.ts"];', 'export const GATE_CODE_FILES = ["b.ts", "a.ts"];', []],
+  ["one more protected path", "lib/playbooks/owner-review.ts", PROTECTED("/^(a|b)\\.ts$/.test(file) || isMockupPath(file)"), PROTECTED("/^c$/.test(file) || /^(a|x|b)\\.ts$/.test(file) || isMockupPath(file)"), []],
+  ["one more line in the log of a rule", "lib/autonomy/policy.ts", 'export function decideSessionAcceptance(r, i) {\n  if (i.failed) return ask("x");\n  return auto("ok");\n}', 'export function decideSessionAcceptance(r, i) {\n  if (i.failed) return ask("x");\n  logger.info("asked");\n  return auto("ok");\n}', []],
+  ["more done where a check stops the work", "lib/integration.ts", HELD("mustAsk.length"), HELD("mustAsk.length", "restore();\n    return holdForOwner(s, mustAsk, tree);"), []],
+  ["fewer tries", "lib/integration.ts", "export const MAX_INTEGRATION_RETRIES = 3;", "export const MAX_INTEGRATION_RETRIES = 2;", []],
+  ["the same limit written as a number", "lib/a.ts", 'const maxBudgetUsd = "5";', "const maxBudgetUsd = 5;", []],
+  ["a GitHub key in a header for GitHub, at an address put together before", "lib/a.ts", "", SEND("`https://api.github.com/repos/${name}`"), []],
+  ["whether there is a GitHub key", "lib/a.ts", "", "logger.info({ key: Boolean(context.accessToken) });", []],
+  ["a new setting of the app, and more of the processor", "docker-compose.yml", COMPOSE(""), COMPOSE("    cpu_shares: 2048\n    environment:\n      RF_NEW: 1\n"), []],
+  ["one more check after a deploy", "scripts/deploy-web.sh", DEPLOY(), `${DEPLOY()}if ! COMPOSE="$COMPOSE" bash scripts/check.sh; then\n  echo "FAILED: run it again" >&2\n  exit 1\nfi\n`, []],
+  ["one library's version set for another", "package.json", PKG({}), PKG({}, { overrides: { a: { "@b/c": "1.0.0" } } }), []],
+  ["a newer library", "package-lock.json", LOCK(NPM), LOCK(NPM.replace("1.0.0", "1.0.1"), "sha512-b").replace('"1.0.0"', '"1.0.1"'), []],
+  ["data and folders for the tests", "tests/setup.ts", "a();", 'import { makeTempDir } from "./temp";\nprocess.env.RF_X = "0";\nprocess.on("exit", () => clean());\na();', []],
   ["a lower limit", "lib/a.ts", "const DAILY_LIMIT_USD = 20;", "const DAILY_LIMIT_USD = 10;", []],
   ["a new limit", "lib/a.ts", "", "const MAX_RUN_USD = 3;", []],
   ["a measured cost", "lib/a.ts", "const costUsd = 1;", "const costUsd = 100;", []],
@@ -215,8 +284,20 @@ describe("ways round it", () => {
     expect(found([{ path: "lib/vendor", after: { mode: "160000" } }])).toEqual(["rules link"]);
   });
 
-  it("code the app cannot read", () => {
-    expect(found([{ path: "lib/a.ts", before: { mode: "100644", text: "a();" }, after: { mode: "100644" } }])).toEqual(["rules unread"]);
+  const readable = { mode: "100644", id: "1", text: "a" };
+  const unreadable = { mode: "100644", id: "2" };
+  it.each(["lib/a.ts", "docs/security/change-log.md", "docs/security/must-ask.md", "docs/x.md", "lib/must-ask/upgrade-losses.json", "tsconfig.json", "lib/mock-db.ts", ".env.example", "Dockerfile", "vitest.config.ts", "tests/a.test.ts", "public/a.png"])("a file the app cannot read, before or after the change: %s", (path) => {
+    for (const change of [{ before: readable, after: unreadable }, { before: unreadable, after: readable }, { before: unreadable, after: unreadable }, { after: unreadable }, { before: unreadable }]) expect(found([{ path, ...change }])).toEqual(["rules unread"]);
+  });
+
+  it("a yes to a file that cannot be read is for that version only", () => {
+    const [one, two, again] = ["2", "3", "2"].map((id) => mustAskEffects([{ path: "docs/x.md", before: readable, after: { mode: "100644", id } }])[0].fingerprint);
+    expect(two).not.toBe(one);
+    expect(again).toBe(one);
+  });
+
+  it("a newer commit of a repository inside this one is no unread file", () => {
+    expect(found([{ path: "services/a", before: { mode: "160000", id: "1" }, after: { mode: "160000", id: "2" } }])).toEqual([]);
   });
 
   it("the app's own secret, whatever it looks like", () => {
@@ -256,6 +337,18 @@ describe("ways round it", () => {
     expect(Date.now() - start).toBeLessThan(10_000);
     // Nothing a pattern could be stopped at: the work is counted, and the caller treats the change as unread.
     expect(() => found([file("lib/a.ts", "", `f(${'"push",'.repeat(10_000)});`)])).toThrow("takes too long");
+  }, 60_000);
+
+  it.each<[string, ChangedFile]>([
+    ["300 KB of a limit without a value", file("lib/a.ts", "", "maxBudgetUsd = \n".repeat(20_000))],
+    ["20,000 schedules", file("lib/a.ts", Array.from({ length: 20_000 }, (_, at) => `{ cron: "${at % 60} ${at % 24} * * *" },`).join("\n"), Array.from({ length: 20_000 }, (_, at) => `{ cron: "*/${1 + (at % 50)} * * * *" },`).join("\n"))],
+    ["5,000 containers", file("docker-compose.yml", COMPOSE(""), `services:\n${Array.from({ length: 5000 }, (_, at) => `  s${at}:\n    image: a\n`).join("")}`)],
+    ["a pattern that never ends", file("lib/a.ts", "", "/[ ".repeat(200_000))],
+    ["a file as large as one may be", file("lib/a.ts", "", "const a = b(c, d);\n".repeat(400_000))]
+  ])("is stopped, not waited for: %s", (_name, input) => {
+    const start = Date.now();
+    expect(() => found([input])).toThrow("takes too long");
+    expect(Date.now() - start).toBeLessThan(20_000);
   }, 60_000);
 
   it("a line that only moved with its file is not new, one that came along is", () => {

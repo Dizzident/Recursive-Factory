@@ -35,9 +35,11 @@ const running = (ip: string, more: object = {}, port = "3000") => ({
 });
 const service = (ip: string, more: Service = {}, port = "3000"): Service => ({ environment: { X: SECRET }, networks: { default: null }, ports: [{ target: 3000, published: port, host_ip: ip, protocol: "tcp" }], ...more });
 
-function guard(...services: string[]) {
-  if (!services.length) services = ["app"];
-  const result = spawnSync(process.execPath, [join(dir, "scripts", "exposure-guard.mjs"), ...services], {
+const guard = (...services: string[]) => check("up", "-d", "--no-deps", "--force-recreate", ...(services.length ? services : ["app"]));
+
+/** With the words `docker compose` would be given. */
+function check(...words: string[]) {
+  const result = spawnSync(process.execPath, [join(dir, "scripts", "exposure-guard.mjs"), ...words], {
     encoding: "utf8",
     env: { PATH: `${dir}${delimiter}${process.env.PATH}`, COMPOSE: join(dir, "compose"), RF_DB_PATH: getDb().name } as unknown as NodeJS.ProcessEnv
   });
@@ -98,6 +100,19 @@ describe("the state that is approved", () => {
     expect(guard("another")).toMatchObject({ status: 1 });
   });
 
+  it.each([
+    ["no words", []],
+    ["another command", ["run", "--no-deps", "app"]],
+    ["no service, which is all of them", ["up", "-d", "--no-deps"]],
+    ["the services it depends on as well", ["up", "-d", "app"]],
+    ["an option that changes what is started", ["up", "--no-deps", "--scale=app=2", "app"]],
+    ["only the name of a service", ["app"]]
+  ])("refuses when it is not told exactly what is started: %s", (_name, words) => {
+    world([running("127.0.0.1")], { app: service("127.0.0.1") });
+    expect(check(...words)).toMatchObject({ status: 1, out: expect.stringContaining("not told exactly what is started") });
+    expect(existsSync(state())).toBe(false);
+  });
+
   it("refuses when compose cannot say what it would start", () => {
     world([running("127.0.0.1")], {});
     expect(guard()).toMatchObject({ status: 1 });
@@ -131,7 +146,7 @@ describe("a deploy", () => {
     ["all rights on the server", service("10.1.2.3", { privileged: true }), "more rights"],
     ["one more right", service("10.1.2.3", { cap_add: ["SYS_ADMIN"] }), "more rights"],
     ["the server's processes", service("10.1.2.3", { pid: "host" }), "more rights"],
-    ["a folder of the server", service("10.1.2.3", { volumes: [{ type: "bind", source: "/var/run/docker.sock", target: "/x" }] }), "another folder"]
+    ["a folder of the server", service("10.1.2.3", { volumes: [{ type: "bind", source: "/var/run/docker.sock", target: "/x" }] }), "another folder of the server: /var/run/docker.sock"]
   ])("is refused: %s", (_name, next, said) => {
     world([], { app: next });
     const before = readFileSync(state(), "utf8");
@@ -210,6 +225,17 @@ describe("the owner's answer", () => {
     getDb().prepare("UPDATE records SET json = json_set(json, '$.status', 'answered', '$.decision.answer', json('{\"optionId\":\"allow\"}')) WHERE id = ?").run(item.id);
     expect(guard().status).toBe(1);
   });
+});
+
+it.each(["deploy-web.sh", "deploy-agent-host.sh"])("%s starts exactly what it had checked", (script) => {
+  const lines = readFileSync(join(root, "scripts", script), "utf8").split("\n").map((line) => line.replace(/#.*/, "").trim());
+  const uses = lines.filter((line) => /\bUP\b|\bup\b/.test(line) && !line.startsWith("echo"));
+  expect(uses).toEqual([
+    expect.stringMatching(/^UP=\(up -d --no-deps --force-recreate (?:app|agent-host)\)$/),
+    'COMPOSE="$COMPOSE" node scripts/exposure-guard.mjs "${UP[@]}"',
+    expect.stringMatching(/^\$COMPOSE "\$\{UP\[@\]\}"(?: \|\| fail .*)?$/)
+  ]);
+  expect(lines.filter((line) => /^(?:export |\w+=)/.test(line) && /COMPOSE|DOCKER/.test(line) && !line.startsWith("COMPOSE=\"$COMPOSE\" "))).toEqual(['COMPOSE="${COMPOSE:-docker compose}"']);
 });
 
 it("a file the app cannot trust raises no question", () => {

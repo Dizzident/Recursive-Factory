@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 // Compares who could reach the containers after a deploy with what the project owner approved, before anything is
-// recreated: node scripts/exposure-guard.mjs <service to start>... Run by scripts/deploy-web.sh and
-// scripts/deploy-agent-host.sh on the server, never by an agent.
+// recreated: node scripts/exposure-guard.mjs up <the options and services of the "compose up" that follows>. Run by
+// scripts/deploy-web.sh and scripts/deploy-agent-host.sh on the server, never by an agent. They hand over the very words
+// "up" is then started with, and COMPOSE; every other setting of the shell reaches both alike.
 //
 // - The first run records what the running containers publish now as the approved state: that is live already.
 // - A deploy that opens nothing new passes. One that does is refused, and the app asks the owner; once a person said yes
 //   to exactly that change, the next run passes and records the new state.
 //
 // The settings compose prints hold secrets: they are read in this process only. What is stored (.data/approved-exposure.json,
-// mode 0600) and what is handed to the app (.data/updater-status/exposure-request.json) is hashes and descriptions, never
-// an address, a path or another value from .env.
+// mode 0600) and what is handed to the app (.data/updater-status/exposure-request.json) is hashes and descriptions. The
+// only value in a description is the path of a folder a container would see; never an address or a key from .env.
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -54,6 +55,22 @@ function rights(service, settings) {
   });
 }
 
+/** Options of "up" that start nothing more and take no value. */
+const UP_OPTIONS = new Set(["-d", "--detach", "--no-deps", "--force-recreate"]);
+
+/** The services "compose up" starts with these words. Without --no-deps it could start others as well. */
+function startedBy(words) {
+  const [command, ...rest] = words;
+  const names = rest.filter((word) => !word.startsWith("-"));
+  if (command !== "up" || !names.length || !rest.includes("--no-deps") || rest.some((word) => word.startsWith("-") && !UP_OPTIONS.has(word))) {
+    throw new Error("it was not told exactly what is started: up --no-deps <service>");
+  }
+  return names;
+}
+
+/** A folder as a person reads it: one line, not too long. */
+const shown = (path) => String(path).replace(/[^\x20-\x7e]/g, "?").slice(0, 120);
+
 /** What compose would create for these services from the files and .env as they are now. One that is not started opens nothing. */
 function planned(names) {
   const config = JSON.parse(run(compose[0], [...compose.slice(1), "config", "--format", "json"]));
@@ -62,7 +79,7 @@ function planned(names) {
   return services.flatMap(([service, own]) => [
     ...(own.ports ?? []).flatMap((one) => port(service, one.target, one.protocol ?? "tcp", one.host_ip ?? "", one.published ?? "")),
     ...(own.network_mode ? [entry(service, "network", own.network_mode, "joins another network mode")] : Object.keys(own.networks ?? { default: null }).map((name) => entry(service, "network", config.networks?.[name]?.name ?? name, "joins another network"))),
-    ...(own.volumes ?? []).filter((one) => one.type === "bind").map((one) => entry(service, "folder", one.source, "sees another folder of the server")),
+    ...(own.volumes ?? []).filter((one) => one.type === "bind").map((one) => entry(service, "folder", one.source, `sees another folder of the server: ${shown(one.source)}`)),
     ...rights(service, { privileged: own.privileged ? "yes" : "", cap_add: own.cap_add, pid: own.pid, ipc: own.ipc, devices: (own.devices ?? []).map((one) => (typeof one === "string" ? one.split(":")[0] : one.source)), security_opt: own.security_opt })
   ]);
 }
@@ -78,7 +95,7 @@ function live() {
     return [
       ...Object.entries(host.PortBindings ?? {}).flatMap(([name, bindings]) => (bindings ?? []).flatMap((binding) => port(service, name.split("/")[0], name.split("/")[1] ?? "tcp", binding.HostIp ?? "", binding.HostPort ?? ""))),
       ...(own ? [entry(service, "network", host.NetworkMode, "joins another network mode")] : Object.keys(one.NetworkSettings?.Networks ?? {}).map((name) => entry(service, "network", name, "joins another network"))),
-      ...(one.Mounts ?? []).filter((mount) => mount.Type === "bind").map((mount) => entry(service, "folder", mount.Source, "sees another folder of the server")),
+      ...(one.Mounts ?? []).filter((mount) => mount.Type === "bind").map((mount) => entry(service, "folder", mount.Source, `sees another folder of the server: ${shown(mount.Source)}`)),
       ...rights(service, { privileged: host.Privileged ? "yes" : "", cap_add: host.CapAdd, pid: host.PidMode, ipc: host.IpcMode === "shareable" ? "" : host.IpcMode, devices: (host.Devices ?? []).map((device) => device.PathOnHost), security_opt: host.SecurityOpt })
     ];
   });
@@ -112,8 +129,8 @@ function personSaidYes(request) {
 }
 
 function main() {
+  const started = startedBy(process.argv.slice(2));
   const state = approvedState();
-  const started = process.argv.slice(2);
   const next = planned(started);
   // What this deploy closes is no longer approved afterwards; a container it does not start keeps what it has.
   const others = state.entries.filter((key) => !started.includes(key.split(":")[0]));

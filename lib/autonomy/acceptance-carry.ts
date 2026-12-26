@@ -56,7 +56,7 @@ export interface PriorAcceptance {
 
 /**
  * The latest answer a person gave to a finished-work decision of this session, when it was "accept". From the app's
- * decision records only. A later "keep going" or "stop", or a latest answer with no answering user, is no acceptance.
+ * decision records only. A later "keep going" or "stop", or a latest answer of an account that is not a person's, is no acceptance.
  * Undefined while carrying is switched off, so nothing is compared, shown to Security or carried.
  */
 export function latestAcceptance(session: Pick<Session, "id" | "projectId">): PriorAcceptance | undefined {
@@ -67,7 +67,7 @@ export function latestAcceptance(session: Pick<Session, "id" | "projectId">): Pr
   const latest = answered.at(-1);
   const answer = latest?.decision?.answer;
   const action = latest?.decision?.action;
-  if (!latest || !answer?.answeredByUserId || answer.optionId !== "accept" || action?.type !== "accept_work") return undefined;
+  if (!latest || !answer?.answeredByUserId || answer.optionId !== "accept" || answer.answeredByKind !== "person" || action?.type !== "accept_work") return undefined;
   return { decisionId: latest.id, commit: action.reviewedCommit, weakenings: action.weakenings ?? [] };
 }
 

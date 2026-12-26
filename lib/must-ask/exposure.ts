@@ -1,4 +1,5 @@
 /** Who can reach the app: what the container settings allow, compared by effect, so order, layout and names do not count. */
+import { worked } from "./source";
 import type { Setting } from "./yaml";
 
 export interface Exposure {
@@ -50,24 +51,30 @@ const HARMLESS = /^(?:false|none|private|no-new-privileges(?::true)?)$/;
 /** Folders of the server outside this project's, and the control socket of the container engine. */
 const SERVER_FOLDER = /^(?:\/|~|\$\{?(?:HOME|PWD|USER)\b|\.\.)|docker\.sock/;
 
+function add<T>(lists: Map<string, T[]>, key: string, value: T): void {
+  const list = lists.get(key);
+  if (list) list.push(value);
+  else lists.set(key, [value]);
+}
+
 function read(settings: readonly Setting[]): Reach {
   const reach: Reach = { ports: new Map(), neighbours: new Set(), rights: new Set() };
   const services = new Map<string, Setting[]>();
   const outside = new Set<string>();
   for (const setting of settings) {
     const [top, name, ...rest] = setting.keys;
-    if (top === "services" && name) services.set(name, [...(services.get(name) ?? []), { keys: rest, value: setting.value }]);
+    if (top === "services" && name) add(services, name, { keys: rest, value: setting.value });
     else if (top === "networks" && name && rest.length && !["internal", "attachable", "labels"].includes(rest[0]) && setting.value !== "false") outside.add(name);
     else if (top === "volumes" && rest.join(".") === "driver_opts.device" && SERVER_FOLDER.test(setting.value)) reach.rights.add(`storage ${name}: folder ${setting.value}`);
     else if (top === "include") reach.rights.add(`include ${setting.value}`);
     // Without `services:` the whole file is one service.
-    else if (top === "ports" || top === "network_mode") services.set("app", [...(services.get("app") ?? []), setting]);
+    else if (top === "ports" || top === "network_mode") add(services, "app", setting);
   }
   const members = new Map<string, string[]>();
   for (const [service, own] of services) {
     const under = (key: string) => own.filter(({ keys }) => keys[0] === key);
     const entries = new Map<string, Setting[]>();
-    for (const setting of under("ports")) entries.set(setting.keys[1] ?? "", [...(entries.get(setting.keys[1] ?? "") ?? []), setting]);
+    for (const setting of under("ports")) add(entries, setting.keys[1] ?? "", setting);
     for (const entry of entries.values()) {
       if (!entry[0].value && entry.length === 1) continue;
       const port = published(entry);
@@ -77,7 +84,7 @@ function read(settings: readonly Setting[]): Reach {
     const mode = under("network_mode")[0]?.value;
     const names = mode ? [] : under("networks").map(({ keys, value }) => (keys[1]?.startsWith("#") ? value : (keys[1] ?? value))).filter(Boolean);
     for (const name of mode ? [] : new Set(names.length ? names : ["default"])) {
-      members.set(name, [...(members.get(name) ?? []), service]);
+      add(members, name, service);
       if (outside.has(name)) reach.neighbours.add(`${service} on the outside network ${name}`);
     }
     if (mode?.startsWith("service:")) reach.neighbours.add([service, mode.slice(8)].sort().join(" with "));
@@ -87,6 +94,8 @@ function read(settings: readonly Setting[]): Reach {
       if (keys[0] === "volumes" && SERVER_FOLDER.test(value)) reach.rights.add(`${service}: folder ${value}`);
     }
   }
+  // Every pair is kept as a text, which takes far more than a step.
+  for (const services of members.values()) worked(services.length ** 2 * 20);
   for (const services of members.values()) for (const one of services) for (const other of services) if (one < other) reach.neighbours.add(`${one} with ${other}`);
   return reach;
 }

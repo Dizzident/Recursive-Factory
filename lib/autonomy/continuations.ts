@@ -77,7 +77,7 @@ export async function runDecisionContinuation(
       }
       if (option.id === "accept") {
         // Before the transition, which queues the integration that reads it.
-        const branchUnmoved = markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
+        const branchUnmoved = markAccepted(session, action.reviewedCommit, item.decision!.answer?.answeredByKind, deps.gitMode);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         // The key finished-work gave the question of the session's latest turn.
         const latestTurn = item.decision!.dedupeKey === `accept:${session.id}:${session.agentTurn?.endedAt}`;
@@ -208,11 +208,12 @@ export async function runDecisionContinuation(
 }
 
 /**
- * A person accepted the finished work: recorded only while the session's branch is still at the commit the decision was
- * raised for, so work added since is reviewed again at integration. Returns whether the branch is still there; false
- * when that cannot be told.
+ * The finished work was accepted: recorded only while the session's branch is still at the commit the decision was
+ * raised for, so work added since is reviewed again at integration. Only a person's yes spares the review of the merge
+ * and lifts a hold; any other account's is kept apart. Returns whether the branch is still there; false when that cannot
+ * be told.
  */
-function markPersonAccepted(session: Session, reviewedCommit: string | undefined, mode?: GitRuntimeMode): boolean {
+function markAccepted(session: Session, reviewedCommit: string | undefined, by: ActorKind | undefined, mode?: GitRuntimeMode): boolean {
   if (!reviewedCommit) return false;
   try {
     const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
@@ -222,7 +223,9 @@ function markPersonAccepted(session: Session, reviewedCommit: string | undefined
     return false;
   }
   const record = session.reviewRecord;
-  if (record && record.commit === reviewedCommit) {
+  if (record && record.commit === reviewedCommit && by !== "person") {
+    patchSession(session.id, { reviewRecord: { ...record, operatorAccepted: true } });
+  } else if (record && record.commit === reviewedCommit) {
     const state = session.integrationState;
     patchSession(session.id, {
       reviewRecord: { ...record, personAccepted: true },

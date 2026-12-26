@@ -281,6 +281,8 @@ export interface RunAsProjectUserInput {
   stdoutFd?: number;
   /** Kills the command after this long. Without it there is no limit. */
   timeoutMs?: number;
+  /** The command fails when it prints more. Without it Node's own limit of 1 MiB applies. */
+  maxOutputBytes?: number;
 }
 
 export function resolveProjectUnixIdentity(projectId: string): ProjectUnixIdentity {
@@ -389,6 +391,7 @@ export function runAsProjectUser(input: RunAsProjectUserInput): {
     gid: identity.gid,
     input: input.input,
     ...(input.timeoutMs === undefined ? {} : { timeout: input.timeoutMs, killSignal: "SIGKILL" as const }),
+    ...(input.maxOutputBytes === undefined ? {} : { maxBuffer: input.maxOutputBytes }),
     ...(input.stdoutFd === undefined ? {} : { stdio: ["pipe", input.stdoutFd, "pipe"] as const })
   });
   return {

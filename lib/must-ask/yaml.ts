@@ -3,6 +3,8 @@
  * nested blocks, lists, one-line lists and maps, quotes, comments. Anything else (anchors, merges, tabs, several documents)
  * makes the whole file unreadable, so a caller can treat it as changed.
  */
+import { worked } from "./source";
+
 export interface Setting {
   /** An entry of a list has its place in it as a key of its own: `#0`, `#1`. */
   keys: string[];
@@ -15,6 +17,7 @@ interface Line {
 }
 
 export function readSettings(source: string): Setting[] | undefined {
+  worked(source.length * 4);
   const lines: Line[] = [];
   let blockIndent: number | undefined;
   let block: Line | undefined;
@@ -91,6 +94,7 @@ function nested(lines: Line[], at: number, least: number, keys: string[], settin
 function readList(lines: Line[], at: number, indent: number, keys: string[], settings: Setting[]): number {
   let end = at;
   while (end < lines.length && (lines[end].indent > indent || (lines[end].indent === indent && /^-(\s|$)/.test(lines[end].text)))) end += 1;
+  worked(end - at);
   const items = lines.slice(at, end);
   return readBlock(items, 0, indent, keys, settings) === items.length ? end : -1;
 }
@@ -112,7 +116,7 @@ function withoutComment(raw: string): string {
 }
 
 function splitKey(text: string): { key: string; value: string } | undefined {
-  const match = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'[\]{},&*!|>%@`#-][^:#]*?|-[^\s:][^:]*?)\s*:(?:\s+([\s\S]*))?$/.exec(text);
+  const match = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'[\]{},&*!|>%@`#-](?:[^:#]*?[^:#\s])?|-[^\s:](?:[^:]*?[^:\s])?)\s*:(?:\s+([\s\S]*))?$/.exec(text);
   return match ? { key: scalar(match[1]) ?? match[1], value: (match[2] ?? "").trim() } : undefined;
 }
 
@@ -151,6 +155,7 @@ function scalar(text: string): string | undefined {
 
 /** The parts of `[a, b]` or `{a: 1}`; undefined when it does not end on its own line. */
 function splitFlow(text: string): string[] | undefined {
+  worked(text.length);
   const parts: string[] = [];
   let depth = 0;
   let quote = "";

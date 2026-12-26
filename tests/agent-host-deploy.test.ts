@@ -89,7 +89,8 @@ describe("deploy scripts", () => {
 
   it("the web deploy recreates only the app container", () => {
     const script = read("scripts/deploy-web.sh");
-    expect(script).toMatch(/up -d --no-deps --force-recreate app/);
+    expect(script).toMatch(/^UP=\(up -d --no-deps --force-recreate app\)$/m);
+    expect(script).toMatch(/^\$COMPOSE "\$\{UP\[@\]\}"$/m);
     expect(script).not.toMatch(/force-recreate agent-host/);
     expect(script).not.toMatch(/\bdown\b/);
     expect(script).not.toMatch(/restart agent-host/);
@@ -98,7 +99,8 @@ describe("deploy scripts", () => {
   it("the host deploy drains and pauses first, then recreates the host, then resumes, and stops on failure", () => {
     const script = read("scripts/deploy-agent-host.sh");
     const drain = script.indexOf('ctl drain');
-    const recreate = script.indexOf("force-recreate agent-host");
+    expect(script).toMatch(/^UP=\(up -d --no-deps --force-recreate agent-host\)$/m);
+    const recreate = script.indexOf('$COMPOSE "${UP[@]}"');
     const ready = script.indexOf("ctl wait-ready");
     const resume = script.indexOf("ctl resume-all");
     expect(drain).toBeGreaterThan(-1);

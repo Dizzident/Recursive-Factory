@@ -6,15 +6,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 COMPOSE="${COMPOSE:-docker compose}"
+# One list for the check and for the start, so what is checked is what is started.
+UP=(up -d --no-deps --force-recreate app)
 
 echo "==> Checking that this deploy opens nothing the owner has not approved"
-node scripts/exposure-guard.mjs app
+COMPOSE="$COMPOSE" node scripts/exposure-guard.mjs "${UP[@]}"
 
 echo "==> Building the image"
 $COMPOSE build app
 
 echo "==> Recreating the app container only (agent-host is not touched)"
-$COMPOSE up -d --no-deps --force-recreate app
+$COMPOSE "${UP[@]}"
 
 echo "==> Waiting for the app to answer on port ${RF_HOST_PORT:-3000}"
 for _ in $(seq 1 60); do
