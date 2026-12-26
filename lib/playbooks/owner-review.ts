@@ -8,6 +8,7 @@ import type { CarryReview, Comparison } from "@/lib/autonomy/acceptance-carry";
 import { recordClearedWeakening } from "@/lib/autonomy/skipped-questions";
 import { HARDENING_ARGS, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { handBackBranch } from "@/lib/integration-handback";
 import { INTEGRATION_BRANCH, REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { MAX_FILE_CHARS, instructionsPath, isInstructionsFile, setInstructionCandidate } from "@/lib/playbooks/builder-instructions";
@@ -556,13 +557,29 @@ const TAKES_BACK: Partial<Record<string, readonly string[]>> = {
 };
 
 /**
+ * The commit the session's branch is at, read from the shared checkout; undefined when it cannot be told.
+ */
+function sessionBranchHead(session: Session, gitMode?: GitRuntimeMode): string | undefined {
+  try {
+    const tip = runGit({ mode: gitMode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
+    return tip.ok ? tip.value.stdout.trim() || undefined : undefined;
+  } catch (error) {
+    logger.warn("could not read the session's branch for a cited acceptance", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    return undefined;
+  }
+}
+
+/**
  * The decisions a change-log line may cite as a person's acceptance, with what Security is shown of them, from the app's
  * decision records and never from the session's text. One counts only if it is in this project and for this session, is
  * a plan approval or an accepted finished work, was answered by a user of the app, has no later answer on this session
- * that takes it back, and (a plan) still holds the session's plan. Its note and each line of its question that says
+ * that takes it back, and (a plan) still holds the session's plan. An accepted finished work must also be the latest
+ * one, its commit the branch's head, and `reviewRecord` must still show a person's acceptance of that commit: the app
+ * clears or replaces the record when a new turn is checked (before the owners can send it back), on "keep going" and
+ * when the review of a merge sends the work back. Its note and each line of its question that says
  * weaken or loosen must be shown whole and unredacted. Undefined: the records could not be read.
  */
-function citableAcceptances(session: Pick<Session, "id" | "projectId" | "plan">): { ids: Set<string>; block: string } | undefined {
+function citableAcceptances(session: Session, gitMode?: GitRuntimeMode): { ids: Set<string>; block: string } | undefined {
   try {
     const users = new Set(listUsers().map((user) => user.id));
     const answered = listAttentionItems({ projectIds: [session.projectId] }).flatMap((item) => {
@@ -572,6 +589,13 @@ function citableAcceptances(session: Pick<Session, "id" | "projectId" | "plan">)
     });
     const takenBack = answered.filter(({ type, answer }) => TAKES_BACK[type]?.includes(answer.optionId)).map(({ answer }) => answer.answeredAt);
     const lastTakenBack = takenBack.sort().at(-1) ?? "";
+    const lastAccepted = answered
+      .filter(({ type, answer }) => type === "accept_work" && answer.optionId === "accept")
+      .map(({ answer }) => answer.answeredAt)
+      .sort()
+      .at(-1);
+    const accepted = session.reviewRecord?.personAccepted ? session.reviewRecord.commit : undefined;
+    const head = lastAccepted ? sessionBranchHead(session, gitMode) : undefined;
     const shown: string[] = [];
     const ids = new Set<string>();
     let room = MAX_ACCEPTANCE_CHARS;
@@ -579,6 +603,10 @@ function citableAcceptances(session: Pick<Session, "id" | "projectId" | "plan">)
       const approval = (type === "approve_plan" && answer.optionId === "approve") || (type === "accept_work" && answer.optionId === "accept");
       if (!approval || !users.has(answer.answeredByUserId) || answer.answeredAt <= lastTakenBack) continue;
       if (type === "approve_plan" && !(session.plan && item.detail.includes(`\n\nPlan:\n${session.plan}\n\nApproving `))) continue;
+      if (item.decision!.action.type === "accept_work") {
+        const commit = item.decision!.action.reviewedCommit;
+        if (answer.answeredAt !== lastAccepted || !commit || commit !== accepted || commit !== head) continue;
+      }
       const note = answer.text?.trim() ?? "";
       // Answers stored before `textCut` existed were cut at the limit without a mark.
       if (answer.textCut ?? note.length >= MAX_APPROVAL_NOTE_CHARS) continue;
@@ -865,7 +893,7 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
   const question = isSecurityOwner && findings.length ? weakeningQuestion(findings) : undefined;
   // Read before the review, so what is citable is what Security was shown.
   const needsAcceptances = isSecurityOwner && findings.some((finding) => finding.said.length);
-  const acceptances = needsAcceptances ? citableAcceptances(session) : undefined;
+  const acceptances = needsAcceptances ? citableAcceptances(session, deps.gitMode) : undefined;
   // Without such a line nothing is citable and nothing is needed.
   const citable = needsAcceptances ? acceptances?.ids : new Set<string>();
   const since = isSecurityOwner ? change.sinceAcceptance : undefined;
@@ -959,7 +987,7 @@ export async function reviewChangeAsOwner(sessionId: string, match: OwnerMatch, 
   // Read again: an answer or a new plan during the review takes a decision back.
   let stillCitable = citable;
   if (needsAcceptances && citable) {
-    const after = citableAcceptances(getSessionById(sessionId)!)?.ids;
+    const after = citableAcceptances(getSessionById(sessionId)!, deps.gitMode)?.ids;
     stillCitable = after ? new Set([...citable].filter((id) => after.has(id))) : undefined;
   }
   const notAllShown =

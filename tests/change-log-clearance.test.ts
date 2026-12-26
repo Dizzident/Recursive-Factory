@@ -3,6 +3,7 @@
  *
  * The verdicts here are fakes: they show what the app does with a verdict, never what Security would answer for a line.
  */
+import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -12,18 +13,22 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { askForPlanApproval, launchBatch } from "@/lib/autonomy/dispatcher";
+import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { answerDecisionItem, createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, setSessionPlan } from "@/lib/mock-db";
+import { answerDecisionItem, createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, getSessionById, listPlaybooks, patchSession, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
 import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, PreviousRound } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
+import { handBackBranch } from "@/lib/integration-handback";
+import { REDACTED } from "@/lib/logging/redaction-patterns";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { classifyDiffPolicyChange, classifyDocPolicyChange } from "@/lib/playbooks/policy-diff";
 import { VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { decideWeakening, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
 import type { DocumentFinding, WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
 import type { DecisionAction, Session } from "@/lib/types";
-import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "./autonomy-helpers";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
 const LOG = "docs/security/change-log.md";
@@ -54,7 +59,7 @@ async function review(session: Session, diffs: Record<string, string>, verdict: 
   const seen: ClaudeOneShotInput[] = [];
   const oneShot = async (input: ClaudeOneShotInput) => (seen.push(input), around.during?.(), { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.01 });
   const files = Object.keys(diffs);
-  const decision = await reviewChangeAsOwner(session.id, securityMatch(files), { files, diffs, ...extra }, { oneShot, repoRoot: "/nonexistent" }, around.notes, around.previous);
+  const decision = await reviewChangeAsOwner(session.id, securityMatch(files), { files, diffs, ...extra }, { oneShot, repoRoot: "/nonexistent", gitMode: "real" }, around.notes, around.previous);
   return { decision, prompt: seen[0]?.prompt ?? "" };
 }
 
@@ -75,6 +80,32 @@ async function expectClears(session: Session, diffs: Record<string, string>, ver
   return result;
 }
 
+const repo = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
+
+/** git in the test's own checkout; as root (CI) as the project's user, who then owns the files. */
+function git(...args: string[]): string {
+  let as = {};
+  if (process.getuid?.() === 0) {
+    const { uid, gid, homeDir } = ensureProjectUnixIdentity(PROJECT);
+    execFileSync("chown", ["-R", "-h", `${uid}:${gid}`, join(getSystemSettings().sourceCodeRoot, PROJECT)]);
+    as = { uid, gid, env: { ...process.env, HOME: homeDir } };
+  }
+  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd: repo(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...as }).trim();
+}
+
+/** The session's branch at the commit it returns, and the record the app keeps when a person accepted that commit. */
+function acceptedAt(sessionId: string): string {
+  const session = getSessionById(sessionId)!;
+  git("branch", "-f", handBackBranch(session), "main");
+  const commit = git("rev-parse", "main");
+  record(sessionId, { commit });
+  return commit;
+}
+
+function record(sessionId: string, extra: { commit: string; personAccepted?: boolean }) {
+  patchSession(sessionId, { reviewRecord: { tree: "b".repeat(40), from: extra.commit, ownersApproved: false, ownerIds: [], personAccepted: true, ...extra } });
+}
+
 let decisions = 0;
 let clock = Date.parse("2026-12-25T10:00:00Z");
 
@@ -88,6 +119,8 @@ interface Decide {
   sessionId?: string;
   context?: string;
   open?: boolean;
+  /** `null`: a finished-work question stored without its commit. */
+  reviewedCommit?: null;
 }
 
 /** A decision record as the app stores it, answered at the next minute. */
@@ -95,7 +128,10 @@ function decide(session: Session, input: Decide = {}): string {
   const type = input.type ?? "accept_work";
   decisions += 1;
   const sessionId = input.sessionId ?? session.id;
-  const action = (type === "integration_review" ? { type, sessionId, tree: "a".repeat(40) } : type === "agent_question" ? { type, sessionId } : { type, sessionId }) as DecisionAction;
+  const accepting = type === "accept_work" && !input.open && (input.option ?? "accept") === "accept";
+  // Both sessions, so a decision of another one differs in nothing but its session.
+  const commit = accepting ? [session.id, sessionId].map(acceptedAt)[0] : undefined;
+  const action = { type, sessionId, ...(type === "integration_review" ? { tree: "a".repeat(40) } : {}), ...(commit && input.reviewedCommit !== null ? { reviewedCommit: commit } : {}) } as DecisionAction;
   const { item } = requestDecision({
     projectId: input.projectId ?? PROJECT,
     dedupeKey: `test:${decisions}`,
@@ -132,11 +168,17 @@ function newSession(plan = "Steps:\n1. Weakening to accept: the finished-work st
 }
 
 beforeEach(() => {
+  // A checkout of this test's own: an accepted finished work is compared with the session's branch.
+  vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("change-log-repo-"));
+  mkdirSync(repo(), { recursive: true });
+  git("init", "-q", "-b", "main");
+  git("commit", "-q", "--allow-empty", "-m", "base");
   clearBusyProject();
   clearQueuedTasks();
   installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
   for (const owner of listPlaybooks({ projectIds: [PROJECT] })) clearFailures("playbook", owner.id);
 });
+afterEach(() => vi.unstubAllEnvs());
 
 describe("the word lines are their own field", () => {
   it("keeps a plain line out of the hard reasons and flags it first", () => {
@@ -414,7 +456,9 @@ describe("finished work: case (b), accepted by a person on this session", () => 
     ["stored at the limit without a mark", { text: "g".repeat(4000) }],
     ["too long with its lines", { context: Array.from({ length: 200 }, (_, at) => `This weakens check number ${at} of the list.`).join("\n") }],
     ["with a redacted line", { context: "It weakens the check, password=hunter2hunter2 included." }],
-    ["with nothing to show", { context: "Nothing of the kind.", text: "" }]
+    ["with nothing to show", { context: "Nothing of the kind.", text: "" }],
+    // Redacted when it was stored: redacting it again changes nothing.
+    ["whose stored note already holds the hidden-content marker", { text: `Only A, ${REDACTED} aside.` }]
   ])("refuses a decision %s", async (_name, input) => {
     const session = newSession();
     await refuses(session, decide(session, input));
@@ -456,6 +500,68 @@ describe("finished work: case (b), accepted by a person on this session", () => 
     await expectAsks(newSession(), diffs, approve(nothing()));
   });
 
+  it("refuses an acceptance once the session's branch has another commit", async () => {
+    const session = newSession();
+    const id = decide(session);
+    git("checkout", "-q", handBackBranch(session));
+    git("commit", "-q", "--allow-empty", "-m", "more work");
+    await refuses(session, id);
+  });
+
+  it("refuses an acceptance after the owners sent the work back", async () => {
+    const session = newSession();
+    const id = decide(session);
+    // A new plan left it "approved"; the work is finished by an executing session.
+    transitionSessionStatus(session.id, "executing");
+    const sentBack = { decision: "request_changes", summary: "No.", reasons: ["Add the missing check."] };
+    const result = await evaluateFinishedSession(session.id, {
+      runner: fakeRunner().runner,
+      hasScript: () => true,
+      startAgent: (async () => ({ ok: true, runtimeSessionId: "r", alreadyRunning: false })) as never,
+      owner: { change: async () => ({ files: ["lib/auth.ts"], diffs: { "lib/auth.ts": diffOf("lib/auth.ts", "const a = 1;") } }), oneShot: async () => ({ ok: true, text: JSON.stringify(sentBack), costUsd: 0.01 }), repoRoot: "/nonexistent" }
+    });
+    expect(result.action).toBe("owner_changes_requested");
+    await refuses(getSessionById(session.id)!, id);
+  });
+
+  it("refuses an acceptance whose commit cannot be read from the branch", async () => {
+    const session = newSession();
+    const id = decide(session);
+    git("branch", "-q", "-D", handBackBranch(session));
+    await refuses(session, id);
+  });
+
+  it("refuses a finished-work question stored without its commit", async () => {
+    const session = newSession();
+    const id = decide(session, { reviewedCommit: null });
+    // No record and no branch either: three unknowns must not read as equal.
+    patchSession(session.id, { reviewRecord: undefined });
+    git("branch", "-q", "-D", handBackBranch(session));
+    await refuses(getSessionById(session.id)!, id);
+  });
+
+  it("refuses an acceptance when the record is of another commit", async () => {
+    const session = newSession();
+    const id = decide(session);
+    record(session.id, { commit: "e".repeat(40) });
+    await refuses(session, id);
+  });
+
+  it("refuses an acceptance when the commit was since taken without a person", async () => {
+    const session = newSession();
+    const id = decide(session);
+    record(session.id, { commit: git("rev-parse", "main"), personAccepted: false });
+    await refuses(session, id);
+  });
+
+  it("takes only the latest acceptance of a commit that was accepted twice", async () => {
+    const session = newSession();
+    const first = decide(session);
+    const second = decide(session);
+    await refuses(session, first);
+    await expectClears(session, diffs, approve(accepted(second)));
+  });
+
   it("asks when what changed since an accepted commit was cut", async () => {
     const session = newSession();
     const since = { ok: true, accepted: "a".repeat(40), head: "b".repeat(40), delta: "+x", deltaCut: true };
@@ -474,14 +580,11 @@ describe("the plan stage still asks", () => {
   const before = "# Security change log\n\n- an earlier line\n";
   let counter = 0;
   beforeEach(() => {
-    vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("change-log-plan-"));
-    const folder = join(getSystemSettings().sourceCodeRoot, PROJECT, "repo", "docs", "security");
+    const folder = join(repo(), "docs", "security");
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "change-log.md"), before);
     setPolicy("balanced");
   });
-  afterEach(() => vi.unstubAllEnvs());
-
   it.each([
     ["a line that loosens nothing", () => nothing()],
     ["a real accepted decision", () => accepted(decide(newSession()))]

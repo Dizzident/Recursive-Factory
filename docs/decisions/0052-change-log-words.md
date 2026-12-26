@@ -12,6 +12,7 @@ A line of `docs/security/change-log.md` saying "weaken" or "loosen" asked a pers
 - At finished work and merge review, Security's structured answer may clear such a line. The exact conditions are in `../security/policy.md` section 1.
 - Security answers `changeLog` (`none_or_not_built`, `accepted`, `new_loosening`, `cannot_tell`) and, with `accepted`, `acceptedDecision`. Anything unclear asks.
 - The app reads the citable decisions from its own records (`citableAcceptances`, `lib/playbooks/owner-review.ts`, a protected file) and shows Security only those, quoted as data.
+- An accepted finished work counts only for its own commit (`reviewedCommit`): the latest acceptance, with the branch still there and `session.reviewRecord` still marked accepted by a person. The app clears or replaces that record on every later finished turn, on "keep going" and on every hand-back of the merge review.
 - The planning stage passes no citable decisions, so it asks as before.
 
 ## Consequences

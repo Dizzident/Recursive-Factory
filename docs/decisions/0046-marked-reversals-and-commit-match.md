@@ -16,9 +16,9 @@ Amends 0005 (owner review by area) and 0016 (cheaper owner review rounds).
 
 **Not built.**
 
-- Merging identical requests of several owners into one line. It would show later reviewers, the developer and the person fewer lines. No person accepted it; each owner keeps their own line (`lib/playbooks/owner-review.ts:365-366`).
+- Merging identical requests of several owners into one line. It would show later reviewers, the developer and the person fewer lines. No person accepted it; each owner keeps their own line (`lib/playbooks/owner-review.ts:366-367`).
 - Carrying another owner's request for a person into the hand-back. It was not accepted: the hand-back is built from change requests only (`lib/autonomy/finished-work.ts:789`), and such a case now asks a person.
-- Narrowing a re-review to earlier points and new changes. Reviewers would ask for less. A re-review keeps the whole change (`lib/playbooks/owner-review.ts:873-906`).
+- Narrowing a re-review to earlier points and new changes. Reviewers would ask for less. A re-review keeps the whole change (`lib/playbooks/owner-review.ts:901-934`).
 - Finding contradictions that no reviewer marked. It would take a paid model call that could drop a point; the only detection is the words check (`lib/playbooks/owner-run.ts:251-259`).
 
 **Consequences.** A person is asked more often: for a marked reversal, a quoted mark included, and when the reviews and the checks were not about one commit. Limits, including where a marked request can still go back: `../security/threat-model.md`, Known gaps.
