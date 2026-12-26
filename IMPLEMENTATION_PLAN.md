@@ -1242,3 +1242,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] Accounts are a person's, the operator's or a delegate's; `u-operator` cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and each decision answer and audit entry records the kind of account (data schema 33, `docs/decisions/0053-account-kinds.md`).
 - [ ] Later steps: must-ask answers count only from a person's account, and code that speaks of a person's approval reads the recorded kind (threat-model gap 88).
+
+## Models and effort per role (built directly, 2026-12-25)
+
+- [x] `/playbooks/models` shows every role with its model and effort and sets the planner's and builder's; only a person can change them, a refused model holds the role with a clear message, and each run records what it used (`tests/role-models.test.tsx`)
+- [x] Past Security reviews can be replayed on another model (`scripts/replay-owner-reviews.mjs`)
+- [ ] The agent host is updated in the same release, or sessions wait for it.

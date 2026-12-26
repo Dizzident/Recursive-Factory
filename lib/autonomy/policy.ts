@@ -616,8 +616,9 @@ function runsInWeek(trigger: PlaybookTrigger): number {
   return count;
 }
 
-/** True when a proposed change would make a playbook cost more: a larger budget, or a schedule that runs more often. */
+/** True when a proposed change would make a playbook cost more: a larger budget, a schedule that runs more often, or any change of model or effort. */
 export function proposalRaisesSpend(change: PlaybookChange, current: { budgetMaxUsd: number; maxTurns: number; timeoutMinutes: number; trigger: PlaybookTrigger }): boolean {
+  if (change.field === "model" || change.field === "effort") return true;
   if (change.field === "budget") {
     return (
       change.value.maxBudgetUsd > current.budgetMaxUsd || change.value.maxTurns > current.maxTurns || change.value.timeoutMinutes > current.timeoutMinutes

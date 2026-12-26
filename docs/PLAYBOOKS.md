@@ -81,7 +81,18 @@ subscription fields are dropped; ids, local paths and user and project names bec
 either file has a line that looks like it holds a secret or an email address (only file and line are reported). A new
 token counter added by a CLI upgrade is refused until it is added to `USAGE_COUNTER_KEYS` and its test.
 
-### Replaying an owner's reviews on another model
+### Models and effort
+
+`/playbooks/models` ("Models and Effort" on the Playbooks page) shows which model and effort every role of a project runs on. The planner and the builder are set there; every playbook, owners included, on its own page. The choices are in `lib/claude/models.ts`; any other full model id can be typed. "Not set" passes no flag, so Claude Code's own default applies.
+
+- The planner and builder are not playbooks: they have no schedule, prompt or budget to edit and nothing to review, so their setting is on the project (`roleModels`), not on a made-up playbook record that the scheduler and the reviewers would see. New projects start both on Opus 5.6 at high effort, and the Architect and Security too.
+- The planner's setting is read for each plan, revisions included (`generateSessionPlan`). The builder's is read whenever a Claude process of a session starts, whoever starts it (`attachOrStart`, `lib/agent-host/session-link.ts`): a new session, or one resumed or sent back after its process ended. A running session, and one paused for an update of the agent host, keeps what it was started with.
+- Only a person can change a model or effort (`setRoleModel`, `createPlaybook` and `updatePlaybook` in `lib/mock-db.ts`), and a proposal that changes one is never applied automatically (`proposalRaisesSpend`). An edit made in code without naming an author is not refused; its version says "system".
+- When Claude refuses the planner's or builder's model, the run fails with a message that names the setting, an attention item is raised, and that role starts nothing until a person saves the setting again. Nothing is counted against tasks or sessions. A refused session's process is stopped and resumed after the save. A playbook's run fails with the same message, and the usual failure limit applies. The app passes no fallback model. The refusal is recognised by its text (`isModelRefusal`); text that is not recognised is an ordinary failure.
+- The session page and the cost ledger record what each run was started with. If Claude Code reports another model than the one asked for, the session page says so.
+- An agent host from before this setting would drop it unseen, so no session with a model or effort is started on one: sessions wait until the host is updated ([AGENT_HOST.md](AGENT_HOST.md)).
+
+## Replaying an owner's reviews on another model
 
 `scripts/replay-owner-reviews.mjs` (bundled to `dist/replay-owner-reviews.js`) answers "what would this owner have said on
 that model?" before its setting is changed. A person or the operator runs it inside the app container; sessions cannot

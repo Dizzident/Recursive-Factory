@@ -139,14 +139,13 @@ describe("per-project and global settings", () => {
 
 function baseSettings() {
   const current = getSystemSettings();
-  return { defaultAiModel: current.defaultAiModel, storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings };
+  return { storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings };
 }
 
 describe("admin settings action", () => {
   const fields = () => {
     const current = getSystemSettings();
     return {
-      defaultAiModel: current.defaultAiModel,
       sourceCodeRoot: current.sourceCodeRoot,
       runtimeDataRoot: current.runtimeDataRoot,
       userHomeRoot: current.userHomeRoot,

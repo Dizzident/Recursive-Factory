@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { requireSessionUser, safeNextPath } from "@/lib/auth";
+import { readModelFields } from "@/lib/claude/models";
 import { errorCodes } from "@/lib/error-messages";
 import { getLogger } from "@/lib/logging/logger";
 import { getAttentionItem, getPlaybook, getPlaybookRun, hasProjectAccess, markReferenceExample, removeReferenceExample, listReferenceExamples, resolveAttentionItem } from "@/lib/mock-db";
@@ -51,6 +52,10 @@ export async function createPlaybookAction(formData: FormData) {
     if (!canAccessPlaybookProject(actor, input.projectId)) {
       errorRedirect("/playbooks/new", ["You do not have access to that project."]);
     }
+    const { problem } = readModelFields(formData);
+    if (problem) {
+      errorRedirect("/playbooks/new", [problem]);
+    }
     const result = createPlaybookAndSchedule(input, { author: actor.id });
     if (!result.ok) {
       errorRedirect("/playbooks/new", result.errors);
@@ -66,6 +71,10 @@ export async function updatePlaybookAction(formData: FormData) {
     setMeta({ userId: actor.id });
     const playbook = playbookForManager(actor, String(formData.get("playbookId") || ""));
     setMeta({ playbookId: playbook.id, projectId: playbook.projectId });
+    const { problem } = readModelFields(formData);
+    if (problem) {
+      errorRedirect(`/playbooks/${playbook.id}`, [problem]);
+    }
     const { projectId: _ignored, ...input } = parsePlaybookForm(formData);
     const note = String(formData.get("changeNote") || "").slice(0, 500);
     const result = updatePlaybookAndSchedule(playbook.id, input, { author: actor.id, note });
