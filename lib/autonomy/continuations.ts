@@ -109,7 +109,7 @@ export async function runDecisionContinuation(
     }
     case "integration_review": {
       const { answerIntegrationReview } = await import("@/lib/integration");
-      return answerIntegrationReview(action.sessionId, action.tree, option.id);
+      return answerIntegrationReview(action.sessionId, action.tree, option.id, { mode: deps.gitMode }, item);
     }
     case "agent_question": {
       if (option.id === "answer") {

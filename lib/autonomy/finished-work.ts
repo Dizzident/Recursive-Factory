@@ -3,11 +3,11 @@ import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verif
 import type { Comparison } from "@/lib/autonomy/acceptance-carry";
 import { isHostDraining } from "@/lib/agent-host/backoff";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { carriedEscalations, carryAgentRequest, carryEscalations, carryOpenRequests, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryAgentRequest, carryEscalations, carryOpenRequests, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, requestOfMessage, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
-import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
-import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
+import { agentWords, decideSessionAcceptance, detectHardStops, personRequest } from "@/lib/autonomy/policy";
+import type { AcceptanceChecks, GateOutcome, HardStopCategory } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { recordCarriedAcceptance } from "@/lib/autonomy/skipped-questions";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
@@ -252,10 +252,7 @@ export function classifyAgentMessage(text: string | undefined): AgentMessageKind
   // A blocker is said up front or at the end. The body of a long final report describes the work and the app ("a release
   // needs a person's approval"), which matched as a blocker four times on finished sessions; quoted lines are not the
   // agent speaking either.
-  const paragraphs = message
-    .split(/\n\s*\n/)
-    .map((paragraph) => paragraph.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n").trim())
-    .filter(Boolean);
+  const paragraphs = agentWords(message);
   const lastParagraph = paragraphs[paragraphs.length - 1] ?? message;
   const spoken = paragraphs.length > 2 ? `${paragraphs[0]}\n\n${lastParagraph}` : paragraphs.join("\n\n");
   if (BLOCKER_PATTERN.test(spoken) || detectHardStops(spoken).includes("agent_requested")) {
@@ -446,7 +443,13 @@ function waitingEscalations(sessionId: string): { note: string; action: { escala
 }
 
 /** The agent's own request for a person, anywhere in its last message: a hard stop. */
-const agentRequestedPerson = (turn: FinishedTurn): boolean => detectHardStops(turn.lastText ?? "").includes("agent_requested");
+const agentRequestedPerson = (turn: FinishedTurn): boolean => personRequest(turn.lastText) !== undefined;
+
+/** Points a reader of a long message at the part that asks; the whole message follows it. */
+const whereItAsks = (message: string): string => {
+  const part = message.length > 1200 ? personRequest(message) : undefined;
+  return part ? `Where it asks:\n"${part}"\n\n` : "";
+};
 
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
 
@@ -464,9 +467,9 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     else noteRecheck(sessionId, true);
   }
   if (messageKind !== "done") {
-    const excerpt = redactText((turn.lastText ?? "").trim()).slice(-1200);
-    // A request for a person above a closing question counts too.
+    // A request for a person above a closing question counts too. Then the message is shown whole, however long it is.
     const stuck = messageKind === "blocker" || agentRequestedPerson(turn);
+    const said = requestOfMessage(turn.lastText ?? "");
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `agent_question:${sessionId}:${turn.endedAt}`,
@@ -475,14 +478,14 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         messageKind === "question"
           ? "The agent working on this stopped to ask you something. What should it do?"
           : "The agent working on this says it cannot continue without a person. What should it do?",
-      context: `What the agent said:\n"${excerpt}"\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
+      context: `${stuck ? whereItAsks(said) : ""}What the agent said:\n"${stuck ? said : said.slice(-1200)}"\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
       options: [
         { id: "answer", label: "Answer the agent", description: "Send your answer and let the agent continue.", needsText: true },
         { id: "stop", label: "Stop this work", description: "Mark the session as failed. Nothing is published." }
       ],
       ruleId: stuck ? "hard_stop:agent_requested" : "agent_question",
       link,
-      action: { type: "agent_question", sessionId, ...(stuck ? { request: redactText((turn.lastText ?? "").trim()) } : {}) }
+      action: { type: "agent_question", sessionId, ...(stuck ? { request: said } : {}) }
     });
     log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
@@ -624,7 +627,8 @@ const PERSON_NEEDED_PATTERN =
 
 /** Whether the agent's last message asks for a person anywhere in it, so unfinished work goes to a person, not back. */
 export function asksForPerson(lastText: string): boolean {
-  return BLOCKER_PATTERN.test(lastText) || PERSON_NEEDED_PATTERN.test(lastText) || detectHardStops(lastText).includes("agent_requested");
+  const own = agentWords(lastText).join("\n\n");
+  return BLOCKER_PATTERN.test(own) || PERSON_NEEDED_PATTERN.test(own) || detectHardStops(own).includes("agent_requested");
 }
 
 /** Only work that passes its checks goes to the owners. */
@@ -820,7 +824,9 @@ export async function concludeFinishedTurn(
   /** Work whose files cannot be told counts. */
   const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
   /** The agent's own request for a person: a hard stop, also where what an owner said is why the question is asked now. */
-  const agentStops = detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested");
+  const agentStops: HardStopCategory[] = agentRequestedPerson(turn) ? ["agent_requested"] : [];
+  const request = agentStops.length ? requestOfMessage(turn.lastText ?? "") : undefined;
+  const requestNote = request ? `\n\n${whereItAsks(request)}What the agent said, which asks for a person:\n"${request}"` : "";
   /** `fromPoints`: the reason only repeats what the owners said. */
   const askForDecision = async (reason: string, rule: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
     const ruleId = agentStops.length && !rule.startsWith("hard_stop:") ? "hard_stop:agent_requested" : rule;
@@ -831,7 +837,7 @@ export async function concludeFinishedTurn(
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
     const heldNote = touchesProtected() && getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
-    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
+    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${requestNote}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
     // An answer settles everything the review left open, so everything is there to read.
     const context = `${text}${unshownNote(text, review)}`;
     const { item, created } = requestDecision({
@@ -843,7 +849,7 @@ export async function concludeFinishedTurn(
       options: acceptOptions(),
       ruleId,
       link,
-      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason), ...(agentStops.length ? { agentAsked: true as const } : {}) },
+      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason), ...(request ? { agentAsked: true as const, request } : {}) },
       // Every caller asks because something other than the policy holds the work: no answer is suggested.
       basis: { owners: ownerAdvice, reason }
     });
@@ -1082,7 +1088,7 @@ export async function concludeFinishedTurn(
   }
   // A timed-out check's output is only the timeout report, which the list of checks already holds.
   const printed = (name: CheckName, output: string | undefined) => Boolean(output) && inspection[name] === "failed" && !inspection.timedOut?.includes(name);
-  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
+  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${requestNote}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
       printed("tests", inspection.testsOutput) ? `\n\nTest output:\n${inspection.testsOutput}` : ""
     }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}`;
   const { item, created } = requestDecision({
@@ -1102,7 +1108,8 @@ export async function concludeFinishedTurn(
       ...waiting.action,
       points,
       // Any answer about the same commit is the one a policy of "ask" wants.
-      ...otherReason(gate.ruleId === "session_acceptance" && policy.rules.sessionAcceptance === "ask" ? "" : reason)
+      ...otherReason(gate.ruleId === "session_acceptance" && policy.rules.sessionAcceptance === "ask" ? "" : reason),
+      ...(request ? { agentAsked: true as const, request } : {})
     },
     basis: {
       owners: ownerAdvice,

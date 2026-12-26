@@ -314,8 +314,12 @@ export interface IntegrationState {
   updatedAt: string;
   /** Plain-language detail: what conflicted or which check failed. */
   message?: string;
-  /** Commit on rf/integration after a clean merge. */
+  /** Commit on rf/integration after a clean merge. Absent where the app combined nothing and no merge of this work was found. */
   mergedCommit?: string;
+  /** Held work the app found in rf/integration already: the commit a person accepted, which is not always the one `mergedCommit` brought in. */
+  acceptedCommit?: string;
+  /** A person stated that this commit was merged by hand, when the app could not tell. The statement is all there is. */
+  mergedByHand?: { commit: string; integration: string; statedByUserId: string; statedAt: string; decisionId: string };
   /** The rf/integration commit named in the last hand-back message; the finished branch must contain it while it is still on rf/integration. */
   integrationCommit?: string;
   /** Files a trial merge at that commit reports as conflicting (cleaned, capped); absent when not looked for or unknown. */
@@ -1198,9 +1202,9 @@ export type DecisionAction =
    * `escalations`: the ids of the carried escalations this question shows; only an answer to it settles those. `points`:
    * everything the owners' review behind it left open, all of which its text shows.
    */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true; /** The agent itself asked for a person, in `otherReason`: only a person's answer settles that. */ agentAsked?: true }
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true; /** The agent itself asked for a person, in `otherReason`: only a person's answer settles that. */ agentAsked?: true; /** Its request, whole and redacted: settled only when the question's text shows it. */ request?: string }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
-  | { type: "integration_review"; sessionId: string; tree: string }
+  | { type: "integration_review"; sessionId: string; tree: string; /** Nothing was left to combine: the branch's commit, and the rf/integration commit that has it. Only then a person can state that it was merged by hand. */ present?: { commit: string; integration: string } }
   /** `request`: the agent's own request for a person, whole and redacted; absent for a plain question. */
   | { type: "agent_question"; sessionId: string; request?: string }
   | { type: "resume_session"; sessionId: string }

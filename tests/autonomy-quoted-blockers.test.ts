@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { asksForPerson, classifyAgentMessage, concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
-import { detectHardStops } from "@/lib/autonomy/policy";
+import { detectHardStops, personRequest } from "@/lib/autonomy/policy";
+import { noteAgentTurnEnded } from "@/lib/autonomy/turns";
 import { recordAgentTurn } from "@/lib/mock-db";
 import { getSessionById, listAttentionItems } from "./autonomy-db";
 import { executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
@@ -79,6 +80,127 @@ describe("a quoted blocker phrase in the agent's last message", () => {
     expect(classifyAgentMessage(message)).toBe("blocker");
     expect(asksForPerson(message)).toBe(true);
     expect(detectHardStops(message)).toContain("agent_requested");
+  });
+});
+
+describe("a message in which the agent asks for nothing", () => {
+  const DENIAL = "Nothing here needs a human decision.";
+  const asksNobody = (message: string) => {
+    expect(personRequest(message)).toBeUndefined();
+    expect(asksForPerson(message)).toBe(false);
+    expect(classifyAgentMessage(message)).toBe("done");
+  };
+
+  it.each([
+    DENIAL,
+    "nothing needs a human decision",
+    "Nothing requires manual review.",
+    "Nothing in this change needs your approval.",
+    "Nothing in the report requires a human.",
+    "None of this needs a person."
+  ])("reads a plain sentence that denies the need as a whole: %s", (line) => {
+    for (const message of [line, inFirstParagraph(line), inLastParagraph(line), inMiddleParagraph(line), `Everything is committed. ${line}`, `I renamed the helper in lib/a.ts.\n- lib/a.ts\n${line}\nAll 12 tests and the type check pass.`]) asksNobody(message);
+  });
+
+  it.each([
+    ["a double negation", "It is not true that nothing here needs a human decision."],
+    ["a double negation inside", "Nothing here doesn't need your decision."],
+    ["a denial of the denial after it", `${DENIAL} That is not so for the migration.`],
+    ["an exception", "Nothing except the migration needs a human decision."],
+    ["an exception after it", "Nothing here needs a human decision except the migration."],
+    ["an exception in the next sentence", `${DENIAL} Except the migration.`],
+    ["an exception in the next line", "Nothing here needs a human decision\nexcept the migration."],
+    ["an exception in the next paragraph", `${DENIAL}\n\nThe migration does.`],
+    ["an exception at the end of a long message", `${DENIAL}\n\n${"All of it was checked. ".repeat(50)}\n\nOnly the migration.`],
+    ["an exception in a quoted line", `${DENIAL}\n> except the migration`],
+    ["the rest", "Nothing else needs a human decision."],
+    ["yet", "Nothing here needs a human decision yet."],
+    ["not needed yet", "A decision is not needed yet, but it needs human approval later."],
+    ["until", "Nothing here needs a human decision until the migration runs."],
+    ["a condition before it", "If you keep the table, nothing here needs a human decision."],
+    ["a second clause", "Nothing here needs a human decision, and the migration waits for approval."],
+    ["a second clause without a comma", "Nothing here needs a human decision so I need your approval."],
+    ["a request beside it", `${DENIAL} I need your approval for the migration.`],
+    ["a request elsewhere", `I need your decision on the old table.\n\n${DENIAL}`],
+    ["a request in other words before it", `You choose what happens to the old table.\n\n${DENIAL}`],
+    ["a question elsewhere", `What happens to the old table?\n\n${DENIAL}`],
+    ["one thing only", "This needs no human decision, that needs a human decision."],
+    ["one part only", "The first part needs a human decision, nothing more."],
+    ["words the sentence is led into by", `The older report claimed this:\n\n${DENIAL}`],
+    ["a heading it stands under", `## Claims I found false\n\n${DENIAL}`],
+    ["words it goes on from", "I doubt that\nnothing here needs a human decision."],
+    ["quote marks around it", `The report says "${DENIAL}"`],
+    ["a denial that takes a check away", "I do not need your approval."],
+    ["the same said twice", `${DENIAL} ${DENIAL}`],
+    ["a request in words no list has", `${DENIAL} Please review the migration before it is merged.`],
+    ["a step for somebody", `${DENIAL}\n\nAn administrator has to run the migration by hand first.`],
+    ["a step for somebody after a finished one", `${DENIAL}\n\nMoved the exports to Josh.`],
+    ["steps for somebody at a release", `I wrote the steps Josh runs at release.\n\n${DENIAL}`],
+    ["steps somebody takes up later", `${DENIAL} Added two TODOs Josh picks up at release.`],
+    ["a withdrawal", `${DENIAL} I removed the previous sentence.`],
+    ["a withdrawal before it", `I removed this claim\n${DENIAL}`],
+    ["a line it goes on from", "I checked whether\nnothing here needs a human decision."],
+    ["a table", `${DENIAL}\n\n| delete the old exports | Josh, by hand |`],
+    ["a wish before it", `Tell me which of the two tables to drop.\n\n${DENIAL}`],
+    ["a duty before it", `The owner must review the migration before release.\n\n${DENIAL}`],
+    ["a correction", `${DENIAL} That was the earlier report. I left the migration for Josh.`],
+    ["a heading that strikes it", `## Statements to strike from this report\n\n${DENIAL}`]
+  ])("stays a request where there is any doubt: %s", (_name, line) => {
+    for (const message of [line, inFirstParagraph(line), inLastParagraph(line)]) {
+      expect(personRequest(message)).toBeDefined();
+      expect(asksForPerson(message)).toBe(true);
+    }
+    expect(personRequest(inMiddleParagraph(line))).toBeDefined();
+  });
+
+  it("leaves out quoted lines beside the agent's own words, in every part of the message", () => {
+    const quote = '> The app now asks when a message says "I need your decision".';
+    for (const message of [`The rule is new.\n${quote}`, inLastParagraph(quote), inMiddleParagraph(quote), `The rule reads:\n${quote}\n> It is short.\n\n${quote}\n\nIt is unchanged.`]) asksNobody(message);
+  });
+
+  it.each([
+    ["beside a quoted line", "The rule reads:\n> The rule.\nI need your decision."],
+    ["in a code block", "The work is done.\n\n```\nI need your decision on the table.\n```\n\nAll checks pass."],
+    ["marked as a quote in a code block", "The work is done.\n\n```\n> I need your decision on the table.\n```\n\nAll checks pass."],
+    ["marked as a quote further down in a code block", "```\nThe table is old.\n> I need your decision on the table.\n```"],
+    ["in quoted lines only", "> I need your decision on the table."],
+    ["in quoted lines at the start", "> I need your decision on the table.\n\nAll checks pass."],
+    ["in quoted lines under a rule", "The work is done.\n\n---\n> I need your decision on the table."],
+    ["in quoted lines under a heading", "The work is done.\n\n## Exports\n\n> I need your decision on the table.\n\nAll checks pass."],
+    ["in quoted lines under a bold line", "The work is done.\n\n**Exports**\n\n> I need your decision on the table."],
+    ["in quoted lines under a line that asks", "One question is left:\n> I need your decision on the table."],
+    ["in quoted lines under words for somebody", "The work is done.\n\nFor Josh:\n> I need your decision on the table."],
+    ["in quoted lines under a request", "My request to Josh is this line.\n> I need your decision on the table."],
+    ["in quoted lines under a plea", "Please answer this line.\n> I need your decision on the table."],
+    ["in a callout", "The work is done.\n\n> [!IMPORTANT]\n> I need your decision on the table.\n\nAll checks pass."]
+  ])("counts a request %s", (_name, message) => {
+    expect(personRequest(message)).toContain("need your decision");
+    expect(asksForPerson(message)).toBe(true);
+  });
+
+  it("reads a very long message in a moment", () => {
+    const started = performance.now();
+    expect(personRequest("password ".repeat(20_000))).toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(2000);
+  });
+
+  it("accepts finished work that says so, past the part of a message the app stores too", async () => {
+    setPolicy("autonomous");
+    const far = `Done.\n\n> It asks at "I need your decision".\n\n${"All of it was checked. ".repeat(200)}\n\nAll checks pass.`;
+    for (const text of [inMiddleParagraph(DENIAL), inLastParagraph(DENIAL), far]) {
+      const session = executingSession();
+      noteAgentTurnEnded(session.id, { subtype: "success", text });
+      await evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript });
+      expect(getSessionById(session.id)?.status).toBe("completed");
+    }
+  });
+
+  it("asks where the part before the kept end holds what takes the sentence back", () => {
+    const session = executingSession();
+    noteAgentTurnEnded(session.id, { subtype: "success", text: `You choose what happens to the old table.\n\n${"It was checked. ".repeat(300)}\n\n${DENIAL}\n\nAll checks pass.` });
+    const { lastText } = getSessionById(session.id)!.agentTurn!;
+    expect(lastText).toContain("You choose");
+    expect(personRequest(lastText)).toContain(DENIAL);
   });
 });
 

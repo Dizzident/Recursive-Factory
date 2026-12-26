@@ -4,6 +4,7 @@
  * (`ownersOperatorAnswered`) and nothing else: never a request for changes, a missing review, or what needs a person. A change to this file needs a person (`GATE_CODE_FILES`).
  */
 import { describeRule } from "@/lib/autonomy/labels";
+import { personRequest } from "@/lib/autonomy/policy";
 import { getSessionById, getUserById, listAttentionItems, OPERATOR_USER_ID } from "@/lib/mock-db";
 import type { ActorKind, AttentionItem, DecisionRecord, Session, SessionReviewRecord } from "@/lib/types";
 
@@ -46,6 +47,9 @@ function personNeededFor(decision: Question | undefined): string | undefined {
 
 export const questionNeedsPerson = (decision: Question | undefined): boolean => personNeededFor(decision) !== undefined;
 
+/** The rule a question is asked under when the agent itself asked for a person. */
+export const AGENT_ASKED_RULE = "hard_stop:agent_requested";
+
 /**
  * Why only a person may say yes to this question about finished work now; undefined when the operator may too. Not only
  * for what the question itself says: a yes completes the session, so it would also pass over what is open beside it, and
@@ -59,8 +63,12 @@ export function whyPersonAccepts(decision: Question | undefined): string | undef
   const session = getSessionById(sessionId);
   if (session?.integrationState?.personMustAccept) return "The review of its merge held this work or sent it back before.";
   if (session?.carriedEscalations?.some((entry) => entry.needsPerson)) return "Something about this work that needs a person is not answered yet.";
+  // Also when the question is about an earlier turn, or was asked by older code, and does not say so.
+  if (session?.agentTurn?.state !== "working" && personRequest(session?.agentTurn?.lastText)) return "The agent itself asked for a person.";
   const beside = listAttentionItems({ projectIds: session ? [session.projectId] : [], status: "open" }).some(
-    (item) => item.decision?.action.type === "accept_work" && item.decision.action.sessionId === sessionId && questionNeedsPerson(item.decision)
+    ({ decision: other }) =>
+      (other?.action.type === "accept_work" && other.action.sessionId === sessionId && questionNeedsPerson(other)) ||
+      (other?.action.type === "agent_question" && other.action.sessionId === sessionId && other.ruleId === AGENT_ASKED_RULE)
   );
   return beside ? "Another open question about this work needs a person." : undefined;
 }
@@ -124,6 +132,9 @@ export function personAcceptedCommit(session: Pick<Session, "id" | "projectId">,
   const decision = completingDecision(session);
   return decision?.action.type === "accept_work" && decision.action.reviewedCommit === commit && answererKind(decision.answer) === "person";
 }
+
+/** The answer to the question about a held merge that states: this work was merged by hand. Only a person can state that. */
+export const MERGED_BY_HAND = "merged_by_hand";
 
 /** The commits the questions about this finished work were asked for, oldest first. */
 export function reviewedCommits(session: Pick<Session, "id" | "projectId">): string[] {

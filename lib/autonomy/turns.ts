@@ -1,6 +1,7 @@
 import { carryRequestOfTurn } from "@/lib/autonomy/carried-escalations";
 import { clearFailures, clearSpendAllowance, withdrawResumeSpendQuestion } from "@/lib/autonomy/guards";
-import { detectHardStops } from "@/lib/autonomy/policy";
+import { classifyAgentMessage } from "@/lib/autonomy/finished-work";
+import { personRequest } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
 import { getSessionById, recordAgentTurn } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
@@ -15,16 +16,15 @@ function isTestRuntime(): boolean {
 }
 
 /**
- * What is kept of the agent's last message: its end, and before it any line of the part cut off that asks for a person.
- * The first line says that something was cut, so such a request is read as part of a report, as it was written.
+ * What is kept of the agent's last message: its end, redacted before it is cut, as `replyText` is. One that asks for a
+ * person, or says that the agent is stuck, is kept whole: a person must be shown all of it before an answer settles it.
  */
 function keepEnd(text: string): string {
-  const end = text.slice(-MAX_TEXT);
-  const asks = (part: string) => detectHardStops(part).includes("agent_requested");
-  if (text.length <= MAX_TEXT || asks(end) || !asks(text)) return end;
-  // Redacted before it is cut, as `replyText` is.
-  const request = redactText(text).split("\n").map((line) => line.slice(0, 1000)).find(asks) ?? "The agent says that it needs a human decision; the words are in its full message.";
-  return `[The start of this message was cut.]\n\n${request}\n\n${end}`;
+  if (text.length <= MAX_TEXT) return text;
+  const whole = redactText(text);
+  // Decided on the text as written: the redaction can take the very words that ask.
+  if (personRequest(text)) return personRequest(whole) ? whole : `${whole}\n\nThe agent says that it needs a human decision; the words were redacted.`;
+  return classifyAgentMessage(text) === "blocker" ? whole : whole.slice(-MAX_TEXT);
 }
 
 /** The agent started (or resumed) working: the session is not finished. Cheap: writes only on a change of state. */

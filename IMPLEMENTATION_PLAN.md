@@ -1358,6 +1358,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] The files that set a call's environment and login, and which finished reviews count after a restart, are protected (`lib/autonomy/policy.ts`, gap 98; `tests/weakening-flag-clearance.test.ts`)
 - [x] What an independent review of the first two of these got past is closed: a request of the agent whose turn went on, stands above a closing question, in the cut part of a long message or in a question a person did not see; and work called merged of which an earlier part is missing (`tests/carried-escalations.test.ts`, `tests/integration-review.test.ts`)
 - [ ] The five items above from the second review of the joined builds, person: accept or reject them (`docs/security/change-log.md`, 2026-12-26, operator)
+- [x] A question that an answer can settle shows the agent's request for a person whole; an answer to one that did not settles nothing of it (`lib/autonomy/carried-escalations.ts`, `lib/autonomy/finished-work.ts`, `lib/autonomy/turns.ts`; `tests/carried-escalations.test.ts`)
+- [x] Quoted lines under the agent's own prose, and a plain "Nothing here needs a human decision." in a report made of known sentences, no longer ask a person (`lib/autonomy/policy.ts`; `tests/autonomy-quoted-blockers.test.ts`)
+- [x] "Already merged by hand" on the question about held work, a person's own statement only; the commit a person accepted is recorded (`lib/integration.ts`, `lib/integration-review.ts`, `lib/autonomy/decisions.ts`; `tests/integration-review.test.ts`)
+- [ ] The three items above from the third look at the joined builds, person: accept or reject them. The second is a loosening, and so is the third in part (`docs/security/change-log.md`, 2026-12-26, operator)
 - [ ] B1 to B3, person: accept or reject the change before it is combined. It touches protected files, and B1 replaces part of it-600 (`docs/security/change-log.md`, 2026-12-26, operator)
 ## The delegate's trial, proposals only (operator, 2026-12-26)
 

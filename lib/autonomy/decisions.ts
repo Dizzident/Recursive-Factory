@@ -5,7 +5,7 @@ import { answerMayBeInProgress, latestQuestion } from "@/lib/autonomy/decision-k
 import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildRecommendation } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
-import { whyPersonAccepts } from "@/lib/autonomy/who-accepted";
+import { MERGED_BY_HAND, whyPersonAccepts } from "@/lib/autonomy/who-accepted";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
 import { offerToDelegate } from "@/lib/delegate/trial";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
@@ -254,9 +254,11 @@ export async function answerDecision(input: {
   }
   // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
   // nothing, so other accounts than a person's may still do that.
-  const why = option.id === "accept" && getUserById(input.user.id)?.kind !== "person" ? whyPersonAccepts(item.decision) : undefined;
+  const person = getUserById(input.user.id)?.kind === "person";
+  const states = item.decision.action.type === "integration_review" && option.id === MERGED_BY_HAND;
+  const why = person ? undefined : states ? "It records a person's own statement that the work was merged by hand." : option.id === "accept" ? whyPersonAccepts(item.decision) : undefined;
   if (why) {
-    logger.info("an answer was refused: only a person may accept this work", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
+    logger.info("an answer was refused: only a person may give it", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
     return { ok: false, error: "needs_person", why };
   }
   // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.

@@ -66,8 +66,11 @@ const RAW_ENTRY = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([ADMT])$/;
 const RULE_FILE = /^docs\/|(^|\/)(AGENTS\.md|CLAUDE\.md|\.gitattributes)$/i;
 
 export type MergeReview =
-  /** `broughtInBy`: nothing is combined, because rf/integration has the work already: the commit that brought it in. */
-  | { verdict: "pass"; broughtInBy?: string }
+  /**
+   * `broughtInBy`: nothing is combined, because rf/integration has the work already: the commit that brought it in. With
+   * it, the commit the person accepted, and the one compared, which it holds: usually the same.
+   */
+  | { verdict: "pass"; broughtInBy?: string; acceptedCommit?: string; workCommit?: string }
   /** `escalated`: what other owners left for a person; it goes back with the requests and a person is asked later. */
   | { verdict: "changes"; reasons: string[]; /** Every request, those past the number that is sent back included, for a person. */ requests: string[]; escalated: OwnerDecisionSummary[] }
   /** A person decides. `concerns` is what the agent and later reviewers are told if the work is sent back. */
@@ -361,9 +364,9 @@ function listChange(git: MergeReviewInput["git"], from: string, to: string): Cha
  * recorded with, and every file the work changed must differ from what was there before that merge, or have been the same,
  * and in both cases differ now from what the work started from.
  * Merging rf/integration into a branch that is in it already only moves the branch there; then the work is the last commit
- * the app asked about that is not on that line itself. The caller has refused grafts and shallow history already (`findMergeOverrides`).
+ * the app asked about that is not on that line itself, and the accepted commit must hold it. The caller has refused grafts and shallow history already (`findMergeOverrides`).
  */
-function whatBroughtIn({ session, before, git }: MergeReviewInput, head: string): { broughtInBy: string } | { why: string } {
+function whatBroughtIn({ session, before, git }: MergeReviewInput, head: string): { broughtInBy: string; acceptedCommit: string; workCommit: string } | { why: string } {
   const lines = (args: string[]) => {
     const result = git(["--no-replace-objects", ...args]);
     return result.status === 0 ? result.stdout.trim().split(/\s+/).filter(Boolean) : [];
@@ -374,6 +377,8 @@ function whatBroughtIn({ session, before, git }: MergeReviewInput, head: string)
   const after = new Set(lines(["rev-list", "--ancestry-path", `${commit}..${before}`]));
   const merge = line.filter((entry) => after.has(entry)).at(-1);
   if (!merge) return { why: "no merge brought it in" };
+  // The person accepted `head`: a yes to a commit without the work says nothing about it.
+  if (head !== commit && !after.has(head)) return { why: `the commit a person accepted, ${head.slice(0, 12)}, does not hold the work the app last asked about, ${commit.slice(0, 12)}` };
   const other = listSessionsForProject(session.projectId).find((entry) => entry.id !== session.id && entry.integrationState?.mergedCommit === merge);
   if (other) return { why: `the merge ${merge.slice(0, 12)} is the one of ${other.id}` };
   const from = lines(["rev-parse", "--verify", `${merge}^1`])[0] ?? "";
@@ -387,7 +392,7 @@ function whatBroughtIn({ session, before, git }: MergeReviewInput, head: string)
   if (!work || !missing || !brought || !kept || !still) return { why: `what the merge ${merge.slice(0, 12)} brought in could not be read, or it was nothing` };
   const left = work.filter((path) => !still.includes(path) || (missing.includes(path) && !(brought.includes(path) && kept.includes(path))));
   if (left.length) return { why: `these files are as they were before the merge ${merge.slice(0, 12)}: ${left.slice(0, MAX_NAMED_FILES).join(", ")}${left.length > MAX_NAMED_FILES ? `, and ${left.length - MAX_NAMED_FILES} more` : ""}` };
-  return { broughtInBy: merge };
+  return { broughtInBy: merge, acceptedCommit: head, workCommit: commit };
 }
 
 async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[]): Promise<OwnerDecisionSummary[]> {
