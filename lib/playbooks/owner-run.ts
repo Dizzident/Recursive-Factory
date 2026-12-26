@@ -167,11 +167,31 @@ function parseWeakeningVerdicts(value: unknown): WeakeningVerdict[] | undefined 
     const known = item.verdict === "weakens" || item.verdict === "does_not_weaken" || item.verdict === "cannot_judge";
     const verdict: WeakeningVerdict["verdict"] = known && (hasReason || item.verdict === "weakens") ? (item.verdict as WeakeningVerdict["verdict"]) : "cannot_judge";
     const reason = hasReason ? prose(item.reason, 600) : "No usable reason was given.";
+    const entryWords = parseChangeLogAnswer(item);
     const earlier = found.get(file);
-    if (!earlier) found.set(file, { file: redactText(file).slice(0, 300), verdict, reason });
-    else if (earlier.verdict !== verdict) found.set(file, { ...earlier, verdict: "cannot_judge", reason: "Its entries about this file disagree." });
+    if (!earlier) {
+      found.set(file, { file: redactText(file).slice(0, 300), verdict, reason, ...entryWords });
+      continue;
+    }
+    const merged: WeakeningVerdict = earlier.verdict === verdict ? { ...earlier } : { ...earlier, verdict: "cannot_judge", reason: "Its entries about this file disagree." };
+    if (earlier.changeLog !== entryWords.changeLog || earlier.acceptedDecision !== entryWords.acceptedDecision) {
+      merged.changeLog = "cannot_tell";
+      delete merged.acceptedDecision;
+    }
+    found.set(file, merged);
   }
   return [...found.values()];
+}
+
+/** What an entry says about the change log's "weaken"/"loosen" lines; anything unclear is `cannot_tell`. */
+function parseChangeLogAnswer(item: Record<string, unknown>): Pick<WeakeningVerdict, "changeLog" | "acceptedDecision"> {
+  const { changeLog, acceptedDecision } = item;
+  // A decision given as anything but text must not read as "no decision".
+  if (acceptedDecision !== undefined && acceptedDecision !== null && typeof acceptedDecision !== "string") return { changeLog: "cannot_tell" };
+  const id = str(acceptedDecision, 100);
+  if (changeLog === undefined || changeLog === null) return id ? { changeLog: "cannot_tell" } : {};
+  const known = changeLog === "none_or_not_built" || changeLog === "accepted" || changeLog === "new_loosening" || changeLog === "cannot_tell";
+  return { changeLog: known ? (changeLog as WeakeningVerdict["changeLog"]) : "cannot_tell", ...(id ? { acceptedDecision: id } : {}) };
 }
 
 /** Security's answer on what changed since a person's acceptance; anything unclear is `cannot_judge`. */
