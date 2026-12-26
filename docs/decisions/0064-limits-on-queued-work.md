@@ -1,6 +1,6 @@
 # 0064. Limits on which queued work starts and how much the owners add
 
-- **Status:** built by the operator, an AI, on 2026-12-26. The project owner, a person, accepted in chat that day at 13:31 UTC that owners add at most five smaller tasks a day (the operator reports it; there is no decision id in the app). Nothing else here was named to them
+- **Status:** proposed, and built by the operator, an AI, on 2026-12-26. The project owner, a person, accepted in chat that day at 13:31 UTC that owners add at most five smaller tasks a day (the operator reports it; there is no decision id in the app). Nothing else here was named to them
 - **Date:** 2026-12-26
 
 **Context.** The factory's own reviews filed more work about the factory than it could do, so the project's product work waited. An operator also needed a way to hold the queue without stopping work under way.

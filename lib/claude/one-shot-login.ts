@@ -1,5 +1,6 @@
 // Which Claude login an app-made one-shot call runs on. A login decides whose account pays and which organisation's
-// managed settings the CLI applies, so no agent may choose it. A project's own stored login comes before the
+// managed settings the CLI applies, so no agent may choose it. Two exceptions are left (docs/security/threat-model.md, gap
+// 95 (c)): a login stored before there were records can be deleted, and a sign-in can be interfered with. A project's own stored login comes before the
 // deployment's, as it does for sessions. It is a file the project's agents can write, so it counts only when it is the
 // one the app saved itself, which the app recognises by a keyed fingerprint in its database. Where one is stored that the
 // app does not recognise, or the one it saved is gone, the call is refused and the project gets a notice: moving to the
