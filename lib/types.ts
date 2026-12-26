@@ -278,22 +278,25 @@ export interface CarriedEscalation {
   ownerName: string;
   /**
    * `unavailable`: the review did not run or did not count. `request`: it asked for changes that nobody was shown. Both are
-   * settled when that owner reviews a later round.
+   * settled when that owner reviews a later round, unless `needsPerson`.
    */
   kind: "escalate" | "unavailable" | "request";
   /** Redacted: what the owner said, with its recommendation. */
   text: string;
   /** The commit that review was about, when it could be told. */
   commit?: string;
-  /** Only a person's answer settles it: the owner found a hard stop or a weakened security policy, or the question itself needed a person. */
+  /** Only a person's answer settles it. Only ever added. An `escalate` with neither mark, from older code, counts as this one (`pointNeedsPerson`). */
   needsPerson?: true;
-  /** The owner itself asked for a person, was shown everything, and nothing in it needs one: the operator's answer to it counts at the merge. */
-  ownQuestion?: true;
+  /**
+   * The owner itself called its question ordinary, with no loosening and no hard stop, and was shown everything: the
+   * operator may answer it. A mark under the older name `ownQuestion` was given for less, and is not read.
+   */
+  calledOrdinary?: true;
   at: string;
 }
 
 /** One thing an owner said that is not an approval, as a question shows it. */
-export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "ownQuestion">;
+export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "calledOrdinary">;
 
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
@@ -984,7 +987,19 @@ export type OwnerVerdict = (
   /** `moreReasons`: the reasons past the number that is sent back; a person is shown them too. */
   | { decision: "request_changes"; summary: string; reasons: string[]; moreReasons?: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's comparison of the diff with the loosenings the session named: those it found unnamed (absent: not given). */ unnamedLoosenings?: Array<{ what: string; exploitable: "yes" | "no" | "unsure" }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
+) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's comparison of the diff with the loosenings the session named: those it found unnamed (absent: not given). */ unnamedLoosenings?: Array<{ what: string; exploitable: "yes" | "no" | "unsure" }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string; /** What it said its question to a person is, read strictly (`parseQuestion`, lib/playbooks/owner-run.ts). */ question?: OwnerQuestion };
+
+/**
+ * `ordinary`: the owner itself called its question ordinary and listed no hard stop, and no words of it name one.
+ * `loosening`: what it listed as made weaker: nothing, only what it calls harmless, or more than that, which includes an
+ * answer that cannot be read. An approval or a request for changes without the field at all says nothing.
+ * `namesStop`: it listed a hard stop, or that list cannot be read.
+ */
+export interface OwnerQuestion {
+  ordinary: boolean;
+  loosening: "none" | "harmless" | "some";
+  namesStop?: true;
+}
 
 export interface OwnerRunRecord {
   kind: "consult" | "review" | "plan_review" | "joint_review" | "joint_reply" | "joint_chair";
@@ -1262,7 +1277,7 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
-  /** The question this one repeats, because the answer to that one could not be carried out. For the record: no code reads it. */
+  /** The question this one repeats, because the answer to that one could not be carried out. The delegate's trial reads it, to count such a question once (lib/delegate/agreement.ts). */
   reopens?: string;
   /** For a question about starting tasks: identifies what each asked for then (lib/autonomy/start-approval.ts). */
   taskTexts?: Record<string, string>;

@@ -56,7 +56,7 @@ Only **Change delivery** and **Daily cycle** are on by default. The others are o
 | Feedback to work | Architect | Triage → Architect consult → dispatch → report | Areas and priority come from triage's tasks |
 | New feature (manual) | Architect | design → clarify if unsure → queue → wait for delivery → journeys → report | Queues **one** task from the design; it does not split it into dependent tasks. Release is started separately. Journeys are a slot |
 | Process improvement | Playbook Reviewer | rank → grade → apply per policy → report | No separate verify/close/reopen step |
-| Owners' review (04:00 UTC and manual) | Team Manager, else Architect (chair) | each owner reviews ‖ → discussion → prioritise → report | **Ships switched off**: a person switches it on after `npm run smoke:reviewer-schemas` passes (below) |
+| Owners' review (04:00 UTC and manual) | Team Manager, else Architect (chair) | each owner reviews ‖ → discussion → prioritise → report | **Ships switched off**: a person switches it on after the paid smoke check passes (`bash scripts/smoke-in-container.sh`, below) |
 
 ### Change delivery
 
@@ -76,7 +76,7 @@ If the project's copy is switched off or lacks a required step, the built-in def
 
 Every installed owner reviews the application as a whole (its documents, what merged since the last review, the open queue, the last outcome, the owners' chat and one of seven slices of the tracked file list), answers the others once (a second time only where an objection is open) and the chair ranks the result. Call caps: each review and each reply has the owner's own playbook limit (as installed: $5 for the Architect, $1.50 for the others), the chair has $1; run budget $12, which a person can change on the Workflows page. Raising an owner's limit raises it here too. The review does not begin, and says so in the chat, when it may not fit the project's daily or monthly budget (reviews, first replies and the chair at their limits, at most the run budget). Within a round a call that does not fit yet waits until another has finished; a round whose dearest call does not fit is not begun, and the chair's $1 is always kept free. It starts by itself at most once a UTC day; a failed review is not repeated until the next day. Each result is saved as it arrives, and a call under way at a restart is not paid for again. A failed, refused, over-budget or interrupted call means "did not take part", never agreement; so does a reply with more than 200 responses or with an objection to an item that does not exist.
 
-**Switching it on.** It is installed switched off and cannot start while off, by cron or by hand. A person runs `npm run smoke:reviewer-schemas` (paid; agents never run it, `PLAYBOOKS.md`), switches it on only after it passes, and reads the first run's output. It never runs twice at once.
+**Switching it on.** It is installed switched off and cannot start while off, by cron or by hand. A person runs the paid smoke check, on the server as `bash scripts/smoke-in-container.sh` (`PLAYBOOKS.md` says how; agents never run it), switches it on only after it passes, and reads the first run's output. It never runs twice at once.
 
 **What it changes**, enforced in `lib/workflows/owners-review/apply.ts` (decision `decisions/0025-owners-joint-review.md`):
 

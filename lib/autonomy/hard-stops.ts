@@ -136,17 +136,25 @@ function everyMatch(pattern: RegExp): RegExp {
 }
 
 /**
+ * How much text one reading may go through for its mentions. Each mention is judged by its whole sentence, so a very long
+ * sentence full of them would take the square of its length. Beyond this nothing is judged any more: every mention counts.
+ */
+const MAX_JUDGED_CHARS = 5_000_000;
+
+/**
  * Positions (in `splitSentences`) of the sentences the second check reads: those written in a protective form, and those
  * that speak protectively ("secrets are redacted", "never …") of a credential they only name, which the words do not
  * count (`actsOnMention`). The check can only add a stop.
  */
 export function setAsideSentences(text: string, pattern: RegExp): number[] {
   const search = everyMatch(pattern);
+  let judged = 0;
   return splitSentences(text).flatMap((sentence, position) => {
     const negated = PROTECTIVE_WORDS.test(sentence) || ANY_NEGATOR.test(sentence.replace(/_/g, " ").replace(/’/g, "'"));
     search.lastIndex = 0;
     for (let match = search.exec(sentence); match; match = search.exec(sentence)) {
-      if (PROTECTIVE.test(sentence) || (negated && !actsOnMention(sentence, match.index, match[0]))) return [position];
+      judged += sentence.length;
+      if (judged > MAX_JUDGED_CHARS || PROTECTIVE.test(sentence) || (negated && !actsOnMention(sentence, match.index, match[0]))) return [position];
       search.lastIndex = match.index + 1;
     }
     return [];
@@ -155,15 +163,17 @@ export function setAsideSentences(text: string, pattern: RegExp): number[] {
 
 /**
  * True when the text mentions the pattern in a sentence that is not a protective form. With `counts`, such a mention
- * counts only when `counts` also says so.
+ * counts only when `counts` also says so, or when there is more to judge than `MAX_JUDGED_CHARS`.
  */
 export function mentionsWithIntent(text: string, pattern: RegExp, counts?: (sentence: string, start: number, mention: string) => boolean): boolean {
   const search = everyMatch(pattern);
+  let judged = 0;
   for (const sentence of splitSentences(text)) {
     if (PROTECTIVE.test(sentence)) continue;
     search.lastIndex = 0;
     for (let match = search.exec(sentence); match; match = search.exec(sentence)) {
-      if (!counts || counts(sentence, match.index, match[0])) {
+      judged += sentence.length;
+      if (!counts || judged > MAX_JUDGED_CHARS || counts(sentence, match.index, match[0])) {
         return true;
       }
       // Every start position is checked: a long match must not swallow a second one.

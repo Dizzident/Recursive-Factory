@@ -226,7 +226,7 @@ describe("a marked reversal goes to a person", () => {
   });
 
   it("asks about finished work instead of sending it back, suggesting nothing", async () => {
-    const { session, result } = await finish({ verdicts: { Security: changes(`${MARK} undo the rename.`) }, files: ["lib/git-runtime.ts"] });
+    const { session, result } = await finish({ verdicts: { Security: changes(`${MARK} undo the rename.`) }, files: ["lib/github.ts"] });
     expect(result.action).toBe("asked");
     expect(startAgent).not.toHaveBeenCalled();
     const [decision] = open();

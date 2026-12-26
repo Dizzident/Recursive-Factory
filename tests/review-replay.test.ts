@@ -410,7 +410,7 @@ describe("the bundled script", () => {
     vi.stubEnv("RF_USER_HOME_ROOT", homes);
     writeProjectClaudeOAuthToken({ ...ensureProjectUnixIdentity(PROJECT), token });
     const env = { CLAUDE_CODE_OAUTH_TOKEN: "", RF_USER_HOME_ROOT: homes, APP_ENCRYPTION_KEY: "made-up" };
-    expect(startWith(claude, env).stdout).toContain("was saved before the app kept a record of the logins it saves");
+    expect(startWith(claude, env).stdout).toContain("the app has no record of saving");
     expect(claude.calls()).toEqual([]);
     vi.stubEnv("APP_ENCRYPTION_KEY", "made-up");
     recordProjectLogin(PROJECT, token);

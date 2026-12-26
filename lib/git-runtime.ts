@@ -5,13 +5,14 @@ import {
   addSubmoduleFromGitHub,
   cloneFromGitHub,
   fetchBranchFromGitHub,
+  gitHubBranchHolds,
   githubRemoteUrl,
   mirrorDefaultHasHeld,
   pushParentDefaultBranchToGitHub,
   PUSH_BRANCH_MOVED,
   pushReviewBranchToGitHub
 } from "@/lib/git-network";
-import type { GitNetworkContext } from "@/lib/git-network";
+import type { GitHubHolds, GitNetworkContext } from "@/lib/git-network";
 import {
   isSafeRelativePath,
   makeProjectDirectory,
@@ -240,6 +241,26 @@ export function findMergeOverrides(input: { projectId: string; cwd: string; mode
     }
   }
   return { ok: true, found };
+}
+
+/** Whether a branch on GitHub holds a commit (lib/git-network.ts). Nothing in a checkout is read or written. */
+export function isOnGitHub(input: {
+  projectId: string;
+  githubOrg: string;
+  githubRepoName: string;
+  branch: string;
+  commit: string;
+  accessToken: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<GitHubHolds> | RuntimeFailure {
+  if (resolveMode(input.mode) === "mock") {
+    return { ok: true, value: true };
+  }
+  return gitHubBranchHolds(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    branch: input.branch,
+    commit: input.commit
+  });
 }
 
 export const SAFE_BRANCH_NAME = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._/-]{1,200}(?<![./])$/;

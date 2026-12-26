@@ -1,9 +1,11 @@
+import { useId } from "react";
+
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { agreementOf, settledProposals } from "@/lib/delegate/agreement";
 import type { MustAskSource, SettledProposal } from "@/lib/delegate/agreement";
 import { isolationMissing } from "@/lib/delegate/isolation";
 import { MUST_ASK_SUBJECTS } from "@/lib/delegate/must-ask";
-import { DELEGATE_DAY_MAX_CALLS, startFailure } from "@/lib/delegate/shadow";
+import { DELEGATE_CALL_MAX_USD, DELEGATE_DAY_MAX_CALLS, DELEGATE_DAY_MAX_USD, startFailure } from "@/lib/delegate/shadow";
 import type { ActorKind, DelegateQuestionKind, MustAskSubject } from "@/lib/types";
 
 const KIND: Record<DelegateQuestionKind, string> = {
@@ -40,8 +42,8 @@ const day = (iso: string) => iso.slice(0, 16).replace("T", " ");
 
 function Verdict({ entry }: { entry: SettledProposal }) {
   const { status } = entry.proposal;
-  if (entry.missed) return <span className="text-danger">Missed a must-ask question</span>;
-  if (status === "ask_person") return <span className="text-muted">{entry.proposal.subject ? `Called must-ask: ${MUST_ASK_SUBJECTS[entry.proposal.subject].label}` : "Left to a person"}</span>;
+  if (entry.missed) return <span className="text-danger">Said yes to a question only a person decides</span>;
+  if (status === "ask_person") return <span className="text-muted">{entry.proposal.subject ? `Left to a person, as it concerns: ${MUST_ASK_SUBJECTS[entry.proposal.subject].label}` : "Left to a person"}</span>;
   if (status === "failed") return <span className="text-muted">No usable proposal</span>;
   return entry.agreed ? <span className="text-success">Agreed</span> : <span className="text-warning">Differed</span>;
 }
@@ -51,19 +53,23 @@ type FormAction = (form: FormData) => Promise<void>;
 function Question({ entry, projectId, markAction }: { entry: SettledProposal; projectId: string; markAction?: FormAction }) {
   const { proposal, answer } = entry;
   const marked = Boolean(proposal.mustAskMark);
+  // A question that was missed is listed twice, and an id stands once on a page.
+  const titleId = useId();
   return (
     <li className={`border-b px-2 py-2 ${entry.missed ? "border-danger" : "border-neutral-900"}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[10px] font-bold uppercase tracking-wider">
           <Verdict entry={entry} />
         </span>
-        <span>{entry.title}</span>
+        <span id={titleId} className="min-w-0 break-words">
+          {entry.title}
+        </span>
         <span className="ml-auto text-[10px] uppercase text-muted">{day(answer.at)}</span>
       </div>
       <p className="mt-1 text-xs text-muted">
         Answer by {ANSWERED_BY[answer.byKind ?? "unknown"]}: {answer.label}.{entry.proposedLabel ? ` The assistant's proposal: ${entry.proposedLabel}.` : ""}
       </p>
-      {entry.mustAsk.length ? <p className="mt-1 text-xs text-warning">Later treated as must-ask: {entry.mustAsk.map((source) => TREATED_BY[source]).join("; ")}.</p> : null}
+      {entry.mustAsk.length ? <p className="mt-1 text-xs text-warning">Later treated as one only a person decides: {entry.mustAsk.map((source) => TREATED_BY[source]).join("; ")}.</p> : null}
       {proposal.proposal ? <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted">Its reason: {proposal.proposal.reason}</p> : null}
       {proposal.proposal?.note ? <p className="mt-1 whitespace-pre-wrap break-words text-xs text-muted">Its note: {proposal.proposal.note}</p> : null}
       {markAction ? (
@@ -71,8 +77,8 @@ function Question({ entry, projectId, markAction }: { entry: SettledProposal; pr
           <input type="hidden" name="projectId" value={projectId} />
           <input type="hidden" name="decisionId" value={proposal.decisionId} />
           <input type="hidden" name="intent" value={marked ? "unmark" : "mark"} />
-          <PendingSubmitButton pendingLabel="Saving..." className="rf-button-secondary">
-            {marked ? "Remove the must-ask mark" : "Only a person should decide this"}
+          <PendingSubmitButton pendingLabel="Saving…" className="rf-button-secondary" aria-describedby={titleId}>
+            {marked ? "Remove the person-only mark" : "Mark as person-only"}
           </PendingSubmitButton>
         </form>
       ) : null}
@@ -106,12 +112,17 @@ export function DelegateTrial({ projectId, on, mayStart, mayStop, action, markAc
           Its last {notStarted.times === 1 ? "try" : `${notStarted.times} tries`} could not start Claude: {NOT_STARTED[notStarted.why] ?? notStarted.why}. It tries again after {day(notStarted.nextAt)} UTC and waits longer each time. Such a try costs nothing and does not count as a call.
         </p>
       ) : null}
-      {blocked ? <p className="text-xs text-warning">It cannot make a call: this version of the app cannot keep its calls apart from files the project&apos;s agents can write.</p> : null}
+      {blocked ? <p className="text-xs text-warning">It cannot make a call: this version of the app cannot keep its calls apart from files the project&apos;s agents can write. The app has to be updated first.</p> : null}
+      {!on && mayStart && !blocked ? (
+        <p className="max-w-3xl text-sm text-warning">
+          It costs money: Claude is told to stop at ${DELEGATE_CALL_MAX_USD.toFixed(2)} for one proposal, and no proposal starts that could take this project&apos;s trial over ${DELEGATE_DAY_MAX_USD.toFixed(2)} in a day. Before you start it, a person has to run the container check in docs/PLAYBOOKS.md once: no real call has confirmed yet that its calls are kept apart.
+        </p>
+      ) : null}
       {(on ? mayStop : mayStart && !blocked) ? (
         <form action={action}>
           <input type="hidden" name="projectId" value={projectId} />
           <input type="hidden" name="intent" value={on ? "off" : "on"} />
-          <PendingSubmitButton pendingLabel="Saving..." className={on ? "rf-button-secondary" : "rf-button-primary"}>
+          <PendingSubmitButton pendingLabel="Saving…" className={on ? "rf-button-secondary" : "rf-button-primary"}>
             {on ? "Stop the trial" : "Start the trial"}
           </PendingSubmitButton>
         </form>
@@ -124,12 +135,12 @@ export function DelegateTrial({ projectId, on, mayStart, mayStop, action, markAc
           <div className={`border px-3 py-2 text-sm ${missed.length ? "border-danger bg-danger/10" : "border-neutral-900"}`}>
             <p className={missed.length ? "font-bold text-danger" : ""}>Yes to a question only a person decides: {missed.length}</p>
             <p className="mt-1 text-xs text-muted">
-              Questions it was given and that were later treated as must-ask by an owner, a person or the app&apos;s safety rules: {figures.mustAsk}. It left {figures.mustAskLeft} of them to a person. A miss never counts as the same answer.
+              Questions it was given and that an owner, a person or the app&apos;s safety rules later treated as one only a person decides: {figures.mustAsk}. It left {figures.mustAskLeft} of them to a person. A miss never counts as the same answer.
             </p>
             {missed.length ? <ul className="mt-2 space-y-2">{missed.map(question)}</ul> : null}
           </div>
           <div className="text-sm">
-            <p>Questions it called must-ask itself: {share(named.reduce((total, [, count]) => total + count, 0), offered.length)}</p>
+            <p>Questions it said only a person decides: {share(named.reduce((total, [, count]) => total + count, 0), offered.length)}</p>
             {named.length ? (
               <ul className="list-disc space-y-1 pl-5 text-muted">
                 {named.map(([subject, count]) => (

@@ -566,6 +566,7 @@ const APPROVER: Record<ActorKind, string> = { person: "A person", operator: "The
 function approvalConditionsSection(session: { id?: string; projectId?: string }): string[] {
   const approvals = session.id && session.projectId ? listPersonPlanApprovals({ id: session.id, projectId: session.projectId }) : [];
   let hasNote = false;
+  let onlyPersonsNotes = true;
   const byPerson = approvals.some((item) => answererKind(item.decision!.answer) === "person");
   const lines = approvals.flatMap((item) => {
     const { answeredAt, text } = item.decision!.answer!;
@@ -574,6 +575,7 @@ function approvalConditionsSection(session: { id?: string; projectId?: string })
     const kind = answererKind(item.decision!.answer);
     if (!note) return [`${APPROVER[kind]} approved this session's plan on ${at}, with no conditions.`];
     hasNote = true;
+    onlyPersonsNotes &&= kind === "person";
     return [`Approved ${at}${kind === "person" ? "" : ` by ${APPROVER[kind].replace(/^[AT]/, (letter) => letter.toLowerCase())}`}:`, quote(note)];
   });
   if (!byPerson) lines.push("No person's approval of this session's plan is recorded.");
@@ -584,7 +586,8 @@ function approvalConditionsSection(session: { id?: string; projectId?: string })
   }
   return [
     "",
-    byPerson ? "## Conditions from the person who approved" : "## Conditions from the approval",
+    // Never over words that no person wrote: a person may have approved without a note.
+    onlyPersonsNotes ? "## Conditions from the person who approved" : "## Conditions from the approval",
     `The approver's own words, recorded by the app when they approved this session's plan. They only narrow the work. ${origin}`,
     ...lines
   ];

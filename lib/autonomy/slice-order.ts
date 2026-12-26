@@ -90,10 +90,17 @@ const lostSlices = (task: ImprovementTask): SkippedSlice[] =>
 export function waitsForEarlierSlice(task: ImprovementTask): string | undefined {
   for (const { number, ids, now } of earlierSlices(task)) {
     if (now === "coming") return `Waiting for slice ${number} of the same design (${ids.join(", ")}): a slice starts only after the slices before it are merged.`;
-    if (!isSkipped(task, number, now.lost)) return `Waiting for slice ${number} of the same design, which will not be merged by itself: ${now.lost}. An open question asks whether to go on without it.`;
+    if (!isSkipped(task, number, now.lost)) return `Waiting for slice ${number} of the same design, which will not be merged by itself: ${now.lost}. ${isAsked(task, number, now.lost) ? "An open question asks whether to go on without it." : "Nothing starts until you decide whether to go on without it. The app asks once this task waits in the queue and new tasks are neither paused nor on hold."}`;
   }
   return undefined;
 }
+
+/** Whether the question about this slice's wait is open now. While new work is paused or on hold none is asked. */
+const isAsked = (task: ImprovementTask, slice: number, why: string): boolean =>
+  listAttentionItems({ projectIds: [improvementTaskProjectId(task) ?? ""], status: "open" }).some(({ decision }) => {
+    const action = decision?.action;
+    return action?.type === "record_only" && action.topic === "earlier_slice" && action.taskIds.includes(task.id) && action.skip.some((skip) => skip.slice === slice && skip.why === why);
+  });
 
 type SliceAction = Extract<DecisionAction, { topic: "earlier_slice" }>;
 

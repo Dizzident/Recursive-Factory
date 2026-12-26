@@ -342,6 +342,26 @@ describe("a plan's second review", () => {
   });
 });
 
+describe("an approval of a plan that lists what is made weaker", () => {
+  const question = (loosenings: unknown) => ({ kind: "ordinary", loosenings, hardStops: [] });
+  it.each<[string, unknown, string]>([
+    ["does not count when it does not call it harmless", question([{ what: "A limit is gone.", harmless: false, reason: "" }]), "needs_user"],
+    ["stands when it calls all of it harmless", question([{ what: "A limit is gone.", harmless: true, reason: "Nobody reaches it." }]), "approved"],
+    ["does not count when it says so in words", question("A limit is gone."), "needs_user"],
+    ["stands when it lists nothing", question([]), "approved"],
+    ["stands when it does not say", undefined, "approved"]
+  ])("%s", async (_name, given, status) => {
+    const owner = securityOwner();
+    const result = await reviewPlanWithOwners(
+      { projectId: PROJECT, sessionId: executingSession().id, planText: "Change a label.", brief: "b", riskReasons: [], objectors: [{ ownerId: owner.id, ownerName: owner.name, reasons: ["Say why."] }] },
+      { repoRoot: "/nonexistent", oneShot: async () => ({ ok: true, text: JSON.stringify({ ...APPROVE, question: given }), costUsd: 0.01 }) }
+    );
+    expect(result.status).toBe(status);
+    // Nothing for the app to revise the plan with: it is asked about.
+    if (status === "needs_user") expect(result).not.toHaveProperty("reasons");
+  });
+});
+
 describe("what the review material asks of a reviewer's requests", () => {
   const change: ChangeSet = { files: ["Dockerfile"], diffs: { Dockerfile: diffOf("Dockerfile", ["+a"]) } };
   const QUOTING = "quote the relied-on wording in the reason itself";

@@ -59,7 +59,7 @@ npm run smoke:reviewer-schemas -- --record          # the same, and write the fi
 
 **This check is run by a person. Agent sessions must not run it**, with or without `--record`: it makes paid calls that
 are not in the app's cost ledger and that the autopilot budgets (`lib/autonomy/guards.ts`) do not limit. The host guards
-below do not stop a session. Sessions deny two command patterns for it (`DEFAULT_DISALLOWED_TOOLS`), which do not catch
+below do not stop a session. Sessions deny four command patterns for it (`DEFAULT_DISALLOWED_TOOLS`), which do not catch
 every way of running it, so the written rule stays.
 
 On the server, use the first form: the guards below refuse every account there that can list the app's data folder. Build
@@ -194,7 +194,7 @@ orphaned by a restart are failed at boot.
   orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.
   Owner playbooks' runs that nobody started by hand share 5 new tasks a day per project (`RF_OWNER_TASKS_PER_DAY`);
   that number never keeps a high or critical finding from its task, and what a limit leaves out is offered to the owner's next
-  runs until one that finished has judged it (`architecture/flows.md`).
+  runs until one that finished has judged it, however long that takes (`architecture/flows.md`).
 - `info` findings stay in the stored report.
 - The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the app's own lines, then the agent's digest
   finding with every line marked, or its summary when there is none.

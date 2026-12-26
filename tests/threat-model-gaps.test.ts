@@ -3,6 +3,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import { GAP_NAME, renderGapsIndex } from "@/lib/records/indexes";
 
 const FOLDER = join(process.cwd(), "docs/security/known-gaps");
@@ -25,6 +26,25 @@ describe("threat model known gaps", () => {
     for (const name of gapFiles().filter((file) => /^\d{3}\.md$/.test(file) && Number(file.slice(0, 3)) <= 100)) {
       expect(readFileSync(join(FOLDER, name), "utf8")).toMatch(new RegExp(`^${Number(name.slice(0, 3))}\\. \\*\\*`));
     }
+  });
+
+  it("names no protected file among those gap 98 says are not protected, and no other file as protected since", () => {
+    const text = readFileSync(join(FOLDER, "098.md"), "utf8").split("\n").find((line) => line.startsWith("98. "))!;
+    const named = (part: string) => [...new Set(Array.from(part.matchAll(/`((?:lib|scripts)\/[^`:]+\.(?:ts|sh))`/g), (match) => match[1]))].filter((file) => file !== "lib/autonomy/policy.ts");
+    const [open, since] = text.split("Four files that were named here are protected");
+    expect(named(open).length).toBeGreaterThan(3);
+    expect(named(open).filter((file) => GATE_CODE_FILES.includes(file))).toEqual([]);
+    const protectedNow = named(since.split("Moving the parts named under (c)")[0]);
+    expect(protectedNow.length).toBeGreaterThan(3);
+    expect(protectedNow.filter((file) => !GATE_CODE_FILES.includes(file))).toEqual([]);
+  });
+
+  it("leaves the list of gate code to the constant: the policy names it and repeats no part of it", () => {
+    const rule = readFileSync(join(process.cwd(), "docs/security/policy.md"), "utf8").split("\n").find((line) => line.startsWith("Detection reads words"))!;
+    expect(rule).toContain("`GATE_CODE_FILES` (`lib/autonomy/policy.ts`)");
+    // Those with a rule of their own in `diffHardStopPaths`, or named for what they do.
+    const repeated = GATE_CODE_FILES.filter((file) => rule.includes(`\`${file}\``) || rule.includes(`\`${file.split("/").at(-1)}\``));
+    expect(repeated).toEqual(["lib/autonomy/hard-stops.ts", "lib/autonomy/finished-work.ts", "lib/playbooks/owner-review.ts", "lib/autonomy/policy.ts"].sort((a, b) => GATE_CODE_FILES.indexOf(a) - GATE_CODE_FILES.indexOf(b)));
   });
 
   it("no longer holds the list in the threat model", () => {

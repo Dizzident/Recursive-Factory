@@ -323,7 +323,7 @@ describe("a finished-work question", () => {
   });
 });
 
-const render = (item: AttentionItem) => renderToStaticMarkup(createElement(DecisionPanel, { items: [item], projectNames: new Map() })).replace(/&quot;/g, '"');
+const render = (item: AttentionItem) => renderToStaticMarkup(createElement(DecisionPanel, { items: [item], projectNames: new Map(), viewerId: "u-admin" })).replace(/&quot;/g, '"');
 
 describe("the panel", () => {
   it("shows the advice and selects nothing", async () => {

@@ -25,7 +25,7 @@ import { getLogger } from "@/lib/logging/logger";
 import { createSession, getSessionById, setSessionPlan } from "@/lib/mock-db";
 
 /** After a timeout the run's private folder is removed once its process has ended, not before the result. */
-const privateHomeRemoved = () => vi.waitFor(() => expect(readdirSync(tmpdir()).filter((name) => name.startsWith("rf-one-shot-"))).toEqual([]));
+const privateHomeRemoved = () => vi.waitFor(() => expect(readdirSync(tmpdir()).filter((name) => name.startsWith("rf-one-shot-"))).toEqual([]), { timeout: 15_000 });
 
 const planJson = {
   summary: "Add token refresh to the auth service.",
@@ -481,7 +481,7 @@ describe("buildExecutionPrompt working rules", () => {
     const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan }, disallowedTools);
     return prompt.slice(prompt.indexOf("## Working rules"));
   };
-  const smoke = "`Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`";
+  const smoke = "`Bash(npm run smoke:reviewer-schemas *)`, `Bash(node *smoke-reviewer-schemas.mjs*)`, `Bash(node *isolation-smoke.js*)`, `Bash(bash *smoke-in-container.sh*)`";
   const deniedLine = (rules: string) => rules.split("\n").find((line) => line.startsWith("- These are denied"))!;
 
   it("asks for typecheck and tests before each commit and for no leftovers, with or without a plan", () => {

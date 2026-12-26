@@ -29,6 +29,16 @@ import { sessionStatusLabel, STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, S
 import { tokensForRuns } from "@/lib/workflows/view/model";
 import { workflowSnapshot } from "@/lib/workflows/view/snapshot";
 
+/** Why an answer was not taken, and what to do next, by the code `answerDecisionAction` puts in the address. */
+const ANSWER_REFUSED: Record<string, string> = {
+  not_found: "Your answer was not recorded: this question is gone. Reload the page to see the questions that are open.",
+  forbidden: "Your answer was not recorded: your account may not give it. The question stays open. Ask an administrator of the project to answer it.",
+  needs_person: "Your answer was not recorded: only a person can give it, and your account belongs to an AI. The question stays open. Ask a person on the project to answer it.",
+  invalid_option: "Your answer was not recorded: it is not one of this question's answers. Reload the page and choose one that is listed.",
+  text_required: "Your answer was not recorded: it needs a note. Write the note in the field beside the button and send it again."
+};
+const ANSWER_REFUSED_OTHER = "Your answer was not recorded. Reload the page and try again.";
+
 export default async function DashboardPage({
   searchParams
 }: {
@@ -134,12 +144,16 @@ export default async function DashboardPage({
         </p>
       ) : params.decision ? (
         <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">
-          {params.decision === "already_answered" ? "That question was already answered." : "Thanks. Your answer was recorded and the work continues."}
+          {params.decision === "already_answered"
+            ? "That question was already answered."
+            : params.decision === "answered_waits"
+              ? "Thanks. Your answer was recorded. The work starts when new work is no longer paused and new tasks are no longer on hold for the project."
+              : "Thanks. Your answer was recorded and the work continues."}
         </p>
       ) : null}
       {params.decisionError ? (
-        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
-          That answer could not be used ({params.decisionError.replace(/_/g, " ")}).
+        <p role="alert" className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {Object.hasOwn(ANSWER_REFUSED, params.decisionError) ? ANSWER_REFUSED[params.decisionError] : ANSWER_REFUSED_OTHER}
         </p>
       ) : null}
 
@@ -168,7 +182,7 @@ export default async function DashboardPage({
         </article>
       </div>
 
-      <DecisionPanel items={decisions.page.items} total={decisions.total} projectNames={projectNames}>
+      <DecisionPanel items={decisions.page.items} total={decisions.total} projectNames={projectNames} viewerId={user.id}>
         {panelControls("dec_", "#decisions", decisions.page)}
       </DecisionPanel>
 

@@ -22,6 +22,7 @@ import {
   transitionSessionStatus
 } from "@/lib/mock-db";
 import { textsOf } from "@/lib/autonomy/start-approval";
+import { getDb } from "@/lib/db/connection";
 import * as mockDb from "@/lib/mock-db";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { ImprovementTask } from "@/lib/types";
@@ -191,6 +192,19 @@ describe("the order of a design's slices", () => {
     patchSession(session, { integrationState: undefined });
     expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeTruthy();
     setProjectMaxParallelSessions(PROJECT, 1);
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeUndefined();
+  });
+
+  it("counts neither a merged task nor a slice of another project", () => {
+    const [one, two] = threeSlices();
+    const elsewhere = mockDb.listProjectsForUser("u-admin").find((project) => project.id !== PROJECT)!;
+    const theirs = createImprovementTaskFromPlaybook({ projectId: elsewhere.id, sourceSessionId: "s-origin", title: "Theirs", detail: "d", recommendation: "r" })!;
+    patchImprovementTask(theirs.id, { status: "deployed", design: { ...getImprovementTask(one)!.design! } });
+    expect(waitsForEarlierSlice(getImprovementTask(theirs.id)!)).toBeUndefined();
+    patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: theirs.id });
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toContain("slice 1");
+    // The same task in this project does count.
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.projectId', ?) WHERE id = ?").run(PROJECT, theirs.id);
     expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeUndefined();
   });
 
@@ -753,6 +767,25 @@ describe("an accepted design that the app does not merge", () => {
     createDesignSlices(PROJECT, { read: reader([]) });
     expect(items()).toEqual([]);
     expect(getImprovementTask(design.id)!.designSlices).toBeUndefined();
+  });
+
+  it.each([
+    ["because a person stated a merge by hand", { mergedByHand: { commit: MERGED, integration: MERGED, statedByUserId: "u-admin", statedAt: "", decisionId: "d" } }, "A person stated that it was merged by hand"],
+    ["because nothing was left to combine", {}, "was in the merged code already"]
+  ])("raises it once for a design that counts as merged without a merge commit, %s", (_name, extra, why) => {
+    const { design, session } = accept(2);
+    patchSession(session.id, { integrationState: { ...mergedState(), mergedCommit: undefined, ...extra } });
+    const read = reader([{ path: RECORD_FILE, content: RECORD }]);
+    createDesignSlices(PROJECT, { read });
+    createDesignSlices(PROJECT, { read });
+    expect(read.calls).toEqual([]);
+    expect(slicesOf(design.id)).toEqual([]);
+    expect(items()).toHaveLength(1);
+    expect(items()[0].seenCount ?? 1).toBe(1);
+    expect(items()[0].detail).toContain(why);
+    expect(items()[0].recommendation).toContain("check that the design record is in the merged code. Then start a new session");
+    expect(items()[0].recommendation).not.toContain("merge its branch");
+    expect(designSummary(design.id)).toContain("counts as merged");
   });
 
   it("raises nothing while the session is still working", () => {

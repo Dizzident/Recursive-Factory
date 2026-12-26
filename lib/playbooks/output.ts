@@ -204,7 +204,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       ...(quality || playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: SEVERITY_PRIORITY[finding.severity] ?? SEVERITY_PRIORITY.info } : {}),
       askBeforeStart: askBeforeStart ?? (playbook.owner ? findLeftOut(playbook.projectId, finding.title)?.askBeforeStart : undefined)
     });
-    if (playbook.owner) settleLeftOut(playbook.projectId, finding.title);
+    if (playbook.owner && task) settleLeftOut(playbook.projectId, finding.title, playbook.id);
     filed(task);
   }
 
@@ -226,7 +226,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
         ...(quality ? { ownerApproved: false } : {})
       });
       filed(task);
-      settleLeftOut(playbook.projectId, title);
+      if (task) settleLeftOut(playbook.projectId, title, playbook.id);
     }
   }
   if (notFiled) {

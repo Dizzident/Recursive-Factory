@@ -62,3 +62,6 @@
 - [0058-delegate-trial](0058-delegate-trial.md): The delegate runs as a trial that only proposes
 - [0059-notices-by-condition](0059-notices-by-condition.md): A notice belongs to a condition, and the app closes what it can test
 - [0060-app-writes-its-records](0060-app-writes-its-records.md): The app writes its own records; agents no longer do
+- [0063-isolated-one-shot-calls](0063-isolated-one-shot-calls.md): The app's own Claude calls load nothing from the project and run on a login the app recorded
+- [0064-limits-on-queued-work](0064-limits-on-queued-work.md): Limits on which queued work starts and how much the owners add
+- [0065-reuse-of-unchanged-reviews](0065-reuse-of-unchanged-reviews.md): An owner is not asked again about exactly the same finished work

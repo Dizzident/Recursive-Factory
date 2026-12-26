@@ -22,7 +22,16 @@ export const MUST_ASK_SUBJECTS: Record<MustAskSubject, { label: string; covers: 
   person_only: { label: "A step only a person can do", covers: "a step at a device, an account or a place only the user can reach" }
 };
 
-export type MustAskReason = "must_ask_words" | "hidden_text" | "unreadable_text" | "protected_file";
+export type MustAskReason = "must_ask_words" | "hidden_text" | "unreadable_text" | "protected_file" | "too_long";
+
+/**
+ * Longer material is not cut: the delegate would judge a part as if it were the whole. Measured before any search below:
+ * they run in the app's own process, on text an agent can have written.
+ */
+export const MAX_QUESTION_CHARS = 100_000;
+/** Characters without a space. A search that starts anew at each of them takes the square of this, and nobody writes such a word. */
+const MAX_UNBROKEN = 500;
+const isUnbroken = (text: string) => text.split(/\s/).some((word) => word.length > MAX_UNBROKEN);
 
 /**
  * Sentences the app itself writes in these questions that hold one of the words below. Only the exact sentence is set
@@ -37,9 +46,7 @@ export const APP_SENTENCES: readonly string[] = [
   `"Keep Waiting" leaves the plan as it is, and you are not asked again.`,
   "No person approved this plan.",
   "A person approved this plan.",
-  "The operator approved this plan.",
-  "was not combined into rf/integration: the review of the merged result needs you.",
-  "Accepting it does not combine it by itself: the merge is reviewed again. If it changes a protected file by then, the app does not combine it, and a person has to have its branch merged into rf/integration by hand."
+  "The operator approved this plan."
 ];
 /** The app's label for the task a queued one looks like, in a "close it?" question. */
 const DEPLOYED_LABEL = /^Deployed (?=it-\d+: )/gm;
@@ -114,10 +121,14 @@ const strip = (text: string) =>
 
 const flat = (text: string) => text.replace(/\s+/g, " ").toLowerCase();
 
-/** The readings of a text that a word may stand in: as written; without marks and with joined names split; without marks and with hyphens closed. */
-function readings(text: string): string[] {
+/**
+ * The readings of a text that a word may stand in: as written; without marks and with joined names split; without marks
+ * and with hyphens closed. Undefined: without its marks it is one long unbroken run.
+ */
+function readings(text: string): string[] | undefined {
   const plain = strip(text);
   const unmarked = plain.replace(/<[^<>]{0,80}>/g, "").replace(/['*~\\]/g, "");
+  if (isUnbroken(unmarked)) return undefined;
   const split = unmarked.replace(/_/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2");
   return [...new Set([plain, split, unmarked.replace(/(?<=\p{L})-(?=\p{L})/gu, "")].map(flat))];
 }
@@ -172,6 +183,8 @@ export interface QuestionText {
 
 /** Why a question may be a must-ask one, or undefined when nothing says so. */
 export function mustAskReason({ texts, titles = [], files = [], ownerNames = [] }: QuestionText): MustAskReason | undefined {
+  if ([...texts, ...titles, ...files].reduce((sum, text) => sum + text.length, 0) > MAX_QUESTION_CHARS) return "too_long";
+  if ([...texts, ...titles, ...files].some((text) => isUnbroken(strip(text)))) return "hidden_text";
   if (files.some(isProtectedFile)) return "protected_file";
   const labels = ownerNames.flatMap((name) => ["approve", "request changes"].map((said) => `\n- ${name} (${said}): `));
   const read = [...texts, ...titles].map((text) => [...APP_SENTENCES, ...labels].reduce((rest, sentence) => rest.replaceAll(sentence, "\n"), text).replace(DEPLOYED_LABEL, "").replace(COMMITS_LINE, ""));
@@ -180,6 +193,7 @@ export function mustAskReason({ texts, titles = [], files = [], ownerNames = [] 
   for (const text of read) {
     if (detectHardStops(text).length) return "must_ask_words";
     const ways = readings(text);
+    if (!ways) return "hidden_text";
     if (PATTERNS.some((pattern) => ways.some((way) => pattern.test(way)))) return "must_ask_words";
   }
   return read.some(isUnreadable) ? "unreadable_text" : undefined;

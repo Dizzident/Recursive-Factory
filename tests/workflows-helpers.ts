@@ -12,7 +12,9 @@ export function installOwners() {
   return listPlaybooks({ projectIds: [PROJECT] });
 }
 
-export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[]; findings?: Array<Record<string, unknown>>; unnamedLoosenings?: unknown[] };
+export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[]; findings?: Array<Record<string, unknown>>; question?: unknown; unnamedLoosenings?: unknown[] };
+/** What an owner adds to `escalate` when its question is one the operator may answer. */
+export const ORDINARY = { kind: "ordinary", loosenings: [], hardStops: [] };
 
 /** A fake Claude for owner runs: the verdict depends on whose system prompt it is (Quality Manager, Security, UX Designer, Architect). */
 export function ownerVerdicts(map: { architect?: () => Verdict; security?: () => Verdict; ux?: () => Verdict; quality?: () => Verdict }, seen: ClaudeOneShotInput[] = []) {

@@ -315,7 +315,7 @@ describe("the give-way question", () => {
   }
 
   it("shows the closing button in the danger style, never primary", () => {
-    const html = renderToStaticMarkup(<DecisionPanel items={[question()]} projectNames={new Map()} />);
+    const html = renderToStaticMarkup(<DecisionPanel items={[question()]} projectNames={new Map()} viewerId="u-admin" />);
     const release = html.match(/<button[^>]*>Close Plan and Requeue</)![0];
     expect(release).toContain("border-danger");
     expect(release).not.toContain("rf-button-primary");

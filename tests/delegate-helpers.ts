@@ -152,28 +152,6 @@ export function askAboutSendBack(options: { verdicts?: Array<[string, OwnerVerdi
   }).item;
 }
 
-/** The question about a held merge (lib/integration.ts). */
-export function askAboutHeldMerge(options: { verdicts?: Array<[string, OwnerVerdict]>; files?: string[]; over?: Partial<Draft> } = {}): AttentionItem {
-  const session = dispatchedSession();
-  const tree = "c".repeat(40);
-  for (const [name, verdict] of options.verdicts ?? [["Architect", WANTS_CHANGES]]) review(session.id, "review", name, verdict, options.files);
-  patchSession(session.id, { integrationState: { status: "awaiting_review", heldTree: tree } as NonNullable<ReturnType<typeof getSessionById>>["integrationState"] });
-  return requestDecision({
-    projectId: PROJECT,
-    dedupeKey: `integration_review:${session.id}:${tree}`,
-    title: `Work from ${session.id} is waiting to be combined`,
-    question: `The accepted work of ${session.id} was not combined into rf/integration: the review of the merged result needs you. What should happen?`,
-    context: `Architect: The order is wrong.\n\nSending it back asks the agent to fix this and merge rf/integration; you then decide about the finished work again. Accepting it does not combine it by itself: the merge is reviewed again. If it changes a protected file by then, the app does not combine it, and a person has to have its branch merged into rf/integration by hand. Keeping it out combines nothing.`,
-    options: [
-      { id: "send_back", label: "Send it back", description: "The agent fixes the points and merges the integration branch." },
-      { id: "keep_out", label: "Keep it out", description: "Do not combine this work." }
-    ],
-    ruleId: "owner_review",
-    action: { type: "integration_review", sessionId: session.id, tree },
-    ...options.over
-  }).item;
-}
-
 /** Every stored row except the delegate's proposals and the cost ledger, to show that nothing else changed. */
 export const otherRows = () =>
   JSON.stringify([

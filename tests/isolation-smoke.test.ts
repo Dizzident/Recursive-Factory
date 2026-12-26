@@ -1,6 +1,6 @@
 /** The smoke check of a one-shot's isolation, against a stand-in for the CLI. No real call is made. */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -77,6 +77,26 @@ const KNOWS_ALL = { binary: SILENT_NAMES };
 const starting = (lines: string[], word: string) => lines.filter((line) => line.startsWith(word));
 
 describe("the isolation smoke check", () => {
+  it("refuses an unsafe host itself, before it starts the CLI, when it is loaded without its script", async () => {
+    const bin = makeTempDir("rf-iso-smoke-bin-");
+    const started = join(bin, "started");
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\ntouch "${started}"\n`, { mode: 0o755 });
+    const repoRoot = makeTempDir("rf-iso-smoke-repo-");
+    writeFileSync(join(repoRoot, ".env"), "made-up-as-well");
+    const outcome = await runSmoke({
+      isolationOnly: true,
+      repoRoot,
+      sourceEnv: { PATH: `${bin}:${process.env.PATH}`, CLAUDE_CODE_OAUTH_TOKEN: "made-up", SESSION_SECRET: "made-up-too", APP_ENCRYPTION_KEY: "made-up-too", GITHUB_CLIENT_SECRET: "made-up-too" },
+      workDir: makeTempDir("rf-iso-smoke-"),
+      report: () => {}
+    } as never);
+    expect(outcome).toMatchObject({ ok: false, failure: { message: expect.stringContaining("refused: ") } });
+    // Every reason, uncut: as root there are more of them, and these come after.
+    for (const reason of ["SESSION_SECRET is set", "APP_ENCRYPTION_KEY is set", "GITHUB_CLIENT_SECRET is set", `${join(repoRoot, ".env")} is readable`]) expect(JSON.stringify(outcome)).toContain(reason);
+    expect(JSON.stringify(outcome)).not.toContain("made-up");
+    expect(existsSync(started)).toBe(false);
+  });
+
   it("states the cost first, makes its calls as production does and reports every check", async () => {
     const { outcome, calls, lines } = await smoke(undefined, KNOWS_ALL);
     expect([outcome, starting(lines, "FAILED"), starting(lines, "NOT")]).toEqual([{ ok: true }, [], []]);

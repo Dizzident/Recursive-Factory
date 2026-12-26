@@ -1,5 +1,5 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
-import { settleAgentQuestion, settleOtherQuestions, settleShown } from "@/lib/autonomy/carried-escalations";
+import { keepForPerson, settleAgentQuestion, settleOtherQuestions, settleShown } from "@/lib/autonomy/carried-escalations";
 import { ACCEPTED_OUTCOME, answererKind, NOTE_SENT_OUTCOME } from "@/lib/autonomy/who-accepted";
 import { isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion } from "@/lib/autonomy/decisions";
@@ -224,7 +224,7 @@ export async function runDecisionContinuation(
 }
 
 /**
- * Sends an answer to the agent. When it does not arrive nothing sends it later, and the turn it is about is never looked
+ * Sends an answer to the agent, after what it leaves for a person was kept. When it does not arrive nothing sends it later, and the turn it is about is never looked
  * at again, so the question is opened once more, while the session still waits after that same turn.
  */
 async function tellAgent(item: AttentionItem, key: string, sessionId: string, text: string | undefined, sent: string, onSent?: () => void): Promise<string> {
@@ -235,6 +235,7 @@ async function tellAgent(item: AttentionItem, key: string, sessionId: string, te
     reopenQuestion(item, base);
     return true;
   };
+  keepForPerson(item);
   let started: Awaited<ReturnType<typeof startAgentInBackground>>;
   try {
     started = await startAgentInBackground({ sessionId, message: text });

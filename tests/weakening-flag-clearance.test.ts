@@ -333,7 +333,7 @@ describe("the files that decide whether a person is asked are protected", () => 
     }
   });
 
-  it.each(["lib/project-user-runtime.ts", "lib/claude/oauth-token-store.ts", "lib/claude/auth-terminal-store.ts", "lib/workflows/delivery.ts"])("lists %s: what a call runs with, and which finished reviews count", (path) => {
+  it.each(["lib/project-user-runtime.ts", "lib/claude/oauth-token-store.ts", "lib/claude/auth-terminal-store.ts", "lib/workflows/delivery.ts", "lib/autonomy/turns.ts", "lib/git-runtime.ts", "lib/git-network.ts", "lib/claude/isolation-smoke.ts", "lib/playbooks/schema-smoke.ts", "scripts/smoke-reviewer-schemas.mjs", "scripts/smoke-guards.mjs", "scripts/smoke-in-container.sh", "scripts/smoke-container-entry.sh", "scripts/check-agent-host-network.sh"])("lists %s: what a call runs with, which finished reviews count, and what checks the isolation", (path) => {
     expect(diffHardStopPaths([path])).toEqual([path]);
     expect(changesGateCode([path])).toBe(true);
   });

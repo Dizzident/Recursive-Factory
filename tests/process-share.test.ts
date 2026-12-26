@@ -54,12 +54,14 @@ describe("what counts as a process task", () => {
   it.each([
     ["Add a rule to AGENTS.md"],
     ["Correct docs/architecture/flows.md and docs/security/change-log.md"],
-    ["Change lib/autonomy/hard-stops.ts and its test tests/hard-stops.test.ts"]
+    ["Change lib/autonomy/hard-stops.ts and its test tests/hard-stops.test.ts"],
+    ["Shorten SPEC.md and AGENTS.md"],
+    ["Correct what docs/architecture/flows.md says about decisions.ts"]
   ])("counts %s", (text) => {
     expect(of(text)).toBe(true);
   });
 
-  it.each([["Fix lib/scheduler.ts and tick IMPLEMENTATION_PLAN.md"], ["Make the page faster"], ["Fix tests/scheduler.test.ts"], ["Fix app/page.tsx; read AGENTS.md first"]])("does not count %s", (text) => {
+  it.each([["Fix lib/scheduler.ts and tick IMPLEMENTATION_PLAN.md"], ["Make the page faster"], ["Fix tests/scheduler.test.ts"], ["Fix app/page.tsx; read AGENTS.md first"], ["Fix the memory limit in docker-compose.yml and describe it in docs/AGENT_HOST.md"], ["Fix next.config.mjs and note it in AGENTS.md"], ["Add a stage to the Dockerfile. Note it in AGENTS.md."], ["Raise a version in package.json, see docs/architecture/flows.md"], ["Fix .github/workflows/ci.yml as docs/deploy.md says"], ["Ignore it in .gitignore (AGENTS.md)"]])("does not count %s", (text) => {
     expect(of(text)).toBe(false);
   });
 

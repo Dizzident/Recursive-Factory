@@ -143,4 +143,16 @@ describe.skipIf(process.getuid?.() === 0)("scripts/smoke-container-entry.sh", ()
     const run = spawnSync("/bin/sh", [ENTRY], { env, encoding: "utf8", input: "" });
     expect([run.status, run.stderr]).toEqual([1, expect.stringContaining("runs only in the container")]);
   });
+
+  it("does nothing as root where the account's home is there already, as on a real server", () => {
+    const { bin, dir, env, read } = setup();
+    for (const name of ["groupadd", "useradd", "mkdir", "chown", "setpriv"]) command(bin, name, `echo "${name} $*" >> "${dir}/made.txt"`);
+    command(bin, "id", "echo 0");
+    const home = join(dir, "home");
+    mkdirSync(home);
+    const copy = join(dir, "entry.sh");
+    writeFileSync(copy, readFileSync(ENTRY, "utf8").replace("ACCOUNT_HOME=/home/rf-smoke", `ACCOUNT_HOME=${home}`));
+    const run = spawnSync("/bin/sh", [copy], { env, encoding: "utf8", input: `${TOKEN}\n` });
+    expect([run.status, run.stderr, read("made.txt")]).toEqual([1, expect.stringContaining("runs only in the container"), ""]);
+  });
 });

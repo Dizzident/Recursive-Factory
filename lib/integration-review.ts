@@ -7,7 +7,7 @@
  * (`reuseObstacles`). It skips nothing: the owners are still asked, and the answer has no effect on the result.
  */
 import { isWrittenByApp } from "@/lib/records/app-written";
-import { escalationLines, escalationNote, escalationsOf, FOR_A_PERSON, linesForAgent } from "@/lib/autonomy/carried-escalations";
+import { escalationLines, escalationNote, escalationsForPerson, escalationsOf, FOR_A_PERSON, linesForReviews } from "@/lib/autonomy/carried-escalations";
 import { acceptedBy, ownersOperatorAnswered, personAcceptedCommit, reviewedCommits, waitsForPerson } from "@/lib/autonomy/who-accepted";
 import { handBackBranch } from "@/lib/integration-handback";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -142,9 +142,9 @@ export function holdForUnanswered(session: Pick<Session, "id" | "projectId">): E
   const entries = getSessionById(session.id)?.carriedEscalations;
   if (!entries?.length) return undefined;
   logger.info("integration holds work: what its owners said was not answered", { projectId: session.projectId, sessionId: session.id });
-  const held = hold("The work was finished before a person answered what was left for one.", escalationLines(entries), `\n\n${escalationNote(entries)}`);
-  // "Send it back" gives the agent these: it reads whose they are to answer, as when they go back with requests.
-  return { ...held, concerns: linesForAgent(entries).map(clean) };
+  const held = hold("The work was finished before a person answered what was left for one.", escalationsForPerson(entries), `\n\n${escalationNote(entries)}`);
+  // "Send it back" gives the agent these, and the next review reads them: whose they are to answer stands with each.
+  return { ...held, concerns: linesForReviews(entries).map(clean) };
 }
 
 export async function reviewMergedChange(input: MergeReviewInput): Promise<MergeReview> {
@@ -409,12 +409,36 @@ function mergeOf({ session, before, git }: Pick<MergeReviewInput, "session" | "b
   return merge ? { line, commit, after, merge } : undefined;
 }
 
-/** Who made the commit that brought in the work of `head`, by the name git has. Whoever makes a commit chooses that name. */
-export function whoMergedIt(input: Pick<MergeReviewInput, "session" | "before" | "git">, head: string): { commit: string; name: string } | undefined {
-  const commit = mergeOf(input, head)?.merge;
-  const result = commit ? input.git(["--no-replace-objects", "log", "-1", "--no-show-signature", "--format=%cn", commit]) : undefined;
-  const name = result?.status === 0 ? redactText(cleanRepositoryText(result.stdout.trim())).slice(0, 100) : "";
-  return commit && name ? { commit, name } : undefined;
+/** What the question about work that is in rf/integration already says of the merge that brought it in. */
+export interface EarlierMerge {
+  /** The merge commit, with the name git has for who made it. Whoever makes a commit chooses that name. */
+  madeBy?: { commit: string; name: string };
+  /** Protected files that the merge or the work changed. Undefined: the app could not tell. */
+  guarded?: string[];
+  /** The commit the app last asked about, where the branch is at another one now. */
+  askedAbout?: string;
+}
+
+export function describeEarlierMerge(input: Pick<MergeReviewInput, "session" | "before" | "git">, head: string): EarlierMerge {
+  const found = mergeOf(input, head);
+  const last = reviewedCommits(input.session).at(-1);
+  const askedAbout = last && last !== head ? { askedAbout: last } : {};
+  if (!found) return askedAbout;
+  const { git } = input;
+  const from = linesOf(git)(["rev-parse", "--verify", `${found.merge}^1`])[0] ?? "";
+  const bases = linesOf(git)(["merge-base", "--all", from, found.commit]);
+  // What the work was, and what the merge made of it: an agent's merge can bring in more than the work.
+  const lists = bases.length === 1 ? [changedNames(git, bases[0], found.commit), changedNames(git, from, found.merge)] : [undefined];
+  const guarded = lists.every((list) => list !== undefined) ? { guarded: diffHardStopPaths([...new Set(lists.flatMap((list) => list!))]) } : {};
+  const result = git(["--no-replace-objects", "log", "-1", "--no-show-signature", "--format=%cn", found.merge]);
+  const name = result.status === 0 ? redactText(cleanRepositoryText(result.stdout.trim())).slice(0, 100) : "";
+  return { ...askedAbout, ...guarded, ...(name ? { madeBy: { commit: found.merge, name } } : {}) };
+}
+
+/** The files that differ between two commits, which may be none; undefined when that could not be read. */
+function changedNames(git: MergeReviewInput["git"], from: string, to: string): string[] | undefined {
+  const result = git(["--no-replace-objects", "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=none", from, to]);
+  return result.status === 0 && !result.stdout.includes("\uFFFD") ? result.stdout.split("\0").filter(Boolean) : undefined;
 }
 
 async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[]): Promise<OwnerDecisionSummary[]> {
