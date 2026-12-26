@@ -79,6 +79,15 @@ describe("nothing in the repository hides a change", () => {
     expect(await openFor(work)).toEqual(["place:lib/access-control.ts", "link:lib/linked.ts"]);
   });
 
+  it("a watched file that was taken away before and is put back; one that never existed does not ask", async () => {
+    const guard = { "lib/must-ask/extra.ts": "export const a = 1;\n" };
+    expect(await openFor(finishedSession({ files: guard }))).toEqual([]);
+    repository({ ...cap(20), ...guard });
+    git(shared(), "rm", "-q", "lib/must-ask/extra.ts");
+    commit(shared(), {}, "taken away");
+    expect(await openFor(finishedSession({ files: guard }))).toEqual(["place:lib/must-ask/extra.ts"]);
+  });
+
   it("a file name with unusual characters", async () => {
     const work = finishedSession({ files: { "lib/a \"b\"\t\n.ts": "db.exec(\"DELETE FROM records\");\n" } });
     expect(await openFor(work)).toHaveLength(1);

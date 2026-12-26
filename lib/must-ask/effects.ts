@@ -681,7 +681,7 @@ function deployScript(path: string, before: string, after: string): Found[] {
   const read = (text: string) => {
     const kept: string[] = [];
     // A line that belongs to a longer text or command is compared, whatever it looks like.
-    let inside = text.includes("<<");
+    let inside = false;
     for (const [index, line] of text.split("\n").entries()) {
       const said = /^\s*(?:#.*|echo\s+(?:"(?:[^"`$\\]|\$\w|\$\{[\w[\]@*:-]+\})*"|'[^']*')(?:\s*>&2)?\s*)?$/.test(line);
       if (inside || (index === 0 && line.startsWith("#!")) || !said) {

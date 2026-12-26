@@ -155,16 +155,18 @@ describe("what still asks the project's owner", () => {
   });
 
   it("a change an owner was not shown in full", async () => {
-    await asks({ ...STRICTER, "docs/long.md": "some words of a long document\n".repeat(20_000) }, SETTLED);
-    freshProject();
-    repository(BEFORE);
+    for (const lines of [3_000, 20_000]) {
+      await asks({ ...STRICTER, "lib/long.txt": "some words of a long document\n".repeat(lines) }, SETTLED);
+      freshProject();
+      repository(BEFORE);
+    }
     // A value the redactor hides, in a file that is not the owner's.
     await asks({ ...STRICTER, "docs/a.md": "password: hunter2-but-longer-9f3\n" }, SETTLED);
   });
 
-  it.each(["attention_item", "autopilot_audit"])("a change that cannot be put on the list (%s)", async (type) => {
+  it.each([["attention_item", "ABORT, 'full'"], ["attention_item", "IGNORE"], ["autopilot_audit", "ABORT, 'full'"], ["autopilot_audit", "IGNORE"]])("a change that cannot be put on the list (%s, %s)", async (type, how) => {
     const words = type === "attention_item" ? "Changes to approval rules the owners settled" : "owners_settled_rule";
-    getDb().exec(`CREATE TRIGGER refuse_entry BEFORE INSERT ON records WHEN NEW.type = '${type}' AND NEW.json LIKE '%${words}%' BEGIN SELECT RAISE(ABORT, 'full'); END`);
+    getDb().exec(`CREATE TRIGGER refuse_entry BEFORE INSERT ON records WHEN NEW.type = '${type}' AND NEW.json LIKE '%${words}%' BEGIN SELECT RAISE(${how}); END`);
     const { asksOwner } = await finish(STRICTER, SETTLED);
     expect(asksOwner).toBe(true);
     expect(recorded()).toEqual([]);

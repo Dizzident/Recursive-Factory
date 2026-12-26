@@ -344,8 +344,8 @@ describe("what stands against reuse, the owners asked all the same", () => {
     await expectAsked(reviewed({ [field]: "" }), [REASON.noRecord]);
   });
 
-  it("work held before", async () => {
-    const trial = reviewed();
+  it("work held before, that a person accepted since", async () => {
+    const trial = reviewed({ personAccepted: true });
     patchSession(trial.id, { integrationState: { status: "queued", queuedAt: new Date().toISOString(), attempts: 0, personMustAccept: true } as never });
     await expectAsked(trial, [REASON.heldBefore]);
   });

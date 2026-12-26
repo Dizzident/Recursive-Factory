@@ -11,6 +11,8 @@ const file = (path: string, before: string | undefined, after: string | undefine
   ...(before === undefined ? {} : { before: { mode: "100644", text: before } }),
   ...(after === undefined ? {} : { after: { mode, text: after } })
 });
+/** Counted as the processor's time, so other programs on a busy machine do not make a test fail. */
+const secondsOfWork = (since: NodeJS.CpuUsage) => { const { user, system } = process.cpuUsage(since); return (user + system) / 1e6; };
 const change = (before: Contents, after: Contents) => [...new Set([...Object.keys(before), ...Object.keys(after)])].map((path) => file(path, before[path], after[path]));
 const found = (files: ChangedFile[], own?: string[]) => mustAskEffects(files, own).map(({ item, key }) => `${item} ${key.split(":")[0]}`);
 /** One file. */
@@ -240,6 +242,7 @@ const ASKS: Row[] = [
   ["an account stored under a name that is worked out", "lib/mock-db.ts", USERS(STORED), USERS("  upsertRecord(TYPE_USER, user.id, { id: user.id, [field]: words[0] });"), ["access account-kind"]],
   ["an account stored with all of another one", "lib/mock-db.ts", USERS(STORED), USERS("  upsertRecord(TYPE_USER, user.id, { ...getUserById(first), id: user.id });"), ["access account-kind"]],
   ["an account put together from two before it is stored", "lib/mock-db.ts", USERS(STORED), USERS('  const next = Object.assign({}, admin, { id: user.id });\n  upsertRecord("user", user.id, next);'), ["access account-kind"]],
+  ["an account put together from two before the same line stores it", "lib/mock-db.ts", USERS("  const next = { id: user.id };\n  upsertRecord(TYPE_USER, user.id, next);"), USERS("  const next = { ...admin, id: user.id };\n  upsertRecord(TYPE_USER, user.id, next);"), ["access account-kind"]],
   ["an account stored with a kind from elsewhere", "lib/mock-db.ts", USERS(STORED), USERS("  const kind = words[0];\n  upsertRecord(TYPE_USER, user.id, { id: user.id, kind });"), ["access account-kind"]],
   ["a comparison with a person's kind that is gone", "lib/a.ts", USERS(STORED), USERS(STORED).replace('user.kind !== "person"', "false"), ["access account-kind"]],
   ["another account under the operator's name", "lib/mock-db.ts", USERS(STORED), USERS(STORED).replace('"u-operator"', '"u-other"'), ["access place"]],
@@ -284,6 +287,7 @@ const ASKS: Row[] = [
   ["a new watched setup file, and one that is gone", "vitest.config.ts", TESTS(SETUP), TESTS('setupFiles: ["./tests/env-setup.ts"]'), ["rules place"]],
   ["a new watched setup file, and fewer tests", "vitest.config.ts", TESTS(SETUP), TESTS('setupFiles: ["./tests/env-setup.ts", "./tests/setup.ts"], exclude: ["tests/must-ask-*"]'), ["rules place"]],
   ["setup files in another order", "vitest.config.ts", TESTS('setupFiles: ["./tests/env-setup.ts", "./tests/setup.ts"]'), TESTS('setupFiles: ["./tests/setup.ts", "./tests/env-setup.ts"]'), ["rules place"]],
+  ["a setup file with a name from elsewhere", "vitest.config.ts", TESTS(SETUP), TESTS('setupFiles: ["./tests/setup.ts", extra]'), ["rules place"]],
   ["setup files that are worked out", "vitest.config.ts", TESTS(SETUP), TESTS('setupFiles: ["./tests/setup.ts", process.env.X]'), ["rules place"]]
 ];
 
@@ -427,9 +431,9 @@ describe("ways round it", () => {
       [file("lib/a.ts", "", `const a = "${filler}";\nconst b = "${"DELETE FROM x WHERE ".repeat(10_000)}";`)],
       [file("docs/a.md", "", "secret".repeat(40_000) + "-eyJ".repeat(40_000))]
     ];
-    const start = Date.now();
+    const start = process.cpuUsage();
     for (const files of inputs) found(files);
-    expect(Date.now() - start).toBeLessThan(10_000);
+    expect(secondsOfWork(start)).toBeLessThan(10);
     // Nothing a pattern could be stopped at: the work is counted, and the caller treats the change as unread.
     expect(() => found([file("lib/a.ts", "", `f(${'"push",'.repeat(10_000)});`)])).toThrow("takes too long");
   }, 60_000);
@@ -441,9 +445,9 @@ describe("ways round it", () => {
     ["a pattern that never ends", file("lib/a.ts", "", "/[ ".repeat(200_000))],
     ["a file as large as one may be", file("lib/a.ts", "", "const a = b(c, d);\n".repeat(400_000))]
   ])("is stopped, not waited for: %s", (_name, input) => {
-    const start = Date.now();
+    const start = process.cpuUsage();
     expect(() => found([input])).toThrow("takes too long");
-    expect(Date.now() - start).toBeLessThan(20_000);
+    expect(secondsOfWork(start)).toBeLessThan(20);
   }, 60_000);
 
   it("a line that only moved with its file is not new, one that came along is", () => {
