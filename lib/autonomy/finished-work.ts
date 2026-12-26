@@ -3,7 +3,7 @@ import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verif
 import type { Comparison } from "@/lib/autonomy/acceptance-carry";
 import { isHostDraining } from "@/lib/agent-host/backoff";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { carriedEscalations, carryEscalations, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryAgentRequest, carryEscalations, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
@@ -444,6 +444,9 @@ function waitingEscalations(sessionId: string): { note: string; action: { escala
   return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, ownQuestion }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(ownQuestion ? { ownQuestion } : {}) })) } } : { note: "", action: {} };
 }
 
+/** The agent's own request for a person, anywhere in its last message: a hard stop. */
+const agentRequestedPerson = (turn: FinishedTurn): boolean => detectHardStops(turn.lastText ?? "").includes("agent_requested");
+
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
 
 /** Phase 1: a question or blocker, an unfinished integration hand-back, then the checkout's state and checks. */
@@ -475,7 +478,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
       ],
       ruleId: messageKind === "blocker" ? "hard_stop:agent_requested" : "agent_question",
       link,
-      action: { type: "agent_question", sessionId }
+      action: { type: "agent_question", sessionId, ...(messageKind === "blocker" ? { request: redactText((turn.lastText ?? "").trim()) } : {}) }
     });
     log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
@@ -491,6 +494,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     if (!(await containsIntegration(session, deps))) {
       if (hasMovedOn(sessionId, turn)) return { proceed: false, result: MOVED_ON };
       forgetApproval(sessionId);
+      if (agentRequestedPerson(turn)) carryAgentRequest(sessionId, turn.lastText!);
       const attempts = recordFailure("integration_update", sessionId);
       const detail = handBackDetail(session);
       // A session a person retried is resumed only within the spend budget; over it, a person is asked.
@@ -539,6 +543,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     log.error("checkout inspection failed", { error: serializeError(error) });
     if (hasMovedOn(sessionId, turn)) return { proceed: false, result: MOVED_ON };
     forgetApproval(sessionId);
+    if (agentRequestedPerson(turn)) carryAgentRequest(sessionId, turn.lastText!);
     const waiting = waitingEscalations(sessionId);
     const { item, created } = requestDecision({
       projectId,
@@ -834,7 +839,7 @@ export async function concludeFinishedTurn(
       options: acceptOptions(),
       ruleId,
       link,
-      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason) },
+      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason), ...(agentStops.length ? { agentAsked: true as const } : {}) },
       // Every caller asks because something other than the policy holds the work: no answer is suggested.
       basis: { owners: ownerAdvice, reason }
     });
@@ -925,7 +930,8 @@ export async function concludeFinishedTurn(
         }
       }
       // Requests go first; what another owner left for a person travels with them. It is stored before the agent starts,
-      // so nothing that happens to the session loses it, and every later question shows it.
+      // so nothing that happens to the session loses it, and every later question shows it. So does the agent's own request.
+      if (agentStops.length) carryAgentRequest(sessionId, turn.lastText!);
       const sent = [...review.reasons, ...linesForAgent(carryEscalations(sessionId, escalated))];
       const attempts = recordFailure("owner_review", sessionId);
       if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
@@ -981,7 +987,10 @@ export async function concludeFinishedTurn(
 
   // Whatever the owners say now: an earlier "ask a person" is asked, not settled by a later approval.
   if (gate.outcome === "auto" && carriedEscalations(sessionId).length) {
-    return await askForDecision("An owner asked for a person in an earlier round. The work went back for other requests first, and the question is now yours.", "owner_review", ownerNote, true);
+    const why = carriedEscalations(sessionId).some((entry) => entry.ownerId !== "app" && entry.ownerId !== "agent")
+      ? "An owner asked for a person in an earlier round. The work went back for other requests first, and the question is now yours."
+      : "A person was asked for in an earlier round, and no person has answered. The question is now yours.";
+    return await askForDecision(why, "owner_review", ownerNote, true);
   }
 
   if (gate.outcome === "auto" && actor && timedOutThisTurn) {

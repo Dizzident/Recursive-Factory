@@ -134,7 +134,7 @@ export function holdForUnanswered(session: Pick<Session, "id" | "projectId">): E
   const entries = getSessionById(session.id)?.carriedEscalations;
   if (!entries?.length) return undefined;
   logger.info("integration holds work: what its owners said was not answered", { projectId: session.projectId, sessionId: session.id });
-  const held = hold("The work was finished before a person answered what its owners asked.", escalationLines(entries), `\n\n${escalationNote(entries)}`);
+  const held = hold("The work was finished before a person answered what was left for one.", escalationLines(entries), `\n\n${escalationNote(entries)}`);
   // "Send it back" gives the agent these: it reads whose they are to answer, as when they go back with requests.
   return { ...held, concerns: linesForAgent(entries).map(clean) };
 }

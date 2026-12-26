@@ -1191,10 +1191,11 @@ export type DecisionAction =
    * `escalations`: the ids of the carried escalations this question shows; only an answer to it settles those. `points`:
    * everything the owners' review behind it left open, all of which its text shows.
    */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true }
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true; /** The agent itself asked for a person, in `otherReason`: only a person's answer settles that. */ agentAsked?: true }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
   | { type: "integration_review"; sessionId: string; tree: string }
-  | { type: "agent_question"; sessionId: string }
+  /** `request`: the agent's own request for a person, whole and redacted; absent for a plain question. */
+  | { type: "agent_question"; sessionId: string; request?: string }
   | { type: "resume_session"; sessionId: string }
   | { type: "dispatch_tasks"; taskIds: string[] }
   /** Is the task already fixed by an earlier one? A person closes or keeps it. */

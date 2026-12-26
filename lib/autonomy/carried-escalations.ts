@@ -6,6 +6,9 @@
  * The same store takes what an owner said while a person answered another question about the work: an answer settles what
  * its question showed and nothing else, so the rest is kept here and the review of the merge holds the work for it.
  *
+ * The agent's own request for a person is kept here too when somebody else than a person answered it, or when the work goes
+ * on without an answer: it stays until a person answers a question that shows it.
+ *
  * An entry leaves the session in two ways only: a person answered a question that showed it, or, for a review that could
  * not run and for a request, that owner reviewed a later round. An escalation is not settled by a later approval of the
  * same owner.
@@ -241,7 +244,8 @@ export function settleMissingReviews(sessionId: string, decisions: readonly Owne
 
 /**
  * This question was answered: the entries it showed are settled, and those it did not show stay. Where the answer is not a
- * person's, what needs one stays too, or is kept from now on; `accepted`: so is a question that needed one itself.
+ * person's, what needs one stays too, or is kept from now on, the agent's own request for a person included; `accepted`: so
+ * is any question that needed one itself.
  * Returns whether something is left for a person.
  */
 export function settleShown(answered: AttentionItem, accepted = false): boolean {
@@ -255,9 +259,32 @@ export function settleShown(answered: AttentionItem, accepted = false): boolean 
   if (left.length < entries.length) patchSession(sessionId, { carriedEscalations: left.length ? left : undefined });
   if (person) return false;
   const open = shownBy(action).filter((point) => point.needsPerson);
-  if (accepted && (isHardStop(answered) || (!open.length && questionNeedsPerson(answered.decision)))) open.push(pointOfQuestion(answered, action));
+  if (agentAsked(answered, action) || (accepted && (isHardStop(answered) || (!open.length && questionNeedsPerson(answered.decision))))) open.push(pointOfQuestion(answered, action));
   carryPoints(sessionId, open);
   return open.length > 0;
+}
+
+const AGENT_ASKED_RULE = "hard_stop:agent_requested";
+/** By the rule it was asked under, or beside another hard stop (`agentAsked`). */
+const agentAsked = (item: AttentionItem, action: AcceptAction) => action.agentAsked === true || item.decision!.ruleId === AGENT_ASKED_RULE;
+
+const agentRequest = (words: string): ReviewPoint => ({ ownerId: "agent", ownerName: "The agent", kind: "escalate", text: redactText(words.trim()), needsPerson: true });
+
+/** The agent asked for a person, and what comes next is not a question under that rule. */
+export function carryAgentRequest(sessionId: string, words: string): void {
+  carryPoints(sessionId, [agentRequest(words)]);
+}
+
+/** A question of the agent alone was answered or its work stopped. Its request for a person is settled by a person's answer only. */
+export function settleAgentQuestion(answered: AttentionItem): void {
+  const action = answered.decision?.action;
+  if (action?.type !== "agent_question" || answered.decision!.ruleId !== AGENT_ASKED_RULE) return;
+  const { sessionId } = action;
+  const point = agentRequest(action.request ?? answered.detail);
+  if (answererKind(answered.decision!.answer) !== "person") return void carryPoints(sessionId, [point]);
+  const entries = carriedEscalations(sessionId);
+  const left = entries.filter((entry) => !samePoint(entry, point));
+  if (left.length < entries.length) patchSession(sessionId, { carriedEscalations: left.length ? left : undefined });
 }
 
 const isHardStop = (item: AttentionItem) => item.decision!.ruleId.startsWith("hard_stop:");
@@ -271,7 +298,7 @@ function pointOfQuestion(item: AttentionItem, action: AcceptAction): ReviewPoint
 /** What a question about the work says about the entries that still wait; "" without any. */
 export function escalationNote(entries: readonly CarriedEscalation[]): string {
   if (!entries.length) return "";
-  return `The owners left this for a person, and nobody has answered it yet:\n${escalationLines(entries).map((line) => `- ${line}`).join("\n")}`;
+  return `This was left for a person, and nobody has answered it yet:\n${escalationLines(entries).map((line) => `- ${line}`).join("\n")}`;
 }
 
 /**
@@ -285,9 +312,9 @@ export function reportUnansweredEscalations(sessionId: string): void {
   createAttentionItem({
     projectId: session.projectId,
     severity: "warning",
-    title: `${sessionId} ended before anybody answered what its owners asked`,
+    title: `${sessionId} ended before anybody answered what was left for a person`,
     detail: escalationNote(entries),
-    recommendation: "Read what the owners asked. If the work is done again, keep it in mind for the next session.",
+    recommendation: "Read what was asked. If the work is done again, keep it in mind for the next session.",
     link: `/projects/${session.projectId}/sessions/${sessionId}`
   });
 }

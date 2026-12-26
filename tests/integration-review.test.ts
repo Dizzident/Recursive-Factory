@@ -534,7 +534,7 @@ describe("whose acceptance counts at the merge", () => {
       expect(unansweredPoints(id, [point], commit)).toEqual([]);
     });
 
-    it("asks for nothing more when the operator only sent a note about a hard stop", async () => {
+    it("asks for nothing more when the operator only sent a note about a hard stop the app finds again", async () => {
       const { id } = executingSession();
       const item = answered(id, "a".repeat(40), OPERATOR, "keep_going", { ruleId: "hard_stop:human_request", action: { otherReason: "STOP" } });
       await runDecisionContinuation(item, { id: "keep_going", label: "", description: "" }, "note", { id: OPERATOR, role: "standard" }, { gitMode: "real" });

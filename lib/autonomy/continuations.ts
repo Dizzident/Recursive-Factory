@@ -1,5 +1,5 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
-import { settleOtherQuestions, settleShown } from "@/lib/autonomy/carried-escalations";
+import { settleAgentQuestion, settleOtherQuestions, settleShown } from "@/lib/autonomy/carried-escalations";
 import { ACCEPTED_OUTCOME, answererKind, NOTE_SENT_OUTCOME } from "@/lib/autonomy/who-accepted";
 import { isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion } from "@/lib/autonomy/decisions";
@@ -113,8 +113,9 @@ export async function runDecisionContinuation(
     }
     case "agent_question": {
       if (option.id === "answer") {
-        return tellAgent(item, `agent_question:${action.sessionId}`, action.sessionId, text, "Your answer was sent to the agent.");
+        return tellAgent(item, `agent_question:${action.sessionId}`, action.sessionId, text, "Your answer was sent to the agent.", () => settleAgentQuestion(item));
       }
+      settleAgentQuestion(item);
       return stopSession(action.sessionId);
     }
     case "resume_session": {
