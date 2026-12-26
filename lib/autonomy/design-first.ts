@@ -1,7 +1,8 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listImprovementTasks, patchImprovementTask } from "@/lib/mock-db";
+import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
+import { askForRisk } from "@/lib/playbooks/output";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import type { ImprovementTask } from "@/lib/types";
 
@@ -10,7 +11,8 @@ import type { ImprovementTask } from "@/lib/types";
  * decision record that ends in a list of slices, and changes no code. That session is reviewed like any finished work, so
  * Security and the Quality Manager review the design once, when it is accepted. Once the record is merged into
  * rf/integration, each slice becomes its own queued task that names the record, and the builders plan and build the
- * slices one by one. Nothing here skips or changes a review: each slice's plan and work are reviewed as usual.
+ * slices one by one. Nothing here skips or changes a review: each slice's plan and work are reviewed as usual, and a
+ * design marked to ask a person hands both marks to every slice (`sliceMarks`).
  */
 
 const logger = getLogger("autonomy.design-first");
@@ -54,6 +56,8 @@ export interface ParsedSlice {
   number: number;
   title: string;
   body: string;
+  /** The whole title and text, set when either was cut: the check for risky wording reads what the task does not hold. */
+  uncut?: string;
 }
 
 /** The slices of a design record, in order, or [] when it has no "## Slices" section with "### Slice N: title" headings. */
@@ -66,7 +70,15 @@ export function parseSlices(markdown: string): ParsedSlice[] {
   const close = () => {
     if (!current) return;
     const body = current.body.join("\n").trim();
-    if (current.title && body) slices.push({ number: slices.length + 1, title: current.title.slice(0, MAX_SLICE_TITLE), body: body.slice(0, MAX_SLICE_BODY) });
+    const cut = current.title.length > MAX_SLICE_TITLE || body.length > MAX_SLICE_BODY;
+    if (current.title && body) {
+      slices.push({
+        number: slices.length + 1,
+        title: current.title.slice(0, MAX_SLICE_TITLE),
+        body: body.slice(0, MAX_SLICE_BODY),
+        ...(cut ? { uncut: `${current.title}\n${body}` } : {})
+      });
+    }
     current = undefined;
   };
   for (const line of lines.slice(start + 1)) {
@@ -116,6 +128,17 @@ function chooseRecord(files: DesignRecordFile[], taskId: string): { file: Design
 }
 
 /**
+ * The marks a slice starts with. A person's yes to a marked design may have covered only writing it, so both marks go to
+ * every slice whole; words in the slice that name a risk add to them, as for other tasks the app makes itself.
+ * `text` is the slice's full wording, also what the task's limits cut off.
+ */
+function sliceMarks(design: ImprovementTask, text: string): Pick<ImprovementTask, "askBeforeStart" | "askPlanApproval"> {
+  const { askBeforeStart, askPlanApproval } = design;
+  const carried = [askBeforeStart?.reason, ...(askPlanApproval?.reasons ?? []), ...(askPlanApproval?.concerns ?? [])];
+  return { askBeforeStart: mergeAskBeforeStart(askBeforeStart, askForRisk([text, ...carried].filter(Boolean).join("\n"))), askPlanApproval };
+}
+
+/**
  * Turns merged designs into slice tasks. For each design-first task whose session's work was accepted and merged, reads the
  * records the merge added and queues one task per slice (at most MAX_SLICES, first ones first). Safe to run on every
  * dispatcher pass: a task is handled once (`designSlices`), and each slice task has a review key, so a retry after a
@@ -159,11 +182,14 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
     }
     const taskIds: string[] = [];
     for (const slice of chosen.slices.slice(0, MAX_SLICES)) {
+      const title = `${task.description} (slice ${slice.number}: ${slice.title})`;
+      const detail = `Slice ${slice.number} of the design in ${chosen.file.path}, written for ${task.id} and merged from ${session!.id}.`;
+      const marks = sliceMarks(task, [title, detail, slice.uncut ?? slice.body].join("\n"));
       const made = createImprovementTaskFromPlaybook({
         projectId,
         sourceSessionId: session!.id,
-        title: `${task.description} (slice ${slice.number}: ${slice.title})`.slice(0, 300),
-        detail: `Slice ${slice.number} of the design in ${chosen.file.path}, written for ${task.id} and merged from ${session!.id}.`,
+        title: title.slice(0, 300),
+        detail,
         recommendation: slice.body,
         ownerPlaybookId: task.ownerApproved ? task.ownerPlaybookId : undefined,
         labels: [...new Set([...(task.labels ?? []).filter((label) => label !== DESIGN_FIRST_LABEL), "design-slice"])],
@@ -172,9 +198,13 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
         triageKept: true,
         planAlone: true,
         reviewKey: `design:${task.id}:${slice.number}`,
-        design: { record: chosen.file.path, fromTaskId: task.id, slice: slice.number, title: slice.title }
+        design: { record: chosen.file.path, fromTaskId: task.id, slice: slice.number, title: slice.title },
+        ...marks
       });
-      if (made) taskIds.push(made.id);
+      if (!made) continue;
+      taskIds.push(made.id);
+      // Made by an earlier pass that stopped before the design was marked as handled: the marks are added to it.
+      if (JSON.stringify([made.askBeforeStart, made.askPlanApproval]) !== JSON.stringify([marks.askBeforeStart, marks.askPlanApproval])) patchImprovementTask(made.id, marks);
     }
     patchImprovementTask(task.id, { designSlices: { taskIds, record: chosen.file.path, at } });
     created.push(...taskIds);

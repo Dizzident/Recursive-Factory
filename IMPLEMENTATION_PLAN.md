@@ -1276,3 +1276,4 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## Four improvement tasks: it-939, it-902, it-904, it-942 (s-1578, 2026-12-26)
 
 - [x] it-939: system commands run as a project user, or as root on a project path, get a fixed `PATH` and `LANG` only (`SYSTEM_COMMAND_ENV`, `lib/project-user-runtime.ts`; `scripts/bootstrap-project-users.mjs`); Known gap 80 closed
+- [x] it-902: build tasks made from a design carry its two "ask a person" marks, and their full wording gets the risky-words check (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`)

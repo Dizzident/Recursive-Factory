@@ -5640,6 +5640,8 @@ export function createImprovementTaskFromPlaybook(input: {
   /** For a slice of a merged design (lib/autonomy/design-first.ts), stored in the same write as the task. */
   design?: ImprovementTask["design"];
   planAlone?: boolean;
+  /** Like `askBeforeStart`: stored in the same write as the task. */
+  askPlanApproval?: ImprovementTask["askPlanApproval"];
 }): ImprovementTask | undefined {
   if (input.reviewKey) {
     const made = listRecords<ImprovementTask>(TYPE_IMPROVEMENT_TASK).find((task) => task.reviewKey === input.reviewKey);
@@ -5668,6 +5670,7 @@ export function createImprovementTaskFromPlaybook(input: {
     ...(input.reviewKey ? { reviewKey: input.reviewKey } : {}),
     ...(input.design ? { design: input.design } : {}),
     ...(input.planAlone ? { planAlone: true } : {}),
+    ...(input.askPlanApproval ? { askPlanApproval: input.askPlanApproval } : {}),
     status: "queued",
     autoVerified: false,
     createdAt: timestamp,
@@ -6289,6 +6292,17 @@ function addAskPlanApproval(current: ImprovementTask["askPlanApproval"], added: 
   return { reasons: union(current.reasons, added.reasons), ...(concerns.length ? { concerns } : {}) };
 }
 
+/** Both marks in one: every reason and category is kept, and whether a person's words reached the text. */
+export function mergeAskBeforeStart(current: ImprovementTask["askBeforeStart"], added: ImprovementTask["askBeforeStart"]): ImprovementTask["askBeforeStart"] {
+  if (!current || !added) return current ?? added;
+  const reason = current.reason.includes(added.reason) ? current.reason : added.reason.includes(current.reason) ? added.reason : `${current.reason} ${added.reason}`;
+  return {
+    reason,
+    categories: [...new Set([...current.categories, ...added.categories])],
+    ...(current.personInfluenced || added.personInfluenced ? { personInfluenced: true } : {})
+  };
+}
+
 export function patchImprovementTask(
   taskId: string,
   patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices">>
@@ -6297,8 +6311,8 @@ export function patchImprovementTask(
   if (!task) {
     return undefined;
   }
-  // `askBeforeStart` can only be set here: no patch clears it or forgets what it was set for.
-  const askBeforeStart = task.askBeforeStart ?? patch.askBeforeStart;
+  // `askBeforeStart` can only be set or added to here: no patch clears it or forgets what it was set for.
+  const askBeforeStart = mergeAskBeforeStart(task.askBeforeStart, patch.askBeforeStart);
   // Likewise a carried question: a patch can add reasons and concerns, never remove the question.
   const askPlanApproval = addAskPlanApproval(task.askPlanApproval, patch.askPlanApproval);
   const updated: ImprovementTask = { ...task, ...patch, ...(askBeforeStart ? { askBeforeStart } : {}), ...(askPlanApproval ? { askPlanApproval } : {}), updatedAt: new Date().toISOString() };
