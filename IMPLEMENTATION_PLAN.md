@@ -1411,6 +1411,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] The daily question, the undo and `dist/main-door.js` read `main` from GitHub (`lib/git-network.ts`); both deploy scripts build only `main` as GitHub has it, or a named rollback (`scripts/check-deploy-commit.sh`; gap 118)
 - [x] Review fixes: narrower log-line and time-limit rules, joined key texts, older settlements only under today's rules, "allow it" only for the reviewed commit, presetRules/sanitizeRules/HARD_STOPS no longer settled; "looked at, no effect" built but off
 - [ ] Person: say yes or no to switching on "looked at, no effect" (`NO_EFFECT_SETTLES`, `lib/must-ask/settle.ts`; a loosening)
+- [ ] At the join with the alerts branch (gap 100 there): renumber the guards' Known gaps 100-118 to 101-119 in `docs/security/threat-model.md` (or `known-gaps/`), with every reference to them (decision 0062, `docs/security/change-log.md`, code comments); not before, since the gap test refuses a skip
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 
