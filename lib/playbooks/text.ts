@@ -5,14 +5,23 @@ import { REDACTED, SECRET_WORDS, TOKEN_SHAPE_PATTERNS } from "@/lib/logging/reda
 // space is the one key that spans two runs.
 const KEY_RUN = `(?<![\\w.-])(?:(?=[\\w.-]*(?:${SECRET_WORDS}))[\\w.-]+|[\\w.-]*api key[\\w.-]*)`;
 
+// A key with its separator, and a value. What follows a key can be another key ("token: password: x"): the value is then
+// what follows the last one, or it would be left standing. The number of keys in a row is limited, so that a long run of
+// them does not fill the stack of the regex engine.
+const KEY = `["']?${KEY_RUN}["']?\\s*[:=]\\s*`;
+const VALUE = `(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`;
+const KEYED_VALUE = `(?:[[{(]{0,3}${KEY}){1,9}${VALUE}`;
+// A second word of an Authorization value, or a bare token. When it is itself a key, its value goes with it.
+const LONG_WORD = `(?=[A-Za-z0-9._~+/=-]{8})(?:${KEYED_VALUE}|[A-Za-z0-9._~+/=-]+)`;
+
 const PATTERNS: Array<[RegExp, string]> = [
   // Private key blocks first so nothing inside them is half-matched
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED],
   // Authorization headers: "Authorization: Bearer x" as a whole, then bare Bearer/Basic tokens
-  [/\b(authorization["']?\s*[:=]\s*["']?)(?:(?:Bearer|Basic|Token)\s*|(?<=["'])\s+)?[^\s"',;}]+(?:\s+[A-Za-z0-9._~+/=-]{8,})?/gi, `$1${REDACTED}`],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED}`],
+  [new RegExp(`\\b(authorization["']?\\s*[:=]\\s*["']?)(?:${KEYED_VALUE}|(?:(?:Bearer|Basic|Token)\\s*|(?<=["'])\\s+)?(?:${KEYED_VALUE}|[^\\s"',;}]+))(?:\\s+${LONG_WORD})?`, "gi"), `$1${REDACTED}`],
+  [new RegExp(`\\b(Bearer|Basic)\\s+${LONG_WORD}`, "gi"), `$1 ${REDACTED}`],
   // key=value, key: value and "key":"value" for secret-looking keys
-  [new RegExp(`(["']?${KEY_RUN}["']?\\s*[:=]\\s*)(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`, "gi"), `$1${REDACTED}`]
+  [new RegExp(`(${KEY})(?:${KEYED_VALUE}|${VALUE})`, "gi"), `$1${REDACTED}`]
 ];
 
 // An email address is a local part, `@` and a domain. One global regex for it was quadratic on long runs, so

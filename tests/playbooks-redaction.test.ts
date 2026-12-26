@@ -22,6 +22,42 @@ describe("redactText corpus", () => {
     });
   }
 
+  it.each([
+    ["Authorization: Bearer abc.def.ghi password: hunter2 mail", "Authorization: [REDACTED] mail"],
+    ["Authorization: Bearer abc.def.ghi password: hunter2hunter2 mail", "Authorization: [REDACTED] mail"],
+    ["Authorization: password: hunter2 mail", "Authorization: [REDACTED] mail"],
+    ["Authorization: token: hunter2 mail", "Authorization: [REDACTED] mail"],
+    ["Basic password: hunter2 mail", "Basic [REDACTED] mail"],
+    ["token: password: hunter2 mail", "token: [REDACTED] mail"],
+    ["token: password='hunter2 two' mail", "token: [REDACTED] mail"],
+    ['{"token": {"secret": "hunter2 two"}}', '{"token": [REDACTED]}}'],
+    ["password: mypassword:hunter2 mail", "password: [REDACTED] mail"],
+    ["Authorization: Custom hunter2token== mail", "Authorization: [REDACTED] mail"]
+  ])("hides the value where a key follows another one: %s", (input, expected) => {
+    expect(redactText(input)).toBe(expected);
+    expect(redactText(expected)).toBe(expected);
+  });
+
+  it("leaves none of several secrets in one line, in whatever order they stand", () => {
+    const parts: Array<[string, string]> = [
+      [`token=ghp_${"a1B2c3D4e5".repeat(4)}`, "a1B2c3D4e5"],
+      ["Authorization: Bearer abc.def.ghi", "abc.def.ghi"],
+      ["password: hunter2hunter2", "hunter2"],
+      ["api key: Zq9xLm2", "Zq9xLm2"],
+      ["ops@corp.example", "ops@corp"],
+      [`sk-ant-api03-${"x".repeat(40)}`, "xxxx"],
+      ["Bearer Kd8PwKd8Pw", "Kd8Pw"],
+      ["secret:", "\0"]
+    ];
+    const orders = (left: typeof parts): Array<typeof parts> => (left.length < 2 ? [left] : left.flatMap((one, at) => orders(left.filter((_, index) => index !== at)).map((rest) => [one, ...rest])));
+    const left = new Set<string>();
+    for (const order of orders(parts)) {
+      const out = redactText(`I found ${order.map(([text]) => text).join(" ")} there.`);
+      for (const [text, secret] of parts) if (out.includes(secret)) left.add(`${text} in ${out}`);
+    }
+    expect([...left].slice(0, 5)).toEqual([]);
+  });
+
   it("keeps surrounding text of a private key block", () => {
     const out = redactText(SECRET_CASES.find((c) => c.name === "private key block")!.input);
     expect(out).toContain("before");
