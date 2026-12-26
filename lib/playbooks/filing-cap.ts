@@ -6,9 +6,9 @@
  * It stays there until its own owner has judged it or a task was made of it, whatever its rating, its age or the length of
  * the list. Once judged, it is not shown again.
  */
-import { listOpenImprovementTasksForProject, ownerFindingsLeftKey, ownerTasksFiledKey, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { getPlaybookRun, listOpenImprovementTasksForProject, ownerFindingsLeftKey, ownerTasksFiledKey, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { oneLine, redactText } from "@/lib/playbooks/text";
-import type { AskBeforeStart, PlaybookFinding } from "@/lib/types";
+import type { AskBeforeStart, ImprovementTask, PlaybookFinding } from "@/lib/types";
 
 export const DEFAULT_OWNER_TASKS_PER_DAY = 5;
 
@@ -118,15 +118,17 @@ export function leftOutFindings(projectId: string, now: Date = new Date()): Left
   const hasOpenTask = openTaskTitles(projectId);
   return currentLeftOut(projectId, now)
     .filter((entry) => !entry.judged && !hasOpenTask(entry.title))
-    .sort((a, b) => mostSeriousFirst(a, b) || a.at.localeCompare(b.at));
+    .sort((a, b) => mostSeriousFirst(a, b) || (a.since ?? a.at).localeCompare(b.since ?? b.at));
 }
 
 /**
- * Lists a finding that got no task; false when an open task with its title exists already. Raised again, it is listed once;
+ * Lists a finding that got no task; false when its owner has an open task with that title. Under another owner's it is
+ * listed, and hidden while that task is open. Raised again, it is listed once;
  * one that nobody judged is replaced by its own owner's words only.
  */
 export function leaveOut(projectId: string, finding: Omit<LeftOutFinding, "at">, now: Date = new Date()): boolean {
-  if (openTaskTitles(projectId)(finding.title)) return false;
+  const raisedBy = (task: ImprovementTask) => task.ownerPlaybookId ?? (task.sourcePlaybookRunId ? getPlaybookRun(task.sourcePlaybookRunId)?.playbookId : undefined);
+  if (listOpenImprovementTasksForProject(projectId).some((task) => sameTitle(task.description, finding.title) && raisedBy(task) === finding.ownerId)) return false;
   const earlier = findLeftOut(projectId, finding.title);
   const kept = storedLeftOut(projectId).find((other) => sameTitle(other.title, finding.title) && other.ownerId === finding.ownerId && !other.judged);
   const entry: LeftOutFinding = {

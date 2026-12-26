@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
-import { createImprovementTaskFromPlaybook, createPlaybookRun, deleteProjectWithOptions, getProjectById, holdsBeforeRollbackKey, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, listPlaybooks, ownerFindingsLeftKey, ownerTasksFiledKey, patchSession, readMetadataValue, testRerunsKey, updatePlaybookRun, writeMetadataValue } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, createPlaybookRun, deleteProjectWithOptions, getProjectById, holdsBeforeRollbackKey, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, listPlaybooks, ownerFindingsLeftKey, ownerTasksFiledKey, patchSession, readMetadataValue, testRerunsKey, updateImprovementTaskStatus, updatePlaybookRun, writeMetadataValue } from "@/lib/mock-db";
 import { collectQualitySignals } from "@/lib/playbooks/collectors/quality-signals";
 import { areNewTasksHeld, holdNewTasks } from "@/lib/dispatch/pause";
 import { runAutopilotScan } from "@/lib/autonomy/autopilot";
@@ -320,6 +320,33 @@ describe("the daily number of tasks from the owners' own reviews", () => {
       expect(titles(at(100))).toContain("First");
       markJudged(FACTORY, [{ title: "First", at: start.toISOString(), ownerId: owner("Architect").id }]);
       expect(titles(at(1))).not.toContain("First");
+    });
+
+    it("is shown the longest waiting first, by when it was first left out and not by when it was last raised", () => {
+      leaveOut(FACTORY, entry("First"), start);
+      leaveOut(FACTORY, entry("Second"), at(1));
+      leaveOut(FACTORY, entry("First"), at(2));
+      leaveOut(FACTORY, entry("Minor", { level: "info" }), at(-1));
+      expect(titles(at(3))).toEqual(["First", "Second", "Minor"]);
+    });
+
+    it("is kept under the title of another owner's open task, hidden while that is open, and not under its own owner's", () => {
+      const file = (title: string, ownerName: string) => {
+        const run = createPlaybookRun({ playbookId: owner(ownerName).id, trigger: "schedule" })!;
+        return createImprovementTaskFromPlaybook({ projectId: FACTORY, runId: run.id, title, detail: "d", recommendation: "r" })!;
+      };
+      const theirs = file("Same words", "Architect");
+      expect(leaveOut(FACTORY, entry("Same words"), start)).toBe(true);
+      expect(titles(at(1))).toEqual([]);
+      updateImprovementTaskStatus(theirs.id, "rejected");
+      expect(titles(at(1))).toEqual(["Same words"]);
+      const own = file("Own words", "Security");
+      expect(leaveOut(FACTORY, entry("Own words"), start)).toBe(false);
+      updateImprovementTaskStatus(own.id, "rejected");
+      const named = createImprovementTaskFromPlaybook({ projectId: FACTORY, title: "Named words", detail: "d", recommendation: "r", ownerPlaybookId: owner("Security").id })!;
+      expect(leaveOut(FACTORY, entry("Named words"), start)).toBe(false);
+      updateImprovementTaskStatus(named.id, "rejected");
+      expect(titles(at(1))).toEqual(["Same words"]);
     });
 
     it("tells nobody of one with a lower rating that the owners can read", () => {
