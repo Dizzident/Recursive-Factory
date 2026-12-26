@@ -18,7 +18,11 @@ const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 
 let server: Server;
 let openPort = 0;
-let closedPort = 0;
+/**
+ * Never listened on. A port that was free a moment ago is not enough: a test file running beside this one can be given it,
+ * and the blocked probe then connects.
+ */
+const CLOSED_PORT = 1;
 
 const listen = () =>
   new Promise<Server>((done) => {
@@ -29,9 +33,6 @@ const listen = () =>
 beforeAll(async () => {
   server = await listen();
   openPort = (server.address() as AddressInfo).port;
-  const other = await listen();
-  closedPort = (other.address() as AddressInfo).port;
-  await new Promise((done) => other.close(done));
 });
 
 afterAll(async () => {
@@ -104,7 +105,7 @@ function fakes(topology: Topology) {
   const dir = makeTempDir("rf-network-");
   writeFileSync(join(dir, "fake.js"), FAKE);
   writeFileSync(join(dir, "topology.json"), JSON.stringify(topology));
-  writeFileSync(join(dir, "ports.json"), JSON.stringify({ open: openPort, closed: closedPort }));
+  writeFileSync(join(dir, "ports.json"), JSON.stringify({ open: openPort, closed: CLOSED_PORT }));
   writeFileSync(join(dir, "calls.log"), "");
   for (const tool of ["compose", "docker"]) {
     writeFileSync(join(dir, tool), `#!/bin/sh\nexec "${process.execPath}" "${join(dir, "fake.js")}" ${tool} "$@"\n`);
