@@ -1290,3 +1290,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-1016: the authorization scan keeps its line numbers (s-1605, 2026-12-26)
 
 - [x] it-1016: authorization scan findings print as `line N of <file> (handler)`, so the unchanged final redaction no longer hides the line number when the file's own name holds a secret word (`tests/owners-security.test.ts`)
+## it-1010: the secrets scan keeps its line numbers (s-1602, 2026-12-26)
+
+- [x] it-1010: secrets scan findings print as `line N of <file> (pattern)`, so the unchanged final redaction no longer hides the line number when the file name holds a secret word (`tests/owners-security.test.ts`)
+- [x] it-1010 (docs): `docs/OWNERS.md` and one line in `docs/security/change-log.md`. Not changed: the authorization scan still prints `file:line`

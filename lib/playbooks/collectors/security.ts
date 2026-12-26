@@ -11,8 +11,8 @@ import { blankNonCode, functionBody, isCall, localFunctions } from "./source-sca
 import type { CollectorContext } from "./types";
 
 /**
- * Security audit collectors: FACTS, never secret values. Secrets are present / length / age, secrets scan findings file:line and
- * pattern name, authorization findings line, file and handler name (no `name:value` pair for the final redaction to match).
+ * Security audit collectors: FACTS, never secret values. Secrets are present / length / age. Scan findings are line, file and
+ * pattern or handler name only, line first so the final redaction does not take the line number for a secret's value.
  */
 
 export const SECRET_ENV_NAMES = ["SESSION_SECRET", "APP_ENCRYPTION_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
@@ -137,7 +137,7 @@ export function collectSecretsScan(context: CollectorContext): string {
   if (trackedEnv.length) lines.push(`WARNING: environment files present in the repository: ${trackedEnv.join(", ")} (contents not read into this report).`);
   const all = [...findings, ...logFindings];
   lines.push(all.length ? `Findings (${all.length}), location and pattern only:` : "No findings.");
-  for (const finding of all.slice(0, 40)) lines.push(`- ${finding.file}:${finding.line} ${finding.pattern}`);
+  for (const finding of all.slice(0, 40)) lines.push(`- line ${finding.line} of ${finding.file} (${finding.pattern})`);
   if (all.length > 40) lines.push(`- … ${all.length - 40} more`);
   return lines.join("\n");
 }

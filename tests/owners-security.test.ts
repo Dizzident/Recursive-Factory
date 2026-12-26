@@ -7,6 +7,7 @@ import { COLLECTORS, runCollectors } from "@/lib/playbooks/collectors";
 import { describeSecret, parseHostSafetyList, scanAuthz, scanTextForSecrets } from "@/lib/playbooks/collectors/security";
 import { applyPlaybookReport } from "@/lib/playbooks/output";
 import { SECURITY_TEMPLATE } from "@/lib/playbooks/owner-templates";
+import { redactText } from "@/lib/playbooks/text";
 import { installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks } from "@/lib/mock-db";
 import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
 import { ownedPatternMayExist } from "@/lib/playbooks/owner-guidance";
@@ -43,8 +44,8 @@ describe("security collectors never expose secret values", () => {
     const out = await runCollectors(SECURITY_TEMPLATE.collectors, { project, playbook, now: new Date("2026-12-21T00:00:00Z"), repoRoot: root, env, runCommand: async () => ({ code: 1, stdout: audit, stderr: "" }) });
     const all = Object.values(out).join("\n");
     for (const secret of PLANTED) expect(all, secret).not.toContain(secret);
-    expect(out.secrets_scan).toMatch(/lib-config\.ts:1 .*(key|token|API)/i);
-    expect(out.secrets_scan).toContain("lib-config.ts:2");
+    expect(out.secrets_scan).toContain("line 1 of lib-config.ts (Anthropic API key)");
+    expect(out.secrets_scan).toContain("line 2 of lib-config.ts (GitHub token)");
     expect(out.container_config).toContain("SESSION_SECRET");
     expect(out.container_config).toMatch(/SESSION_SECRET is present \(30 characters/);
     expect(out.container_config).toContain("secret-named variables with a literal value");
@@ -92,6 +93,43 @@ describe("security collectors never expose secret values", () => {
 
   it("has every collector id registered", () => {
     for (const id of PLAYBOOK_COLLECTOR_IDS) expect(COLLECTORS[id], id).toBeTypeOf("function");
+  });
+});
+
+describe("secrets scan locations survive the final redaction (it-1010)", () => {
+  /** The scan's report as the Security playbook gets it, for a checkout holding only `file` with `line` as its third line. */
+  async function report(file: string, line: string) {
+    const root = makeTempDir("rf-sec-loc-");
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), `// one\n// two\n${line}\n`);
+    const out = await runCollectors(["secrets_scan"], { project: makeFactoryProject(), playbook: { id: "x", windowHours: 1 }, now: new Date(), repoRoot: root, env: {} });
+    return out.secrets_scan!;
+  }
+  const findingLines = (text: string) => text.split("\n").filter((line) => line.startsWith("- "));
+
+  it.each([
+    "lib/oauth-token-store.ts",
+    "lib/password-reset.ts",
+    "lib/passwd-file.ts",
+    "lib/client-secret.ts",
+    "lib/cookie-jar.ts",
+    "lib/api-key.ts",
+    "lib/authorization-header.ts"
+  ])("keeps the line number of a finding in %s", async (file) => {
+    const text = await report(file, `const x = "${PLANTED[1]}";`);
+    expect(findingLines(text)).toEqual([`- line 3 of ${file} (GitHub token)`]);
+    expect(text).not.toContain(PLANTED[1]);
+  });
+
+  it("keeps the line number and the whole pattern name of a secret-named literal", async () => {
+    const text = await report("lib/oauth-token-store.ts", `const password = "${PLANTED[2]}";`);
+    expect(findingLines(text)).toEqual(["- line 3 of lib/oauth-token-store.ts (secret-named key with a literal value)"]);
+    expect(text).not.toContain(PLANTED[2]);
+  });
+
+  it("leaves the redaction itself as strict as before", () => {
+    expect(redactText(`token: ${PLANTED[2]}`)).toBe("token: [REDACTED]");
+    expect(redactText("lib/oauth-token-store.ts:12 GitHub token")).toBe("lib/oauth-token-store.ts:[REDACTED] GitHub token");
   });
 });
 
