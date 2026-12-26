@@ -220,9 +220,12 @@ execution prompt for a session with no conversation (`initialExecutionPrompt`, c
 
 1. `drain`: the host stops accepting `start`/`resume`, pauses every conversation with a turn running at the end of that
    turn, in parallel (reason `drain`), writes the pause set to the state file and answers with what it paused and what
-   failed. An idle conversation is left alone: its turn is over and it may wait for a person's answer. Meanwhile the app
-   checks no finished work, for at most half an hour (`isHostDraining`, `lib/agent-host/backoff.ts`), and a message for a
-   paused conversation is refused with a reason, not reported as sent.
+   failed. An idle conversation is left alone: its turn is over and it may wait for a person's answer. Once the app knows
+   of the drain it starts no new check of finished work, for at most half an hour (`isHostDraining`,
+   `lib/agent-host/backoff.ts`). It knows at once when it asked for the drain itself, and otherwise from its next pass
+   over the host (every 15 s, later while the host cannot be reached). A check that is running already goes on, and when
+   its work cannot be sent back because the host is away, a person is asked. A message for a paused conversation is
+   refused with a reason, not reported as sent.
 2. The host container is replaced (new image). The paused children were already stopped, idle ones end with the
    container; the pause set is on the data volume. A later message starts an idle one again with `claude --resume`.
 3. The new host starts **not draining**, loads the state file (paused conversations stay paused; conversations that were

@@ -6,6 +6,7 @@ import { buildSessionBrief, launchBatch, replanAfterOwnerReview } from "@/lib/au
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { createImprovementTaskFromPlaybook, getImprovementTask, installOwnerTemplatesForProject, listImprovementTasks, listPlaybooks } from "@/lib/mock-db";
+import { everyReason } from "@/lib/playbooks/owner-review";
 import { parseConsultAnswer, parseVerdict } from "@/lib/playbooks/owner-run";
 import { truncateAtSentence } from "@/lib/playbooks/text";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
@@ -110,8 +111,12 @@ describe("no silent cut of review comments", () => {
 
   it("says how many reasons beyond the limit were left out", () => {
     const reasons = Array.from({ length: 15 }, (_, index) => `Change ${index + 1}.`);
-    const parsed = parseVerdict(verdict({ reasons })) as { reasons: string[] };
+    const parsed = parseVerdict(verdict({ reasons })) as { reasons: string[]; moreReasons: string[] };
     expect(parsed.reasons).toEqual([...reasons.slice(0, 12), "…[3 more reasons omitted]"]);
+    // A person is shown the rest too.
+    expect(parsed.moreReasons).toEqual(reasons.slice(12));
+    expect(everyReason(parsed)).toEqual(reasons);
+    expect(parseVerdict(verdict({ reasons: reasons.slice(0, 12) }))).not.toHaveProperty("moreReasons");
   });
 
   it("marks a long summary and reasons beyond 30 on the run thread", () => {

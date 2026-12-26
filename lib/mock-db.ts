@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
 import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
@@ -585,6 +585,15 @@ function setMetadata(key: string, value: string): void {
 
 function deleteMetadata(key: string): void {
   db().prepare("DELETE FROM metadata WHERE key = ?").run(key);
+}
+
+/** The stored reviews of sessions that no longer exist: a deleted project's, and any an older version of the app left behind. */
+function deleteOrphanedOwnerReviews(): void {
+  const prefix = ownerReviewsKey("");
+  // ':' + 1 is ';', so the range is exactly the keys with this prefix.
+  db()
+    .prepare("DELETE FROM metadata WHERE key >= ? AND key < ? AND substr(key, ?) NOT IN (SELECT id FROM records WHERE type = ?)")
+    .run(prefix, `${prefix.slice(0, -1)};`, prefix.length + 1, TYPE_SESSION);
 }
 
 function getMetadata(key: string): string | undefined {
@@ -3315,8 +3324,8 @@ export async function deleteProjectWithOptions(input: {
       for (const session of sessions) {
         deleteRecord(TYPE_SESSION, session.id);
         deleteMetadata(checkTimeoutKey(session.id));
-        deleteMetadata(ownerReviewsKey(session.id));
       }
+      deleteOrphanedOwnerReviews();
 
       if (parentRepository) {
         deleteRecord(TYPE_PARENT_REPOSITORY, parentRepository.id);
@@ -4403,6 +4412,8 @@ export function transitionSessionStatus(
     status,
     // Set when the session first fails; a repeat failure keeps what is there, and any other status clears it.
     endReason: status !== "failed" ? undefined : session.status === "failed" ? session.endReason : options?.endReason,
+    // Opened again: a check of its last turn that is still running must not conclude it (lib/autonomy/finished-work.ts).
+    ...(status === "executing" && (session.status === "completed" || session.status === "failed") && session.agentTurn ? { agentTurn: { ...session.agentTurn, id: randomUUID() } } : {}),
     updatedAt: new Date().toISOString()
   };
 
@@ -6233,12 +6244,12 @@ export function withdrawDecisionItem(itemId: string): void {
   }
 }
 
-export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "updatedAt">): Session | undefined {
+export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "updatedAt" | "id">): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
     return undefined;
   }
-  const updated: Session = { ...session, agentTurn: { ...turn, updatedAt: new Date().toISOString() } };
+  const updated: Session = { ...session, agentTurn: { ...turn, id: randomUUID(), updatedAt: new Date().toISOString() } };
   upsertRecord(TYPE_SESSION, sessionId, updated);
   return updated;
 }

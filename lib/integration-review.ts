@@ -13,6 +13,7 @@ import {
   combineOwnerDecisions,
   describeOwnerDecisions,
   diffHardStopPaths,
+  everyReason,
   ownerMatches,
   readCommitChange,
   reversalNote,
@@ -100,7 +101,7 @@ function isApprovedResult(input: MergeReviewInput, record: SessionReviewRecord |
  * `summary`: what a person reads first. `points`: every request and open question, each a line of its own. `words`: the
  * owners' reviews. When it is all too long, only `words` is cut: the points are then listed whole, whatever that takes.
  */
-function hold(summary: string, points: string[] = [], words = ""): MergeReview {
+function hold(summary: string, points: string[] = [], words = ""): Extract<MergeReview, { verdict: "hold" }> {
   const whole = redactText(`${summary}${words}`.trim());
   const concerns = points.length ? points.map(clean) : [clean(whole)];
   if (whole.length <= MAX_SUMMARY_CHARS) return { verdict: "hold", summary: whole, concerns };
@@ -111,11 +112,22 @@ function hold(summary: string, points: string[] = [], words = ""): MergeReview {
   return { verdict: "hold", summary: `${head}\n\n${rest}`, concerns };
 }
 
-/** What each owner that did not approve said: every request of its own line, and what it left for a person. */
+/** What each owner that did not approve said: every request on its own line, what it left for a person, and what it recommends. */
 function pointsOf(decisions: readonly OwnerDecisionSummary[]): string[] {
   return decisions
     .filter((decision) => decision.decision !== "approve")
-    .flatMap((decision) => [...(decision.decision === "request_changes" && decision.reasons?.length ? [] : [decision.summary]), ...(decision.reasons ?? [])].map((point) => `${decision.ownerName}: ${point}`));
+    .flatMap((decision) => [
+      ...[...(decision.decision === "request_changes" && decision.reasons?.length ? [] : [decision.summary]), ...everyReason(decision)].map((point) => `${decision.ownerName}: ${point}`),
+      ...(decision.recommendation ? [`${decision.ownerName} recommends: ${decision.recommendation}`] : [])
+    ]);
+}
+
+/** The session was completed without an answer to a question that showed these. Asked again right before the branch moves. */
+export function holdForUnanswered(session: Pick<Session, "id" | "projectId">): Extract<MergeReview, { verdict: "hold" }> | undefined {
+  const entries = getSessionById(session.id)?.carriedEscalations;
+  if (!entries?.length) return undefined;
+  logger.info("integration holds work: what its owners said was not answered", { projectId: session.projectId, sessionId: session.id });
+  return hold("The work was finished before a person answered what its owners asked. Send it back, and accept it when it is finished.", escalationLines(entries), `\n\n${escalationNote(entries)}`);
 }
 
 export async function reviewMergedChange(input: MergeReviewInput): Promise<MergeReview> {
@@ -133,16 +145,14 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
       requests.length ? `\n\nWhat the last review asked for:\n${requests.map((request) => `- ${request}`).join("\n")}` : ""
     );
   }
-  // The session was completed without an answer to a question that showed these.
-  if (stored?.carriedEscalations?.length) {
-    logger.info("integration holds work: owners asked for a person and nobody answered", context);
-    return hold("The work was finished before a person answered what its owners asked. Send it back, and accept it when it is finished.", escalationLines(stored.carriedEscalations), `\n\n${escalationNote(stored.carriedEscalations)}`);
-  }
+  const unanswered = holdForUnanswered(session);
+  if (unanswered) return unanswered;
   // Work that was ever held gets no credit for an earlier approval: a person's "accept the work" alone never combines
   // it. The owners are asked about this exact merge, and a protected file holds it again.
   const heldBefore = Boolean(stored?.integrationState?.personMustAccept);
   const record = heldBefore ? undefined : stored?.reviewRecord;
-  const approved = isApprovedResult(input, record) ? record : undefined;
+  // Nor does an approval whose commit was being reviewed again when it was accepted: that review may say otherwise.
+  const approved = isApprovedResult(input, record) && !record.recheck ? record : undefined;
   // A person accepted this very result: nothing is asked again.
   if (approved?.personAccepted) {
     logger.info("integration review skipped: a person accepted this result", context);
@@ -181,10 +191,11 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const personNeeded = Boolean(protectedNote || unreadNote);
   const reversed = reversalNote(decisions);
   // The rule of finished work (lib/autonomy/finished-work.ts): requests go back first, with what another owner left for a
-  // person, which is asked when the work returns; and the Quality Manager, which takes every change, must not put off a
-  // question about a protected or unread file.
+  // person, which is asked when the work returns. A question about a protected or unread file is not put off when an owner
+  // asked for a person too, nor by the Quality Manager alone, which takes every change.
   const onlyQuality = decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
-  if (combined.status === "changes_requested" && !(onlyQuality && personNeeded)) return { verdict: "changes", reasons: combined.reasons.map(clean), escalated: escalationsOf(decisions) };
+  const escalated = escalationsOf(decisions);
+  if (combined.status === "changes_requested" && !(personNeeded && (onlyQuality || escalated.length))) return { verdict: "changes", reasons: combined.reasons.map(clean), escalated };
   if (combined.status !== "approved" || personNeeded) {
     const words = describeOwnerDecisions(decisions);
     // The app's own notes first; the cut of a long summary takes only the owners' words.

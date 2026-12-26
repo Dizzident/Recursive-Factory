@@ -130,7 +130,7 @@ describe("what happens to finished work whose last message quotes a blocker phra
     } as unknown as Parameters<typeof concludeFinishedTurn>[3];
     const turn = { endedAt: new Date(Date.now() + 5000).toISOString(), lastText: inMiddleParagraph(line) };
     recordAgentTurn(session.id, { state: "idle", subtype: "success", ...turn });
-    const result = await concludeFinishedTurn(session.id, turn, passed, review, { runner: fakeRunner().runner, startAgent: startAgent as never });
+    const result = await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, ...turn }, passed, review, { runner: fakeRunner().runner, startAgent: startAgent as never });
     expect(result.action).toBe("asked");
     expect(openRules()).toEqual(["hard_stop:agent_requested"]);
     expect(startAgent).not.toHaveBeenCalled();

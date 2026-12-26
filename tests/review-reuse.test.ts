@@ -2,17 +2,21 @@
  * An owner is not asked twice about exactly the same work (lib/playbooks/review-reuse.ts), and anything it judges by
  * that differs is a new review.
  */
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { deleteProjectWithOptions, getProjectById, getSessionById, listAutopilotAudit, listPlaybooks, ownerReviewsKey, patchSession, readMetadataValue, recordAgentTurn, setSessionPlan, transitionSessionStatus, updatePlaybook, writeMetadataValue } from "@/lib/mock-db";
+import { createSession, deleteProjectWithOptions, getProjectById, getSessionById, listAllProjects, listAutopilotAudit, listPlaybooks, ownerReviewsKey, patchSession, readMetadataValue, recordAgentTurn, setSessionPlan, transitionSessionStatus, updatePlaybook, writeMetadataValue } from "@/lib/mock-db";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
+import { resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
-import { makeTempDir } from "./temp";
+import { makePassableTempDir } from "./temp";
 import { approve, changes, installOwners, ownerVerdicts } from "./workflows-helpers";
 import type { Verdict } from "./workflows-helpers";
 
@@ -53,7 +57,7 @@ async function turn(sessionId: string, options: Turn = {}) {
 /** A session whose finished work waits for a person after both owners reviewed it. */
 async function reviewed(verdicts?: Turn["verdicts"]) {
   const session = executingSession();
-  patchSession(session.id, { worktreePath: makeTempDir("rf-reuse-") });
+  patchSession(session.id, { worktreePath: makePassableTempDir("rf-reuse-") });
   const first = await turn(session.id, { verdicts });
   expect(first).toMatchObject({ asked: 2, result: { action: "asked" } });
   return session.id;
@@ -61,7 +65,18 @@ async function reviewed(verdicts?: Turn["verdicts"]) {
 
 const architect = () => listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "architect-owner")!;
 
+/** Read by Claude Code for the model it takes; the reading user must reach it when the tests run as root. */
+function writeSettings(folder: string, settings: object) {
+  mkdirSync(join(folder, ".claude"), { recursive: true });
+  writeFileSync(join(folder, ".claude", "settings.json"), JSON.stringify(settings));
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 beforeEach(() => {
+  vi.stubEnv("RF_USER_HOME_ROOT", makePassableTempDir("rf-reuse-home-"));
   clearBusyProject();
   clearQueuedTasks();
   setPolicy("guided");
@@ -115,6 +130,10 @@ describe("anything else is a new review", () => {
       "requests of a merge review that nothing was done about",
       (id) => void patchSession(id, { integrationState: { status: "queued", attempts: 1, queuedAt: "", updatedAt: "", reviewRequests: ["Security: MERGE-REQUEST."] } })
     ],
+    ["a settings file in the session's folder that can change the model", (id) => writeSettings(getSessionById(id)!.worktreePath!, { model: "other" })],
+    ["a settings file of the project's user that can change the model", () => writeSettings(resolveProjectUnixIdentity(PROJECT).homeDir, { model: "other" })],
+    ["another default model in the environment", () => void vi.stubEnv("ANTHROPIC_MODEL", "other")],
+    ["a settings file that cannot be read", (id) => void mkdirSync(join(getSessionById(id)!.worktreePath!, ".claude", "settings.json"), { recursive: true })],
     [
       "a person's answer about this session",
       async (id) => {
@@ -133,7 +152,7 @@ describe("anything else is a new review", () => {
 
   it("after a request for changes, even when the agent changed nothing", async () => {
     const session = executingSession();
-    patchSession(session.id, { worktreePath: makeTempDir("rf-reuse-") });
+    patchSession(session.id, { worktreePath: makePassableTempDir("rf-reuse-") });
     expect(await turn(session.id, { verdicts: { architect: approve, security: () => changes("Fix it.") } })).toMatchObject({ asked: 2, result: { action: "owner_changes_requested" } });
     expect((await turn(session.id)).asked).toBe(2);
   });
@@ -146,7 +165,7 @@ describe("anything else is a new review", () => {
 
   it("while the commit of the base branch cannot be read", async () => {
     const session = executingSession();
-    patchSession(session.id, { worktreePath: makeTempDir("rf-reuse-") });
+    patchSession(session.id, { worktreePath: makePassableTempDir("rf-reuse-") });
     const change = { baseTip: undefined };
     for (let i = 0; i < 2; i += 1) expect((await turn(session.id, { change })).asked).toBe(2);
   });
@@ -158,7 +177,7 @@ describe("anything else is a new review", () => {
 
   it("for builder instructions, whose review also decides which rules apply", async () => {
     const session = executingSession();
-    patchSession(session.id, { worktreePath: makeTempDir("rf-reuse-") });
+    patchSession(session.id, { worktreePath: makePassableTempDir("rf-reuse-") });
     const change = { files: ["docs/architecture/builder-instructions.md"] };
     const first = await turn(session.id, { change });
     expect(first.asked).toBeGreaterThan(0);
@@ -178,10 +197,20 @@ describe("anything else is a new review", () => {
   });
 });
 
-it("deletes the stored reviews with the project", async () => {
+/** A session of a project that is not deleted. */
+function projectOfAnother(): string {
+  const other = listAllProjects().find((project) => project.id !== PROJECT)!;
+  return createSession({ projectId: other.id, userId: "u-admin", initialPrompt: "Other work" }).id;
+}
+
+it("deletes the stored reviews with the project, those of an earlier deleted one included, and no others", async () => {
   const id = await reviewed();
+  // An older version of the app left these behind; the last two are not such rows.
+  const kept = projectOfAnother();
+  for (const key of [ownerReviewsKey("s-gone"), ownerReviewsKey(kept), "owner_reviews_other:s-gone"]) writeMetadataValue(key, "{}");
   expect(readMetadataValue(ownerReviewsKey(id))).toBeTruthy();
   const project = getProjectById(PROJECT)!;
   expect((await deleteProjectWithOptions({ projectId: PROJECT, actorUserId: "u-admin", projectNameConfirmation: project.name, deleteRepositories: false })).ok).toBe(true);
-  expect(readMetadataValue(ownerReviewsKey(id))).toBeFalsy();
+  for (const session of [id, "s-gone"]) expect(readMetadataValue(ownerReviewsKey(session))).toBeFalsy();
+  for (const key of [ownerReviewsKey(kept), "owner_reviews_other:s-gone"]) expect(readMetadataValue(key)).toBe("{}");
 });

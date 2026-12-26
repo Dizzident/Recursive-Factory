@@ -131,6 +131,22 @@ describe("applying session_acceptance to finished work", () => {
     expect(getSessionById(session.id)?.status).toBe("executing");
   });
 
+  it("sends unfinished work back under a Guided policy only within the spend budget, and not past the failure limit", async () => {
+    setPolicy("guided", { escalation: { maxFailures: 1 } });
+    const evaluate = async (id: string) => {
+      const startAgent = restarted();
+      const result = await evaluateFinishedSession(id, { runner: fakeRunner({ tests: 1 }).runner, hasScript, startAgent: startAgent as never });
+      return [result.action, startAgent.mock.calls.length];
+    };
+    const session = executingSession();
+    expect(await evaluate(session.id)).toEqual(["unfinished_handed_back", 1]);
+    recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt: new Date(Date.now() + 5000).toISOString(), lastText: "Done." });
+    expect(await evaluate(session.id)).toEqual(["asked", 0]);
+    const costly = executingSession();
+    recordClaudeUsage({ projectId: PROJECT, source: "session", refId: "s-cost", costUsd: 100_000 });
+    expect(await evaluate(costly.id)).toEqual(["asked", 0]);
+  });
+
   it("leaves finished work for later while the agent host is updated, for half an hour at most", async () => {
     const session = executingSession();
     const evaluate = () => evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript });
@@ -358,7 +374,7 @@ describe("work sent back to update onto the integration branch", () => {
     const review = { status: "changes_requested", reasons: ["Fix it"], decisions: [], files: [] } as unknown as Parameters<typeof concludeFinishedTurn>[3];
     const turn = { endedAt: new Date(Date.now() + 5000).toISOString(), lastText: "Done." };
     recordAgentTurn(session.id, { state: "idle", subtype: "success", ...turn });
-    expect(await concludeFinishedTurn(session.id, turn, passed, review, deps)).toMatchObject({ action: "asked" });
+    expect(await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, ...turn }, passed, review, deps)).toMatchObject({ action: "asked" });
     expect(startAgent).not.toHaveBeenCalled();
   });
 

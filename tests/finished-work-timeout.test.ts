@@ -195,7 +195,7 @@ describe("a timed-out check whose agent cannot be restarted", () => {
 });
 
 describe("the count of repeated check failures", () => {
-  const check = (id: string, state: CheckoutState) => checkFinishedTurn(id, { endedAt: getSessionById(id)!.agentTurn!.endedAt!, lastText: "Done." }, deps(state).all);
+  const check = (id: string, state: CheckoutState) => checkFinishedTurn(id, { id: getSessionById(id)!.agentTurn!.id, endedAt: getSessionById(id)!.agentTurn!.endedAt!, lastText: "Done." }, deps(state).all);
 
   it.each([
     ["type check", { typecheckTimesOut: true }],

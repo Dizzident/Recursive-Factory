@@ -213,7 +213,7 @@ describe("the developer profile on finished work", () => {
     recordClaudeUsage({ projectId: PROJECT, source: "session", refId: session.id, costUsd: 1 } as never);
     const startAgent = restarted();
     const checked = await inspectCheckout(PROJECT, { runner: runner().run, hasScript }, session.id);
-    const result = await concludeFinishedTurn(session.id, { endedAt: getSessionById(session.id)!.agentTurn!.endedAt! }, checked, { status: "none" }, { runner: runner({ files: ["tool.py"] }).run, startAgent: startAgent as never });
+    const result = await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, endedAt: getSessionById(session.id)!.agentTurn!.endedAt! }, checked, { status: "none" }, { runner: runner({ files: ["tool.py"] }).run, startAgent: startAgent as never });
     expect(result.action).toBe("asked");
     expect(startAgent).not.toHaveBeenCalled();
   });
@@ -229,7 +229,7 @@ describe("the developer profile on finished work", () => {
       const endedAt = new Date(Date.now() + round * 1000).toISOString();
       recordAgentTurn(session.id, { state: "idle", subtype: "success", endedAt, lastText: "Done." });
       const checked = await inspectCheckout(PROJECT, { runner: fake.run, hasScript }, session.id);
-      actions.push((await concludeFinishedTurn(session.id, { endedAt, lastText: "Done." }, checked, approved, { runner: fake.run, startAgent: startAgent as never })).action);
+      actions.push((await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, endedAt, lastText: "Done." }, checked, approved, { runner: fake.run, startAgent: startAgent as never })).action);
     }
     expect(startAgent.mock.calls.length).toBe(MAX_UNFINISHED_HANDBACKS);
     expect(actions.slice(MAX_UNFINISHED_HANDBACKS)).toEqual(["asked", "asked"]);
@@ -245,7 +245,7 @@ describe("the developer profile on finished work", () => {
       const fake = runner({ files });
       const checked = await inspectCheckout(PROJECT, { runner: fake.run, hasScript }, session.id);
       checked.changedFiles = files;
-      const result = await concludeFinishedTurn(session.id, { endedAt: getSessionById(session.id)!.agentTurn!.endedAt! }, checked, review, { runner: fake.run, startAgent: startAgent as never });
+      const result = await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, endedAt: getSessionById(session.id)!.agentTurn!.endedAt! }, checked, review, { runner: fake.run, startAgent: startAgent as never });
       expect(startAgent).not.toHaveBeenCalled();
       expect(result.action).toBe("asked");
       return decisions()[0];

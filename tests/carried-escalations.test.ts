@@ -2,18 +2,20 @@
  * One owner asks for changes and another asks for a person, or could not review: the requests go back first, and a
  * person is still asked. Nothing that happens to the session in between loses the question (threat-model gap 77).
  */
+import { readFileSync } from "node:fs";
+
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 const agentStart = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
-import { carriedEscalations, carryEscalations } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryEscalations, carryPoints, linesForAgent } from "@/lib/autonomy/carried-escalations";
 import { answerDecision } from "@/lib/autonomy/decisions";
-import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getDb } from "@/lib/db/connection";
-import { getAttentionItem, getSessionById, listAttentionItems, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus } from "@/lib/mock-db";
+import { getAttentionItem, getSessionById, listAttentionItems, listPlaybooks, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus } from "@/lib/mock-db";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -35,15 +37,16 @@ let turns = 0;
 let commit = "a".repeat(40);
 
 /** The agent ends one more turn, and the owners answer. Both owners take lib/mock-db.ts. */
-async function round(sessionId: string, verdicts: Owners, options: { lastText?: string; files?: string[]; tests?: number; seen?: ClaudeOneShotInput[]; during?: () => Promise<unknown> } = {}) {
+async function round(sessionId: string, verdicts: Owners, options: { lastText?: string; files?: string[]; unreadable?: boolean; tests?: number; seen?: ClaudeOneShotInput[]; during?: () => Promise<unknown> } = {}) {
   turns += 1;
   recordAgentTurn(sessionId, { state: "idle", subtype: "success", endedAt: new Date(Date.UTC(2030, 0, 1, 0, 0, turns)).toISOString(), lastText: options.lastText ?? "Done." });
   const files = options.files ?? ["lib/mock-db.ts"];
   const change = async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files), judged: { commit, tree: "c".repeat(40), from: "d".repeat(40) } });
   const verdict = ownerVerdicts(verdicts, options.seen);
   const oneShot = async (input: ClaudeOneShotInput) => (await options.during?.(), verdict(input));
+  const { runner } = fakeRunner({ commit, tests: options.tests });
   return evaluateFinishedSession(sessionId, {
-    runner: fakeRunner({ commit, tests: options.tests }).runner,
+    runner: async (input) => (options.unreadable && input.args.join(" ").includes("diff --name-only") ? { status: 1, stdout: "", stderr: "", timedOut: false } : runner(input)),
     hasScript: () => true,
     startAgent: agentStart as never,
     owner: { change, oneShot: oneShot as never, repoRoot: "/nonexistent" }
@@ -113,14 +116,15 @@ describe("a request together with a question for a person", () => {
     expect(item.detail).toContain("Use the helper.");
   });
 
-  it("asks about a protected file when the work comes back finished, with the owner's question", async () => {
+  it.each([
+    ["a protected file changed", { files: ["lib/autonomy/policy.ts", "lib/mock-db.ts"] }, "changes a protected file"],
+    ["the changed files cannot be told", { unreadable: true }, "could not read which files"]
+  ])("asks at once when %s", async (_case, options, why) => {
     const session = executingSession();
-    const files = ["lib/autonomy/policy.ts", "lib/mock-db.ts"];
-    expect(await round(session.id, BOTH, { files })).toMatchObject({ action: "owner_changes_requested" });
-    commit = "b".repeat(40);
-    const item = asked(await round(session.id, APPROVED, { files }));
+    const item = asked(await round(session.id, BOTH, options));
+    expect(agentStart).not.toHaveBeenCalled();
     expect(item.decision?.ruleId).toBe("hard_stop:policy_change");
-    expect(item.detail).toContain("ESCALATION-TEXT");
+    for (const text of [why, "ESCALATION-TEXT", "Use the helper."]) expect(item.detail).toContain(text);
   });
 
   it("does not suggest accepting it where the policy asks anyway", async () => {
@@ -257,6 +261,20 @@ describe("a session that goes on while its finished work is checked", () => {
     expect(asked(await round(session.id, APPROVED)).detail).toContain("ESCALATION-TEXT");
   });
 
+  it("concludes nothing for the turn before when the session ended and was opened again meanwhile", async () => {
+    const session = executingSession();
+    const before = getSessionById(session.id)!.agentTurn;
+    // As a merge that hands the work back: the last turn still shows until the agent's next one starts.
+    const handBack = () => {
+      transitionSessionStatus(session.id, "completed");
+      transitionSessionStatus(session.id, "executing");
+    };
+    expect(await roundDuring(session.id, handBack, APPROVED)).toMatchObject({ action: "skipped" });
+    expect(getSessionById(session.id)).toMatchObject({ status: "executing", agentTurn: { state: "idle" } });
+    expect(getSessionById(session.id)!.agentTurn!.id).not.toBe(before?.id);
+    expect(questions()).toEqual([]);
+  });
+
   it("tells a person when the work was completed at another commit and no merge asks again", async () => {
     setPolicy("guided");
     setProjectMaxParallelSessions(PROJECT, 1);
@@ -298,6 +316,54 @@ describe("only an answer to a question that showed it settles it", () => {
     expect(carriedEscalations(id)).toEqual([]);
   });
 
+  it("is kept when a person sends the agent on from another question about the same work", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const earlier = asked(await round(session.id, APPROVED));
+    const later = asked(await round(session.id, { architect: () => escalate(), security: approve }));
+    expect(await answerDecision({ itemId: earlier.id, user: ADMIN, optionId: "keep_going", text: "Go on." })).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toMatchObject([{ ownerName: "Architect", kind: "escalate", text: expect.stringContaining("ESCALATION-TEXT") }]);
+    // The question that shows it settles it, and is not left with less than it said.
+    expect(getAttentionItem(later.id)!.detail).toContain("ESCALATION-TEXT");
+  });
+
+  it("is not asked again for an older question about another commit, which the reviews since replace", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, { architect: () => escalate("OLD-CONCERN"), security: approve }));
+    commit = "b".repeat(40);
+    const newer = asked(await round(session.id, { architect: () => escalate("NEW-CONCERN"), security: approve }));
+    // Told apart by the time they were asked, which the fast fake can make the same.
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.createdAt', '2020-01-01T00:00:00.000Z') WHERE id = ?").run(older.id);
+    expect(await answerDecision({ itemId: newer.id, user: ADMIN, optionId: "keep_going", text: "Go on." })).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toEqual([]);
+  });
+
+  it("is kept when an older question is answered while a newer one about another commit is open", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    const older = asked(await round(session.id, APPROVED));
+    commit = "b".repeat(40);
+    asked(await round(session.id, { architect: () => escalate("NEW-CONCERN"), security: approve }));
+    expect(await answerDecision({ itemId: older.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
+    expect(carriedEscalations(session.id)).toMatchObject([{ text: expect.stringContaining("NEW-CONCERN") }]);
+  });
+
+  it("is kept when the question for the same turn exists already and shows less", async () => {
+    const session = executingSession();
+    const turn = getSessionById(session.id)!.agentTurn!;
+    const passed = { commitsAhead: 2, clean: true, dirtyFiles: [], typecheck: "passed", tests: "passed", lint: "passed", changedFiles: ["lib/util.ts"] } as unknown as Parameters<typeof concludeFinishedTurn>[2];
+    const conclude = (summary: string) => {
+      const decision = { ownerId: "o", ownerName: "Architect", decision: "escalate" as const, summary, recommendation: "Look." };
+      return concludeFinishedTurn(session.id, { id: turn.id, endedAt: turn.endedAt!, lastText: "Done." }, passed, { status: "escalate", decisions: [decision], summary, recommendation: "Look." }, { runner: fakeRunner().runner, startAgent: agentStart as never });
+    };
+    expect(await conclude("SHOWN")).toMatchObject({ action: "asked", created: true });
+    expect(await conclude("SHOWN")).toMatchObject({ action: "asked", created: false });
+    expect(carriedEscalations(session.id)).toEqual([]);
+    expect(await conclude("NOT-SHOWN")).toMatchObject({ action: "asked", created: false });
+    expect(carriedEscalations(session.id)).toMatchObject([{ text: "NOT-SHOWN Recommendation: Look." }]);
+  });
+
   it("is not settled by an answer to an earlier question that did not show it", async () => {
     setPolicy("guided");
     const session = executingSession();
@@ -311,6 +377,16 @@ describe("only an answer to a question that showed it settles it", () => {
 });
 
 describe("the stored entries", () => {
+  it("drops a request once that owner reviewed a later round, and sends it on without calling it a person's", async () => {
+    const session = executingSession();
+    const said = { ownerId: "", kind: "request" as const, text: "STORED-REQUEST" };
+    const owners = Object.fromEntries(listPlaybooks({ projectIds: [PROJECT] }).map((playbook) => [playbook.name, playbook.id]));
+    carryPoints(session.id, [{ ...said, ownerId: owners.Architect, ownerName: "Architect" }, { ...said, ownerId: "gone", ownerName: "UX Designer" }]);
+    expect(linesForAgent(carriedEscalations(session.id))).toEqual(["Architect asked for changes: STORED-REQUEST", "UX Designer asked for changes: STORED-REQUEST"]);
+    expect(asked(await round(session.id, APPROVED)).detail).toContain("UX Designer asked for changes: STORED-REQUEST");
+    expect(carriedEscalations(session.id).map((entry) => entry.ownerName)).toEqual(["UX Designer"]);
+  });
+
   it("keeps the same words of one owner once, and hides secrets", () => {
     const session = executingSession();
     const said = { ownerId: "o", ownerName: "Architect", decision: "escalate" as const, summary: "Is the key sk-ant-abcdefghijklmnopqrstuvwx still used?" };
@@ -326,6 +402,19 @@ describe("the stored entries", () => {
     const summary = `${"Security's own request, in full. ".repeat(600)}LAST-REQUEST`;
     carryEscalations(session.id, [{ ownerId: "o", ownerName: "Security", decision: "escalate", summary }]);
     expect(carriedEscalations(session.id)[0].text).toBe(summary);
+  });
+
+  it("can be listed before a rollback with the query in the decision record", () => {
+    const doc = readFileSync("docs/decisions/0046-marked-reversals-and-commit-match.md", "utf8");
+    const sql = /```sql\n([\s\S]*?)```/.exec(doc)![1];
+    const [stored, unfinished, clean] = [executingSession(), executingSession(), executingSession()].map((session) => session.id);
+    carryPoints(stored, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITING" }]);
+    const record = { commit, tree: "c".repeat(40), from: "d".repeat(40), ownersApproved: false, ownerIds: [], personAccepted: true };
+    patchSession(unfinished, { reviewRecord: { ...record, recheck: true } });
+    patchSession(clean, { reviewRecord: record });
+    const rows = getDb().prepare(sql).all() as Array<{ id: string; project: string; status: string }>;
+    expect(rows.map((row) => row.id)).toEqual([stored, unfinished].sort());
+    expect(rows[0]).toMatchObject({ project: PROJECT, status: "executing" });
   });
 
   it("are written by protected code", () => {

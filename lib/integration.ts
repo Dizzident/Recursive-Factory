@@ -12,7 +12,7 @@ import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
-import { reviewMergedChange } from "@/lib/integration-review";
+import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
 import type { MergeReview } from "@/lib/integration-review";
 import { raiseHeldFilesDecision } from "@/lib/held-files-decision";
 import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
@@ -876,9 +876,10 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
 
   const head = git(["rev-parse", "HEAD"]);
   const mergedCommit = head.ok ? head.value.stdout.trim() : undefined;
+  let tree = "";
   if (mode !== "mock") {
     const treeRead = git(["rev-parse", "--verify", `${mergedCommit}^{tree}`]);
-    const tree = treeRead.ok ? treeRead.value.stdout.trim() : "";
+    tree = treeRead.ok ? treeRead.value.stdout.trim() : "";
     if (!mergedCommit || !isCommitId(mergedCommit) || !isCommitId(tree)) {
       setState(session, { status: "queued" });
       return { sessionId: session.id, result: "failed", detail: "the merge could not be read" };
@@ -960,6 +961,13 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
   }
 
+  // A review of finished work that ended during this merge can have left something for a person, after what was approved
+  // before had been relied on above. Nothing is awaited between this and the move of the branch.
+  const unanswered = tree ? holdForUnanswered(session) : undefined;
+  if (tree && unanswered) {
+    restore();
+    return holdForPerson(session, tree, unanswered);
+  }
   if (mode !== "mock") {
     // Moves the branch only if it is still where the merge started, and only to the commit that was reviewed and tested.
     const ref = `refs/heads/${INTEGRATION_BRANCH}`;

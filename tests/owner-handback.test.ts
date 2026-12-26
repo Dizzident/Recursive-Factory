@@ -276,6 +276,14 @@ describe("a marked reversal goes to a person", () => {
     expect(getSessionById(session.id)?.carriedEscalations).toMatchObject([{ ownerName: "Architect", text: expect.stringContaining(shown) }]);
   });
 
+  it.each(OTHER_VERDICTS)("keeps it a protected-file question, asked at once, when one owner asks for changes and another %s", async (_case, architect, shown) => {
+    const { result } = await finish({ verdicts: { Architect: architect, Security: changes("Use the helper.") }, files: ["lib/autonomy/policy.ts", "lib/mock-db.ts"] });
+    expect(result.action).toBe("asked");
+    expect(startAgent).not.toHaveBeenCalled();
+    expect(open()[0].decision?.ruleId).toBe("hard_stop:policy_change");
+    for (const text of [shown, "Use the helper."]) expect(open()[0].detail).toContain(text);
+  });
+
   it("asks at once when only the Quality Manager asks for changes to a protected file and another owner escalates", async () => {
     addQualityManager();
     const { result } = await finish({

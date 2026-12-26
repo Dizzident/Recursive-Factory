@@ -4,7 +4,7 @@
  *
  * Exactly this work means that everything the owner is told and judges by is the same, one hash over all of it: the
  * commit and its whole diff, the commit the base branch is at (any move of it counts), the owner's instructions, version
- * and paths, the task, the plan, what earlier reviews asked for, and every answer a person gave about this session. What
+ * and paths, its model and what decides the default model (`modelSources`), the task, the plan, what earlier reviews asked for, and every answer a person gave about this session. What
  * is left out on purpose is what the run of the same work writes with every turn: the agent's closing message, which is a
  * claim, and the results of the checks and reviews themselves.
  *
@@ -14,6 +14,7 @@
  * anything that cannot be read lead to a new review.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { join } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { baseInstructions } from "@/lib/developer-profile";
@@ -23,6 +24,8 @@ import { isInstructionsFile } from "@/lib/playbooks/builder-instructions";
 import { concernsSession, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateDeps, OwnerMatch, PreviousRound } from "@/lib/playbooks/owner-review";
 import { ownerCodeRoot } from "@/lib/playbooks/owner-run";
+import { readProjectFile } from "@/lib/project-files";
+import { resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { Playbook } from "@/lib/types";
 
 const logger = getLogger("playbooks.review-reuse");
@@ -85,6 +88,20 @@ function storedReviews(sessionId: string): Record<string, StoredReview> {
   }
 }
 
+const MODEL_ENV = /^ANTHROPIC_(MODEL|SMALL_FAST_MODEL|DEFAULT_[A-Z]+_MODEL)$/;
+const SETTINGS_FILES = [".claude/settings.json", ".claude/settings.local.json"];
+
+/**
+ * What Claude Code takes its default model from, and what can replace a model that is named: the variables the run gets
+ * and the settings files of the project's user and of the session's folder, read as that user. Throws when a file is there
+ * and cannot be read. What the CLI itself takes as its default without any of these is not known to the app.
+ */
+function modelSources(projectId: string, folder: string): unknown[] {
+  const env = Object.entries(process.env).filter(([name]) => MODEL_ENV.test(name)).sort();
+  const user = resolveProjectUnixIdentity(projectId);
+  return [env, ...[join(user.homeDir, SETTINGS_FILES[0]), ...SETTINGS_FILES.map((file) => join(folder, file))].map((path) => readProjectFile(user, path) ?? null)];
+}
+
 /** Undefined: something the review rests on cannot be named, so nothing is reused and nothing is kept. */
 function fingerprintOf(sessionId: string, match: OwnerMatch, change: ChangeSet, deps: OwnerGateDeps, requested: readonly string[]): string | undefined {
   const session = getSessionById(sessionId);
@@ -112,6 +129,7 @@ function fingerprintOf(sessionId: string, match: OwnerMatch, change: ChangeSet, 
         ownedPaths: owner.ownedPaths,
         reviewPaths: owner.reviewPaths,
         model: owner.model,
+        modelSources: modelSources(session.projectId, session.worktreePath),
         effort: owner.effort,
         budget: owner.budget
       },

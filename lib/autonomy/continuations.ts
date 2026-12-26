@@ -1,5 +1,5 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
-import { settleShownEscalations } from "@/lib/autonomy/carried-escalations";
+import { carryOtherQuestions, settleShownEscalations } from "@/lib/autonomy/carried-escalations";
 import { isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion } from "@/lib/autonomy/decisions";
 import type { Answerer } from "@/lib/autonomy/decisions";
@@ -86,6 +86,7 @@ export async function runDecisionContinuation(
       if (option.id === "accept") {
         // Before the transition, which queues the integration that reads it.
         settleShownEscalations(action.sessionId, action.escalations);
+        carryOtherQuestions(item, action.sessionId);
         const branchUnmoved = markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         // The key finished-work gave the question of the session's latest turn.
@@ -96,7 +97,10 @@ export async function runDecisionContinuation(
       if (option.id === "keep_going") {
         // Sent back: what was approved no longer stands.
         patchSession(action.sessionId, { reviewRecord: undefined });
-        return tellAgent(item, `accept:${action.sessionId}`, action.sessionId, text, "Your note was sent to the agent.", () => settleShownEscalations(action.sessionId, action.escalations));
+        return tellAgent(item, `accept:${action.sessionId}`, action.sessionId, text, "Your note was sent to the agent.", () => {
+          settleShownEscalations(action.sessionId, action.escalations);
+          carryOtherQuestions(item, action.sessionId);
+        });
       }
       settleShownEscalations(action.sessionId, action.escalations);
       return stopSession(action.sessionId);

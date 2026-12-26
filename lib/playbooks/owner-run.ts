@@ -285,6 +285,12 @@ export function parseConsultAnswer(raw: string, owner: Pick<Playbook, "ownedPath
   return { answer, rejectedPaths: parsed.rejectedPaths };
 }
 
+/** What is sent back, with a count of the rest, and the rest for a person. */
+function keepReasons(all: string[], noun: "reasons" | "findings"): { reasons: string[]; moreReasons?: string[] } {
+  if (all.length <= MAX_REASONS) return { reasons: all };
+  return { reasons: [...all.slice(0, MAX_REASONS), `…[${all.length - MAX_REASONS} more ${noun} omitted]`], moreReasons: all.slice(MAX_REASONS) };
+}
+
 export function parseVerdict(raw: string): OwnerVerdict | undefined {
   const obj = parseJson(raw);
   if (!obj) return undefined;
@@ -298,10 +304,10 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);
-    const reasons = all.length > MAX_REASONS ? [...all.slice(0, MAX_REASONS), `…[${all.length - MAX_REASONS} more reasons omitted]`] : all;
+    const { reasons, moreReasons } = keepReasons(all, "reasons");
     const instructionProposal = parseInstructionProposal(obj.instructionProposal);
     const reversal = marksReversal(obj, reasons.length ? undefined : obj.summary);
-    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary], ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}) });
+    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary], ...(moreReasons ? { moreReasons } : {}), ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}) });
   }
   if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide." });
   return undefined;
@@ -356,10 +362,12 @@ export function parseQualityVerdict(raw: string): { verdict: OwnerVerdict & { ow
       dropped
     };
   }
-  const reasons = kept.length > MAX_REASONS ? [...kept.slice(0, MAX_REASONS), `…[${kept.length - MAX_REASONS} more findings omitted]`] : kept;
+  const { reasons, moreReasons } = keepReasons(kept, "findings");
+  const unread = entries.length - MAX_FINDINGS_READ;
+  if (unread > 0) (moreReasons ?? reasons).push(`…[${unread} more findings were not read and are kept nowhere: the app reads ${MAX_FINDINGS_READ} of one review. Ask for the review again to see them.]`);
   const instructionProposal = parseInstructionProposal(obj.instructionProposal);
   const reversal = marksReversal(obj);
-  return { verdict: { decision: "request_changes", summary, reasons, ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}), ...chat }, dropped };
+  return { verdict: { decision: "request_changes", summary, reasons, ...(moreReasons ? { moreReasons } : {}), ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}), ...chat }, dropped };
 }
 
 export function ownerLabelsFor(playbook: Pick<Playbook, "templateKey">): string[] | undefined {
