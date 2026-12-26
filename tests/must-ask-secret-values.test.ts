@@ -1,0 +1,56 @@
+/**
+ * Which private keys the must-ask check finds (`secretsIn`, lib/must-ask/secret-values.ts). A real key's random part is
+ * at least 64 characters (Ed25519), so the 14 characters every RSA key starts with are no key; every real one, however it
+ * is written in code, still is. The keys are made here, so none is stored in the repository.
+ */
+import { generateKeyPairSync } from "node:crypto";
+
+import { describe, expect, it } from "vitest";
+
+import { secretsIn } from "@/lib/must-ask/secret-values";
+
+const pem = (type: "ed25519" | "rsa" | "ec", format: "pkcs8" | "sec1" = "pkcs8") =>
+  (type === "rsa"
+    ? generateKeyPairSync("rsa", { modulusLength: 1024 })
+    : type === "ec"
+      ? generateKeyPairSync("ec", { namedCurve: "prime256v1" })
+      : generateKeyPairSync("ed25519")
+  ).privateKey.export({ type: format, format: "pem" }) as string;
+
+const keys = (text: string) => secretsIn(text).filter(({ kind }) => kind === "private key");
+
+describe("private keys", () => {
+  it("the first characters that every such key starts with are no key", () => {
+    expect(keys('const sample = "-----BEGIN PRIVATE KEY-----\\nMIIEvQIBADANBg\\n-----END PRIVATE KEY-----";')).toEqual([]);
+    expect(keys("-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----\n")).toEqual([]);
+  });
+
+  it.each<[string, () => string]>([
+    ["an Ed25519 key, the shortest there is", () => pem("ed25519")],
+    ["an EC key", () => pem("ec", "sec1")],
+    ["an RSA key", () => pem("rsa")],
+    ["an Ed25519 key written in one string with \\n", () => JSON.stringify(pem("ed25519"))],
+    [
+      "an Ed25519 key put together from strings",
+      () =>
+        pem("ed25519")
+          .split("\n")
+          .map((line) => JSON.stringify(`${line}\n`))
+          .join(" +\n  ")
+    ],
+    ["an Ed25519 key whose random part is cut after 44 characters", () => pem("ed25519").replace(/\n([A-Za-z0-9+/=]{44})[A-Za-z0-9+/=]*\n/, "\n$1\n")]
+  ])("%s is found", (_name, make) => {
+    expect(keys(make())).toHaveLength(1);
+  });
+});
+
+describe("how a raised limit is worded", () => {
+  it("a limit in turns is no amount of dollars", async () => {
+    const { mustAskEffects } = await import("@/lib/must-ask/effects");
+    const template = (turns: number, usd: number) => `export const TEMPLATE = { budget: { maxTurns: ${turns}, maxBudgetUsd: ${usd} } };\n`;
+    const path = "lib/playbooks/owner-templates.ts";
+    const whats = mustAskEffects([{ path, before: { mode: "100644", text: template(20, 0.5) }, after: { mode: "100644", text: template(40, 1.5) } }]).map(({ what }) => what);
+    expect(whats).toContain('The limit "budget.maxTurns" would go from 20 to 40.');
+    expect(whats.find((what) => what.includes("maxBudgetUsd"))).toMatch(/^The spending limit ".*maxBudgetUsd" would go from \$0\.5 to \$1\.5\.$/);
+  });
+});

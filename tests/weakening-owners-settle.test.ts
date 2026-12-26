@@ -9,6 +9,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
 
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { getDb } from "@/lib/db/connection";
 import { getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import { settleWeakeningByOwners } from "@/lib/playbooks/owner-review";
@@ -36,6 +37,7 @@ describe("what Security's answer may mark for the owners", () => {
   it.each<[string, Partial<Parameters<typeof decideWeakening>[0]>]>([
     ["a plan, or any caller that does not ask for it", { ownersMaySettle: undefined }],
     ["another owner's verdict", { securityOwner: false }],
+    ["another owner's verdict on a file in which the word check found nothing", { securityOwner: false, documents: [doc(MODEL, { flagged: [] })] }],
     ["Security did not approve the change", { ownAnswer: "escalate" }],
     ["Security asked for changes", { ownAnswer: "request_changes" }],
     ["part of the material was cut", { materialCut: true }],
@@ -78,6 +80,8 @@ describe("what Security's answer may mark for the owners", () => {
       expect(onlyForOwners(decide({ documents: [doc(LOG, { said, flagged: said })], verdicts: [{ ...entry, ...other }] }))).toBe(false);
     }
     expect(onlyForOwners(decide({ documents: [doc(LOG, { said, flagged: said, removesLines: true })], verdicts: [entry] }))).toBe(false);
+    // A second entry about the line that is unsure.
+    expect(onlyForOwners(decide({ documents: [doc(LOG, { said, flagged: said })], verdicts: [entry, { ...entry, exploit: "cannot_tell" }] }))).toBe(false);
     // Not where no decision may be cited at all, as in a plan's review.
     expect(onlyForOwners(decide({ documents: [doc(LOG, { said, flagged: said })], verdicts: [entry], ownersMaySettle: undefined }))).toBe(false);
   });
@@ -122,15 +126,18 @@ describe("what turns the mark into a settlement", () => {
     ["another owner was not shown all of its area", () => [security(), quality({ unseen: ["lib/a.ts"] })]],
     ["another owner's folder did not pass its check", () => [security(), quality({ folderUnverified: true })]],
     ["another owner found a weakening of its own", () => [security(), quality({ weakens: ["x"] })]],
+    ["another owner's area holds code that touches hashing, encryption or redaction", () => [security(), quality({ sensitiveCode: true })]],
     ["no other owner was shown the loosened file", () => [security(), quality({ files: ["lib/a.ts"] })]],
     ["the change also does something on the must-ask list, or was not read whole", () => [security(), quality()], false],
-    ["two reviews are marked", () => [security(), { ...security(), ownerId: "pb-other" }, quality()]],
+    ["two reviews are marked", () => [security(), { ...security(), ownerId: "pb-other", ownerName: "Other", decision: "approve" }, quality()]],
+    ["nothing was marked to settle", () => [security({ ownersMaySettle: { entries: [], cleared: [] } }), quality()]],
     ["the marked review is not Security's", () => [security({ security: undefined }), quality()]],
     ["the marked review is no escalation", () => [security({ decision: "request_changes" }), quality()]]
   ])("not when %s", (_name, make, mustAskFree = true) => {
     const decisions = settle(make(), mustAskFree);
     expect(decisions.some((decision) => decision.settledWeakening)).toBe(false);
-    expect(decisions.filter((decision) => decision.ownersMaySettle).every((decision) => decision.decision !== "approve")).toBe(true);
+    // Security's question stays.
+    expect(decisions[0].decision).not.toBe("approve");
     expect(listed()).toEqual([]);
     expect(recorded()).toEqual([]);
   });
@@ -141,6 +148,17 @@ describe("what turns the mark into a settlement", () => {
     expect(decided.decision).toBe("escalate");
     expect(decided.summary).toContain("could not be put on your daily list");
     expect(recorded()).toEqual([]);
+  });
+
+  it.each([["attention_item", "Loosened rules the owners settled"], ["autopilot_audit", "owners_settled_weakening"]])("not when the %s cannot be stored", (type, words) => {
+    getDb().exec(`CREATE TRIGGER refuse_entry BEFORE INSERT ON records WHEN NEW.type = '${type}' AND NEW.json LIKE '%${words}%' BEGIN SELECT RAISE(IGNORE); END`);
+    try {
+      const [decided] = settle([security(), quality()]);
+      expect(decided.decision).toBe("escalate");
+      expect(decided.settledWeakening).toBeUndefined();
+    } finally {
+      getDb().exec("DROP TRIGGER IF EXISTS refuse_entry");
+    }
   });
 
   it("a key in Security's words is not written to the list", () => {

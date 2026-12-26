@@ -11,8 +11,8 @@ export interface SecretValue {
   digest: string;
 }
 
-/** The first group is the part that is random in a real one. */
-const SHAPES: Array<{ kind: string; pattern: RegExp }> = [
+/** The first group is the part that is random in a real one; `least`: how long that part is at the least in a real one. */
+const SHAPES: Array<{ kind: string; pattern: RegExp; least?: number }> = [
   { kind: "GitHub token", pattern: /gh[pousr]_([A-Za-z0-9]{36,255})/g },
   { kind: "GitHub token", pattern: /github_pat_([A-Za-z0-9_]{60,255})/g },
   { kind: "Claude key", pattern: /sk-ant-[a-z]{1,20}\d{0,4}-([A-Za-z0-9_-]{60,})/g },
@@ -22,7 +22,8 @@ const SHAPES: Array<{ kind: string; pattern: RegExp }> = [
   { kind: "Amazon key", pattern: /\b(?:AKIA|ASIA)([0-9A-Z]{16})\b/g },
   { kind: "Google key", pattern: /\bAIza([A-Za-z0-9_-]{35})\b/g },
   { kind: "npm token", pattern: /\bnpm_([A-Za-z0-9]{36})\b/g },
-  { kind: "private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----((?:\s|\\n|\\r|["'+,]|[A-Za-z0-9/=])+)/g },
+  // The smallest real one, an Ed25519 key, has 64 characters; the first 14 of a common one are the same in every key.
+  { kind: "private key", pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----((?:\s|\\n|\\r|["'+,]|[A-Za-z0-9/=])+)/g, least: 40 },
   { kind: "sign-in token", pattern: /\beyJ[A-Za-z0-9_-]{16,2000}\.[A-Za-z0-9_-]{16,4000}\.([A-Za-z0-9_-]{40,1000})/g },
   { kind: "password in an address", pattern: /[a-z][a-z0-9+.-]{1,20}:\/\/[^\s/@:"'`]{1,80}:([^\s/@"'`$<{]{12,200})@/gi }
 ];
@@ -38,9 +39,12 @@ function namedValues(text: string): string[] {
 
 const id = (value: string) => createHash("sha256").update(`must-ask:${value}`).digest("hex").slice(0, 16);
 
+/** The text without what joins a key over lines or strings. */
+const randomPart = (text: string) => text.replace(/\\[nr]|[\s"'+,]/g, "");
+
 /** Whether a text looks drawn at random: many different characters, no runs like `aaaa` or `abcd`, no words that say it is made up. */
 export function looksRandom(text: string): boolean {
-  const value = text.replace(/\\[nr]|[\s"'+,]/g, "");
+  const value = randomPart(text);
   if (value.length < 12 || /example|dummy|fake|sample|placeholder|not[-_]?a?[-_]?real|redacted|xxxx|0{6}|secret|token|passw(?:or|0r)d|test/i.test(value)) return false;
   const counts = new Map<string, number>();
   for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
@@ -58,8 +62,8 @@ export function secretsIn(text: string, own: readonly string[] = [], options: { 
   // The pattern of a sign-in token looks at some thousand characters from each place one could start.
   worked(text.length * 2 + (text.split("eyJ").length - 1) * 500);
   const found = new Map<string, string>();
-  for (const { kind, pattern } of SHAPES) {
-    for (const match of text.matchAll(pattern)) if (looksRandom(match[1])) found.set(id(match[0].replace(/\s/g, "")), kind);
+  for (const { kind, pattern, least = 0 } of SHAPES) {
+    for (const match of text.matchAll(pattern)) if (randomPart(match[1]).length >= least && looksRandom(match[1])) found.set(id(match[0].replace(/\s/g, "")), kind);
   }
   for (const value of options.named === false ? [] : namedValues(text)) if (/[0-9]/.test(value) && /[a-z]/i.test(value) && !/^[a-z]+(?:[A-Z][a-z]+)+\d?$/.test(value) && looksRandom(value)) found.set(id(value), "password or key");
   for (const value of own) if (value.length >= 8 && text.includes(value)) found.set(id(value), "secret of this app");

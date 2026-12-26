@@ -434,12 +434,13 @@ export function settleWeakeningByOwners(decisions: OwnerDecisionSummary[], conte
   const others = decisions.filter((decision) => decision !== security);
   const files = security.ownersMaySettle!.entries.map(({ file }) => file);
   const why = (() => {
-    if (marked.length > 1 || !security.security || security.decision !== "escalate") return "more than one review asked for it";
+    if (marked.length > 1) return "more than one review asked for it";
+    if (!security.security || security.decision !== "escalate") return "the review that asked for it is not Security's question to you";
     if (!context.mustAskFree) return "the change also does something on the list of what only you decide, or could not be read whole";
-    if (!others.length) return "no other owner looked at the change";
     const disagree = others.filter((decision) => decision.decision !== "approve" || decision.unseen?.length || decision.weakens?.length || decision.folderUnverified || decision.reversal || decision.sensitiveCode);
     if (disagree.length) return `${disagree.map((decision) => decision.ownerName).join(", ")} did not approve it without a doubt`;
-    if (!files.every((file) => others.some((decision) => decision.files?.includes(file)))) return "no other owner was shown every loosened file";
+    // Also when no other owner looked at the change at all.
+    if (!files.length || !files.every((file) => others.some((decision) => decision.files?.includes(file)))) return "no other owner was shown every loosened file";
     return undefined;
   })();
   if (why) {

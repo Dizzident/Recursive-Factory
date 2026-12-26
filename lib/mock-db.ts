@@ -590,6 +590,9 @@ export const integrationHeadKey = (projectId: string) => `integration_head:${pro
 
 /** Metadata key of the carried acceptances a daily digest has listed (lib/autonomy/skipped-questions.ts). */
 export const carriedDigestKey = (projectId: string) => `carried_acceptance_digest:${projectId}`;
+/** The day the door to main last asked about waiting work, and the undos the owner asked for (lib/must-ask/main-door.ts). */
+export const mainDoorDayKey = (projectId: string) => `must-ask:main-door-day:${projectId}`;
+export const mainDoorRevertsKey = (projectId: string) => `must-ask:reverts:${projectId}`;
 
 /** `sourceSessionId` of tasks the CI watch raises. Their text quotes CI logs, so fewer people see it. */
 export const CI_WATCH_SOURCE = "ci-watch";
@@ -5163,6 +5166,8 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(developerProfileDigestKey(projectId));
   deleteMetadata(carriedDigestKey(projectId));
   deleteMetadata(integrationHeadKey(projectId));
+  deleteMetadata(mainDoorDayKey(projectId));
+  deleteMetadata(mainDoorRevertsKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);
   }

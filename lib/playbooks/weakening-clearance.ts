@@ -151,8 +151,10 @@ export function decideWeakening(input: {
   const doubts = verdicts.filter((entry) => entry.verdict !== "does_not_weaken");
   // Files with a reason to ask that the owners may not settle; they keep the question whatever else is said about them.
   const blocked = new Set<string>();
-  // What the owners may settle, before it is checked against the documents: Security approved and saw all, and the file is one they may settle.
-  const mayMark = Boolean(input.ownersMaySettle) && securityOwner && ownAnswer === "approve" && !materialCut && !input.notAllShown;
+  // What the owners may settle, before it is checked against the documents: Security's answer, which saw all, and the file
+  // is one they may settle. A file is settleable only with its document, so the loop over the documents below also keeps
+  // the question when Security did not approve or part of its material was cut.
+  const mayMark = Boolean(input.ownersMaySettle) && securityOwner && !input.notAllShown;
   // Only a file the change has and the review listed; of the change log, only when the change merely adds lines.
   const settleable = (file: string) => {
     const document = documents.find((candidate) => candidate.file === file);
@@ -161,9 +163,8 @@ export function decideWeakening(input: {
   for (const entry of doubts) {
     const why = `Security ${entry.verdict === "weakens" ? "found that it weakens a policy" : "could not judge it"}: ${entry.reason}`;
     const reason = entry.verdict === "weakens" ? notExploitable(entry) : undefined;
-    // Every entry about the file has to say the same: one doubt keeps the question.
-    const same = verdicts.filter((other) => other.file === entry.file).every((other) => other.verdict === "weakens" && notExploitable(other));
-    if (!reason || !same || !settleable(entry.file)) blocked.add(entry.file);
+    // One doubt about the file keeps the question; an entry that says it does not weaken is weighed with the documents below.
+    if (!reason || !settleable(entry.file)) blocked.add(entry.file);
     if (!remaining.some((other) => other.file === entry.file)) remaining.push({ file: entry.file, why, verdict: true, ...(reason ? { ownersMay: { loosened: entry.reason, reason } } : {}) });
   }
   for (const document of documents) {

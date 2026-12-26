@@ -306,6 +306,24 @@ describe("undoing what the owner rejects", () => {
     expect(undone).not.toBe(back.commit);
   });
 
+  it("tells a person after three failed tries, and tries no more", async () => {
+    const { question } = await rejected();
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+    // rf/integration no longer builds on main: the steps since main cannot be read, so no undo can be made.
+    const tree = git(shared(), "rev-parse", "HEAD^{tree}");
+    const orphan = git(shared(), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "unrelated");
+    git(shared(), "update-ref", "refs/heads/rf/integration", orphan);
+    const failed = () => listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "The app could not undo work you rejected");
+    for (const _ of [1, 2]) expect(applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+    expect(failed()).toEqual([]);
+    expect(applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+    expect(failed()).toHaveLength(1);
+    expect(failed()[0].detail).toContain("could not be read");
+    applyRequestedReverts(PROJECT, { mode: "real" });
+    expect(failed()).toHaveLength(1);
+    expect(integrationTip()).toBe(orphan);
+  });
+
   it("makes no commit when what was rejected is gone already", async () => {
     const { question } = await rejected();
     appMerge({ ...cap(20), "lib/uses.ts": null });

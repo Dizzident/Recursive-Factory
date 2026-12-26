@@ -837,6 +837,8 @@ const LIMIT_NAME = /usd.*(?:max|cap|limit|budget|daily|monthly)|(?:max|cap|limit
 const COUNT_NAME = /^(?:(?:DEFAULT_)?(?:GLOBAL_)?MAX_PARALLEL_\w+|(?:global)?maxParallel\w*|MAX_\w*(?:RETRIES|ATTEMPTS|HANDBACKS|ROUNDS|LOOP_LIMIT)|maxFailures|retryLimit)$/i;
 /** `budget: { … }`, `COST_USD = { … }`: every amount in it is a limit. */
 const AMOUNTS_NAME = /budget|usd|cost/i;
+/** A limit counted in turns or steps, not dollars: only how the question words it. */
+const COUNTED_IN_STEPS = /(?:^|\.)max(?:Turns|Steps)$/i;
 const namesLimit = (name: string) => name.length <= 100 && (LIMIT_NAME.test(name) || COUNT_NAME.test(name));
 
 interface Limit {
@@ -874,7 +876,8 @@ function limits(before: readonly Limit[], after: readonly Limit[]): Found[] {
   return [...was].flatMap(([name, values]): Found[] => {
     const gone = without(values, is.get(name) ?? []);
     const added = without(is.get(name) ?? [], values);
-    const called = COUNT_NAME.test(name) ? "limit" : "spending limit";
+    const counted = COUNT_NAME.test(name) || COUNTED_IN_STEPS.test(name);
+    const called = counted ? "limit" : "spending limit";
     // One that was worked out already: only what makes more of it, or no limit at all, shows.
     const more = added.filter((value) => amount(value) === Infinity || (/(?:^| )(?:\*|\+|\*\*) /.test(value) && !gone.includes(value)));
     if (gone.length && more.length && gone.every((value) => amount(value) === undefined && !/ (?:\*|\+) /.test(value))) {
@@ -884,7 +887,7 @@ function limits(before: readonly Limit[], after: readonly Limit[]): Found[] {
     const now = added.map((value) => amount(value) ?? Infinity).sort((a, b) => b - a);
     const raised = old.findIndex((value, index) => (now[index] ?? 0) > value);
     if (raised < 0) return [];
-    const unit = COUNT_NAME.test(name) ? "" : "$";
+    const unit = counted ? "" : "$";
     const to = added.some((value) => amount(value) === undefined) ? "an amount the app cannot read" : now[raised] === Infinity ? "no limit at all" : `${unit}${now[raised]}`;
     return [{ rule: "limit", item: "money", about: name, what: `The ${called} "${name}" would go from ${unit}${old[raised]} to ${to}.`, state: JSON.stringify([gone, added]) }];
   });

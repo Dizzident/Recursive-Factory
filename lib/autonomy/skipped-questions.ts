@@ -138,10 +138,9 @@ export function recordSettledWeakening(input: { projectId: string; sessionId: st
   const ruleId = "owners_settled_weakening";
   try {
     const at = input.commit ? `, commit ${input.commit.slice(0, 12)}` : "";
-    const each = input.entries.map(({ file, loosened, reason }) => `${file}: loosened: ${oneLine(loosened, 600)} Security's reason why it cannot be exploited: "${oneLine(reason, 600)}"`);
+    // Not cut here: an entry the list would cut leaves out what was loosened or why, and is then found missing below.
+    const each = input.entries.map(({ file, loosened, reason }) => `${file}: loosened: ${oneLine(loosened, Infinity)} Security's reason why it cannot be exploited: "${oneLine(reason, Infinity)}"`);
     const entry = redactText(`- ${where} of ${sessionId}${at}. ${each.join(" ")} No owner disagreed: ${input.agreed.join(", ")} approved.`);
-    // An entry that would be cut leaves out what was loosened or why: then it is none.
-    if (entry.length > MAX_ENTRY_CHARS) return false;
     const settled = createHash("sha256").update(entry).digest("hex").slice(0, 24);
     // The same work is looked at again when its turn is evaluated anew: listed once.
     const known = () => listAutopilotAudit(projectId, 5000).some((recorded) => recorded.ruleId === ruleId && recorded.refs?.settled === settled);

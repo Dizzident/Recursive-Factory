@@ -26,6 +26,8 @@ import {
   listAttentionItems,
   listAutopilotAudit,
   listSessionsForProject,
+  mainDoorDayKey,
+  mainDoorRevertsKey,
   readMetadataValue,
   writeMetadataValue
 } from "@/lib/mock-db";
@@ -213,8 +215,8 @@ function sessionsOf(projectId: string, commits: readonly string[]): string[] {
   return listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.mergedCommit && commits.includes(session.integrationState.mergedCommit) ? [session.id] : []));
 }
 
-const dayKey = (projectId: string) => `must-ask:main-door-day:${projectId}`;
-const revertsKey = (projectId: string) => `must-ask:reverts:${projectId}`;
+const dayKey = mainDoorDayKey;
+const revertsKey = mainDoorRevertsKey;
 
 /**
  * Once a day per project: one question for each group of merges since `main` that brought in effects no person allowed.

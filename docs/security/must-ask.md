@@ -1,6 +1,6 @@
 # What always needs the project owner
 
-Owner: Security. This file holds two things and nothing else: the list of what the app never does without a person's yes, and who may decide the rest. A change to it asks a person (`WHOLE_FILES`, `lib/must-ask/places.ts`). How each item is checked is in `../decisions/0057-must-ask-by-effect.md`; what the checks miss is in `threat-model.md`, gaps 99 to 110.
+Owner: Security. This file holds two things and nothing else: the list of what the app never does without a person's yes, and who may decide the rest. A change to it asks a person (`WHOLE_FILES`, `lib/must-ask/places.ts`). How each item is checked is in `../decisions/0057-must-ask-by-effect.md`, and where it is asked in `../decisions/0062-must-ask-at-the-door-to-main.md`; what the checks miss is in `threat-model.md`, gaps 99 to 114.
 
 ## The list
 
@@ -16,10 +16,10 @@ What counts is what a change does, not which file it is in or which words it use
 
 ## Who decides
 
-- **A person** decides everything on the list. Only an answer from a person's account counts, only for the work and the very effect the question showed. Text an agent writes (a plan, a report, a commit message, a change-log line) can add a question and never takes one away.
-- **The operator**, or a later delegate, may send such work back or stop it, and answers the project's other questions, except those named in `policy.md` section 6.
+- **A person** decides everything on the list. Only an answer from a person's account counts, and only for the very effect the question showed, wherever that effect comes up again unchanged. Text an agent writes (a plan, a report, a commit message, a change-log line) can add a question and never takes one away.
+- **The operator**, or a later delegate, may send such work back, stop it or have it undone, and answers the project's other questions, except those named in `policy.md` section 6.
 - **The app and the owners of the playbooks** decide the rest, as `policy.md` section 1 sets out.
 
 ## How the questions come
 
-Questions about the list that come from finished or combined work share one group per project and day. An update that was stopped because it would open the app to more places is asked about at once. Other work goes on meanwhile; only work on the same part of the code waits.
+Finished work is not asked about. What takes effect before any deploy (documents under `docs/`, `AGENTS.md`, workflow files, scripts, the test setup and configuration, and anything that cannot be read) holds the merge into `rf/integration` until the owner answers. Everything else is combined and waits before `main` and any deploy; it is asked about once a day, one question for each group of merges that brought it in, and an undo the owner asks for is made by the app on `rf/integration`. These questions share one group per project and day. An update that was stopped because it would open the app to more places is asked about at once. Other work goes on meanwhile.
