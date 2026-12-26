@@ -1244,6 +1244,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-865 (2): removal after the session ends (its row says completed or failed; a missing or unreadable row keeps the folder), one removal per folder at a time and 10 minutes between a failure and the next try; accepted in the same approval
 - [ ] it-865, person (operator): update the agent host (`scripts/deploy-agent-host.sh`, then `scripts/deploy-web.sh`), then check on the server that `/run/rft` is `drwx--x--x root` and that a finished session's folder disappears. Not done by s-1576
 - [ ] it-865, not checked: the folder-ownership test that needs root (`it.skipIf(!isRoot)` in `tests/agent-host-temp-folders.test.ts`) and a real Claude CLI with this `TMPDIR`
+## Account kinds and the operator's own account (built directly, 2026-12-25)
+
+- [x] Accounts are a person's, the operator's or a delegate's; `u-operator` cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and each decision answer and audit entry records the kind of account (data schema 33, `docs/decisions/0053-account-kinds.md`).
+- [ ] Later steps: must-ask answers count only from a person's account, and code that speaks of a person's approval reads the recorded kind (threat-model gap 89).
 ## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
 
 - [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place
@@ -1251,3 +1255,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-928 (quiet period): a person-closed disk item quiets only the volumes it names, at its severity or lower
 - [ ] it-928 (playbook key matching): not built; not accepted
 - [x] it-928 (docs): decision record, architecture text, known gap and security change-log line
+## Application update it-964 (s-1596)
+
+- [x] it-964: planners are told, in prompt text only, to plan the stricter form by default, offer the smallest necessary weakening, say when only records would change and list changed files truthfully (`lib/claude/session-plan.ts:213-215`). Not built: the file-limit wording, the close proposal, duplicate-task matching and app-side planner checks.
+## Test files run side by side (operator, 2026-12-25)
+
+- [x] `npm test` runs up to 4 test files at the same time, each with its own database, `RF_*` paths and `TMPDIR` (`vitest.config.ts`, `tests/env-setup-lib.ts`, `tests/env-setup.ts`, `tests/global-setup.ts`; `tests/parallel-isolation.test.ts`); one at a time with `VITEST_MAX_WORKERS=1`, as root, or when an `RF_*` path is already set
+- [ ] The root runs (`scripts/ci-local.sh`, GitHub CI, `docker:test`) still run one file at a time

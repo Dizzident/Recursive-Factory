@@ -6,8 +6,9 @@ import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmdirSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// The tests get nothing else from the caller: no Claude login and no RF_* setting.
-const PASSED_VARIABLES = /^(PATH|HOME|LANG|LANGUAGE|LC_[A-Z]+|TERM|COLORTERM|FORCE_COLOR|NO_COLOR|CI)$/;
+// The tests get nothing else from the caller: no Claude login and no RF_* setting. VITEST_MAX_WORKERS=1 runs the test
+// files one at a time (vitest.config.ts).
+const PASSED_VARIABLES = /^(PATH|HOME|LANG|LANGUAGE|LC_[A-Z]+|TERM|COLORTERM|FORCE_COLOR|NO_COLOR|CI|VITEST_MAX_WORKERS)$/;
 
 // Short prefix: tests create Unix sockets below this directory, and socket paths have a small length limit.
 const dir = mkdtempSync(join(tmpdir(), "rf-lc-"));

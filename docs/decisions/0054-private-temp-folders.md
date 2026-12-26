@@ -1,4 +1,4 @@
-# 0053. Each agent conversation gets a private temp folder that is removed after its session ends
+# 0054. Each agent conversation gets a private temp folder that is removed after its session ends
 
 - **Status:** accepted
 - **Date:** 2026-12-25

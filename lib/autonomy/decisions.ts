@@ -12,12 +12,15 @@ import {
   createDecisionItem,
   findDecisionByKey,
   getAttentionItem,
+  getPlaybookProposal,
+  getUserById,
   hasProjectAccess,
   listUsers,
   setDecisionOutcome,
   withdrawDecisionItem
 } from "@/lib/mock-db";
 import { MAX_APPROVAL_NOTE_CHARS } from "@/lib/playbooks/plan-decisions";
+import { proposalRaisesCost } from "@/lib/playbooks/proposals";
 import { redactText } from "@/lib/playbooks/text";
 import type { AttentionItem, DecisionAction, DecisionOption, User } from "@/lib/types";
 
@@ -107,15 +110,35 @@ export function withdrawDecision(projectId: string, dedupeKey: string): void {
   }
 }
 
+/** Who answers, by account id. `role` is accepted so a whole user can be passed, and ignored. */
+export type Answerer = Pick<User, "id"> & Partial<Pick<User, "role">>;
+
+/** Whether a question is about going over a budget, the policy (which holds the limits) or making a playbook cost more. */
+function decidesSpending(item: AttentionItem): boolean {
+  const { ruleId, action } = item.decision!;
+  if (ruleId === "spend" || action.type === "policy_change") {
+    return true;
+  }
+  const proposal = action.type === "apply_proposal" ? getPlaybookProposal(action.proposalId) : undefined;
+  return proposal !== undefined && proposalRaisesCost(proposal);
+}
+
 /**
  * Who may answer: members of the project and administrators. Policy changes need someone allowed to change the policy,
  * a workflow change an administrator, a tool permission the conversation's owner (no administrator override).
+ * Questions about spending are for people only: the operator's and a delegate's answer is refused whatever its option,
+ * and the question stays open. The account is read from the store: a role or kind the caller passes counts for
+ * nothing, and an account that is switched off or does not exist answers nothing.
  */
-export function canAnswerDecision(user: Pick<User, "id" | "role">, item: AttentionItem): boolean {
-  if (item.kind !== "decision" || !item.decision) {
+export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolean {
+  const user = getUserById(caller.id);
+  if (!user?.active || item.kind !== "decision" || !item.decision) {
     return false;
   }
   if (item.membersOnly && !hasProjectAccess(user.id, item.projectId)) {
+    return false;
+  }
+  if (user.kind !== "person" && decidesSpending(item)) {
     return false;
   }
   if (item.decision.action.type === "tool_permission") {
@@ -128,9 +151,9 @@ export function canAnswerDecision(user: Pick<User, "id" | "role">, item: Attenti
   if (item.decision.action.type === "workflow_change") {
     return user.role === "admin";
   }
-  // Closing a task changes the improvement queue, which only power users and admins manage.
+  // Closing a task changes the improvement queue, which only power users, admins and the project's operator manage.
   if (item.decision.action.type === "close_task") {
-    return user.role === "admin" || (user.role === "power_user" && hasProjectAccess(user.id, item.projectId));
+    return user.role === "admin" || ((user.role === "power_user" || user.kind === "operator") && hasProjectAccess(user.id, item.projectId));
   }
   return user.role === "admin" || hasProjectAccess(user.id, item.projectId);
 }
@@ -150,7 +173,7 @@ export type AnswerResult =
  */
 export async function answerDecision(input: {
   itemId: string;
-  user: Pick<User, "id" | "role">;
+  user: Answerer;
   optionId: string;
   text?: string;
 }): Promise<AnswerResult> {

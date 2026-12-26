@@ -134,7 +134,7 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
     if (isRoot) {
       return;
     }
-    const dir = makeTempDir("entry-", bundle.dir);
+    const dir = makeTempDir("e-", bundle.dir);
     const result = spawnSync(
       process.execPath,
       [bundle.host],

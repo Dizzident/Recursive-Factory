@@ -61,4 +61,5 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0050-numbered-documents-three-at-once.md` | Up to three sessions at once may change the threat model or the decision records; instruction files still take one at a time |
 | `0051-decide-by-risk-level.md` | Proposed: trivial, moderate and serious levels with an app floor that Security can only raise; an intent document a person accepts; nothing is built or accepted yet |
 | `0052-disk-alert-per-filesystem.md` | The app's disk alert keeps one keyed item per filesystem and a closed item quiets only what it names; playbook key matching is not built |
-| `0053-private-temp-folders.md` | Each agent conversation gets a private temp folder in the agent host, removed after its session ends; two weakenings accepted by a person on 2026-12-25 |
+| `0053-account-kinds.md` | Accounts are a person's, the operator's or a delegate's; the operator cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and its accepted work is pushed with an administrator's connection |
+| `0054-private-temp-folders.md` | Each agent conversation gets a private temp folder in the agent host, removed after its session ends; two weakenings accepted by a person on 2026-12-25 |

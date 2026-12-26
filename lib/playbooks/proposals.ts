@@ -1,8 +1,10 @@
+import { proposalRaisesSpend } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
 import {
   createPlaybookProposal,
   getCurrentPlaybookVersionNumber,
   getPlaybook,
+  isNonPersonAccount,
   getPlaybookProposal,
   listPlaybookProposals,
   listFinishedPlaybookRunsByVersion,
@@ -224,6 +226,14 @@ function refused(problems: string[]): DecisionResult {
   return { ok: false, error: problems.join(" "), ...(problems.length > 1 ? { errors: problems } : {}) };
 }
 
+/** True when the app's rule says the proposal makes its playbook cost more than it does now (`proposalRaisesSpend`). */
+export function proposalRaisesCost(proposal: PlaybookProposal): boolean {
+  const playbook = getPlaybook(proposal.playbookId);
+  if (!playbook) return false;
+  const { maxBudgetUsd, maxTurns, timeoutMinutes } = playbook.budget;
+  return proposalRaisesSpend(proposal.change, { budgetMaxUsd: maxBudgetUsd, maxTurns, timeoutMinutes, trigger: playbook.trigger });
+}
+
 /** Approval applies the change as a new version (author "proposal:<id>") and marks the task deployed. */
 export function approveProposal(proposalId: string, userId: string): DecisionResult {
   const proposal = getPlaybookProposal(proposalId);
@@ -231,6 +241,8 @@ export function approveProposal(proposalId: string, userId: string): DecisionRes
   if (proposal.status !== "pending") return { ok: false, error: `This proposal was already ${proposal.status}.` };
   const playbook = getPlaybook(proposal.playbookId);
   if (!playbook) return { ok: false, error: "The playbook no longer exists." };
+  // Checked again here: the playbook may have changed since the question was answered, and scripts call this directly.
+  if (isNonPersonAccount(userId) && proposalRaisesCost(proposal)) return { ok: false, error: "Only a person can make a playbook cost more." };
   const problems = validateProposedChange(playbook, proposal.change);
   if (problems.length) return refused(problems);
   const config = applyChangeToConfig(snapshotPlaybook(playbook), proposal.change);
