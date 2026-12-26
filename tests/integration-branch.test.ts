@@ -30,6 +30,7 @@ import {
   setSessionPlan,
   transitionSessionStatus
 } from "@/lib/mock-db";
+import { raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { PROJECT, clearBusyProject } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -1001,7 +1002,17 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
 
   /** Says yes, as the administrator, to what the must-ask check held, and lets the queue run again. */
   async function allowHeld() {
+    // Held merges are asked in the day's one question (lib/must-ask/main-door.ts), with main read from GitHub: here the
+    // shared checkout's origin/<default> stands in for it.
+    const shared = join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
+    setGitHubMainForTests(() => ({ ok: true, value: git(shared, "rev-parse", `refs/remotes/origin/${defaultBranch()}`) }));
+    try {
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    } finally {
+      setGitHubMainForTests(undefined);
+    }
     const held = listAttentionItems({ status: "open" }).filter((item) => item.decision?.mustAsk);
+    expect(held).toHaveLength(1);
     for (const { id } of held) expect(await answerDecision({ itemId: id, user: { id: "u-admin" }, optionId: "allow" })).toMatchObject({ ok: true });
     return (await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).map(({ result }) => result);
   }

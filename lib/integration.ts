@@ -46,6 +46,7 @@ import {
   getSessionById,
   getSystemSettings,
   listAllProjects,
+  listAttentionItems,
   listSessionsForProject,
   patchSession,
   transitionSessionStatus,
@@ -954,7 +955,9 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     if (review.verdict === "hold" && (!settle || !leftAtMerge.length)) {
       const guarded = protectedInMerge(git, before, mergedCommit);
       restore();
-      return hold(review, guarded);
+      // Not only "protected files": what it changes on the list is named, although it is asked again (`left`).
+      const named = [...new Set(left.map(({ what }) => redactText(what)))];
+      return hold(named.length ? { ...review, summary: `${review.summary}\n\nIt also does this on the list of what you decide yourself, which is asked again whatever you answer here:\n${named.map((what) => `- ${what}`).join("\n")}` } : review, guarded);
     }
     if (leftAtMerge.length) {
       restore();
@@ -1138,33 +1141,20 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
 }
 
 /** The merge would do something on the must-ask list nobody said yes to. After a yes it is queued and checked again. */
+/**
+ * Holds a merge whose effect would take hold at once, before a deploy, for the owner's yes. It is not combined meanwhile;
+ * the owner is asked in the day's one question about work that waits (raiseMainDoorQuestions, lib/must-ask/main-door.ts,
+ * decision 0062), and when that day's question was answered already, in the next day's.
+ */
 function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[]): IntegrationOutcome {
   const projectId = session.projectId;
   const said = describeMustAsk(mustAsk);
-  setState(session, { status: "awaiting_review", heldTree: tree, message: "Waits for the owner's yes.", reviewRequests: mustAsk.map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...heldAgain(getSessionById(session.id)?.integrationState), ...NO_HANDBACK_INFO });
+  setState(session, { status: "awaiting_review", heldTree: tree, mustAskHeld: { tree, effects: mustAsk }, message: "Waits for the owner's yes in the day's question.", reviewRequests: mustAsk.map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...heldAgain(getSessionById(session.id)?.integrationState), ...NO_HANDBACK_INFO });
   refreshBranchState(projectId);
-  const key = `integration_review:${session.id}:${tree}`;
-  for (let round = 0; ; round += 1) {
-    const { item, created } = requestDecision({
-      projectId,
-      dedupeKey: round ? `${key}:${round}` : key,
-      title: `Needs your yes (${MUST_ASK_ITEMS[mustAsk[0].item]}): work from ${session.id}`,
-      question: "Accepted work would do something you asked to decide yourself. Should it be combined with the rest?",
-      context: `${said}\n\nOther work goes on meanwhile.`,
-      options: [
-        { id: "allow", label: "Allow it", description: "This may happen. The work is combined once it passes its review and checks." },
-        { id: "send_back", label: "Send it back", description: "The agent takes this out, and you decide about the finished work again." },
-        { id: "keep_out", label: "Keep it out", description: "Do not combine this work." }
-      ],
-      ruleId: mustAskRule(mustAsk),
-      link: `/projects/${projectId}/sessions/${session.id}`,
-      action: { type: "integration_review", sessionId: session.id, tree },
-      mustAsk
-    });
-    if (created) break;
-    // An open question that shows something else cannot be answered for this.
-    if (item.status === "open" && JSON.stringify(item.decision!.mustAsk) === JSON.stringify(mustAsk)) break;
-    if (item.status === "open") withdrawDecision(projectId, item.decision!.dedupeKey);
+  // A question of its own, from older code, about another merge result of this work, is no longer the one to answer.
+  for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
+    const action = item.decision?.action;
+    if (action?.type === "integration_review" && action.sessionId === session.id && action.tree !== tree) withdrawDecision(projectId, item.decision!.dedupeKey);
   }
   logger.info("integration waits for the owner", { projectId, sessionId: session.id, effects: mustAsk.map(({ key: effect }) => effect) });
   recordAutopilotEvent({ projectId, ruleId: mustAskRule(mustAsk), kind: "blocked", summary: `Did not combine ${session.id} into ${INTEGRATION_BRANCH}`, outcome: said, refs: { sessionId: session.id } });

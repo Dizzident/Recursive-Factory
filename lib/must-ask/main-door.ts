@@ -17,14 +17,16 @@ import { resolve } from "node:path";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
-import { findMergeOverrides, resolveGitMode, runGit } from "@/lib/git-runtime";
-import type { GitRuntimeMode } from "@/lib/git-runtime";
+import { findMergeOverrides, readRemoteBranchTip, resolveGitMode, runGit } from "@/lib/git-runtime";
+import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
+  autopilotActorUserId,
   createAttentionItem,
   getAttentionItem,
+  getGithubAuthorization,
   getParentRepositoryByProjectId,
   getSystemSettings,
   listAllProjects,
@@ -103,10 +105,48 @@ const objectId = (git: Git, rev: string) => {
   return id && OBJECT_ID.test(id) ? id : undefined;
 };
 
-/** The commit `main` is at in the shared checkout: the default branch as last fetched. */
-function mainOf(projectId: string, git: Git): string | undefined {
+type MainReader = (projectId: string, mode?: GitRuntimeMode) => RuntimeResult<string> | RuntimeFailure;
+
+/**
+ * The commit GitHub's `main` is at now, read as the door reads it: through the app's own GitHub access and mirror
+ * (lib/git-network.ts), never a ref the checkout had or a value another part of the app recorded.
+ */
+const readGitHubMain: MainReader = (projectId, mode) => {
   const parent = getParentRepositoryByProjectId(projectId);
-  return parent && /^[\w./-]+$/.test(parent.defaultBranch) ? objectId(git, `refs/remotes/origin/${parent.defaultBranch}`) : undefined;
+  if (!parent || !/^[\w./-]+$/.test(parent.defaultBranch)) return { ok: false, error: "git_failure", errorDescription: "The project has no default branch the app can read." };
+  const actor = autopilotActorUserId(projectId);
+  const authorization = actor ? getGithubAuthorization(actor, parent.githubOrg) : undefined;
+  if (!authorization) return { ok: false, error: "git_failure", errorDescription: "The app has no GitHub access for this project." };
+  return readRemoteBranchTip({ projectId, cwd: projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath, githubOrg: parent.githubOrg, githubRepoName: parent.githubRepoName, branch: parent.defaultBranch, accessToken: authorization.accessToken, mode });
+};
+
+let mainReader: MainReader = readGitHubMain;
+
+/** Tests have no GitHub: they say where main is. Undefined puts back the real read. */
+export function setGitHubMainForTests(reader: MainReader | undefined): void {
+  mainReader = reader ?? readGitHubMain;
+}
+
+/** GitHub's `main`, as a commit the shared checkout has; a reason when either cannot be read. */
+function mainOf(projectId: string, git: Git, mode?: GitRuntimeMode): { main: string } | { reason: string } {
+  const read = mainReader(projectId, mode);
+  if (!read.ok) return { reason: redactText(read.errorDescription) };
+  const main = objectId(git, read.value);
+  return main === read.value ? { main } : { reason: `GitHub's main (${read.value.slice(0, 12)}) could not be found in the app's checkout.` };
+}
+
+/** Says, once while it lasts, that GitHub's main could not be read; the caller tries again at its next run. */
+function noteUnreadMain(projectId: string, what: string, reason: string): void {
+  const title = "The app could not read main on GitHub";
+  logger.warn("main on GitHub could not be read", { projectId, what, reason });
+  if (listAttentionItems({ projectIds: [projectId], status: "open" }).some((item) => item.title === title && item.detail.includes(what))) return;
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title,
+    detail: `${what} needs the commit main is at on GitHub, and it could not be read: ${reason} Nothing is taken as having no question; the app tries again at its next run.`,
+    recommendation: "If this lasts, check the project's GitHub connection."
+  });
 }
 
 /** The first-parent line from `commit` back to `main`, oldest first; undefined when `main` is not on it within MAX_STEPS. */
@@ -209,6 +249,19 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
 }
 
 /**
+ * `mayGoToMain` with `main` read from GitHub as the daily question reads it, for the operator's command
+ * (scripts/main-door.mjs). `commit` absent: rf/integration's tip. A reason, and never "allowed", when GitHub or the
+ * branch cannot be read.
+ */
+export async function mayGoToMainNow(projectId: string, commit?: string, deps: { mode?: GitRuntimeMode } = {}): Promise<MainDoorVerdict> {
+  const git = gitFor(projectId, deps.mode);
+  const at = commit ?? objectId(git, `refs/heads/${INTEGRATION_BRANCH}`) ?? "";
+  const read = mainOf(projectId, git, deps.mode);
+  if ("reason" in read) return { allowed: false, reasons: [`Main on GitHub could not be read: ${read.reason}`], open: [], commit: at };
+  return mayGoToMain({ projectId, commit: at, main: read.main }, { ...deps, git });
+}
+
+/**
  * The newest commit on rf/integration's first-parent line that may go to `main` (as read from GitHub, see `mayGoToMain`);
  * undefined when there is none beyond it.
  */
@@ -260,6 +313,20 @@ function sessionsOf(projectId: string, commits: readonly string[]): string[] {
 const dayKey = mainDoorDayKey;
 const revertsKey = mainDoorRevertsKey;
 
+/** Merges held for the owner's yes because their effect would take hold at once (holdForOwner, lib/integration.ts). */
+function heldMerges(projectId: string): Array<{ sessionId: string; tree: string; effects: MustAskEffect[] }> {
+  return listSessionsForProject(projectId).flatMap((session) => {
+    const state = session.integrationState;
+    const held = state?.mustAskHeld;
+    return session.status === "completed" && state?.status === "awaiting_review" && state.heldTree && held?.tree === state.heldTree && held.effects.length ? [{ sessionId: session.id, tree: held.tree, effects: held.effects }] : [];
+  });
+}
+
+/** Whether the day's question about work that waits was answered already, by anyone. */
+function answeredOn(projectId: string, day: string): boolean {
+  return listAttentionItems({ projectIds: [projectId], status: "answered" }).some(({ decision }) => decision?.action.type === "record_only" && decision.action.topic === "main_door" && (decision.action.day ?? decision.answer?.answeredAt.slice(0, 10)) === day);
+}
+
 /**
  * Once a day per project: one question with every group of merges since `main` that brought in effects no person allowed.
  * An earlier open question that is not exactly this one is withdrawn.
@@ -277,17 +344,32 @@ export async function raiseMainDoorQuestions(now: Date = new Date(), deps: { mod
 
 async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeMode }): Promise<void> {
   const day = now.toISOString().slice(0, 10);
-  if (readMetadataValue(dayKey(projectId)) === day || !getParentRepositoryByProjectId(projectId)) return;
+  if (!getParentRepositoryByProjectId(projectId)) return;
+  // No GitHub to read: as before, nothing runs in mock mode.
+  if (resolveGitMode(deps.mode) === "mock") return;
+  const held = heldMerges(projectId);
+  if (readMetadataValue(dayKey(projectId)) === day) {
+    // One question a day: a merge held later joins the day's question while it is open, and waits for the next day's
+    // once it was answered. Nothing else is asked again the same day.
+    if (answeredOn(projectId, day)) return;
+    const asked = new Set(openMainDoorQuestions(projectId).flatMap(({ decision }) => ((decision!.action as MainDoorAction).groups ?? []).flatMap(({ held: one }) => (one ? [`${one.sessionId}:${one.tree}`] : []))));
+    if (held.every(({ sessionId, tree }) => asked.has(`${sessionId}:${tree}`))) return;
+  }
   const git = gitFor(projectId, deps.mode);
-  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-  const main = mainOf(projectId, git);
-  if (!tip || !main) return;
+  const combined = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  if (!combined && !held.length) return;
+  const read = mainOf(projectId, git, deps.mode);
+  // The day is not marked: the next run asks again.
+  if ("reason" in read) return noteUnreadMain(projectId, "Today's question about work that waits before main", read.reason);
+  const { main } = read;
+  // No rf/integration yet: only held merges wait.
+  const tip = combined ?? main;
   writeMetadataValue(dayKey(projectId), day);
   const steps = tip === main ? [] : firstParentSteps(git, main, tip);
   const files = steps && filesOfSteps(git, steps);
   const open = tip === main ? [] : await openEffects(projectId, git, main, tip);
   const unread = !steps || !files || !open;
-  const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[] }>();
+  const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[]; held?: { sessionId: string; tree: string } }>();
   if (unread) {
     // Which merge brought it in is not known: an undo takes out all of them.
     groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: "unread:main", what: `The app could not read all of what ${INTEGRATION_BRANCH} changes since main (up to ${tip.slice(0, 12)}), so it cannot tell whether it does something that needs you.`, fingerprint: unreadFingerprint(main, tip) }] });
@@ -300,6 +382,8 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
       groups.set(key, group);
     }
   }
+  // Not combined yet: each held merge is a group of its own, after the combined work.
+  for (const { sessionId, tree, effects } of held) groups.set(`held:${sessionId}`, { effects, culprits: [], held: { sessionId, tree } });
   // An undo the owner asked for comes first: what it is for is not asked about again meanwhile.
   const pending = new Set(readReverts(projectId).flatMap(undoneFingerprints));
   // In the order they were combined, the oldest first.
@@ -309,34 +393,39 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   if (asked.length) {
     // All of it in one question: the merges are part of it, so the same effect brought in again, after an undo, is asked
     // about again, and the same groups after their question was withdrawn or answered make a new question, never none.
-    const base = `must-ask:main:${createHash("sha256").update(JSON.stringify(asked.map(({ effects, culprits }) => [effects.map(({ fingerprint }) => fingerprint).sort(), culprits]))).digest("hex").slice(0, 32)}`;
+    const base = `must-ask:main:${createHash("sha256").update(JSON.stringify(asked.map(({ effects, culprits, held: one }) => [effects.map(({ fingerprint }) => fingerprint).sort(), culprits, ...(one ? [one.sessionId, one.tree] : [])]))).digest("hex").slice(0, 32)}`;
     const { latest, nextKey } = latestQuestion(projectId, base);
     const key = latest?.status === "open" ? latest.decision!.dedupeKey : nextKey;
     keys.add(key);
-    const parts = asked.map(({ effects, culprits }) => {
+    const parts = asked.map(({ effects, culprits, held: one }) => {
+      if (one) return { effects, culprits, held: one, undo: undefined, later: [] };
       const found = files ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
       const undo = found?.steps.length ? found : undefined;
-      return { effects, culprits, undo, later: undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [] };
+      return { effects, culprits, held: undefined, undo, later: undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [] };
     });
     const several = parts.length > 1;
-    const undoable = parts.flatMap((part, index) => (part.undo ? [index] : []));
+    // A held merge is undone by keeping it out.
+    const undoable = parts.flatMap((part, index) => (part.undo || part.held ? [index] : []));
     const all = parts.flatMap(({ effects }) => effects);
-    const sessions = sessionsOf(projectId, parts.flatMap(({ culprits }) => culprits));
+    const waiting = parts.flatMap(({ held: one }) => (one ? [one.sessionId] : []));
+    const sessions = [...sessionsOf(projectId, parts.flatMap(({ culprits }) => culprits)), ...waiting];
     const items = [...new Set(all.map(({ item }) => MUST_ASK_ITEMS[item]))];
     requestDecision({
       projectId,
       dedupeKey: key,
       title: `Needs your yes before it goes live (${items.join(", ")}): ${sessions.length ? sessions.join(", ") : "combined work"}`,
-      question: `Work combined into ${INTEGRATION_BRANCH} would do ${several ? `${parts.length} things` : "something"} you asked to decide yourself. It waits there: neither it nor anything combined after it goes to main or live until you answer. Should it go live?`,
+      question: waiting.length === parts.length
+        ? `Accepted work would do ${several ? `${parts.length} things` : "something"} you asked to decide yourself, as soon as it is combined. It is not combined until you answer. Should it be?`
+        : `Work would do ${several ? `${parts.length} things` : "something"} you asked to decide yourself. What is combined into ${INTEGRATION_BRANCH} waits there: neither it nor anything combined after it goes to main or live until you answer.${waiting.length ? " Work not combined yet waits to be combined." : ""} Should it go ahead?`,
       context: [
-        ...parts.map((part, index) => describePart(projectId, part, several ? index + 1 : undefined)),
-        `If you allow ${several ? "all of it" : "it"}, it may go to main and live; a later change of the same thing asks again. If you undo ${several ? "one, or all" : "it"}, the app reverts it on ${INTEGRATION_BRANCH} with a commit of its own and nothing of it goes live; ${several ? "the rest may go live when you undo only one" : "it is asked about again if it is combined again"}.`,
-        "You are asked once a day, with everything that waits then."
+        ...parts.map((part, index) => describePart(projectId, git, part, several ? index + 1 : undefined)),
+        `If you allow ${several ? "all of it" : "it"}, it may go ahead; a later change of the same thing asks again. If you undo ${several ? "one, or all" : "it"}, the app reverts combined work on ${INTEGRATION_BRANCH} with a commit of its own, and keeps work not combined yet out, so nothing of it goes live; ${several ? "the rest may go ahead when you undo only one" : "it is asked about again if it comes again"}.`,
+        "You are asked once a day, with everything that waits then. What comes after you answered waits for the next day's question."
       ].join("\n\n"),
       options: [
         { id: "allow", label: several ? "Allow all" : "Allow it", description: `${several ? "All of it" : "It"} may go to main and live. A later change of the same thing asks again.` },
-        ...(several ? undoable.map((index) => ({ id: `undo-${index}`, label: `Undo ${index + 1} only, allow the rest`, description: `The app reverts ${index + 1} on ${INTEGRATION_BRANCH} with a commit of its own${parts[index].later.length ? ", with the later work named there" : ""}; the rest may go to main and live.` })) : []),
-        ...(undoable.length ? [{ id: "revert", label: several ? (undoable.length === parts.length ? "Undo all" : "Undo all that can be undone") : "Undo it", description: `The app reverts ${several ? "them" : "it"} on ${INTEGRATION_BRANCH} with a commit of its own${parts.some(({ later }) => later.length) ? ", with the later work named above" : ""}.` }] : [])
+        ...(several ? undoable.map((index) => ({ id: `undo-${index}`, label: `Undo ${index + 1} only, allow the rest`, description: `${parts[index].held ? `The app keeps ${index + 1} out` : `The app reverts ${index + 1} on ${INTEGRATION_BRANCH} with a commit of its own${parts[index].later.length ? ", with the later work named there" : ""}`}; the rest may go ahead.` })) : []),
+        ...(undoable.length ? [{ id: "revert", label: several ? (undoable.length === parts.length ? "Undo all" : "Undo all that can be undone") : "Undo it", description: waiting.length === parts.length ? `The app keeps ${several ? "them" : "it"} out.` : `The app reverts ${several ? "them" : "it"} on ${INTEGRATION_BRANCH} with a commit of its own${parts.some(({ later }) => later.length) ? ", with the later work named above" : ""}${waiting.length ? ", and keeps work not combined yet out" : ""}.` }] : [])
       ],
       ruleId: mustAskRule(all),
       link: `/projects/${projectId}/autonomy`,
@@ -345,9 +434,10 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
         topic: "main_door",
         main,
         tip,
+        day,
         files: [...new Set(all.flatMap(({ path }) => (path ? [path] : [])))],
         culprits: [...new Set(parts.flatMap(({ culprits }) => culprits))],
-        groups: parts.map(({ effects, culprits }) => ({ files: [...new Set(effects.flatMap(({ path }) => (path ? [path] : [])))], culprits, fingerprints: effects.map(({ fingerprint }) => fingerprint) }))
+        groups: parts.map(({ effects, culprits, held: one }) => ({ files: one ? [] : [...new Set(effects.flatMap(({ path }) => (path ? [path] : [])))], culprits, fingerprints: effects.map(({ fingerprint }) => fingerprint), ...(one ? { held: one } : {}) }))
       },
       mustAsk: all
     });
@@ -357,13 +447,14 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
 }
 
 /** One group of the daily question: what it would do, which merges brought it, what the owners said, and what an undo takes out. */
-function describePart(projectId: string, part: { effects: MustAskEffect[]; culprits: string[]; later: string[] }, number: number | undefined): string {
+function describePart(projectId: string, git: Git, part: { effects: MustAskEffect[]; culprits: string[]; later: string[]; held?: { sessionId: string } }, number: number | undefined): string {
   const { effects, culprits, later } = part;
+  if (part.held) return [`${number === undefined ? "" : `${number}. `}${describeMustAsk(effects)}`, `Work from ${part.held.sessionId}, not combined yet: this would take hold as soon as it is combined, before any deploy, so it waits for your answer. Undoing it keeps it out.`, refusedBefore(projectId, effects)].filter(Boolean).join("\n");
   const brought = culprits.length ? `Brought in by ${culprits.map((step) => { const id = sessionsOf(projectId, [step])[0]; return id ? `${id} (merge ${step.slice(0, 12)})` : `commit ${step.slice(0, 12)}`; }).join(", ")}.` : "";
   return [
     `${number === undefined ? "" : `${number}. `}${describeMustAsk(effects)}`,
     brought,
-    ownersOn(projectId, culprits),
+    ownersOn(projectId, git, culprits),
     refusedBefore(projectId, effects),
     later.length ? `Undoing it also takes out later work that changed the same files, where git cannot keep that work: ${later.join(", ")}. That work can be done again.` : ""
   ].filter(Boolean).join("\n");
@@ -373,9 +464,18 @@ function describePart(projectId: string, part: { effects: MustAskEffect[]; culpr
  * What the owners said about the merges, and what the app suggests from that. Their approval was of the work as a whole,
  * not of this effect, so the app suggests allowing it only when every owner asked approved every merge it came with.
  */
-function ownersOn(projectId: string, culprits: readonly string[]): string {
+function ownersOn(projectId: string, git: Git, culprits: readonly string[]): string {
   const sessions = culprits.map((step) => listSessionsForProject(projectId).find((session) => session.integrationState?.mergedCommit === step));
   if (!sessions.length || sessions.some((session) => !session)) return "Owners: the app has no review of all of it (a merge it did not make, or an undo). Suggested answer: none; look at it yourself.";
+  // The owners reviewed one commit of each session's branch: only when that is the one each merge brought in.
+  const other = culprits.flatMap((step, index) => {
+    const record = sessions[index]!.reviewRecord;
+    // No review at all: said below, as not approved.
+    if (!record) return [];
+    const merged = objectId(git, `${step}^2`);
+    return merged === record.commit && !record.recheck ? [] : [`${sessions[index]!.id} (reviewed ${record.commit.slice(0, 12)}${record.recheck ? ", being reviewed again" : ""}, merged ${merged ? merged.slice(0, 12) : "an unread commit"})`];
+  });
+  if (other.length) return `Owners: what they reviewed is not what was merged for ${other.join(", ")}. Suggested answer: none; look at it yourself.`;
   const approved = sessions.every((session) => session!.reviewRecord?.ownersApproved && session!.reviewRecord.ownerIds.length > 0 && !session!.integrationState?.personMustAccept);
   const owners = new Set(sessions.flatMap((session) => session!.reviewRecord?.ownerIds ?? []));
   return approved
@@ -429,17 +529,28 @@ function readReverts(projectId: string): RevertRequest[] {
 export const hasRequestedReverts = (projectId: string) => readReverts(projectId).length > 0;
 
 /** The answer to a question about work that waits before main. A yes needs nothing more: it is the stored answer itself. */
-export function answerMainDoor(item: AttentionItem, optionId: string, schedule: (projectId: string) => unknown): string {
+export async function answerMainDoor(
+  item: AttentionItem,
+  optionId: string,
+  schedule: (projectId: string) => unknown,
+  /** Lets a held merge be combined, or keeps it out (answerIntegrationReview, lib/integration.ts). */
+  decideHeld: (sessionId: string, tree: string, optionId: "allow" | "keep_out") => Promise<string> | string = () => ""
+): Promise<string> {
   const action = item.decision?.action;
   if (action?.type !== "record_only" || action.topic !== "main_door") return "Nothing to do.";
-  if (optionId === "allow") return "Allowed; it may go to main and live. A later change of the same thing asks again.";
   const one = /^undo-(0|[1-9]\d{0,3})$/.exec(optionId);
-  if (optionId !== "revert" && !one) return "Nothing was changed.";
+  if (optionId !== "allow" && optionId !== "revert" && !one) return "Nothing was changed.";
   const effects = item.decision!.mustAsk ?? [];
   // Groups, or the whole question as one when it was asked before questions held groups.
   const groups = action.groups ?? [{ files: action.files, culprits: action.culprits, fingerprints: effects.map(({ fingerprint }) => fingerprint) }];
-  const chosen = one ? [Number(one[1])] : groups.map((_group, index) => index);
+  const chosen = optionId === "allow" ? [] : one ? [Number(one[1])] : groups.map((_group, index) => index);
   if (chosen.some((index) => !groups[index])) return "Nothing was changed.";
+  // Merges that waited for this answer: kept out when undone, and otherwise free to be combined, where the integration
+  // worker still finds the person's yes itself before it combines anything.
+  const notes: string[] = [];
+  for (const [index, { held }] of groups.entries()) if (held) notes.push(await decideHeld(held.sessionId, held.tree, chosen.includes(index) ? "keep_out" : "allow"));
+  const said = notes.filter(Boolean).map((note) => ` ${note}`).join("");
+  if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said}`;
   const requests = readReverts(item.projectId);
   for (const index of chosen) {
     const { files, culprits, fingerprints } = groups[index];
@@ -451,9 +562,10 @@ export function answerMainDoor(item: AttentionItem, optionId: string, schedule: 
   }
   writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
   schedule(item.projectId);
+  if (chosen.every((index) => groups[index].held)) return `${one ? `Kept ${Number(one[1]) + 1} out; the rest may go ahead.` : "Kept out."}${said}`;
   return one
-    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go to main and live.`
-    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.`;
+    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said}`
+    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said}`;
 }
 
 /**
@@ -466,10 +578,16 @@ export function applyRequestedReverts(projectId: string, deps: { mode?: GitRunti
   const requests = readReverts(projectId);
   if (!requests.length) return undefined;
   const git = gitFor(projectId, deps.mode);
+  const read = mainOf(projectId, git, deps.mode);
+  // Not a try: the undos wait, and the next run tries again.
+  if ("reason" in read) {
+    noteUnreadMain(projectId, "Undoing the work you rejected", read.reason);
+    return undefined;
+  }
   let head: string | undefined;
   const left: RevertRequest[] = [];
   for (const request of requests) {
-    const done = revertOne(projectId, git, request);
+    const done = revertOne(projectId, git, request, read.main);
     if (done.ok) {
       head = done.commit ?? head;
       continue;
@@ -491,10 +609,9 @@ export function applyRequestedReverts(projectId: string, deps: { mode?: GitRunti
   return head;
 }
 
-function revertOne(projectId: string, git: Git, request: RevertRequest): { ok: true; commit?: string } | { ok: false; reason: string } {
-  const main = mainOf(projectId, git);
+function revertOne(projectId: string, git: Git, request: RevertRequest, main: string): { ok: true; commit?: string } | { ok: false; reason: string } {
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-  if (!main || !tip) return { ok: false, reason: "main or the integration branch could not be read." };
+  if (!tip) return { ok: false, reason: "The integration branch could not be read." };
   const steps = tip === main ? [] : firstParentSteps(git, main, tip);
   const files = steps && filesOfSteps(git, steps);
   if (!steps || !files) return { ok: false, reason: `The steps of ${INTEGRATION_BRANCH} since main could not be read.` };

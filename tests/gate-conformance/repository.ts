@@ -10,6 +10,7 @@ import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { getDb } from "@/lib/db/connection";
 import { createPlaybook, getParentRepositoryByProjectId, getSystemSettings, hasProjectAccess, listPlaybooks, patchSession } from "@/lib/mock-db";
+import { setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { QUALITY_MANAGER_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, setPolicy } from "../autonomy-helpers";
@@ -124,6 +125,9 @@ export function finishedSession(input: { files: Files; said?: string; uncommitte
 
 /** The commit main is at, as GitHub would say: in these tests, the shared checkout's `origin/<default>`. */
 export const mainTip = () => git(shared(), "rev-parse", `refs/remotes/origin/${defaultBranch()}`);
+
+/** The door reads main from GitHub (lib/must-ask/main-door.ts); in these tests the shared checkout's `origin/<default>` stands in for it. Undo with `setGitHubMainForTests(undefined)`. */
+export const githubMainIsMainTip = () => setGitHubMainForTests(() => ({ ok: true, value: mainTip() }));
 
 export const integrationTip = () => {
   try {

@@ -15,8 +15,10 @@ import type { ActorKind, AttentionItem, IntegrationState, Session } from "@/lib/
 import { allowedBy, allowedMustAsk, MUST_ASK_YES } from "./answers";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
+import { PLACES } from "./places";
 import { readChangedFiles } from "./read";
 import type { ReadGit } from "./read";
+import { NO_EFFECT_ENTRY, NO_EFFECT_SETTLES } from "./settle";
 
 export { takesEffectAtMerge, takesEffectWhenPushed } from "./when";
 
@@ -69,12 +71,19 @@ const AUDIT_DEPTH = 5000;
  * they settled, lib/autonomy/skipped-questions.ts), in this project. The owners settle an effect only when they did so
  * twice for one session: on the finished work and again on its exact merge (decision 0057).
  */
+/** The places the owners may settle today, as `path#name`. */
+const SETTLE_PLACES = new Set(PLACES.filter(({ settle }) => settle).map(({ path, name }) => `${path}#${name}`));
+
 export function answeredFingerprints(projectId: string): Set<string> {
   const known = allowedFingerprints(projectId);
   const stages = new Map<string, Set<string>>();
   for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) {
-    const { where, sessionId, fingerprints } = entry.refs ?? {};
+    const { where, sessionId, fingerprints, verdicts, places } = entry.refs ?? {};
     if (entry.ruleId !== "owners_settled_rule" || !sessionId || (where !== "Finished work" && where !== "Merge")) continue;
+    // Only what meets today's rules: every owner said "stricter" (or "changes no decision" while that counts), and only at
+    // places the owners may settle today. A record of older code says neither, and then the matter is open again.
+    if (!(verdicts === "stricter" || (verdicts === "mixed" && NO_EFFECT_SETTLES))) continue;
+    if (!places || !places.split(",").every((place) => SETTLE_PLACES.has(place) || (NO_EFFECT_SETTLES && place.startsWith(NO_EFFECT_ENTRY)))) continue;
     for (const fingerprint of fingerprints?.split(",") ?? []) {
       if (!fingerprint) continue;
       const seen = stages.get(`${sessionId}\0${fingerprint}`) ?? new Set<string>();

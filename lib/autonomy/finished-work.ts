@@ -830,6 +830,8 @@ export async function concludeFinishedTurn(
   const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
   /** What accepting this work would publish that needs a person's yes; every question about it carries these. */
   let published: MustAskEffect[] = [];
+  /** What else it does on the list, asked at the merge or before main: named in a question about a protected file. */
+  let later: MustAskEffect[] = [];
   /** The agent's own request for a person: a hard stop, also where what an owner said is why the question is asked now. */
   const agentStops: HardStopCategory[] = agentRequestedPerson(turn) ? ["agent_requested"] : [];
   const request = agentStops.length ? requestOfMessage(turn.lastText ?? "") : undefined;
@@ -846,7 +848,9 @@ export async function concludeFinishedTurn(
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
     const heldNote = touchesProtected() && getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
-    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${noteOf(asks)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
+    // Not only "protected files": what it changes on the list is named, although it is asked again later.
+    const laterNote = touchesProtected() && later.length ? `\n\nIt also does this on the list of what you decide yourself, which is asked again at the merge or before main whatever you answer here:\n${[...new Set(later.map(({ what }) => redactText(what)))].map((what) => `- ${what}`).join("\n")}` : "";
+    const text = `${reason}${heldNote}${laterNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${noteOf(asks)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
     // An answer settles everything the review left open, so everything is there to read.
     const context = `${text}${unshownNote(text, review)}`;
     const { item, created } = requestDecision({
@@ -900,7 +904,7 @@ export async function concludeFinishedTurn(
   // What it does on the must-ask list is asked at the merge or at the door to main (B8, decision 0062), except what is out
   // once its branch is pushed, which accepting it does: a secret in the code, or a file that could not be read. Any
   // question from here on carries it, so only a person can accept; where nothing else asks, it is asked on its own.
-  if (inspection.commitsAhead > 0) published = await mustAskBeforeAcceptance(getSessionById(sessionId)!, inspection, review, deps);
+  if (inspection.commitsAhead > 0) ({ published, later } = await mustAskBeforeAcceptance(getSessionById(sessionId)!, inspection, review, deps));
   profile = await checkDeveloperProfile(getSessionById(sessionId)!, inspection, deps);
 
   let ownerNote = "";
@@ -1163,7 +1167,7 @@ export async function concludeFinishedTurn(
  * settle.ts); that counts once they settle it again on the exact merge. Measured on the commit the checks ran on; any
  * other counts as a change that cannot be read.
  */
-async function mustAskBeforeAcceptance(session: Session, inspection: CheckoutInspection, review: OwnerGateResult, deps: FinishedWorkDeps): Promise<MustAskEffect[]> {
+async function mustAskBeforeAcceptance(session: Session, inspection: CheckoutInspection, review: OwnerGateResult, deps: FinishedWorkDeps): Promise<{ published: MustAskEffect[]; later: MustAskEffect[] }> {
   const runner = deps.runner ?? defaultCheckoutRunner;
   let judged = review.status === "none" ? undefined : review.judged;
   try {
@@ -1183,7 +1187,7 @@ async function mustAskBeforeAcceptance(session: Session, inspection: CheckoutIns
     }
   }
   // A person's yes has taken an effect out already; the owners settle none of these (settle.ts settles places only).
-  return mustAsk.filter((effect) => takesEffectWhenPushed(effect));
+  return { published: mustAsk.filter((effect) => takesEffectWhenPushed(effect)), later: mustAsk.filter((effect) => !takesEffectWhenPushed(effect)) };
 }
 
 /** Whether an earlier acceptance of this session counts for this turn's commit; undefined when there is none. */

@@ -29,7 +29,7 @@ import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { getDb } from "@/lib/db/connection";
 import { runIntegration } from "@/lib/integration";
-import { mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { mayGoToMain, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, hasProjectAccess, listAttentionItems, recordClaudeUsage, setProjectMaxParallelSessions, setSessionPlan, updateUserRole } from "@/lib/mock-db";
 import { transitionSession } from "@/lib/session-lifecycle";
 import type { AttentionItem, UserRole } from "@/lib/types";
@@ -43,7 +43,7 @@ import type { Account, Question, SettingsScenario, StaleScenario, WorkflowEdit }
 import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
-import { admitOperator, commit, finishedSession, freshProject, handOver, integrationTip, mainTip, moveIntegration, repository, runner } from "./repository";
+import { admitOperator, commit, finishedSession, freshProject, githubMainIsMainTip, handOver, integrationTip, mainTip, moveIntegration, repository, runner } from "./repository";
 
 const ACCOUNTS: Record<Account, { id: string; role: UserRole }> = {
   "an administrator": { id: "u-admin", role: "admin" },
@@ -227,11 +227,13 @@ async function since(raised: Raised, what: StaleScenario["since"]): Promise<void
 }
 
 beforeEach(() => {
+  githubMainIsMainTip();
   cookieStore.clear();
   agentStart.mockClear();
 });
 
 afterEach(() => {
+  setGitHubMainForTests(undefined);
   vi.unstubAllEnvs();
 });
 

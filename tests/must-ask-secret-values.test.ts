@@ -17,6 +17,15 @@ const pem = (type: "ed25519" | "rsa" | "ec", format: "pkcs8" | "sec1" = "pkcs8")
       : generateKeyPairSync("ed25519")
   ).privateKey.export({ type: format, format: "pem" }) as string;
 
+/** The older encrypted form, with its `Proc-Type` and `DEK-Info` lines. */
+const encrypted = (type: "rsa" | "ec") =>
+  (type === "rsa" ? generateKeyPairSync("rsa", { modulusLength: 1024 }) : generateKeyPairSync("ec", { namedCurve: "prime256v1" })).privateKey.export({ type: type === "rsa" ? "pkcs1" : "sec1", format: "pem", cipher: "aes-256-cbc", passphrase: "made up here" }) as string;
+const joined = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => JSON.stringify(`${line}\n`))
+    .join(" +\n  ");
+
 const keys = (text: string) => secretsIn(text).filter(({ kind }) => kind === "private key");
 
 describe("private keys", () => {
@@ -46,6 +55,11 @@ describe("private keys", () => {
     ["an encrypted RSA key in the older form, in one string", () => JSON.stringify(generateKeyPairSync("rsa", { modulusLength: 1024 }).privateKey.export({ type: "pkcs1", format: "pem", cipher: "aes-256-cbc", passphrase: "made up here" }))],
     // A random text this long holds such words by chance; it is still a key.
     ["an RSA key whose random part happens to hold a word like test", () => pem("rsa").replace(/\n([A-Za-z0-9+/]{20})[A-Za-z0-9+/]{10}/, "\n$1TestSecrt")],
+    ["an encrypted RSA key in the older form, put together from strings", () => joined(encrypted("rsa"))],
+    ["an encrypted EC key in the older form, put together from strings", () => joined(encrypted("ec"))],
+    ["an encrypted RSA key in the older form, as lines joined in code", () => `${JSON.stringify(encrypted("rsa").split("\n"))}.join("\\n")`],
+    ["an encrypted EC key in the older form, as lines joined in code", () => `${JSON.stringify(encrypted("ec").split("\n"))}.join("\\n")`],
+    ["an Ed25519 key whose random part stands on a line that starts like a header", () => pem("ed25519").replace("-----\n", "-----\nDEK-Info: ")],
     ["an Ed25519 key in OpenSSH's form", () => `-----BEGIN OPENSSH PRIVATE KEY-----\n${randomBytes(300).toString("base64").replace(/(.{70})/g, "$1\n")}\n-----END OPENSSH PRIVATE KEY-----\n`]
   ])("%s is found", (_name, make) => {
     expect(keys(make())).toHaveLength(1);

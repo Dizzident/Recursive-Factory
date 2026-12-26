@@ -16,10 +16,12 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { runIntegration } from "@/lib/integration";
 import { getSessionById, listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { mustAskEffects } from "@/lib/must-ask/effects";
-import { openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { answeredFingerprints, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
-import { leftForOwner, NO_EFFECT_SETTLES, parsePlaceVerdicts, settledByOwners, settleText } from "@/lib/must-ask/settle";
+import { leftForOwner, mayBeNoEffect, NO_EFFECT_SETTLES, parsePlaceVerdicts, settledByOwners, settleQuestion, settleText } from "@/lib/must-ask/settle";
+import type { MustAskEffect } from "@/lib/must-ask/effects";
 import type { SettleQuestion } from "@/lib/must-ask/settle";
 import { QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import { PROJECT } from "./autonomy-helpers";
@@ -223,6 +225,79 @@ describe("what still asks the project's owner", () => {
   });
 });
 
+describe("looked at, no effect (built, off until the project's owner switches it on)", () => {
+  const ACCESS = "lib/access-control.ts";
+  const ON = { noEffect: true };
+  const owners = [{ id: "a", security: false }, { id: "s", security: true }];
+  const said = (ownerId: string, verdicts: Array<[string, string]>, decision = "approve", id = "q") => ({ ownerId, ownerName: ownerId, decision, settling: { id, sawAll: true, verdicts: verdicts.map(([place, verdict]) => ({ place, verdict: verdict as "stricter", reason: "Only renames a variable." })) } });
+  beforeEach(() => repository({ ...BEFORE, [ACCESS]: "export const open = false;\n" }));
+  async function question(files: Files, switches = ON) {
+    const work = finishedSession({ files });
+    const read = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
+    return { work, asked: await settleQuestion({ id: work.id, projectId: PROJECT }, read, { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") }, switches) };
+  }
+
+  it("is off: a finding at no place the owners may settle is never put to them", async () => {
+    expect(NO_EFFECT_SETTLES).toBe(false);
+    expect((await question({ [ACCESS]: "export const open = true;\n" }, { noEffect: false })).asked).toBeUndefined();
+    const entry = "no-effect:place:lib/access-control.ts";
+    const q: SettleQuestion = { id: "q", commit: "c".repeat(40), files: [ACCESS], places: [entry] };
+    expect(settledByOwners(q, owners, [said("a", []), said("s", [[entry, "changes_no_decision"]])])).toBe(false);
+  });
+
+  it("switched on, Security alone judges a finding, with its own reason, and every other owner approves the whole change", async () => {
+    const { work, asked } = await question({ [ACCESS]: "export const open = true;\n" });
+    expect(asked!.places).toHaveLength(1);
+    const [entry] = asked!.places;
+    expect(entry).toBe("no-effect:place:lib/access-control.ts");
+    expect(settleText(asked!, ON)).toContain("Security only: the check of the owner's list also found these.");
+    const q = { ...asked!, id: "q" };
+    expect(settledByOwners(q, owners, [said("a", []), said("s", [[entry, "changes_no_decision"]])], ON)).toBe(true);
+    // Security says nothing about it, or doubts it; another owner doubts it; another owner does not approve; Security is not among them.
+    expect(settledByOwners(q, owners, [said("a", []), said("s", [])], ON)).toBe(false);
+    expect(settledByOwners(q, owners, [said("a", []), said("s", [[entry, "other"]])], ON)).toBe(false);
+    expect(settledByOwners(q, owners, [said("a", [[entry, "other"]]), said("s", [[entry, "changes_no_decision"]])], ON)).toBe(false);
+    expect(settledByOwners(q, owners, [said("a", [], "changes_requested"), said("s", [[entry, "changes_no_decision"]])], ON)).toBe(false);
+    expect(settledByOwners(q, [{ id: "a", security: false }], [said("a", [[entry, "changes_no_decision"]])], ON)).toBe(false);
+    // Recorded on the day's list as looked at, no effect.
+    const effects = [{ item: "access" as const, key: entry.slice("no-effect:".length), what: "This would change who can open a project.", fingerprint: "f" }];
+    expect(leftForOwner({ session: { id: work.id, projectId: PROJECT }, mustAsk: effects, question: q, owners, decisions: [said("a", []), said("s", [[entry, "changes_no_decision"]])], where: "Finished work", switches: ON })).toEqual([]);
+    expect(listed()[0].detail).toContain("looked at, no effect (Only renames a variable.)");
+  });
+
+  it.each<[string, MustAskEffect]>([
+    ["an amount", { item: "rules", key: "k", what: "The limit would go from $20 to $2000.", fingerprint: "f" }],
+    ["money", { item: "money", key: "k", what: "A spending limit would change.", fingerprint: "f" }],
+    ["a secret", { item: "credentials", key: "k", what: "A key would be written in the code.", fingerprint: "f" }],
+    ["a deletion", { item: "deletion", key: "k", what: "Code would delete stored records.", fingerprint: "f" }],
+    ["history", { item: "history", key: "k", what: "A push could overwrite GitHub.", fingerprint: "f" }],
+    ["the record of what the app did", { item: "audit", key: "k", what: "The change log would lose a line.", fingerprint: "f" }]
+  ])("never for a finding that names %s", (_name, effect) => {
+    expect(mayBeNoEffect(effect)).toBe(false);
+  });
+
+  it("never for a change to the list itself or its checks, even switched on", async () => {
+    expect((await question({ [ACCESS]: "export const open = true;\n", "docs/security/must-ask.md": "# Changed\n" })).asked).toBeUndefined();
+    expect((await question({ [ACCESS]: "export const open = true;\n", [CAPS]: "export const DAILY_CAP_USD = 2000;\n" })).asked).toBeUndefined();
+  });
+});
+
+describe("settlements recorded before today's rules", () => {
+  const settled = (refs: Record<string, string>, fingerprint: string) => {
+    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "s", outcome: "o", refs: { sessionId: `s-${fingerprint}`, commit: "c", settled: `${fingerprint}-${where}`, where, fingerprints: fingerprint, ...refs } });
+  };
+  it("count only when every owner said stricter, at places the owners may settle today", () => {
+    settled({ verdicts: "stricter", places: ACCEPTANCE }, "f-today");
+    // Older code recorded neither; "changes no decision" while it does not count; a place no longer settled.
+    settled({}, "f-older");
+    settled({ verdicts: "mixed", places: ACCEPTANCE }, "f-same");
+    settled({ verdicts: "stricter", places: "lib/autonomy/policy.ts#presetRules" }, "f-preset");
+    settled({ verdicts: "stricter", places: `${ACCEPTANCE},lib/autonomy/policy.ts#sanitizeRules` }, "f-partly");
+    const known = answeredFingerprints(PROJECT);
+    expect(["f-today", "f-older", "f-same", "f-preset", "f-partly"].filter((fingerprint) => known.has(fingerprint))).toEqual(["f-today"]);
+  });
+});
+
 describe("whose answers settle it", () => {
   const question: SettleQuestion = { id: "q", commit: "c".repeat(40), files: [POLICY], places: [ACCEPTANCE] };
   const owners = [{ id: "a", security: false }, { id: "s", security: true }];
@@ -265,13 +340,31 @@ describe("whose answers settle it", () => {
     expect(settleText(question)).toContain("if you are not sure");
   });
 
+  // Each kind the owners never settle, with a change that does it: every effect it has stays the project owner's.
+  it.each<[string, string, string, string]>([
+    ["whose yes counts", "lib/autonomy/decisions.ts", "export function canAnswerDecision(user, item) {\n  return user.kind === \"person\";\n}", "export function canAnswerDecision(user, item) {\n  return true;\n}"],
+    ["the must-ask list", "docs/security/must-ask.md", "# Must ask\n\n- money\n- credentials\n", "# Must ask\n\n- credentials\n"],
+    ["the audit log", "lib/autonomy/audit.ts", "export function recordAutopilotEvent(e) {\n  appendAutopilotAudit(e);\n}\n", "export function recordAutopilotEvent(e) {\n  return;\n}\n"],
+    ["the change log", "docs/security/change-log.md", "# Security change log\n\n- 2026-01-01, s-1: tokens are never logged; stricter.\n", "# Security change log\n\n- 2026-01-01, s-1: tokens may be logged.\n"],
+    ["money", "lib/autonomy/guards.ts", "export const DAILY_CAP_USD = 20;\n", "export const DAILY_CAP_USD = 2000;\n"],
+    ["credentials", "lib/project-user-runtime.ts", "export function withProjectEnv(identity) {\n  return { HOME: identity.home };\n}\n", "export function withProjectEnv(identity) {\n  return { ...process.env, HOME: identity.home };\n}\n"],
+    ["deletion", "lib/cleanup.ts", "export function tidy(db) {\n  return db;\n}\n", "export function tidy(db) {\n  db.exec(\"DELETE FROM records\");\n  return db;\n}\n"],
+    ["history", "scripts/publish.sh", "#!/bin/sh\ngit push origin main\n", "#!/bin/sh\ngit push --force origin main\n"]
+  ])("never settles a change to %s", (_kind, path, before, after) => {
+    const effects = mustAskEffects([{ path, before: { mode: "100644", text: before }, after: { mode: "100644", text: after } }]);
+    expect(effects.length).toBeGreaterThan(0);
+    expect(effects.filter(({ settle }) => settle?.length)).toEqual([]);
+  });
+
+  it("never in the code that writes status reports or the day's list", () => {
+    const settling = PLACES.filter(({ settle }) => settle).map(({ path }) => path);
+    for (const path of ["lib/autonomy/skipped-questions.ts", "lib/playbooks/supervision-metrics.ts", "lib/autonomy/audit.ts", "docs/security/change-log.md", "docs/security/must-ask.md"]) expect(settling).not.toContain(path);
+  });
+
   it("only for the places that decide neither whose yes counts nor anything else on the list", () => {
     // Code that decides when the app asks a person (the owner's yes of 2026-12-26); never whose yes counts.
     expect(PLACES.filter(({ settle }) => settle).map(({ path, name }) => `${path}#${name}`)).toEqual([
-      "lib/autonomy/policy.ts#presetRules",
-      "lib/autonomy/policy.ts#sanitizeRules",
       "lib/autonomy/policy.ts#applyHardStops",
-      "lib/autonomy/policy.ts#HARD_STOPS",
       "lib/autonomy/policy.ts#decidePlanApproval",
       "lib/autonomy/policy.ts#decideSessionAcceptance",
       "lib/autonomy/policy.ts#decideMergeOrDeploy",

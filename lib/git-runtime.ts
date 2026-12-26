@@ -5,6 +5,7 @@ import {
   addSubmoduleFromGitHub,
   cloneFromGitHub,
   fetchBranchFromGitHub,
+  readBranchFromGitHub,
   githubRemoteUrl,
   mirrorDefaultHasHeld,
   pushParentDefaultBranchToGitHub,
@@ -257,6 +258,26 @@ export function fetchRemoteBranch(input: {
     return { ok: true, value: null };
   }
   return fetchBranchFromGitHub(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    checkoutPath: input.cwd,
+    branch: input.branch
+  });
+}
+
+/** The commit GitHub's branch is at now, with its history brought into the checkout. Never a ref read before. */
+export function readRemoteBranchTip(input: {
+  projectId: string;
+  cwd: string;
+  githubOrg: string;
+  githubRepoName: string;
+  branch: string;
+  accessToken: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<string> | RuntimeFailure {
+  if (resolveMode(input.mode) === "mock") {
+    return { ok: false, error: "git_failure", errorDescription: "GitHub is not read in mock mode." };
+  }
+  return readBranchFromGitHub(networkContext(input.projectId, input.accessToken), {
     repository: { owner: input.githubOrg, name: input.githubRepoName },
     checkoutPath: input.cwd,
     branch: input.branch

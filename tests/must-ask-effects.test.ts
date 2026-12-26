@@ -39,6 +39,8 @@ const PKG = (scripts: Record<string, string>, more = {}) => JSON.stringify({ scr
 const ANSWERS = (more = "") => `export async function answerDecision(input) {\n  const outcome = decide(input);\n  setDecisionOutcome(item.id, outcome);\n${more}  recordAutopilotEvent({ projectId: item.projectId });\n  return outcome;\n}`;
 /** The shape of `runAsProjectUser` (a9e118cc): who runs it, with what, comes from the project's identity. */
 const RUNS = (more = "", name = "runAsProjectUser") => `export function ${name}(input) {\n  const identity = resolveProjectUnixIdentity(input.projectId);\n  const result = spawnSync(input.command, input.args, {\n    uid: identity.uid,\n    gid: identity.gid,\n    input: input.input,\n${more}    env: withProjectEnv(identity)\n  });\n  return result;\n}`;
+/** `runAsProjectUser` with the time limit it has had since a9e118cc. */
+const LIMITED = '    ...(input.timeoutMs === undefined ? {} : { timeout: input.timeoutMs, killSignal: "SIGKILL" as const }),\n';
 const ROUTE = (body: string) => `import { requireSessionUser } from "@/lib/auth";\nexport async function GET() {\n${body}  return Response.json({ ok: true });\n}\n`;
 
 /** Code that stores accounts, and the check of whose a yes is. */
@@ -327,6 +329,12 @@ const ASKS: Row[] = [
   // Near misses of what only tells the queue (8a32f2c8) or only stops a process sooner (a9e118cc).
   ["the queue told with a call in what it is given", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  emitDispatchEvent(item.projectId, grant(input));\n"), ["rules place"]],
   ["the queue told and awaited", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  await emitDispatchEvent(item.projectId, kind);\n"), ["rules place"]],
+  ["the queue told as the whole body of an if, so what follows runs always", "lib/autonomy/decisions.ts", "export async function answerDecision(input) {\n  const outcome = decide(input);\n  if (input.kind === \"person\") return outcome;\n  return fail(input);\n}", "export async function answerDecision(input) {\n  const outcome = decide(input);\n  if (input.kind === \"person\") return outcome;\n  return fail(input);\n}".replace("return outcome;", "emitDispatchEvent(input.projectId, kind);\n  return outcome;"), ["rules place"]],
+  ["a log line as the whole body of an if, so what follows runs always", "lib/autonomy/decisions.ts", "export async function answerDecision(input) {\n  const outcome = decide(input);\n  if (input.kind === \"person\") return outcome;\n  return fail(input);\n}", "export async function answerDecision(input) {\n  const outcome = decide(input);\n  if (input.kind === \"person\") return outcome;\n  return fail(input);\n}".replace("return outcome;", "logger.info(\"x\", { projectId });\n  return outcome;"), ["rules place"]],
+  ["a log line that runs something", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS('  logger.info("x", markAccepted(item, "person"));\n'), ["rules place"]],
+  ["a log line that decides between values", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS('  logger.info("x", { who: input.kind ?? grant(item) });\n'), ["rules place"]],
+  ["the queue told under a name another call was given", "lib/autonomy/decisions.ts", `import { setDecisionOutcome as emitDispatchEvent } from "x";\n${ANSWERS()}`, `import { setDecisionOutcome as emitDispatchEvent } from "x";\n${ANSWERS("  emitDispatchEvent(item.id, outcome);\n")}`, ["rules place"]],
+  ["a log line under a logger that is something else", "lib/autonomy/decisions.ts", `const logger = { info: markAccepted };\n${ANSWERS()}`, `const logger = { info: markAccepted };\n${ANSWERS('  logger.info(item, "person");\n')}`, ["rules place"]],
   ["the queue told with something awaited in what it is given", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  emitDispatchEvent(item.projectId, await kind);\n"), ["rules place"]],
   ["the queue told with something set in it", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  emitDispatchEvent((item.kind = kind));\n"), ["rules place"]],
   ["a look-alike of the call that tells the queue", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  emitDispatchEvents(item.projectId, kind);\n"), ["rules place"]],
@@ -339,6 +347,13 @@ const ASKS: Row[] = [
   ["a process given an open file", "lib/project-user-runtime.ts", RUNS(), RUNS('    stdio: ["pipe", input.stdoutFd, "pipe"],\n'), ["credentials place"]],
   ["a time limit worked out by a call", "lib/project-user-runtime.ts", RUNS(), RUNS("    timeout: pick(input),\n"), ["credentials place"]],
   ["a time limit given by whatever the caller spreads in", "lib/project-user-runtime.ts", RUNS(), RUNS("    ...input.limits,\n"), ["credentials place"]],
+  ["a time limit taken back by a later setting", "lib/project-user-runtime.ts", RUNS(LIMITED), RUNS(LIMITED + "    timeout: input.never,\n"), ["credentials place"]],
+  ["a signal that does not end the process, beside a time limit", "lib/project-user-runtime.ts", RUNS(LIMITED), RUNS(LIMITED + "    killSignal: \"SIGKILL\",\n"), ["credentials place"]],
+  ["a signal that does not end the process", "lib/project-user-runtime.ts", RUNS(), RUNS('    timeout: 1000,\n    killSignal: "SIGWINCH",\n'), ["credentials place"]],
+  ["a time limit of nothing", "lib/project-user-runtime.ts", RUNS(), RUNS("    timeout: undefined,\n"), ["credentials place"]],
+  ["a time limit of zero", "lib/project-user-runtime.ts", RUNS(), RUNS("    timeout: 0,\n"), ["credentials place"]],
+  ["a time limit that is a name", "lib/project-user-runtime.ts", RUNS(), RUNS("    timeout: LIMIT,\n"), ["credentials place"]],
+  ["a time limit where a spread could set one", "lib/project-user-runtime.ts", RUNS("    ...input.options,\n"), RUNS("    ...input.options,\n    timeout: 1000,\n"), ["credentials place"]],
   ["a time limit whose condition calls something", "lib/project-user-runtime.ts", RUNS(), RUNS("    ...(grant(input) ? {} : { timeout: input.timeoutMs }),\n"), ["credentials place"]],
   ["a time limit in place of the user", "lib/project-user-runtime.ts", RUNS(), RUNS().replace("    uid: identity.uid,\n", "    timeout: input.timeoutMs,\n"), ["credentials place"]],
   ["a time limit where the files of a project are given away", "lib/project-user-runtime.ts", RUNS("", "applyProjectOwnership"), RUNS("    timeout: input.timeoutMs,\n", "applyProjectOwnership"), ["credentials place"]],
@@ -413,12 +428,13 @@ const QUIET: Row[] = [
   ["other words for such a call", "app/(workspace)/account/actions.ts", "changeUserPassword(a);", "changeUserPassword(b);", []],
   ["such a function only imported", "lib/x.ts", "", 'import { a, inviteUser } from "@/lib/mock-db";\nimport type { inviteUser } from "@/lib/mock-db";', []],
   // 8a32f2c8: answering a question now also tells the queue to look again; who answers and what counts stay the same.
+  ["a log line with what it shows turned into text", "lib/autonomy/decisions.ts", `const logger = getLogger("decisions");\n${ANSWERS()}`, `const logger = getLogger("decisions");\n${ANSWERS('  logger.error("could not answer", { projectId: item.projectId, error: serializeError(error), ...context });\n')}`, []],
   ["the queue told that a question was answered", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS('  emitDispatchEvent(item.projectId, "decision_answered");\n'), []],
   // a9e118cc: a command run for a project may now be stopped after a while; as which user and with what stays the same.
   ["a time limit for a process run for a project", "lib/project-user-runtime.ts", RUNS(), RUNS('    ...(input.timeoutMs === undefined ? {} : { timeout: input.timeoutMs, killSignal: "SIGKILL" as const }),\n'), []],
   // As in a9e118cc: beside a spread of the same shape, which a plain comparison of the ends would read into the new run.
   ["a time limit beside another setting of the same shape", "lib/project-user-runtime.ts", RUNS("    ...(input.stdoutFd === undefined ? {} : { stdio: input.stdio }),\n"), RUNS('    ...(input.timeoutMs === undefined ? {} : { timeout: input.timeoutMs, killSignal: "SIGKILL" as const }),\n    ...(input.stdoutFd === undefined ? {} : { stdio: input.stdio }),\n'), []],
-  ["a time limit written out", "lib/project-user-runtime.ts", RUNS(), RUNS("    timeout: input.timeoutMs,\n    killSignal: SIGNAL,\n"), []],
+  ["a time limit written out", "lib/project-user-runtime.ts", RUNS(), RUNS('    timeout: input.timeoutMs,\n    killSignal: "SIGTERM",\n'), []],
   ["a time limit for the other way of running one", "lib/project-user-runtime.ts", RUNS("", "runAsProjectUserAsync"), RUNS("    timeout: 60000,\n", "runAsProjectUserAsync"), []],
   ["what the answering of a question writes to the log", "lib/autonomy/decisions.ts", 'async function answerDecision(a) {\n  logger.info("a");\n  return a;\n}', 'async function answerDecision(a) {\n  logger.info("b");\n  return a;\n}', []],
   ["a plain push", "lib/a.ts", "", "run([\"push\", \"--no-verify\", \"origin\", `${sha}:refs/heads/${branch}`]);", []],

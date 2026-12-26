@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Bundles the agent host, its control tool, the maintenance check, the review replay and the paid smoke check into plain
-// JavaScript, so they run with plain `node`:
+// Bundles the agent host, its control tool, the maintenance check, the review replay, the rollback hold, the report of
+// what waits before main and the paid smoke check into plain JavaScript, so they run with plain `node`:
 //
 //   node scripts/build-agent-host.mjs [outDir]      (default: dist/, also `npm run build:agent-host`)
 //
@@ -23,6 +23,7 @@ const ENTRIES = {
   "maintenance-check.js": "scripts/maintenance-check.mjs",
   "replay-owner-reviews.js": "scripts/replay-owner-reviews.mjs",
   "hold-for-rollback.js": "scripts/hold-for-rollback.mjs",
+  "main-door.js": "scripts/main-door.mjs",
   // Loaded by scripts/smoke-reviewer-schemas.mjs where Rolldown is not installed.
   "isolation-smoke.js": "lib/claude/isolation-smoke.ts"
 };

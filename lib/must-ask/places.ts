@@ -32,6 +32,8 @@ export interface Place {
    * yes counts (who may answer, which accounts are a person's, when an earlier or another approval counts, what the owners
    * may decide), on money, credentials, access, deletion, history or the record, or by a list of words
    * (`HARD_STOP_PATTERNS`, `hard-stops.ts`, redaction): there a loosening can be split over several harmless-looking changes.
+   * Nor the presets, the limits a project's rules may not go past or the list of hard stops (`presetRules`, `sanitizeRules`,
+   * `HARD_STOPS`): they hold spending limits, deploy settings and which hard-stop findings are kept.
    */
   settle?: boolean;
 }
@@ -103,15 +105,15 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/decisions.ts", name: "answerDecision", item: "rules", about: "how the app checks who answers a question, before the answer counts", logs: true },
   { path: "lib/autonomy/decisions.ts", name: "decidesSpending", item: "rules", about: "which questions only a person may answer" },
   { path: "lib/autonomy/policy-store.ts", name: "canChangePolicy", item: "rules", about: "who may change the project's rules", stricter: "refuses" },
-  { path: "lib/autonomy/policy.ts", name: "presetRules", item: "rules", about: "what the app does without asking", settle: true },
-  { path: "lib/autonomy/policy.ts", name: "sanitizeRules", item: "rules", about: "the limits a project's rules may not go past", settle: true },
+  { path: "lib/autonomy/policy.ts", name: "presetRules", item: "rules", about: "what the app does without asking" },
+  { path: "lib/autonomy/policy.ts", name: "sanitizeRules", item: "rules", about: "the limits a project's rules may not go past" },
   { path: "lib/autonomy/policy.ts", name: "applyHardStops", item: "rules", about: "what always needs a person", settle: true },
   { path: "lib/autonomy/policy.ts", name: "OWNER_CLEARABLE_STOPS", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/autonomy/policy.ts", name: "OWNER_TIGHTENING_STOPS", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/autonomy/policy.ts", name: "clearStopsByOwners", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/playbooks/owner-review.ts", name: "combineOwnerDecisions", item: "rules", about: "when the owners' answers count as a yes", logs: true },
   { path: "lib/playbooks/owner-review.ts", name: "withNextPass", item: "rules", about: "when the owners' answers count as a yes" },
-  { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true, settle: true },
+  { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true },
   { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows" },
   { path: "lib/autonomy/policy.ts", name: "decidePlanApproval", item: "rules", about: "which plans the app starts without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "decideSessionAcceptance", item: "rules", about: "which finished work the app accepts without asking", logs: true, settle: true },

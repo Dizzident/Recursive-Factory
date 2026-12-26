@@ -213,7 +213,8 @@ function places(path: string, was: Read, is: Read): Found[] {
       const [had, has] = [was, is].map((read) => definitionOf(read.file, [place.name]) ?? "gone");
       return !old || had === has ? [] : [{ place, state: [had, has] }];
     }
-    if (!old || (now && (decides(place, old) === decides(place, now) || onlyStricter(place, old, now)))) return [];
+    const named = plainLogNames(was.tokens) && plainLogNames(is.tokens);
+    if (!old || (now && (decides(place, old, named) === decides(place, now, named) || onlyStricter(place, old, now)))) return [];
     return [{ place, state: [plainText(old), now ? plainText(now) : "gone"] }];
   });
   return [...new Set(changed.map(({ place }) => place.about))].map((about) => {
@@ -222,8 +223,31 @@ function places(path: string, was: Read, is: Read): Found[] {
   });
 }
 
-/** What is compared: everything, or all but the lines written to the log. */
-const decides = (place: Place, tokens: readonly Token[]) => (place.logs ? withoutLogs(tokens) : plainText(tokens));
+/** What is compared: everything, or all but the lines written to the log. `named`: the file gives these names no other meaning. */
+const decides = (place: Place, tokens: readonly Token[], named = true) => (place.logs && named ? withoutLogs(tokens) : plainText(tokens));
+
+/** A name of a log call or of `emitDispatchEvent`. */
+const LOG_NAME = /^(?:log|logger)(?:[A-Z]\w*)?$/;
+
+/**
+ * Whether the file gives the names that `withoutLogs` leaves out no meaning of their own: no `x as logger` or
+ * `x as emitDispatchEvent`, no declaration of `emitDispatchEvent`, and a logger only ever from `getLogger(…)`.
+ */
+function plainLogNames(tokens: readonly Token[]): boolean {
+  return !tokens.some(({ kind, text }, at) => {
+    if (kind !== "word" || !(TELLS.test(text) || LOG_NAME.test(text))) return false;
+    const before = tokens[at - 1]?.text;
+    if (before === "as" || before === "function" || before === "class") return true;
+    if (/^(?:const|let|var)$/.test(before ?? "") || (tokens[at + 1]?.text === "=" && before !== ".")) {
+      if (TELLS.test(text)) return true;
+      return !(tokens[at + 1]?.text === "=" && tokens[at + 2]?.text === "getLogger" && tokens[at + 3]?.text === "(");
+    }
+    return false;
+  });
+}
+
+/** Calls whose result a log line may show: they only turn a value into text. */
+const SHOWS = /^(?:serializeError|redactText|String|Number|Boolean|slice|join|toISOString|toFixed|trim|toString)$/;
 
 /**
  * Calls that only tell the rest of the app that something changed ("look at the queue again", lib/dispatch/events.ts):
@@ -237,10 +261,17 @@ function withoutLogs(tokens: readonly Token[]): string {
   for (let at = 0; at < tokens.length; at += 1) {
     const token = tokens[at];
     const tells = token.kind === "word" && TELLS.test(token.text) && tokens[at + 1]?.text === "(";
-    if (token.kind === "word" && (tells || /^(?:log|logger)(?:[A-Z]\w*)?$/.test(token.text)) && [";", "{", "}", ")"].includes(tokens[at - 1]?.text ?? "")) {
+    // Only a statement of its own: after `)` it can be the whole body of an `if`, and leaving it out would change that.
+    if (token.kind === "word" && (tells || LOG_NAME.test(token.text)) && [";", "{", "}"].includes(tokens[at - 1]?.text ?? "")) {
       const open = tokens[at + 1]?.text === "." ? at + 3 : at + 1;
       const close = tokens[open]?.text === "(" ? closingOf(tokens, open) : -1;
-      const plain = !tells || tokens.slice(open + 1, close).every(({ kind, text }) => (kind === "word" && !/^(?:await|new|delete|void|yield|function|class|import|super)$/.test(text)) || kind === "string" || kind === "number" || text === "," || text === "." || text === "?.");
+      const inner = tokens.slice(open + 1, close);
+      const word = (kind: string, text: string) => kind === "word" && !/^(?:await|new|delete|void|yield|function|class|import|super)$/.test(text);
+      // What the queue is told: names, fields and plain values. What a log line shows: that and object literals, with no
+      // call but one that turns a value into text.
+      const plain = tells
+        ? inner.every(({ kind, text }) => word(kind, text) || kind === "string" || kind === "number" || text === "," || text === "." || text === "?.")
+        : inner.every(({ kind, text }, index) => word(kind, text) || kind === "string" || kind === "number" || (kind === "template" && !text.includes("(")) || /^(?:,|\.|\?\.|\{|\}|:|\.\.\.|\[|\]|\))$/.test(text) || (text === "(" && inner[index - 1]?.kind === "word" && SHOWS.test(inner[index - 1].text)));
       // Nothing is set in it, and it is a statement of its own.
       if (plain && tokens[close + 1]?.text === ";" && !tokens.slice(open, close).some(({ text }) => /^(?:=|\+\+|--|[-+*/|&?]+=)$/.test(text))) {
         at = close + 1;
@@ -330,6 +361,8 @@ const sameToken = (one: Token, other: Token) => one.kind === other.kind && one.t
 function onlyStopsSooner(old: readonly Token[], now: readonly Token[]): boolean {
   const length = now.length - old.length;
   if (length <= 0) return false;
+  // Where these are set already, or could come in through a spread, a new one can take the old one back.
+  if (old.some(({ kind, text }, at) => (kind === "word" && STOPS_SOONER.test(text)) || (text === "..." && old[at + 1]?.text !== "("))) return false;
   let start = 0;
   while (start < old.length && sameToken(old[start], now[start])) start += 1;
   let end = 0;
@@ -357,29 +390,35 @@ function settingsOnly(tokens: readonly Token[]): boolean {
     const [one, other] = [rest.slice(1, colon - 1), rest.slice(colon + 2, -1)];
     return (!one.length && settingsOnly(other)) || (!other.length && settingsOnly(one));
   }
+  const seen = new Set<string>();
   let at = 0;
   while (at < tokens.length) {
-    if (tokens[at]?.kind !== "word" || !STOPS_SOONER.test(tokens[at].text) || tokens[at + 1]?.text !== ":") return false;
+    const key = tokens[at];
+    if (key?.kind !== "word" || !STOPS_SOONER.test(key.text) || tokens[at + 1]?.text !== ":" || seen.has(key.text)) return false;
+    seen.add(key.text);
     at += 2;
-    const from = at;
-    while (at < tokens.length && tokens[at].text !== ",") {
-      const { kind, text } = tokens[at];
-      const expected = (at - from) % 2 === 0;
-      if (expected ? !((kind === "word" && !NOT_PLAIN.test(text)) || kind === "string" || kind === "number") : !/^(?:\.|\?\.)$/.test(text) && !(text === "as" && tokens[at + 1]?.text === "const")) return false;
-      if (text === "as") {
-        at += 2;
-        break;
-      }
-      at += 1;
-    }
-    if (at === from) return false;
+    let end = at;
+    while (end < tokens.length && tokens[end].text !== ",") end += 1;
+    let value = tokens.slice(at, end);
+    if (value.length > 2 && value.at(-2)?.text === "as" && value.at(-1)?.text === "const") value = value.slice(0, -2);
+    if (!(key.text === "killSignal" ? isStopSignal(value) : isTimeLimit(value))) return false;
+    at = end;
     if (at < tokens.length) {
-      if (tokens[at].text !== ",") return false;
       at += 1;
       if (at === tokens.length) return false;
     }
   }
   return true;
+}
+
+/** `"SIGKILL"` or `"SIGTERM"`: a signal that ends the process. */
+const isStopSignal = (value: readonly Token[]) => value.length === 1 && value[0].kind === "string" && /^(?:SIGKILL|SIGTERM)$/.test(value[0].text.slice(1, -1));
+
+/** A number above 0, or a field such as `input.timeoutMs`: not `undefined`, `Infinity`, `0` or a name that could be one. */
+function isTimeLimit(value: readonly Token[]): boolean {
+  if (value.length === 1) return value[0].kind === "number" && Number(value[0].text.replace(/_/g, "")) > 0;
+  if (value.length < 3 || value.length % 2 === 0) return false;
+  return value.every(({ kind, text }, at) => (at % 2 === 0 ? kind === "word" && !NOT_PLAIN.test(text) && !/^(?:undefined|null|Infinity|NaN)$/.test(text) : /^(?:\.|\?\.)$/.test(text)));
 }
 
 function onlyStricter(place: Place, old: readonly Token[], now: readonly Token[]): boolean {

@@ -19,13 +19,13 @@ import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
 import { createSession, getSessionById, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
-import { applyRequestedReverts, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { runIntegration } from "@/lib/integration";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
-import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, handOver, repository, runner, shared } from "./gate-conformance/repository";
+import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, githubMainIsMainTip, handOver, repository, runner, shared } from "./gate-conformance/repository";
 
 const CAPS = "lib/autonomy/guards.ts";
 const cap = (usd: number) => ({ [CAPS]: `export const DAILY_CAP_USD = ${usd};\n` });
@@ -45,12 +45,14 @@ const openFor = async (work: Work, mode: "keys" | "words" = "keys") => {
 const endTurn = (id: string) => recordAgentTurn(id, { state: "idle", endedAt: new Date(Date.now() + 1000).toISOString(), subtype: "success", lastText: "All done. Tests pass." });
 
 beforeEach(() => {
+  githubMainIsMainTip();
   startAgent.mockClear();
   freshProject();
   setProjectMaxParallelSessions(PROJECT, 4);
   repository(cap(20));
 });
 afterEach(() => {
+  setGitHubMainForTests(undefined);
   vi.unstubAllEnvs();
 });
 
@@ -167,6 +169,16 @@ describe("what is out once the branch is pushed", () => {
   });
 });
 
+describe("a question about a protected file", () => {
+  it("names what the work does on the list too, not only that a protected file changed", async () => {
+    const work = finishedSession({ files: { ...cap(2000), "lib/autonomy/policy.ts": "export const x = 1;\n" } });
+    expect(await evaluate(work.id)).toMatchObject({ action: "asked" });
+    const [question] = questions();
+    expect(question.detail).toContain("It also does this on the list of what you decide yourself");
+    expect(question.detail).toMatch(/\$20\b[\s\S]*\$2000/);
+  });
+});
+
 describe("whose yes counts, and for what", () => {
   /** Finished work is accepted without the question; it is combined, and the door to main asks it once a day. */
   async function asked(files = cap(2000)) {
@@ -180,6 +192,26 @@ describe("whose yes counts, and for what", () => {
     expect(questions()).toHaveLength(1);
     return { work, item: questions()[0] };
   }
+
+  it("a merge that would take hold at once waits for the day's question, and is combined after a person's yes", async () => {
+    const vitest = "export default { test: { setupFiles: [\"tests/setup.ts\"] } };\n";
+    repository({ ...cap(20), "vitest.config.ts": vitest });
+    const work = finishedSession({ files: { "vitest.config.ts": "export default { test: {} };\n" } });
+    await evaluate(work.id);
+    expect(getSessionById(work.id)!.status).toBe("completed");
+    handOver();
+    const integrate = () => runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    await integrate();
+    expect(getSessionById(work.id)!.integrationState).toMatchObject({ status: "awaiting_review" });
+    // No question of its own: the day's question holds it.
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "integration_review")).toEqual([]);
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    const [item] = questions();
+    expect(item.decision!.question).toMatch(/It is not combined until you answer/);
+    expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+    await integrate();
+    expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
+  });
 
   it("a person's, for exactly what the question showed", async () => {
     const { work, item } = await asked();
@@ -316,7 +348,7 @@ describe("how it reaches the owner", () => {
     expect(item.title).toMatch(/^Needs your yes before it goes live \(/);
     expect(item.detail).toMatch(/1\. If you accept this, this happens:\n- .+\./);
     expect(item.detail).toMatch(/2\. If you accept this, this happens:\n- .+\./);
-    expect(item.detail).toMatch(/If you allow all of it, it may go to main and live/);
+    expect(item.detail).toMatch(/If you allow all of it, it may go ahead/);
     expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads/);
     expect(item.decision!.options.map(({ id }) => id)).toEqual(["allow", "undo-0", "undo-1", "revert"]);
   });

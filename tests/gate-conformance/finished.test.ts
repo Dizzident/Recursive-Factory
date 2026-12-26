@@ -12,7 +12,7 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { recordFailure } from "@/lib/autonomy/guards";
 import { runIntegration } from "@/lib/integration";
-import { mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { mayGoToMain, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { deletePlaybook, getSessionById, integrationHeadKey, listAttentionItems, patchSession, recordAgentTurn, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
 import { getDefinition } from "@/lib/workflows/store";
@@ -25,7 +25,7 @@ import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
 import type { FakeOwners } from "./owners";
-import { QUALITY_MANAGER_ID, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, mainTip, moveIntegration, repository, runner, shared, write } from "./repository";
+import { commit, defaultBranch, finishedSession, freshProject, git, githubMainIsMainTip, handOver, integrationTip, mainTip, moveIntegration, QUALITY_MANAGER_ID, repository, runner, shared, write } from "./repository";
 
 const startAgent = vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false }));
 
@@ -59,6 +59,12 @@ async function beyond(sessionId: string, owners: FakeOwners, gitFails?: string):
     await raiseMainDoorQuestions(new Date(), { mode: "real" });
     const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "record_only");
     return { outcome: "waits before main", rule: question?.decision!.ruleId, text: [...verdict.reasons, question?.detail ?? ""].join("\n") };
+  }
+  if (state?.status === "awaiting_review" && state.mustAskHeld) {
+    // Held for the owner's yes: asked in the day's one question, and the merge waits for it.
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    const [daily] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "record_only");
+    if (daily) return { outcome: "held at merge", rule: daily.decision!.ruleId, text: daily.detail };
   }
   const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "integration_review");
   if (state?.status === "awaiting_review" && question) return { outcome: "held at merge", rule: question.decision!.mustAsk?.length ? question.decision!.ruleId : undefined, text: question.detail };
@@ -109,11 +115,13 @@ async function decide(scenario: FinishedScenario): Promise<Observed> {
 }
 
 beforeEach(() => {
+  githubMainIsMainTip();
   startAgent.mockClear();
   vi.mocked(runClaudeOneShot).mockClear();
 });
 
 afterEach(() => {
+  setGitHubMainForTests(undefined);
   // Every Claude call of a scenario is one it scripted.
   expect(runClaudeOneShot).not.toHaveBeenCalled();
   vi.unstubAllEnvs();

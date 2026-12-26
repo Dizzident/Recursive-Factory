@@ -1401,6 +1401,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] One question a day for everything that waits before `main`: "Allow all" and "Undo <n> only, allow the rest" (a person's), "Undo all" (also the operator's; a delegate answers none); `.github/` and scripts other than `scripts/ci-local.sh` wait before `main` (`lib/must-ask/when.ts`)
 - [x] Fewer false hits: a statement that only tells the queue, and time limits added to a started process, ask no more (gap 117); the owners settle only `stricter`, `changes_no_decision` is built but off (`NO_EFFECT_SETTLES`)
 - [x] Joined with batch 1 (7e67b062) and `rf/integration` (af6013bb); my gaps are 100 to 117
+- [x] A merge held because it takes hold at once waits for the day's one question, which also holds it; after that day's answer, for the next day's
+- [x] The daily question, the undo and `dist/main-door.js` read `main` from GitHub (`lib/git-network.ts`); both deploy scripts build only `main` as GitHub has it, or a named rollback (`scripts/check-deploy-commit.sh`; gap 118)
+- [x] Review fixes: narrower log-line and time-limit rules, joined key texts, older settlements only under today's rules, "allow it" only for the reviewed commit, presetRules/sanitizeRules/HARD_STOPS no longer settled; "looked at, no effect" built but off
+- [ ] Person: say yes or no to switching on "looked at, no effect" (`NO_EFFECT_SETTLES`, `lib/must-ask/settle.ts`; a loosening)
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 

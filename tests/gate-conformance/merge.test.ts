@@ -19,7 +19,7 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { enqueueIntegration, runIntegration } from "@/lib/integration";
-import { applyRequestedReverts, mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, mayGoToMain, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { createSession, getSessionById, listAttentionItems, patchSession, recordAgentTurn, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { PROJECT } from "../autonomy-helpers";
 import { MERGE_SCENARIOS } from "./merge.scenarios";
@@ -28,7 +28,7 @@ import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
 import type { FakeOwners } from "./owners";
-import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, mainTip, moveIntegration, repository, runner, shared } from "./repository";
+import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, githubMainIsMainTip, handOver, integrationTip, mainTip, moveIntegration, repository, runner, shared } from "./repository";
 import type { Files } from "./repository";
 
 type Session = ReturnType<typeof finishedSession>;
@@ -185,11 +185,13 @@ async function decide(scenario: MergeScenario): Promise<Observed> {
 }
 
 beforeEach(() => {
+  githubMainIsMainTip();
   agentStart.mockClear();
   vi.mocked(runClaudeOneShot).mockClear();
 });
 
 afterEach(() => {
+  setGitHubMainForTests(undefined);
   // Every Claude call of a scenario is one it scripted.
   expect(runClaudeOneShot).not.toHaveBeenCalled();
   vi.unstubAllEnvs();

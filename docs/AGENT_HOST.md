@@ -268,7 +268,14 @@ deploy script exists.
 
 Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access). The host updater (`HOST_UPDATER.md`) runs neither: it only reports that a newer version waits.
 
-**Both scripts** first run `scripts/exposure-guard.mjs`: a deploy that would open the app to more places than the owner approved stops before anything is built, and the app asks the owner (`decisions/0057-must-ask-by-effect.md`). It is given the very words the script then starts the containers with. It runs on the server and needs `node` there.
+**Both scripts** first run `scripts/check-deploy-commit.sh` (decision 0062): the checkout must be clean, with no changed or
+new file, and at the commit `main` is at on GitHub now, read with `git ls-remote` from the checkout's `origin`. `main` moves
+only through the door to main, so a deploy builds only what the owner's daily question let through. GitHub that cannot be read
+stops the deploy. A rollback to an earlier commit of `main` names it: check that commit out and run the script with
+`RF_DEPLOY_ROLLBACK=<its full id>`; it goes on only when that commit is on `main`'s history on GitHub (see also "Going back to
+an earlier version"). A commit that was never on `main` is never deployed this way.
+
+Then they run `scripts/exposure-guard.mjs`: a deploy that would open the app to more places than the owner approved stops before anything is built, and the app asks the owner (`decisions/0057-must-ask-by-effect.md`). It is given the very words the script then starts the containers with. It runs on the server and needs `node` there.
 
 **Web only** — `scripts/deploy-web.sh`: build, `docker compose up -d --no-deps --force-recreate app`, wait for the port,
 print the host status as the new app sees it. The host and every conversation keep running; the new app reconnects to
@@ -292,6 +299,14 @@ deploy runs the control tool in the app container, so it stops before draining i
 First deployment of this change: the app and host come up together (`docker compose up -d --build`); a conversation that
 was running in the old (in-process) app is interrupted by that one restart as before and is resumed by section 27
 recovery through the host.
+
+### What waits before main
+
+`docker compose exec -T app node dist/main-door.js [projectId [commit]]` (`scripts/main-door.mjs`, bundled like the tools
+above) prints, for each project or the one named, whether `main` may move to the commit (rf/integration's tip when none is
+named), with `main` read from GitHub as the daily question reads it, and every matter on the owner's must-ask list that has no
+person's yes yet. It changes and asks nothing. Exit code 0 = may go to main, 2 = waits (the lines say why, also when GitHub
+cannot be read), 1 = the check failed.
 
 ## Going back to an earlier version
 

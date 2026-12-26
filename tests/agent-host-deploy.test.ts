@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { accessSync, chmodSync, constants, cpSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
@@ -169,6 +169,16 @@ describe("the web deploy checks token isolation", () => {
     fake("curl", "exit 0");
     // In a copy: the script keeps the approved exposure beside the checkout.
     cpSync(resolve(root, "scripts"), join(bin, "checkout", "scripts"), { recursive: true });
+    // A clean checkout of main as a stand-in GitHub has it, as scripts/check-deploy-commit.sh wants (tests/deploy-commit-check.test.ts).
+    const checkout = join(bin, "checkout");
+    const repo = (...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: checkout, stdio: "ignore" });
+    writeFileSync(join(checkout, ".gitignore"), "compose.log\n");
+    repo("init", "-q");
+    repo("add", "-A");
+    repo("commit", "-q", "-m", "main");
+    repo("init", "-q", "--bare", join(bin, "github.git"));
+    repo("remote", "add", "origin", join(bin, "github.git"));
+    repo("push", "-q", "origin", "HEAD:refs/heads/main");
     const result = spawnSync("bash", [join(bin, "checkout", "scripts", "deploy-web.sh")], {
       env: {
         PATH: `${bin}:${process.env.PATH}`,

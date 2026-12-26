@@ -104,7 +104,7 @@ export function recordSettledByOwners(input: { projectId: string; sessionId: str
     const line = (reasons: number) =>
       redactText(
         `- ${where} of ${sessionId}, commit ${commit.slice(0, 12)}. ${input.changed.join(" ")} What each owner said: ${input.said
-          .map(({ ownerName, verdicts }) => `${ownerName}: ${verdicts.map(({ place, verdict, reason }) => `${place} ${words[verdict]}${reasons ? ` (${oneLine(reason, reasons)})` : ""}`).join(", ")}`)
+          .map(({ ownerName, verdicts }) => `${ownerName}: ${verdicts.map(({ place, verdict, reason }) => `${place} ${place.startsWith("no-effect:") && verdict === "changes_no_decision" ? "looked at, no effect" : words[verdict]}${reasons ? ` (${oneLine(reason, reasons)})` : ""}`).join(", ")}`)
           .join("; ")}.`
       );
     const entry = [200, 80, 0].map(line).find((text) => text.length <= MAX_ENTRY_CHARS);
@@ -120,7 +120,10 @@ export function recordSettledByOwners(input: { projectId: string; sessionId: str
       recommendation: "Compare the named place before and after. If one lets something go on that was stopped before, have it reverted and tell the operator."
     });
     if (!listAttentionItems({ projectIds: [projectId], status: "open" }).some(({ title, detail }) => title.startsWith(`${name} on `) && detail.includes(entry))) return false;
-    recordAutopilotEvent({ projectId, ruleId, kind: "automatic", summary: `The owners settled a change to an approval rule in the ${where.toLowerCase()} of ${sessionId}`, outcome: entry.slice(2), refs: { sessionId, commit, settled: id, where, ...(input.fingerprints?.length ? { fingerprints: input.fingerprints.join(",") } : {}) } });
+    // What they said and where, so that a later reader can hold the record to the rules of its own day (`answeredFingerprints`).
+    const verdicts = input.said.every(({ verdicts }) => verdicts.length > 0 && verdicts.every(({ verdict }) => verdict === "stricter")) ? "stricter" : "mixed";
+    const places = [...new Set(input.said.flatMap(({ verdicts }) => verdicts.map(({ place }) => place)))].join(",");
+    recordAutopilotEvent({ projectId, ruleId, kind: "automatic", summary: `The owners settled a change to an approval rule in the ${where.toLowerCase()} of ${sessionId}`, outcome: entry.slice(2), refs: { sessionId, commit, settled: id, where, verdicts, places, ...(input.fingerprints?.length ? { fingerprints: input.fingerprints.join(",") } : {}) } });
     return known();
   } catch (error) {
     logger.error("could not list a change the owners settled", { projectId, sessionId, error: serializeError(error) });

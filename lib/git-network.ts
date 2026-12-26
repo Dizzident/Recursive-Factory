@@ -647,6 +647,25 @@ export function fetchBranchFromGitHub(
   });
 }
 
+/**
+ * The commit GitHub's branch is at now, read through the mirror and brought into the checkout as `origin/<branch>`, so
+ * that the caller can read its history. The id comes from this read, never from a ref the checkout had before. Fails when
+ * GitHub or the commit cannot be read.
+ */
+export function readBranchFromGitHub(
+  context: GitNetworkContext,
+  input: { repository: GitHubRepository; checkoutPath: string; branch: string }
+): Outcome<string> {
+  return perform(context, "read_branch", (git) => {
+    git.assertSafeConfig(input.checkoutPath);
+    const mirrorPath = git.fetchBranch(input.repository, input.branch);
+    const id = git.mirror(mirrorPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}^{commit}`]).trim();
+    if (!OBJECT_ID.test(id)) throw new GitStepError(`GitHub's ${input.branch} could not be read.`);
+    git.exportToCheckout(mirrorPath, input.checkoutPath, [`refs/heads/${input.branch}`], () => `refs/remotes/origin/${input.branch}`);
+    return id;
+  });
+}
+
 /** A target a review push may write: a valid name, not the default branch in any case, and one the caller lists. */
 function assertReviewTarget(branch: string, defaultBranch: string, reviewBranches: readonly string[]): void {
   if (

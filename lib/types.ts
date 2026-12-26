@@ -311,6 +311,12 @@ export interface IntegrationState {
   objectedOwnerIds?: string[];
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
+  /**
+   * `awaiting_review`: what on the owner's must-ask list would take effect at this merge, with no person's yes. Asked in the
+   * day's one question about work that waits (lib/must-ask/main-door.ts, decision 0062); the merge waits for that answer.
+   * Counts only while `tree` is `heldTree`: a later hold of another kind leaves it behind.
+   */
+  mustAskHeld?: { tree: string; effects: MustAskEffect[] };
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;
   /** A person retried the integration after an escalation: later hand-backs are held to the spend budget. */
@@ -1238,11 +1244,19 @@ export type DecisionAction =
       topic: "main_door";
       main: string;
       tip: string;
+      /** The UTC day it was asked for, YYYY-MM-DD; absent in questions of older code. Once one of a day is answered, the rest waits for the next day's. */
+      day?: string;
       /** Of all groups together. */
       files: string[];
       culprits: string[];
       /** One entry per group of merges, numbered from 0 in the question; "undo-<n>" undoes group n and allows the rest. Absent in questions asked before the daily question held several groups. */
-      groups?: Array<{ files: string[]; culprits: string[]; fingerprints: string[] }>;
+      groups?: Array<{
+        files: string[];
+        culprits: string[];
+        fingerprints: string[];
+        /** A merge that waits for this answer, not combined yet: "undo-<n>" keeps it out, any other answer that allows it lets it be combined. */
+        held?: { sessionId: string; tree: string };
+      }>;
     }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */
   | { type: "record_only"; topic: "earlier_slice"; sessionId: string; fromTaskId: string; skip: SkippedSlice[]; taskIds: string[] }
