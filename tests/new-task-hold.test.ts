@@ -25,6 +25,7 @@ import {
   splitOversizedPlan,
   waitForPlanningForTests
 } from "@/lib/autonomy/dispatcher";
+import { listRuns } from "@/lib/workflows/store";
 import { failureCount } from "@/lib/autonomy/guards";
 import { resetBackgroundJobsForTests, setBackgroundJobCapsProvider } from "@/lib/claude/background-jobs";
 import { areNewTasksHeld, holdNewTasks, holdTasksForRollback, releaseNewTasks, ROLLBACK_HOLD_UNTIL } from "@/lib/dispatch/pause";
@@ -176,6 +177,8 @@ describe("holding new tasks", () => {
     holdNewTasks(PROJECT, "rework");
     finish();
     expect(await behind).toMatchObject({ status: "waiting", code: "tasks_held" });
+    // Its run ends without a failure that somebody would be told of.
+    expect(listRuns(PROJECT).filter((run) => run.templateKey === "change-delivery" && run.finishedAt).map((run) => run.status)).toEqual(["cancelled"]);
     // The one whose turn had come is finished.
     await running;
     expect(getImprovementTask(ahead.id)!.dispatchSessionId).toBeTruthy();

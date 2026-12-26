@@ -475,6 +475,9 @@ describe.skipIf(process.getuid?.() === 0)("filtered review push", () => {
     const ask = (id: string) => isOnGitHub({ ...connection, projectId: PROJECT, branch: BRANCH, commit: id });
     expect(remoteHead()).not.toBe(work);
     expect(ask(work)).toEqual({ ok: true, value: true });
+    // The copy was pushed to that branch; another one that has it too says nothing about the work.
+    git(remotePath(), "update-ref", "refs/heads/rf/another", `refs/heads/${BRANCH}`);
+    expect(isOnGitHub({ ...connection, projectId: PROJECT, branch: "rf/another", commit: work })).toEqual({ ok: true, value: false });
     const later = commit(parentPath, { "more.txt": "more\n" });
     expect(ask(later)).toEqual({ ok: true, value: false });
     git(remotePath(), "update-ref", `refs/heads/${BRANCH}`, "refs/heads/main");

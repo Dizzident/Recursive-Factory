@@ -726,6 +726,30 @@ describe("the call", () => {
     expect(existsSync(folder)).toBe(false);
   });
 
+  it("a folder that cannot be removed loses no proposal and blocks no later call", async () => {
+    on();
+    const first = askToStart();
+    let folder = "";
+    const { runner } = claude(reply("approve"));
+    const lines = await logged(() =>
+      scanProject(PROJECT, {
+        runner: (input, deps) => {
+          folder = input.cwd!;
+          writeFileSync(join(folder, "held"), "");
+          chmodSync(folder, 0o500);
+          return runner(input, deps);
+        }
+      })
+    );
+    chmodSync(folder, 0o700);
+    // Root removes it all the same.
+    if (process.getuid?.() !== 0) expect(lines).toContain("could not remove the folder of the assistant's call");
+    expect(stored(first)!.status).toBe("proposed");
+    const second = askToStart();
+    await scanProject(PROJECT, { runner });
+    expect(stored(second)!.status).toBe("proposed");
+  });
+
   it.runIf(process.getuid?.() === 0)("as root the folder is the app's: the project's user can enter it, not write to it", async () => {
     const folder = makeEmptyFolder(PROJECT);
     const { gid } = ensureProjectUnixIdentity(PROJECT);

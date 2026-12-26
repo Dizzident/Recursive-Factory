@@ -9,7 +9,7 @@ import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getPlaybookRun, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
 import { MAX_REVIEW_PASSES, ownerMatches, reviewChangeAsOwner, reviewFinishedWork } from "@/lib/playbooks/owner-review";
-import type { ChangeSet } from "@/lib/playbooks/owner-review";
+import type { ChangeSet, PreviousRound } from "@/lib/playbooks/owner-review";
 import { MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
 import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
@@ -38,7 +38,7 @@ const named = (name: string) => listPlaybooks({ projectIds: [PROJECT] }).find((p
 const wholeIn = (prompt: string, of: ChangeSet) => of.files.filter((file) => prompt.includes(`END-OF ${file}`));
 
 /** Security's review with one answer per pass; the last is repeated. A `null` answer is a run that fails. */
-async function review(of: ChangeSet, answers: Array<Verdict | null> = [APPROVE], coverUnseen = true, owner = "Security") {
+async function review(of: ChangeSet, answers: Array<Verdict | null> = [APPROVE], coverUnseen = true, owner = "Security", earlier: { notes?: string; previous?: PreviousRound } = {}) {
   const session = executingSession();
   const seen: ClaudeOneShotInput[] = [];
   const oneShot = async (input: ClaudeOneShotInput) => {
@@ -47,7 +47,7 @@ async function review(of: ChangeSet, answers: Array<Verdict | null> = [APPROVE],
     return answer ? { ok: true as const, text: JSON.stringify(answer), costUsd: 0.01 } : { ok: false as const, code: "process_error" as const, reason: "It crashed." };
   };
   const match = ownerMatches(PROJECT, of.files).find((entry) => entry.playbook.id === named(owner).id)!;
-  const decision = await reviewChangeAsOwner(session.id, match, of, { oneShot: oneShot as never, repoRoot: "/nonexistent" }, "", undefined, ...(coverUnseen ? [{ coverUnseen }] : []));
+  const decision = await reviewChangeAsOwner(session.id, match, of, { oneShot: oneShot as never, repoRoot: "/nonexistent" }, earlier.notes ?? "", earlier.previous, ...(coverUnseen ? [{ coverUnseen }] : []));
   return { decision, prompts: seen.map((input) => input.prompt), session };
 }
 
@@ -178,6 +178,17 @@ describe("an owner's own question for a person", () => {
     expect(decision.decision).toBe("escalate");
     expect(decision.ownQuestion).toBeUndefined();
     expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
+  });
+
+  it.each<[string, ReturnType<typeof change>, { notes?: string; previous?: PreviousRound }]>([
+    ["earlier notes", change(1, 300), { notes: "n".repeat(5000) }],
+    ["what the last round asked for", change(1, 300), { previous: { requests: "r".repeat(5000), replies: [] } }],
+    ["what the session itself said", change(1, 300), { previous: { requests: "Do it.", replies: [], sessionWords: "w".repeat(5000) } }],
+    ["a file outside its area", add(change(1, 300), "README.md", diffOf("README.md", ["+password: hunter2hunter2"])), {}]
+  ])("waits for a person when its owner did not see all of %s", async (_name, of, earlier) => {
+    const { decision } = await review(of, [OWN], true, "Security", earlier);
+    expect(decision).toMatchObject({ decision: "escalate" });
+    expect(decision.ownQuestion).toBeUndefined();
   });
 
   it("is not marked on a request for changes", async () => {
