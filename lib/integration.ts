@@ -13,6 +13,8 @@ import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findMergeOverrides, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
 import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
+import { appWrittenChanges, appWrittenHandBack } from "@/lib/records/app-written";
+import { changedFiles, startRecords } from "@/lib/records/write";
 import type { MergeReview } from "@/lib/integration-review";
 import { raiseHeldFilesDecision } from "@/lib/held-files-decision";
 import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
@@ -833,7 +835,11 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   const projectId = session.projectId;
   const mode = resolveGitMode(deps.mode);
   const runner = deps.runner ?? defaultCheckoutRunner;
-  const git = (args: string[]) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
+  const git = (args: string[], input?: string) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode, ...(input !== undefined ? { input } : {}) });
+  const readGit = (args: string[], input?: string) => {
+    const result = git(args, input);
+    return result.ok ? result.value.stdout : undefined;
+  };
   const context = { projectId, sessionId: session.id, branch };
   // `git merge` writes over an ignored file without a word, and the next checkout then removes it.
   const overwritten = mode === "mock" ? [] : localEnvironmentFiles(git, path, before, `refs/heads/${branch}`);
@@ -883,6 +889,18 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     if (!mergedCommit || !isCommitId(mergedCommit) || !isCommitId(tree)) {
       setState(session, { status: "queued" });
       return { sessionId: session.id, result: "failed", detail: "the merge could not be read" };
+    }
+    // Files only the app writes (decision 0060): refused before anything is paid for, by comparing the stored trees.
+    const appWritten = appWrittenChanges(readGit, before, mergedCommit);
+    if (!appWritten.ok) {
+      restore();
+      if ("unreadable" in appWritten) {
+        setState(session, { status: "queued" });
+        return { sessionId: session.id, result: "failed", detail: appWritten.unreadable };
+      }
+      const named = cleanFileList(appWritten.paths);
+      logger.warn("integration refused a change to app-written files", { ...context, files: named.files });
+      return handBack(session, "changes_requested", appWrittenHandBack([...named.files, ...(named.omitted ? [`and ${named.omitted} more`] : [])]), deps, path, "The branch changes files that only the app writes.");
     }
     let review: MergeReview;
     try {
@@ -940,8 +958,10 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     { label: "lint check", script: "lint", args: ["run", "lint"], timeoutMs: LINT_TIMEOUT_MS }
   ];
   let linted = false;
+  const checked: string[] = mode === "mock" ? [] : ["the owners' review of the merge passed"];
   for (const check of checks) {
     if (!hasScript(path, check.script, deps)) {
+      checked.push(`${check.label}: the project has no ${check.script} script`);
       continue;
     }
     linted ||= check.script === "lint";
@@ -959,6 +979,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       logger.warn("integration checks failed", finished);
       return handBack(session, "checks_failed", `The ${check.label} failed after merging with the other accepted work.\n${output}`, deps, path);
     }
+    checked.push(`${check.label} passed`);
   }
 
   // A review of finished work that ended during this merge can have left something for a person, after what was approved
@@ -968,11 +989,17 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     restore();
     return holdForPerson(session, tree, unanswered);
   }
+  // The app's entry for this merge, in a commit on top of it made from stored objects only (lib/records/write.ts), so
+  // the branch moves to the merge and its entry at once. Only files the app writes differ between the two.
+  const records = mode === "mock" ? undefined : startRecords({ projectId, git: readGit, before, mergeCommit: mergedCommit!, session, facts: { kind: "app", mergeCommit: mergedCommit, before, branchTip: readGit(["rev-parse", "--verify", `refs/heads/${branch}^{commit}`])?.trim(), checks: checked, keptBoth, changed: changedFiles(readGit, before, mergedCommit!) } });
+  const newHead = records?.target ?? mergedCommit;
   if (mode !== "mock") {
-    // Moves the branch only if it is still where the merge started, and only to the commit that was reviewed and tested.
+    // Moves the branch only if it is still where the merge started, and only to the commit that was reviewed and tested
+    // (or the app's record commit on top of it).
     const ref = `refs/heads/${INTEGRATION_BRANCH}`;
     const symbolic = git(["symbolic-ref", "--quiet", ref]).ok;
-    const moved = symbolic ? undefined : git(["update-ref", "--no-deref", ref, mergedCommit!, before]);
+    const moved = symbolic ? undefined : git(["update-ref", "--no-deref", ref, newHead!, before]);
+    records?.settle(Boolean(moved?.ok));
     if (!moved?.ok) {
       return setAside(
         session,
@@ -983,7 +1010,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
   }
   // What a later carried acceptance may compare against: rf/integration only where this merge left it.
-  if (mode !== "mock") writeMetadataValue(integrationHeadKey(projectId), mergedCommit!);
+  if (mode !== "mock") writeMetadataValue(integrationHeadKey(projectId), newHead!);
   setState(session, { status: "merged", mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
   const previous = getProjectIntegrationState(projectId);
   const mergedSessionIds = previous.mergedSessionIds.includes(session.id) ? previous.mergedSessionIds : [...previous.mergedSessionIds, session.id];
@@ -991,7 +1018,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     status: "merging",
     mergedSessionIds,
     queuedSessionIds: queuedSessions(projectId).map((entry) => entry.id),
-    head: mergedCommit,
+    head: newHead,
     note: previous.note
   });
   recordAutopilotEvent({

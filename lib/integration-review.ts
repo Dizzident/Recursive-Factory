@@ -6,6 +6,7 @@
  * Shadow mode: before the owners are asked, the app logs whether the finished-work review could have been reused
  * (`reuseObstacles`). It skips nothing: the owners are still asked, and the answer has no effect on the result.
  */
+import { isWrittenByApp } from "@/lib/records/app-written";
 import { escalationLines, escalationNote, escalationsOf } from "@/lib/autonomy/carried-escalations";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSessionById, patchSession } from "@/lib/mock-db";
@@ -281,7 +282,8 @@ function reuseObstacles(input: MergeReviewInput, { record, heldBefore, change, m
   // A base that did not move has no change of its own, which `listChange` would call unreadable.
   const base = from === before ? [] : listChange(git, from, before);
   if (!base) return unreadable();
-  const baseFiles = base.map((entry) => entry.path);
+  // The app's own records change on the base at every merge (lib/records/write.ts), and no agent's change can reach them.
+  const baseFiles = base.map((entry) => entry.path).filter((file) => !isWrittenByApp(file));
   if (baseFiles.some((file) => RULE_FILE.test(file))) found.push(OBSTACLE.baseRuleFile);
   if (diffHardStopPaths(baseFiles).length) found.push(OBSTACLE.baseProtected);
   // Not the owner who reviews everything: any change at all is in its area.

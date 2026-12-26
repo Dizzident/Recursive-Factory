@@ -9,6 +9,7 @@ import { presetRules } from "@/lib/autonomy/policy";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import {
+  listAppLogNotes,
   listImprovementTasks,
   listSessionsForProject,
   transitionSessionStatus,
@@ -117,15 +118,15 @@ describe("owner review gate on finished work", () => {
     expect(prompt.indexOf("### Dockerfile (in your area)")).toBeLessThan(prompt.indexOf("### lib/dispatch/controller.ts"));
   });
 
-  it("records accepted security changes in the security change log through an owner-approved documentation task", async () => {
-    const { security } = owners();
+  it("notes accepted security changes for the app's change log, and makes no task for an agent", async () => {
+    owners();
     const session = executingSession();
     const result = await evaluateFinishedSession(session.id, { runner: fakeRunner().runner, hasScript, owner: { change: change(["Dockerfile"]), oneShot: verdictsBy({ Security: APPROVE }) } });
     expect(result.action).toBe("accepted");
-    const tasks = listImprovementTasks().filter((task) => task.type === "documentation_update");
-    expect(tasks).toHaveLength(1);
-    expect(tasks[0]).toMatchObject({ ownerApproved: true, ownerPlaybookId: security.id, labels: ["security"], status: "queued" });
-    expect(tasks[0].proposedChange).toContain("docs/security/change-log.md");
+    expect(listImprovementTasks().filter((task) => task.type === "documentation_update")).toHaveLength(0);
+    const notes = listAppLogNotes(PROJECT).filter((note) => note.sessionId === session.id);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].text).toContain("Security's own answer: approve");
   });
 
   it("sends work back to its session on request_changes without asking the user", async () => {
@@ -296,7 +297,8 @@ describe("the change-log follow-up", () => {
     ["no text after the id", logDiff(`+- 2026-12-22, ${id}: `)],
     ["a truncated diff", `${logDiff()}\n+- 2026-12-`]
   ];
-  const docTasks = (sessionId: string) => listImprovementTasks().filter((task) => task.type === "documentation_update" && task.description.includes(`from ${sessionId} in`));
+  // What older versions put in a record task, the app now notes for its change log (decision 0060).
+  const docTasks = (sessionId: string) => listAppLogNotes(PROJECT).filter((note) => note.sessionId === sessionId);
   const finish = (sessionId: string, changed: () => Promise<ChangeSet>, verdict: Verdict = APPROVE_LOG) =>
     evaluateFinishedSession(sessionId, { runner: fakeRunner().runner, hasScript, owner: { change: changed, oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" } });
 
@@ -523,10 +525,11 @@ describe("the change-log follow-up", () => {
     const files = ["Dockerfile", LOG];
     const [match] = ownerMatches(PROJECT, files);
     for (const [name, diff] of notOwn(session.id)) {
-      clearQueuedTasks();
       const decision = await reviewChangeAsOwner(session.id, match, { files, diffs: { [LOG]: diff } }, { oneShot: verdictsBy({ Security: APPROVE_LOG }), repoRoot: "/nonexistent" });
       expect(decision.alreadyLogged, name).toBeUndefined();
-      expect(recordSecurityChanges(session.id, [decision]), name).toHaveLength(1);
+      const before = docTasks(session.id).length;
+      expect(recordSecurityChanges(session.id, [decision]), name).toEqual([]);
+      expect(docTasks(session.id), name).toHaveLength(before + 1);
     }
   });
 
@@ -560,29 +563,22 @@ describe("the change-log follow-up", () => {
     expect(docTasks(session.id)).toHaveLength(0);
   });
 
-  it("creates the task as before when the change log is not in the change", async () => {
-    const { security } = owners();
+  it("notes the review when the change log is not in the change", async () => {
+    owners();
     const session = executingSession();
     expect((await finish(session.id, change(["Dockerfile"], { Dockerfile: "+RUN echo hi" }))).action).toBe("accepted");
-    const tasks = docTasks(session.id);
-    expect(tasks).toHaveLength(1);
-    expect(tasks[0]).toMatchObject({ description: `Record security change from ${session.id} in the security change log`, labels: ["security"], ownerPlaybookId: security.id, ownerApproved: true });
-    expect(tasks[0].proposedChange).toBe(
-      [
-        "Documentation change approved by the Security owner.",
-        "Add ONE line at the top of the list in docs/security/change-log.md (create the file with a short heading if it does not exist): date, session id, what changed in plain words, why it is acceptable.",
-        `Session ${session.id} changed: Dockerfile.`,
-        "Security's review: Fits the design.",
-        "Change only that file. Commit when done."
-      ].join("\n")
+    const notes = docTasks(session.id);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].text).toBe(
+      `Security review of the work the app accepted under the project's rules. Security's own answer: approve; the result after the app's checks: approve. Security looked at 1 files and the app flagged none of them as weakening a security policy; that does not show that nothing is weakened. (Session ${session.id}.)`
     );
   });
 
-  it("creates no task for accepted work that added its own line, and one for work that did not", async () => {
+  it("notes accepted work whether or not it added its own line, which a merge now refuses", async () => {
     owners();
     const logged = executingSession();
     expect((await finish(logged.id, change(["Dockerfile", LOG], { [LOG]: added(logged.id) }))).action).toBe("accepted");
-    expect(docTasks(logged.id)).toHaveLength(0);
+    expect(docTasks(logged.id)).toHaveLength(1);
 
     const unlogged = executingSession();
     expect((await finish(unlogged.id, change(["Dockerfile", LOG], { [LOG]: added("s-other") }))).action).toBe("accepted");
@@ -1281,7 +1277,7 @@ const hunk = (path: string, lines: string[], header = "") => {
   return [`diff --git a/${path} b/${path}`, "index 111..222 100644", `--- a/${path}`, `+++ b/${path}`, `@@ -1,${before} +1,${after} @@${header}`, ...lines].join("\n") + "\n";
 };
 const DB = "lib/mock-db.ts";
-const docTasksFor = (sessionId: string) => listImprovementTasks().filter((task) => task.type === "documentation_update" && task.description.includes(`from ${sessionId} in`));
+const docTasksFor = (sessionId: string) => listAppLogNotes(PROJECT).filter((note) => note.sessionId === sessionId);
 const accept = (sessionId: string, files: string[], diffs: Record<string, string>, verdicts: Parameters<typeof verdictsBy>[0], seen: ClaudeOneShotInput[] = [], extra: Partial<ChangeSet> = {}) =>
   evaluateFinishedSession(sessionId, {
     runner: fakeRunner().runner,
@@ -1354,9 +1350,9 @@ describe("Security coverage of lib/mock-db.ts", () => {
       expect(docTasksFor(session.id)).toHaveLength(0);
       const answer = await answerDecision({ itemId: (result as { decisionId: string }).decisionId, user: { id: "u-admin", role: "admin" }, optionId: "accept" });
       expect(answer.ok).toBe(true);
-      const tasks = listImprovementTasks().filter((task) => task.type === "documentation_update" && task.proposedChange?.includes(`Session ${session.id}:`));
-      expect(tasks).toHaveLength(1);
-      expect(tasks[0].proposedChange).toContain("Security was not shown all of the change.");
+      const notes = docTasksFor(session.id);
+      expect(notes).toHaveLength(1);
+      expect(notes[0].text).toContain("Security was not shown all of the change.");
     });
 
     it("still queues one for another file Security watches, alone or beside lib/mock-db.ts", async () => {

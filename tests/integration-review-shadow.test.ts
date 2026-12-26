@@ -408,6 +408,7 @@ describe("what stands against reuse, the owners asked all the same", () => {
   it.each([
     ["a document", "docs/notes/rule.md", [REASON.baseRuleFile]],
     ["the change log", "docs/security/change-log.md", [REASON.baseRuleFile, REASON.baseOwnerArea]],
+    ["a generated index", "docs/decisions/index.md", []],
     ["AGENTS.md", "AGENTS.md", [REASON.baseRuleFile]],
     ["a nested CLAUDE.md", "sub/CLAUDE.md", [REASON.baseRuleFile]],
     ["attributes", "sub/.gitattributes", [REASON.baseRuleFile, REASON.baseProtected]],

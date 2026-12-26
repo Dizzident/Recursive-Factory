@@ -5184,6 +5184,10 @@ function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>
     for (const entry of listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT).filter((row) => row.projectId === projectId)) {
       deleteRecord(TYPE_AUTOPILOT_AUDIT, entry.id);
     }
+    // The app's change log goes with the audit list, and is kept with it.
+    for (const type of ["app_log_entry", "app_log_note"]) {
+      for (const row of listRecords<{ id: string; projectId: string }>(type).filter((entry) => entry.projectId === projectId)) deleteRecord(type, row.id);
+    }
   }
   deleteRecord(TYPE_INTERVENTION_POLICY, projectId);
 }
@@ -7026,4 +7030,76 @@ export function resetDatabaseForTests(): void {
   db().prepare("DELETE FROM claude_permission_requests").run();
   db().prepare("DELETE FROM claude_runtime_sessions").run();
   initializeStorage();
+}
+
+// --- The app's own change log (lib/records, decision 0060): entries and notes, written by the app only ---
+
+const TYPE_APP_LOG_ENTRY = "app_log_entry";
+const TYPE_APP_LOG_NOTE = "app_log_note";
+
+/**
+ * One entry of the app's change log as the app rendered it. `pending`: rendered, not yet in a commit that rf/integration
+ * holds; `written`: in `recordCommit`, which the app moved rf/integration to; `not_landed`: the branch did not move to
+ * the commit that held it, so another entry describes that merge when it happens. `head` is where rf/integration was
+ * left (the record commit, or the merge when no record commit could be made).
+ */
+export interface AppLogEntryRecord {
+  id: string;
+  projectId: string;
+  sessionId?: string;
+  status: "pending" | "written" | "not_landed" | "database_only";
+  rendered: string;
+  mergeCommit?: string;
+  recordCommit?: string;
+  head?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Facts for the next entry, in the app's own sentences (never a person's, owner's or agent's words). */
+export interface AppLogNoteRecord {
+  id: string;
+  projectId: string;
+  sessionId?: string;
+  text: string;
+  /** The entry that wrote it; absent while it waits. */
+  entryId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function saveAppLogEntry(entry: Omit<AppLogEntryRecord, "createdAt" | "updatedAt">): AppLogEntryRecord {
+  const timestamp = new Date().toISOString();
+  const existing = getRecord<AppLogEntryRecord>(TYPE_APP_LOG_ENTRY, entry.id);
+  const saved: AppLogEntryRecord = { ...entry, createdAt: existing?.createdAt ?? timestamp, updatedAt: timestamp };
+  upsertRecord(TYPE_APP_LOG_ENTRY, saved.id, saved);
+  return saved;
+}
+
+/** Oldest first. */
+export function listAppLogEntries(projectId: string): AppLogEntryRecord[] {
+  return listRecords<AppLogEntryRecord>(TYPE_APP_LOG_ENTRY)
+    .filter((row) => row.projectId === projectId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+export function addAppLogNote(input: { projectId: string; sessionId?: string; text: string }): AppLogNoteRecord {
+  const timestamp = new Date().toISOString();
+  const note: AppLogNoteRecord = { id: `aln-${randomUUID()}`, projectId: input.projectId, ...(input.sessionId ? { sessionId: input.sessionId } : {}), text: input.text, createdAt: timestamp, updatedAt: timestamp };
+  upsertRecord(TYPE_APP_LOG_NOTE, note.id, note);
+  return note;
+}
+
+/** Oldest first; with `waiting`, only the notes no entry has written yet. */
+export function listAppLogNotes(projectId: string, options: { waiting?: boolean } = {}): AppLogNoteRecord[] {
+  return listRecords<AppLogNoteRecord>(TYPE_APP_LOG_NOTE)
+    .filter((row) => row.projectId === projectId && (!options.waiting || !row.entryId))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+export function markAppLogNotes(noteIds: readonly string[], entryId: string | undefined): void {
+  for (const id of noteIds) {
+    const note = getRecord<AppLogNoteRecord>(TYPE_APP_LOG_NOTE, id);
+    if (note) upsertRecord(TYPE_APP_LOG_NOTE, id, { ...note, entryId, updatedAt: new Date().toISOString() });
+  }
 }

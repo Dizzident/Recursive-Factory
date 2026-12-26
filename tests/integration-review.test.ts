@@ -251,10 +251,7 @@ describe("the review of a merge, with real git", () => {
     expect(git(integrationPath(), "symbolic-ref", "HEAD")).toBe("refs/heads/rf/integration");
   });
 
-  it.each([
-    ["clears a change-log line that loosens nothing when Security says so", { changeLog: "none_or_not_built" }, "merged"],
-    ["holds it when Security does not say what the line is", {}, "awaiting_review"]
-  ])("%s", async (_name, answer, status) => {
+  it("refuses a change-log line before any owner is asked, since the change log is frozen", async () => {
     const repo = setupRepo();
     const log = "docs/security/change-log.md";
     write(repo, log, "# Security change log\n");
@@ -263,10 +260,10 @@ describe("the review of a merge, with real git", () => {
     git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
     branchWith("rf/session-a", { [log]: "# Security change log\n- 2026-12-25, s-a: neither loosens nor tightens.\n" });
     const id = queue("rf/session-a");
-    const fake = owners({ ...APPROVE, weakeningVerdicts: [{ file: log, verdict: "does_not_weaken", reason: "Nothing is loosened.", ...answer }] });
-    await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
-    expect(fake.seen[0].prompt).toContain("changeLog");
-    expect(state(id).status).toBe(status);
+    const fake = owners({ ...APPROVE, weakeningVerdicts: [{ file: log, verdict: "does_not_weaken", reason: "Nothing is loosened.", changeLog: "none_or_not_built" }] });
+    expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "changes_requested" }]);
+    expect(fake.seen).toHaveLength(0);
+    expect(state(id).message).toContain("only the app writes");
   });
 
   it("no longer cites an accepted finished work after the review of the merge sent it back", async () => {

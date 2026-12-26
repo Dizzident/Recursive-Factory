@@ -208,6 +208,21 @@ describe("Security compares the named loosenings with the diff", () => {
     expect(decision.decision).toBe("approve");
   });
 
+  it("does not count an approval over a list the app had to cut, even with every named loosening cleared", async () => {
+    const long = Array.from({ length: 12 }, (_, index) => `Loosening ${index}: ${"the cap goes up ".repeat(55)}`);
+    const session = sessionNaming(long, []);
+    const { decision, prompt } = await review(session, {
+      decision: "approve",
+      summary: "Fine.",
+      unnamedLoosenings: [],
+      weakeningVerdicts: [{ file: DECLARED_LOOSENINGS, verdict: "does_not_weaken", reason: "None of them is built.", changeLog: "none_or_not_built" }]
+    });
+    expect(prompt).toContain("[the list is cut: escalate]");
+    expect(decision.decision).toBe("escalate");
+    // The weakening check stops it first (Security was not shown all it judged); the comparison's own cut rule is a second layer.
+    expect(decision.summary).toMatch(/was not shown (all it had to judge|every loosening the session named)/);
+  });
+
   it("does not clear a named loosening by citing a decision that cannot be cited", async () => {
     const session = sessionNaming(["The cap goes from 3 to 5"], []);
     const { decision } = await review(session, {
