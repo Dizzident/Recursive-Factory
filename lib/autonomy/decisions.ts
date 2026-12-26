@@ -12,6 +12,7 @@ import {
   createDecisionItem,
   findDecisionByKey,
   getAttentionItem,
+  getPlaybookProposal,
   getUserById,
   hasProjectAccess,
   listUsers,
@@ -19,6 +20,7 @@ import {
   withdrawDecisionItem
 } from "@/lib/mock-db";
 import { MAX_APPROVAL_NOTE_CHARS } from "@/lib/playbooks/plan-decisions";
+import { proposalRaisesBudget } from "@/lib/playbooks/proposals";
 import { redactText } from "@/lib/playbooks/text";
 import type { AttentionItem, DecisionAction, DecisionOption, User } from "@/lib/types";
 
@@ -111,11 +113,22 @@ export function withdrawDecision(projectId: string, dedupeKey: string): void {
 /** Who answers, by account id. `role` is accepted so a whole user can be passed, and ignored. */
 export type Answerer = Pick<User, "id"> & Partial<Pick<User, "role">>;
 
+/** Whether an answer can let work go over a budget or raise a spending limit. */
+function decidesSpending(item: AttentionItem): boolean {
+  const { ruleId, action } = item.decision!;
+  if (ruleId === "spend" || action.type === "policy_change") {
+    return true;
+  }
+  const proposal = action.type === "apply_proposal" ? getPlaybookProposal(action.proposalId) : undefined;
+  return proposal !== undefined && proposalRaisesBudget(proposal);
+}
+
 /**
  * Who may answer: members of the project and administrators. Policy changes need someone allowed to change the policy,
- * a workflow change an administrator, a tool permission the conversation's owner (no administrator override). The
- * account is read from the store: a role or kind the caller passes counts for nothing, and an account that is switched
- * off or does not exist answers nothing.
+ * a workflow change an administrator, a tool permission the conversation's owner (no administrator override).
+ * Questions about spending are for people only: the operator's and a delegate's answer is refused whatever its option,
+ * and the question stays open. The account is read from the store: a role or kind the caller passes counts for
+ * nothing, and an account that is switched off or does not exist answers nothing.
  */
 export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolean {
   const user = getUserById(caller.id);
@@ -123,6 +136,9 @@ export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolea
     return false;
   }
   if (item.membersOnly && !hasProjectAccess(user.id, item.projectId)) {
+    return false;
+  }
+  if (user.kind !== "person" && decidesSpending(item)) {
     return false;
   }
   if (item.decision.action.type === "tool_permission") {

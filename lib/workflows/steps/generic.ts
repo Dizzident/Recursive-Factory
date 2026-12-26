@@ -103,7 +103,7 @@ export const ask: StepHandler = ({ run, step, state }) => {
     const answer = getAttentionItem(state.ref.decisionId)?.decision?.answer;
     if (!answer) return { status: "waiting", awaitingPerson: true, detail: "Waiting for your answer." };
     return answer.optionId === "done"
-      ? { status: "done", outcome: "pass", summary: topic === "merge" ? answeredSentence(answer, "merged the work") : "The operator deployed it." }
+      ? { status: "done", outcome: "pass", summary: answeredSentence(answer, topic === "merge" ? "merged the work" : "deployed it") }
       : { status: "done", outcome: "failed", summary: `The ${topic} was declined.` };
   }
   const { item } = requestDecision({

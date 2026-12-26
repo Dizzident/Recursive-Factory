@@ -4237,8 +4237,7 @@ function recordSessionBranchPush(sessionId: string, record: Omit<SessionBranchPu
  * pushed: commits the agent left there go to rf/session-<id> instead.
  *
  * The operator's or a delegate's account has no connection. Work it accepts in a project it is a member of is pushed
- * with the connection the app already uses there for rf/integration and for work it accepts itself
- * (`autopilotActorUserId`). The token goes to the push only.
+ * with the connection of the first account in `projectActors` that has one. The token goes to the push only.
  */
 export function pushSessionWork(
   sessionId: string,
@@ -4252,16 +4251,24 @@ export function pushSessionWork(
     return undefined;
   }
   const forProject = isNonPersonAccount(actorUserId);
-  const connectionUserId = !forProject ? actorUserId : hasProjectAccess(actorUserId, project.id) ? autopilotActorUserId(project.id) : undefined;
+  const lenders = forProject && hasProjectAccess(actorUserId, project.id) ? projectActors(project.id) : [];
+  const lender = lenders.find((user) => getGithubAuthorization(user.id, parentRepository.githubOrg));
+  const connectionUserId = forProject ? lender?.id : actorUserId;
   const context = { sessionId, projectId: project.id, userId: actorUserId, ...(forProject ? { connectionUserId } : {}) };
 
   const authorization = connectionUserId ? getGithubAuthorization(connectionUserId, parentRepository.githubOrg) : undefined;
   if (!authorization) {
-    logger.info("session branch push skipped", { ...context, reason: "no_github_connection" });
+    logger.info("session branch push skipped", { ...context, reason: "no_github_connection", ...(forProject ? { triedUserIds: lenders.map((user) => user.id) } : {}) });
+    const names = lenders.map((user) => user.username).join(", ");
+    const missing = !forProject
+      ? `your account has no GitHub connection for ${parentRepository.githubOrg}`
+      : names
+        ? `no GitHub connection for ${parentRepository.githubOrg} (looked at: ${names})`
+        : "the account that accepted this has no GitHub connection and may not use another here";
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
       reason: "no_github_connection",
-      message: `Not pushed: ${forProject ? "the project" : "your account"} has no GitHub connection for ${parentRepository.githubOrg}.`
+      message: `Not pushed: ${missing}.`
     });
   }
 
@@ -5941,19 +5948,19 @@ export function ensureInterventionPolicy(projectId: string, options?: { actingUs
 }
 
 /**
- * The user the autopilot acts as when it completes work, so the branch is pushed with a real GitHub connection:
- * the person who last set the policy, otherwise an administrator. Only a person's account has a connection.
+ * The accounts the app may act as in a project, best first: the one its policy names, the one that last saved the
+ * policy, then administrators. Only active people who are a member of the project or an administrator.
  */
-export function autopilotActorUserId(projectId: string): string | undefined {
+function projectActors(projectId: string): User[] {
   const stored = ensureInterventionPolicy(projectId);
-  const active = new Map(listUsers().filter((user) => user.active && user.kind === "person").map((user) => [user.id, user]));
-  const candidates = [stored.actingUserId, stored.updatedByUserId].filter((id): id is string => Boolean(id));
-  for (const id of candidates) {
-    if (active.has(id)) {
-      return id;
-    }
-  }
-  return [...active.values()].find((user) => user.role === "admin")?.id;
+  const people = listUsers().filter((user) => user.active && user.kind === "person" && (user.role === "admin" || hasProjectAccess(user.id, projectId)));
+  const named = [stored.actingUserId, stored.updatedByUserId].flatMap((id) => people.filter((user) => user.id === id));
+  return [...new Set([...named, ...people.filter((user) => user.role === "admin")])];
+}
+
+/** The user the autopilot acts as when it completes work, so the branch is pushed with a real GitHub connection. */
+export function autopilotActorUserId(projectId: string): string | undefined {
+  return projectActors(projectId)[0]?.id;
 }
 
 export function appendAutopilotAudit(input: Omit<AutopilotAuditEntry, "id" | "createdAt" | "actorKind">): AutopilotAuditEntry {

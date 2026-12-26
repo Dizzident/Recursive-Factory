@@ -30,6 +30,7 @@ import { getSessionUser, loginWithInternalOAuth, signSessionPayload } from "@/li
 import { createRule } from "@/lib/autonomy/decision-rules";
 import { answerDecision, APPROVE_OPTION, canAnswerDecision, REJECT_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { hasSpendAllowance } from "@/lib/autonomy/guards";
 import { answeredSentence } from "@/lib/autonomy/labels";
 import { autopilotActorUserId, canChangePolicy } from "@/lib/autonomy/policy-store";
 import { getDb } from "@/lib/db/connection";
@@ -41,6 +42,7 @@ import {
   connectGithubForUser,
   connectGithubForUserOrg,
   createImprovementTaskFromPlaybook,
+  createPlaybookProposal,
   createSession,
   CURRENT_DATA_SCHEMA_VERSION,
   deactivateUser,
@@ -57,6 +59,7 @@ import {
   inviteUser,
   listActiveUsersWithDefaultPasswords,
   listAutopilotAudit,
+  listPlaybookProposals,
   listProjectsForUser,
   listUsers,
   patchImprovementTask,
@@ -69,10 +72,11 @@ import {
   updateUserRole
 } from "@/lib/mock-db";
 import { createAuthorizationCode, exchangeAuthorizationCode, getUserFromAccessToken, introspectAccessToken, refreshAccessToken } from "@/lib/oauth";
-import type { AttentionItem, DecisionAction, User } from "@/lib/types";
+import { approveProposal } from "@/lib/playbooks/proposals";
+import type { AttentionItem, DecisionAction, PlaybookChange, User } from "@/lib/types";
 import { ask } from "@/lib/workflows/steps/generic";
 
-import { makeFactoryProject } from "./playbooks-helpers";
+import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
 
 const FACTORY = "p-recursive-factory";
 const OTHER_PROJECT = "p-recursive-core";
@@ -115,6 +119,15 @@ function withFactory() {
   makeFactoryProject();
   backToV32();
   runDataUpgrades();
+}
+
+/** Makes an account a member of the factory's project; the app has no function for it. */
+function join(userId: string) {
+  const id = `pm-${userId}`;
+  getDb()
+    .prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES ('project_member', ?, ?, ?, ?)")
+    .run(id, JSON.stringify({ id, projectId: FACTORY, userId }), "2026-12-25T00:00:00.000Z", "2026-12-25T00:00:00.000Z");
+  expect(hasProjectAccess(userId, FACTORY)).toBe(true);
 }
 
 let keys = 0;
@@ -425,6 +438,104 @@ describe("what the operator can and cannot do", () => {
   });
 });
 
+describe("spending is for people only", () => {
+  beforeEach(withFactory);
+
+  const forbidden = { ok: false, error: "forbidden" };
+  const task = () => createImprovementTaskFromPlaybook({ projectId: FACTORY, runId: "r", title: "Costly work", detail: "d", recommendation: "r" })!;
+  const allowIt = [{ id: "approve", label: "Allow it", description: "" }, { id: "reject", label: "Not now", description: "" }];
+  /** An ordinary member who is a person: the same role and membership as the operator, so only the kind differs. */
+  function member(): User {
+    const user = inviteUser("member@t.invalid", "standard");
+    join(user.id);
+    return user;
+  }
+  function proposal(change: PlaybookChange, projectId = FACTORY) {
+    const playbook = makePlaybook({ projectId });
+    return createPlaybookProposal({
+      playbookId: playbook.id,
+      sourceRunId: "r",
+      change,
+      rationale: "why",
+      grade: { impact: 3, evidence: 3, risk: 1, effort: 1, priority: 70 },
+      description: "d",
+      proposedChange: "c"
+    })!.proposal;
+  }
+  const budget = (maxBudgetUsd: number, maxTurns = 5, timeoutMinutes = 5): PlaybookChange => ({ field: "budget", value: { maxBudgetUsd, maxTurns, timeoutMinutes } });
+  const applying = (change: PlaybookChange) => decision({ type: "apply_proposal", proposalId: proposal(change).id }, { ruleId: "playbook_proposal_apply" });
+
+  it.each(["approve", "reject"])("refuses the operator's %s to starting work over the budget, and keeps the question for the owner", async (optionId) => {
+    const work = task();
+    const item = decision({ type: "dispatch_tasks", taskIds: [work.id] }, { ruleId: "spend", options: allowIt });
+    const audit = listAutopilotAudit(FACTORY).length;
+
+    expect(await answerDecision({ itemId: item.id, user: { id: OPERATOR, role: "admin" }, optionId })).toEqual(forbidden);
+
+    expect(getAttentionItem(item.id)).toEqual(item);
+    expect(item.status).toBe("open");
+    expect(getImprovementTask(work.id)).toEqual(work);
+    expect(listAutopilotAudit(FACTORY)).toHaveLength(audit);
+    expect(canAnswerDecision(admin, item)).toBe(true);
+    expect(canAnswerDecision(member(), item)).toBe(true);
+    expect(await answerDecision({ itemId: item.id, user: admin, optionId: "reject" })).toMatchObject({ ok: true, alreadyAnswered: false });
+    expect(getImprovementTask(work.id)).toMatchObject({ holdReason: "spend" });
+  });
+
+  it.each(["retry", "later", "stop"])("refuses the operator's %s to resuming work over the budget", async (optionId) => {
+    const session = createSession({ projectId: FACTORY, userId: "u-admin", initialPrompt: "Do it" });
+    setSessionPlan(session.id, "Steps:\n1. Do it");
+    transitionSessionStatus(session.id, "executing");
+    const options = ["retry", "later", "stop"].map((id) => ({ id, label: id, description: "" }));
+    const item = decision({ type: "resume_session", sessionId: session.id }, { ruleId: "spend", options });
+
+    expect(await answerDecision({ itemId: item.id, user: operator, optionId })).toEqual(forbidden);
+
+    expect(getAttentionItem(item.id)!.status).toBe("open");
+    expect(getSessionById(session.id)!.status).toBe("executing");
+    expect(hasSpendAllowance(session.id)).toBe(false);
+    expect(await answerDecision({ itemId: item.id, user: member(), optionId: "later" })).toMatchObject({ ok: true });
+  });
+
+  it.each([
+    ["money", budget(0.6)],
+    ["turns", budget(0.5, 6)],
+    ["time", budget(0.1, 1, 6)]
+  ])("refuses the operator's answer to a playbook change that raises the budget (%s)", async (_what, change) => {
+    const item = applying(change);
+    for (const optionId of ["approve", "reject"]) {
+      expect(await answerDecision({ itemId: item.id, user: operator, optionId, text: "no" })).toEqual(forbidden);
+    }
+    expect(getAttentionItem(item.id)!.status).toBe("open");
+    expect(listPlaybookProposals({ projectId: FACTORY, status: "pending" })).toHaveLength(1);
+    expect(await answerDecision({ itemId: item.id, user: member(), optionId: "approve" })).toMatchObject({ ok: true, outcome: "Applied as a new playbook version." });
+  });
+
+  it.each([
+    ["other instructions", { field: "instructions", value: "Be briefer." } as PlaybookChange],
+    ["a smaller budget", budget(0.4, 4, 4)],
+    ["a schedule that runs more often", { field: "schedule", value: { kind: "cron", cron: "0 * * * *" } } as PlaybookChange]
+  ])("lets the operator apply %s", async (_what, change) => {
+    const item = applying(change);
+    expect(await answerDecision({ itemId: item.id, user: operator, optionId: "approve" })).toMatchObject({ ok: true, outcome: "Applied as a new playbook version." });
+  });
+
+  it("refuses a raise the operator applies without a question, but not a person's", () => {
+    const { id } = proposal(budget(0.6));
+    expect(approveProposal(id, OPERATOR)).toEqual({ ok: false, error: "Only a person can raise a playbook's budget." });
+    expect(listPlaybookProposals({ projectId: FACTORY, status: "pending" }).map((entry) => entry.id)).toEqual([id]);
+    expect(approveProposal(id, "u-admin")).toMatchObject({ ok: true });
+  });
+
+  it("refuses a policy change from an account that is not a person's, whatever its role", () => {
+    const delegate = inviteUser("delegate@t.invalid", "admin");
+    const item = decision({ type: "policy_change", patch: { preset: "autonomous", overrides: { spend: { dailyUsd: 1000 } } }, requestedByUserId: "u-standard" });
+    expect(canAnswerDecision(delegate, item)).toBe(true);
+    store(delegate.id, { kind: "delegate" });
+    expect(canAnswerDecision(delegate, item)).toBe(false);
+  });
+});
+
 describe("work the operator accepts is still published", () => {
   beforeEach(withFactory);
 
@@ -462,12 +573,66 @@ describe("work the operator accepts is still published", () => {
   it("does not push for a project the operator is not a member of", () => {
     connectGithubForUserOrg({ userId: "u-admin", githubOrg: getParentRepositoryByProjectId(OTHER_PROJECT)!.githubOrg, accessToken: TOKEN });
     const push = pushed();
-    expect(pushSessionWork(executing(OTHER_PROJECT), OPERATOR, push)).toMatchObject({ status: "skipped", reason: "no_github_connection" });
+    expect(pushSessionWork(executing(OTHER_PROJECT), OPERATOR, push)).toMatchObject({
+      status: "skipped",
+      reason: "no_github_connection",
+      message: "Not pushed: the account that accepted this has no GitHub connection and may not use another here."
+    });
     expect(push).not.toHaveBeenCalled();
   });
 
-  it("says that the project has no connection when there is none", () => {
-    expect(pushSessionWork(executing(), OPERATOR, pushed())).toMatchObject({ status: "skipped", message: `Not pushed: the project has no GitHub connection for ${org()}.` });
+  /** The last person to save the policy, as the acting account of the project. */
+  const policyBy = (userId: string) => saveInterventionPolicy({ ...ensureInterventionPolicy(FACTORY), actingUserId: userId, updatedByUserId: userId });
+
+  it("names whose connection was missing", () => {
+    expect(pushSessionWork(executing(), OPERATOR, pushed())).toMatchObject({ status: "skipped", message: `Not pushed: no GitHub connection for ${org()} (looked at: admin).` });
+    join("u-power");
+    policyBy("u-power");
+    expect(pushSessionWork(executing(), OPERATOR, pushed())).toMatchObject({ status: "skipped", message: `Not pushed: no GitHub connection for ${org()} (looked at: power, admin).` });
+  });
+
+  it("uses an administrator's connection when the account of the policy has none", () => {
+    join("u-power");
+    policyBy("u-power");
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: org(), accessToken: TOKEN });
+    const push = pushed();
+    expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "pushed" });
+    expect(push).toHaveBeenCalledWith(expect.objectContaining({ accessToken: TOKEN }));
+  });
+
+  it("never uses the connection of someone who is not a member, or who is switched off", () => {
+    connectGithubForUserOrg({ userId: "u-power", githubOrg: org(), accessToken: TOKEN });
+    policyBy("u-power");
+    const push = pushed();
+    expect(hasProjectAccess("u-power", FACTORY)).toBe(false);
+    expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "skipped" });
+    expect(autopilotActorUserId(FACTORY)).toBe("u-admin");
+
+    join("u-power");
+    expect(autopilotActorUserId(FACTORY)).toBe("u-power");
+    expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "pushed" });
+    push.mockClear();
+
+    deactivateUser("u-power");
+    expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "skipped" });
+    expect(autopilotActorUserId(FACTORY)).toBe("u-admin");
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("does not use the connection of a member the policy does not name", () => {
+    join("u-power");
+    connectGithubForUserOrg({ userId: "u-power", githubOrg: org(), accessToken: TOKEN });
+    const push = pushed();
+    expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "skipped" });
+    expect(push).not.toHaveBeenCalled();
+  });
+
+  it("keeps the app's own acceptances pushing with the owner's connection, though someone outside saved the policy", () => {
+    connectGithubForUserOrg({ userId: "u-admin", githubOrg: org(), accessToken: TOKEN });
+    policyBy("u-power");
+    const push = pushed();
+    expect(pushSessionWork(executing(), autopilotActorUserId(FACTORY)!, push)).toMatchObject({ status: "pushed" });
+    expect(push).toHaveBeenCalledWith(expect.objectContaining({ accessToken: TOKEN }));
   });
 
   it("does not lend the project's connection to a person without one, though a member", () => {
@@ -524,14 +689,17 @@ describe("the screens say who answered", () => {
     expect(answeredSentence({}, "approved this plan")).toBe("Someone approved this plan (answered before the app recorded who answers).");
   });
 
-  it("does the same in a workflow's merge step", async () => {
+  it.each([
+    ["merge", "merged the work"],
+    ["deploy", "deployed it"]
+  ])("does the same in a workflow's %s step", async (topic, did) => {
     withFactory();
     const say = async (user: { id: string }) => {
       const item = decision({ type: "workflow_step", runId: "wr-1", stepId: "merge" }, { options: [{ id: "done", label: "Merged", description: "" }] });
       await answerDecision({ itemId: item.id, user, optionId: "done" });
-      return ask({ run: {}, step: { params: { topic: "merge" } }, state: { ref: { decisionId: item.id } } } as unknown as Parameters<typeof ask>[0]);
+      return ask({ run: {}, step: { params: { topic } }, state: { ref: { decisionId: item.id } } } as unknown as Parameters<typeof ask>[0]);
     };
-    expect(await say(admin)).toMatchObject({ summary: "A person merged the work." });
-    expect(await say(operator)).toMatchObject({ summary: "The operator merged the work." });
+    expect(await say(admin)).toMatchObject({ summary: `A person ${did}.` });
+    expect(await say(operator)).toMatchObject({ summary: `The operator ${did}.` });
   });
 });
