@@ -877,6 +877,22 @@ describe("duplicate threat-model gap and decision-record numbers, with real git"
     await expectBothMerged(acceptedSession("rf/session-a"), acceptedSession("rf/session-b"));
   });
 
+  it("hands back a numbered gap file both took, and merges gaps named by their sessions", async () => {
+    const repo = setupNumberRepo();
+    const GAPS = "docs/security/known-gaps";
+    change(repo, "rf/session-a", () => write(repo, `${GAPS}/003.md`, gap(3, "From a")));
+    change(repo, "rf/session-b", () => write(repo, THREATS, threats(...BASE_GAPS, gap(3, "From b"))));
+    const b = acceptedSession("rf/session-b");
+    await expectHandedBack(acceptedSession("rf/session-a"), b);
+    expect(getSessionById(b)!.integrationState!.message!).toContain("known gaps numbered 3 (take 4)");
+    expect(sentMessage()).toContain("`docs/security/known-gaps/<your session id>-<n>.md`");
+
+    startAgent.mockClear();
+    change(repo, "rf/session-c", () => write(repo, `${GAPS}/s-c-1.md`, "**From c.** Text.\n"));
+    change(repo, "rf/session-d", () => write(repo, `${GAPS}/s-d-1.md`, "**From d.** Text.\n"));
+    await expectBothMerged(acceptedSession("rf/session-c"), acceptedSession("rf/session-d"));
+  });
+
   it.each(["merge-base", "ls-tree", "cat-file"])("reports nothing and warns when git cannot run %s", (broken) => {
     const warn = vi.spyOn(Object.getPrototypeOf(getLogger("integration")) as ReturnType<typeof getLogger>, "warn");
     // Both sides add entries under new numbers, so a read taken for "no entries" would report them.

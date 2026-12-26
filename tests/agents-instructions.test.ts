@@ -178,7 +178,7 @@ describe("AGENTS.md session rules", () => {
       "Before finishing, verify against the code each absolute security claim your change adds or affects",
       "code comments, your final report and owner documents",
       "including under such a change.",
-      "State any remaining race or exception where the claim is made, and record it under Known gaps in `docs/security/threat-model.md`.",
+      "State any remaining race or exception where the claim is made, and record it as a known gap (`docs/security/known-gaps/`).",
     ]) {
       expect(section).toContain(rule);
     }
@@ -212,16 +212,13 @@ describe("AGENTS.md session rules", () => {
     );
   });
 
-  it("asks to append Known gaps without renumbering them", () => {
+  it("asks for a known gap or a decision as a file of its own, and leaves the indexes to the app", () => {
     const section = sessionSection();
-    for (const rule of [
-      "Before adding a Known gap to `docs/security/threat-model.md`, run `git merge rf/integration` (if that branch exists).",
-      "Add the gap as a new last item with the next free number.",
-      "Never renumber or reorder existing gaps, which are cited by number; edit an existing gap only when your task changes that risk.",
-      "If a later merge conflicts there, keep both sides' gaps, give your own new gap the next number and update your references to it.",
-    ]) {
-      expect(section).toContain(rule);
-    }
+    expect(section).toContain("A known gap is a file of its own in `docs/security/known-gaps/`: add a new one as `<your session id>-<n>.md`");
+    expect(section).toContain("a new decision record is `docs/decisions/<your session id>-<n>-<short-name>.md`. The app writes both indexes; never edit them.");
+    expect(section).toContain("Edit an existing gap only when your task changes that risk.");
+    expect(section).not.toContain("with the next free number");
+    expect(section).not.toContain("Add the gap as a new last item");
   });
 
   it("asks to merge rf/integration before the first change to the dispatcher", () => {

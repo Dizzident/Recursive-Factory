@@ -11,6 +11,7 @@ import { addAppLogNote, createAttentionItem, getSessionById, listAppLogEntries, 
 import type { AppLogEntryRecord, AppLogNoteRecord } from "@/lib/mock-db";
 import { APP_LOG, FROZEN_CHANGE_LOG } from "@/lib/records/app-written";
 import { buildEntry, entryId, sessionFields } from "@/lib/records/entry";
+import { generatedIndexes } from "@/lib/records/indexes";
 import type { MergeFacts } from "@/lib/records/entry";
 import { filePrelude, isPlain, parseLog, renderEntry } from "@/lib/records/format";
 import type { Field } from "@/lib/records/format";
@@ -54,6 +55,8 @@ export interface PreparedRecords {
   problems: string[];
   /** Why no record commit was made, when one should have been. */
   failure?: string;
+  /** The record commit holds the log with the new entries (not only the generated files). */
+  logWritten?: boolean;
 }
 
 function blobAt(git: RecordGit, commit: string, path: string): { content?: string; exists: boolean } | undefined {
@@ -275,6 +278,17 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
   add({ id, projectId, sessionId: session.id, rendered: renderEntry(buildEntry(id, at, sessionFields(session, input.facts, ownNotes), previous)), mergeCommit });
   result.noteIds.push(...mine.map((note) => note.id));
 
+  // The indexes the project keeps, from the merge's tree; written only where they change.
+  const generated = [...(input.generated ?? []), ...generatedIndexes(git, before, mergeCommit)].filter((entry) => blobAt(git, mergeCommit, entry.path)?.content !== entry.content);
+  const message = `Record ${isPlain(session.id) ? session.id : "a session"} in the app's records\n\nWritten by the app from its records (decision 0060).`;
+  const commitOnly = (files: GeneratedFile[]) => {
+    if (!files.length) return result;
+    const commit = commitFiles(git, mergeCommit, files, message);
+    if (!commit) result.failure = "git could not make the record commit";
+    else result.commit = commit;
+    return result;
+  };
+
   // The file, where the project keeps one at `before`.
   const file = blobAt(git, before, APP_LOG);
   if (file === undefined) {
@@ -288,7 +302,7 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
       result.failure = `git could not read ${FROZEN_CHANGE_LOG}`;
       return result;
     }
-    if (!older.exists) return result;
+    if (!older.exists) return commitOnly(generated);
     file.content = LOG_PRELUDE;
   }
   if (file.content === undefined) {
@@ -301,11 +315,11 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
   result.rewritten = checked.restore.map((entry) => entry.id);
   result.landed = checked.present.filter((entryId) => pending.some((entry) => entry.id === entryId));
   const content = `${file.content.replace(/\n*$/, "\n\n")}${checked.restore.map((entry) => entry.rendered).join("")}${result.entries.map((entry) => entry.rendered).join("")}`;
-  const files = [{ path: APP_LOG, content }, ...(input.generated ?? [])];
-  const commit = commitFiles(git, mergeCommit, files, `Record ${isPlain(session.id) ? session.id : "a session"} in the app's change log\n\nWritten by the app from its records (decision 0060).`);
-  if (!commit) result.failure = "git could not make the record commit";
-  else result.commit = commit;
-  for (const entry of result.entries) if (commit) entry.recordCommit = commit;
+  commitOnly([{ path: APP_LOG, content }, ...generated]);
+  if (result.commit) {
+    result.logWritten = true;
+    for (const entry of result.entries) entry.recordCommit = result.commit;
+  }
   return result;
 }
 
@@ -324,7 +338,7 @@ export interface StartedRecords {
 export function startRecords(input: RecordInput): StartedRecords {
   const prepared = prepareRecords(input);
   const target = prepared.commit ?? input.mergeCommit;
-  const keepsFile = Boolean(prepared.commit) || Boolean(prepared.failure);
+  const keepsFile = Boolean(prepared.logWritten) || Boolean(prepared.failure);
   const byId = new Map(listAppLogEntries(input.projectId).map((entry) => [entry.id, entry]));
   for (const id of prepared.notLanded) {
     const entry = byId.get(id);
@@ -334,7 +348,7 @@ export function startRecords(input: RecordInput): StartedRecords {
     const entry = byId.get(id);
     if (entry) saveAppLogEntry({ ...entry, status: "written" });
   }
-  for (const entry of prepared.entries) saveAppLogEntry({ ...entry, status: "pending", head: target, ...(prepared.commit ? { recordCommit: prepared.commit } : {}) });
+  for (const entry of prepared.entries) saveAppLogEntry({ ...entry, status: "pending", head: target, ...(prepared.logWritten ? { recordCommit: prepared.commit } : {}) });
   const ownEntry = prepared.entries.at(-1)?.id;
   markAppLogNotes(prepared.noteIds, ownEntry);
   const link = `/projects/${input.projectId}/sessions/${input.session.id}`;
@@ -350,10 +364,10 @@ export function startRecords(input: RecordInput): StartedRecords {
         markAppLogNotes(prepared.noteIds, undefined);
         return;
       }
-      const done = prepared.commit ? "written" : keepsFile ? "pending" : "database_only";
-      for (const id of [...prepared.entries.map((entry) => entry.id), ...(prepared.commit ? prepared.rewritten : [])]) {
+      const done = prepared.logWritten ? "written" : keepsFile ? "pending" : "database_only";
+      for (const id of [...prepared.entries.map((entry) => entry.id), ...(prepared.logWritten ? prepared.rewritten : [])]) {
         const saved = now.get(id);
-        if (saved) saveAppLogEntry({ ...saved, status: saved.status === "written" ? "written" : done, ...(prepared.commit ? { recordCommit: prepared.commit } : {}) });
+        if (saved) saveAppLogEntry({ ...saved, status: saved.status === "written" ? "written" : done, ...(prepared.logWritten ? { recordCommit: prepared.commit } : {}) });
       }
       if (prepared.failure) {
         createAttentionItem({

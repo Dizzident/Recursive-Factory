@@ -4,9 +4,11 @@ Owner: Architect. One short record per significant decision. These first records
 
 ## Format
 
-File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it.
+File `NNNN-short-name.md` for the records numbered before 2026-12-26; a new record is `<session id>-<n>-short-name.md` (for example `s-1610-1-cache-design.md`), so two sessions never take the same name (decision 0060). Each has: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it.
 
 ## Index
+
+[`index.md`](index.md), which the app writes at each merge, lists every record. The table below, with a one-line summary of each, was kept by hand until 2026-12-26 and is no longer added to.
 
 | Record | Decision |
 |---|---|

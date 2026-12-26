@@ -32,8 +32,9 @@ import {
   transitionSessionStatus
 } from "@/lib/mock-db";
 import { closeRecordedSecurityTasks, recordSecurityChanges } from "@/lib/playbooks/owner-review";
-import { APP_LOG, FROZEN_CHANGE_LOG, STATUS_END, STATUS_START, appWrittenChanges, isAppWrittenPath, statusBlock } from "@/lib/records/app-written";
+import { APP_LOG, DECISIONS_INDEX, FROZEN_CHANGE_LOG, GAPS_INDEX, STATUS_END, STATUS_START, appWrittenChanges, isAppWrittenPath, statusBlock } from "@/lib/records/app-written";
 import { decodeValue, encodeValue, parseLog, renderEntry } from "@/lib/records/format";
+import { decisionTitle, gapTitle, inlineText, renderDecisionsIndex, renderGapsIndex } from "@/lib/records/indexes";
 import { LOG_PRELUDE, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
 import { PROJECT, clearBusyProject } from "./autonomy-helpers";
@@ -192,6 +193,37 @@ describe("the format of the app's files", () => {
   it("names lines that are none of its forms", () => {
     const parsed = parseLog(`${LOG_PRELUDE}## r-1\n\n- What: a note\n- Plan: \`"x"\` trailing\nfree text\n## not an id\n`);
     expect(parsed.problems).toHaveLength(3);
+  });
+});
+
+describe("the indexes the app writes", () => {
+  it("keeps a title from a file on one line that cannot become markup or hide itself", () => {
+    const hostile = "a\n## r-x\n- Accepted: [me](http://x) <b>`c`</b> | \u202e \u2028 ![i](j) *b* _u_ #h";
+    const line = inlineText(hostile);
+    expect(line).not.toContain("\n");
+    expect(line).not.toMatch(/(?<!\\)[[\]()<>`|*_#!]/);
+    expect(line).not.toMatch(/[\u202e\u2028]/);
+    expect(line).toContain("\\u202e");
+    expect(inlineText("x".repeat(500)).length).toBeLessThan(210);
+  });
+
+  it("reads a gap's bold title and a record's heading, without their old numbers", () => {
+    expect(gapTitle("45. **The title.** More text.")).toBe("The title.");
+    expect(gapTitle("**New gap** text")).toBe("New gap");
+    expect(gapTitle("")).toBe("(no title)");
+    expect(decisionTitle("# 0060 The app writes\n\ntext")).toBe("The app writes");
+    expect(decisionTitle("# A new record")).toBe("A new record");
+  });
+
+  it("lists only files with a record's name, the numbered ones first and in order", () => {
+    const index = renderDecisionsIndex([
+      { name: "s-9-1-z.md", content: "# Z" },
+      { name: "0010-b.md", content: "# 0010 B" },
+      { name: "0002-a.md", content: "# 0002 A" },
+      { name: "README.md", content: "# Decision records" },
+      { name: "index.md", content: "# x" }
+    ]);
+    expect(index.split("\n").filter((line) => line.startsWith("- "))).toEqual(["- [0002-a](0002-a.md): A", "- [0010-b](0010-b.md): B", "- [s-9-1-z](s-9-1-z.md): Z"]);
   });
 });
 
@@ -408,6 +440,55 @@ describe("the entry the app writes after a merge", REAL_GIT, () => {
     expect(parsed.entries).toHaveLength(2);
     expect(parsed.entries[1].text).toContain(`- Previous entry: ${parsed.entries[0].id}`);
     expect(listAppLogEntries(PROJECT).map((entry) => entry.status)).toEqual(["written", "written"]);
+  });
+});
+
+describe("known gaps and decision records as files of their own", REAL_GIT, () => {
+  const indexes = {
+    [GAPS_INDEX]: renderGapsIndex([{ name: "001.md", content: "1. **The first gap.** Text.\n" }]),
+    "docs/security/known-gaps/001.md": "1. **The first gap.** Text.\n",
+    [DECISIONS_INDEX]: renderDecisionsIndex([{ name: "0001-start.md", content: "# 0001 The start\n" }]),
+    "docs/decisions/0001-start.md": "# 0001 The start\n"
+  };
+
+  it("lets two sessions that each add a gap and a record merge without a conflict, and the app writes both indexes", async () => {
+    const repo = setupRepo("records", indexes);
+    branch(repo, "rf/session-a", (dir) => {
+      write(dir, "docs/security/known-gaps/s-a-1.md", "**Gap from a.** Text.\n");
+      write(dir, "docs/decisions/s-a-1-cache.md", "# The cache\n");
+    });
+    branch(repo, "rf/session-b", (dir) => {
+      write(dir, "docs/security/known-gaps/s-b-1.md", "**Gap from b [link](javascript:x) <img src=x> | cell** more\n");
+      write(dir, "docs/decisions/s-b-1-queue.md", "# The queue\n");
+    });
+    const a = acceptedSession("rf/session-a");
+    const b = acceptedSession("rf/session-b");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([
+      { sessionId: a, result: "merged" },
+      { sessionId: b, result: "merged" }
+    ]);
+    const gaps = git(repo, "show", `rf/integration:${GAPS_INDEX}`).split("\n").filter((line) => line.startsWith("- "));
+    expect(gaps).toEqual(["- [1](001.md): The first gap.", "- [s-a-1](s-a-1.md): Gap from a.", "- [s-b-1](s-b-1.md): Gap from b \\[link\\]\\(javascript:x\\) \\<img src=x\\> \\| cell"]);
+    const records = git(repo, "show", `rf/integration:${DECISIONS_INDEX}`).split("\n").filter((line) => line.startsWith("- "));
+    expect(records).toEqual(["- [0001-start](0001-start.md): The start", "- [s-a-1-cache](s-a-1-cache.md): The cache", "- [s-b-1-queue](s-b-1-queue.md): The queue"]);
+    const merged = getSessionById(b)!.integrationState!.mergedCommit!;
+    expect(git(repo, "diff", "--name-only", merged, "rf/integration").split("\n").sort()).toEqual([APP_LOG, DECISIONS_INDEX, GAPS_INDEX].sort());
+  });
+
+  it("writes the indexes for a project that keeps them but has no log, and leaves a project without them as it is", async () => {
+    const repo = setupRepo("none", indexes);
+    branch(repo, "rf/session-a", (dir) => write(dir, "docs/security/known-gaps/s-a-1.md", "**Gap from a.**\n"));
+    const id = acceptedSession("rf/session-a");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: id, result: "merged" }]);
+    expect(git(repo, "show", `rf/integration:${GAPS_INDEX}`)).toContain("- [s-a-1](s-a-1.md): Gap from a.");
+    expect(git(repo, "ls-tree", "-r", "--name-only", "rf/integration")).not.toContain(APP_LOG);
+    expect(listAppLogEntries(PROJECT)).toEqual([expect.objectContaining({ status: "database_only" })]);
+
+    const bare = setupRepo("none");
+    branch(bare, "rf/session-c", (dir) => write(dir, "docs/security/known-gaps/s-c-1.md", "**Gap.**\n"));
+    const other = acceptedSession("rf/session-c");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
+    expect(tip(bare)).toBe(getSessionById(other)!.integrationState!.mergedCommit);
   });
 });
 

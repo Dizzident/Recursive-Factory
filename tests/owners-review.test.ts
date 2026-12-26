@@ -641,6 +641,36 @@ describe("policy diff classifier", () => {
       expect(classifyDiffPolicyChange(TM, change).direction).toBe("weakens");
     });
 
+    describe("in a known gap's own file (decision 0060)", () => {
+      const GAP = "docs/security/known-gaps/012.md";
+      const NEW = "docs/security/known-gaps/s-1610-1.md";
+      const gapDiff = (path: string, header: string, ...lines: string[]) => `${header}--- a/${path}\n+++ b/${path}\n${lines.join("\n")}`;
+
+      it("treat a status edit as neither weakening nor a rule, with or without the old number", () => {
+        expect(classifyDiffPolicyChange(GAP, gapDiff(GAP, "", `-${tokenOld}`, `+${tokenNew}`)).direction).toBe("neutral");
+        expect(classifyDiffPolicyChange(NEW, gapDiff(NEW, "", "-**Logs are unredacted: open.** Text.", "+**Logs are unredacted: fixed on 2026-12-30.** Text.")).direction).toBe("neutral");
+      });
+
+      it.each([
+        ["a gap file deleted", gapDiff(GAP, "deleted file mode 100644\n", "-12. **Conversation logs are unredacted** and hold whatever a tool printed.")],
+        ["a new gap's file deleted", gapDiff(NEW, "deleted file mode 100644\n", "-**Logs are unredacted** and hold whatever a tool printed.")],
+        ["a gap's name changed", gapDiff(GAP, "", "-12. **Conversation logs are unredacted** and hold it.", "+12. **Conversation logs are fine** as they are.")],
+        ["a relaxing line added to a gap", gapDiff(GAP, "", "+Agents are allowed to skip the review.")]
+      ])("still weaken: %s", (_name, change) => {
+        const path = change.includes(NEW) ? NEW : GAP;
+        expect(classifyDiffPolicyChange(path, change).direction).toBe("weakens");
+      });
+
+      it("read a bold line without a number as an entry only in a gap's own file", () => {
+        const swap = (path: string) => gapDiff(path, "", "-**Logs are unredacted.** They must be read by hand.", "+**Logs are unredacted.** They must be read by hand each week.");
+        expect(classifyDiffPolicyChange(GAP, swap(GAP)).direction).toBe("neutral");
+        expect(classifyDiffPolicyChange(TM, swap(TM)).direction).not.toBe("neutral");
+        for (const path of ["docs/security/known-gaps/sub/012.md", "docs/security/known-gaps.md", "evil/docs/security/known-gaps/012.md"]) {
+          expect(classifyDiffPolicyChange(path, gapDiff(path, "", `-${tokenOld}`, `+${tokenNew}`)).direction, path).toBe("weakens");
+        }
+      });
+    });
+
     it("apply only to the threat model", () => {
       for (const path of ["docs/security/policy.md", "docs/security/change-log.md", "evil/docs/security/threat-model.md", "docs/security/Threat-Model.md"]) {
         expect(classifyDiffPolicyChange(path, `--- a/${path}\n+++ b/${path}\n-${tokenOld}\n+${tokenNew}`).direction, path).toBe("weakens");
