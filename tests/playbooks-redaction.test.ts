@@ -38,6 +38,26 @@ describe("redactText corpus", () => {
     expect(redactText(expected)).toBe(expected);
   });
 
+  it.each([
+    ["Authorization: Bearer abc rejected yesterday", "Authorization: [REDACTED]"],
+    ["Authorization: Bearer abc rejected yesterday by the server", "Authorization: [REDACTED] by the server"],
+    ["Authorization: Bearer abc rejected password: hunter2 mail", "Authorization: [REDACTED] mail"],
+    // The next header keeps its own value with it: "ab" is not left standing.
+    ["Authorization: Bearer abc rejected Authorization: Bearer ab", "Authorization: [REDACTED]"],
+    ["password:'long value'is", "password:[REDACTED]"]
+  ])("changes nothing when it reads its own result: %s", (input, expected) => {
+    expect(redactText(input)).toBe(expected);
+    expect(redactText(expected)).toBe(expected);
+  });
+
+  it("reads a long run of words after a header, and of keys after one, in bounded time", () => {
+    const started = performance.now();
+    const words = redactText(`Authorization: Bearer abc ${"yesterday ".repeat(100_000)}`);
+    expect(redactText(words)).toBe(words);
+    redactText(`Authorization: Bearer ${"password: a ".repeat(50_000)}`);
+    expect(performance.now() - started).toBeLessThan(10_000);
+  });
+
   it("leaves none of several secrets in one line, in whatever order they stand", () => {
     const parts: Array<[string, string]> = [
       [`token=ghp_${"a1B2c3D4e5".repeat(4)}`, "a1B2c3D4e5"],
