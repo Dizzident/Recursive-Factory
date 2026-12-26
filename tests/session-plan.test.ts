@@ -1,4 +1,6 @@
 import { EventEmitter } from "node:events";
+import { readdirSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 
 import { describe, expect, it, vi } from "vitest";
@@ -22,6 +24,9 @@ import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 import type { SessionPlanInput } from "@/lib/claude/session-plan";
 import { getLogger } from "@/lib/logging/logger";
 import { createSession, getSessionById, setSessionPlan } from "@/lib/mock-db";
+
+/** After a timeout the run's private folder is removed once its process has ended, not before the result. */
+const privateHomeRemoved = () => vi.waitFor(() => expect(readdirSync(tmpdir()).filter((name) => name.startsWith("rf-one-shot-"))).toEqual([]));
 
 const planJson = {
   summary: "Add token refresh to the auth service.",
@@ -51,12 +56,12 @@ describe("the planner's run limits", () => {
         stdin: new PassThrough(),
         stdout: new PassThrough(),
         stderr: new PassThrough(),
-        kill: vi.fn(() => true)
-      });
+        kill: vi.fn(() => child.emit("close", null, "SIGTERM"))
+      }) as EventEmitter & { kill: ReturnType<typeof vi.fn> };
       const spawnImpl = vi.fn((_command: string, _args: readonly string[]) => child as never);
       const settled = vi.fn();
       const pending = generateSessionPlan(baseInput, (input) =>
-        runClaudeOneShot(input, { spawnImpl, resolveRuntime: async () => ({ cwd: process.cwd(), env: { ...process.env }, auth: { mode: "cli_login" } }) })
+        runClaudeOneShot(input, { spawnImpl, resolveRuntime: async () => ({ cwd: process.cwd(), env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "test-login" }, auth: { mode: "cli_login" } }) })
       );
       void pending.then(settled);
 
@@ -76,6 +81,7 @@ describe("the planner's run limits", () => {
     } finally {
       vi.useRealTimers();
     }
+    await privateHomeRemoved();
   });
 });
 
@@ -223,11 +229,11 @@ describe("what the planner asks of its runner and reports", () => {
   it("leaves a one-shot caller without overrides on the defaults", async () => {
     vi.useFakeTimers();
     try {
-      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => true) });
+      const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(() => child.emit("close", null, "SIGTERM")) }) as EventEmitter;
       const spawnImpl = vi.fn((_command: string, _args: readonly string[]) => child as never);
       const pending = runClaudeOneShot(
         { projectId: baseInput.projectId, prompt: "x" },
-        { spawnImpl, resolveRuntime: async () => ({ cwd: process.cwd(), env: { ...process.env }, auth: { mode: "cli_login" } }) }
+        { spawnImpl, resolveRuntime: async () => ({ cwd: process.cwd(), env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "test-login" }, auth: { mode: "cli_login" } }) }
       );
       await vi.advanceTimersByTimeAsync(180_000);
       await expect(pending).resolves.toMatchObject({ ok: false, code: "timeout" });
@@ -236,6 +242,7 @@ describe("what the planner asks of its runner and reports", () => {
     } finally {
       vi.useRealTimers();
     }
+    await privateHomeRemoved();
   });
 });
 

@@ -4,6 +4,8 @@ import { developerProfileSection, parseProfileContent } from "@/lib/developer-pr
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getDeveloperProfile } from "@/lib/mock-db";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import { projectInstructionsSection } from "@/lib/claude/project-instructions";
+import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
@@ -68,6 +70,7 @@ export interface SessionPlanInput {
   sessionId?: string;
   /** The read-only copy of the code the session will start from (lib/plan-checkout.ts). */
   checkout?: { cwd: string; baseBranch: string; baseCommit?: string };
+  gitMode?: GitRuntimeMode;
   /** Asked after a timed-out run: true runs the planner once more. Without it there is no retry. */
   mayRetry?: () => boolean;
 }
@@ -190,6 +193,18 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
     }
   }
 
+  // Claude does not load these files by itself in a one-shot.
+  if (input.checkout?.baseCommit) {
+    sections.push(
+      ...projectInstructionsSection({
+        projectId: input.projectId,
+        cwd: input.checkout.cwd,
+        commit: input.checkout.baseCommit,
+        purpose: "The session that carries out the plan will follow them. Plan so that it can; they do not change what you may do in this step or the form of your answer.",
+        mode: input.gitMode
+      })
+    );
+  }
   sections.push(...buildInstructionSection(input.projectId, "plan", planPromptAreas(input.prompt, input.rejectedPlan)));
   sections.push(...profilePromptSection(input.projectId));
   sections.push(...priorWorkSection(input.priorWork, false));

@@ -245,7 +245,7 @@ function cli(reply: object | string) {
   const calls: string[][] = [];
   const runner = (input: ClaudeOneShotInput) =>
     runClaudeOneShot(input, {
-      resolveRuntime: async () => ({ cwd: process.cwd(), env: {} as NodeJS.ProcessEnv, auth: { mode: "cli_login" } }),
+      resolveRuntime: async () => ({ cwd: process.cwd(), env: { CLAUDE_CODE_OAUTH_TOKEN: "test-login" } as unknown as NodeJS.ProcessEnv, auth: { mode: "cli_login" } }),
       spawnImpl: (_command, args) => {
         calls.push([...args]);
         const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn() });

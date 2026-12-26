@@ -18,9 +18,7 @@ import { parseArgs } from "node:util";
 import Database from "better-sqlite3";
 
 /** Every flag the reviews are started with that `claude --help` lists. A CLI without one would be running something else. */
-const REQUIRED_FLAGS = ["--model", "--effort", "--max-budget-usd", "--json-schema", "--allowedTools", "--disallowedTools", "--append-system-prompt", "--no-session-persistence", "--restricted", "--strict-mcp-config"];
-/** On top of the app's own read-only tool list: no settings files, no MCP servers, file tools only in the worktree. */
-const EXTRA_ARGS = ["--restricted", "--strict-mcp-config"];
+const REQUIRED_FLAGS = ["--model", "--effort", "--max-budget-usd", "--json-schema", "--tools", "--allowedTools", "--disallowedTools", "--append-system-prompt", "--no-session-persistence"];
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 
 const { values } = parseArgs({
@@ -125,6 +123,7 @@ let code = 0;
 try {
   const { checkReplay, openReplay, readResults, replayReport, runBatch, DEFAULT_ALWAYS } = await import("@/lib/playbooks/review-replay");
   const { runClaudeOneShot } = await import("@/lib/claude/one-shot");
+  const { ISOLATION_FLAGS } = await import("@/lib/claude/one-shot-isolation");
   const { ensureProjectUnixIdentity, withProjectEnv } = await import("@/lib/project-user-runtime");
   const always = (values.sessions ?? DEFAULT_ALWAYS.join(",")).split(",").map((id) => id.trim()).filter(Boolean);
   const frozen = openReplay({ name: values.name, projectId: values.project, ownerTemplateKey: values.owner, model: values.model, effort: values.effort, always, perRunTurns: 40, perRunMinutes: 20, ...limits }, paths);
@@ -137,9 +136,9 @@ try {
     const identity = ensureProjectUnixIdentity(values.project);
     const help = spawnSync("claude", ["--help"], { encoding: "utf8", env: withProjectEnv(values.project), uid: identity.uid, gid: identity.gid, cwd: privateCode, timeout: 60_000 });
     if (help.status !== 0) throw new Error("claude --help did not run.");
-    const missing = REQUIRED_FLAGS.filter((flag) => !help.stdout.includes(flag));
+    const missing = [...REQUIRED_FLAGS, ...ISOLATION_FLAGS].filter((flag) => !help.stdout.includes(flag));
     if (missing.length) throw new Error(`This Claude CLI does not list ${missing.join(", ")}.`);
-    const spawnImpl = (command, args, options) => (child = spawn(command, [...args, ...EXTRA_ARGS], options));
+    const spawnImpl = (command, args, options) => (child = spawn(command, args, options));
     const oneShot = (input) => runClaudeOneShot(input, { spawnImpl });
     const outcome = await runBatch({ frozen, paths, batch, oneShot, stopRequested: () => asked, onResult: (result) => print(line(result)) });
     print(`${WHY[outcome.stopped]} Spent $${outcome.spentUsd.toFixed(2)} of at most $${limits.ceilingUsd}; ${outcome.left} reviews left. Add --report for the comparison.`);

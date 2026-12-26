@@ -2,7 +2,8 @@
 // docs/PLAYBOOKS.md). The run gives Claude no file, shell or web tool, and checks that before any case runs.
 import { spawn } from "node:child_process";
 
-import { buildOneShotArgs, parseOneShotOutput, READ_ONLY_TOOLS } from "@/lib/claude/one-shot";
+import { buildOneShotArgs, parseOneShotOutput } from "@/lib/claude/one-shot";
+import { isolatedEnv, ISOLATION_FLAGS } from "@/lib/claude/one-shot-isolation";
 import { redactClaudeOAuthTokens } from "@/lib/claude/oauth-token-store";
 import { isSecretKey, redactTokenShapes } from "@/lib/logging/redaction-patterns";
 import { JOINT_CHAIR_SCHEMA, JOINT_REPLY_SCHEMA, JOINT_REVIEW_SCHEMA, parseJointChair, parseJointReply, parseJointReview } from "@/lib/playbooks/joint-review";
@@ -14,7 +15,7 @@ import { stripAppSecrets } from "@/lib/project-user-runtime";
 
 const CHILD_ENV_NAMES = ["HOME", "PATH", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
 const LOGIN_ENV_NAMES = ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"];
-const REQUIRED_FLAGS = ["--tools", "--strict-mcp-config", "--verbose", "--json-schema", "--max-budget-usd", "--model", "--effort", "--disallowedTools", "--output-format"];
+const REQUIRED_FLAGS = [...ISOLATION_FLAGS, "--tools", "--verbose", "--json-schema", "--max-budget-usd", "--model", "--effort", "--disallowedTools", "--output-format"];
 const STRUCTURED_OUTPUT_TOOL = "StructuredOutput";
 const CALL_TIMEOUT_MS = 180_000;
 const LIMITS = { maxTurns: 5, maxBudgetUsd: 0.05, model: "haiku", effort: "low" as const };
@@ -131,21 +132,9 @@ export function buildSmokeCases(): SmokeCase[] {
   ];
 }
 
-/** The production one-shot arguments with the tool set replaced by none. */
+/** The production arguments of a one-shot without tools; `--verbose` adds the init event that `readCall` checks. */
 export function buildSmokeArgs(schema: Record<string, unknown>): string[] {
-  const args = buildOneShotArgs({ ...LIMITS, jsonSchema: schema });
-  const allowed = args.indexOf("--allowedTools");
-  if (allowed === -1) {
-    throw new Error("The one-shot arguments changed: --allowedTools is missing.");
-  }
-  args.splice(allowed, 2);
-  const denied = args.indexOf("--disallowedTools");
-  if (denied === -1) {
-    throw new Error("The one-shot arguments changed: --disallowedTools is missing.");
-  }
-  args[denied + 1] = [...args[denied + 1].split(","), ...READ_ONLY_TOOLS].join(",");
-  args.push("--tools", "", "--strict-mcp-config", "--verbose");
-  return args;
+  return [...buildOneShotArgs({ ...LIMITS, jsonSchema: schema, noTools: true }), "--verbose"];
 }
 
 export type SmokeFailureKind =
@@ -422,7 +411,7 @@ export interface SmokeOptions {
 export async function runSchemaSmoke(options: SmokeOptions): Promise<{ ok: true } | { ok: false; failure: SmokeFailure }> {
   const runner = options.runner ?? spawnRunner;
   const command = options.command ?? "claude";
-  const env = buildSmokeChildEnv(options.sourceEnv);
+  const env = isolatedEnv(buildSmokeChildEnv(options.sourceEnv), undefined);
   const call = (args: string[], stdin: string) => runner(command, args, { env, cwd: options.workDir, stdin });
   const stop = (result: SmokeFailure) => ({ ok: false as const, failure: result });
 

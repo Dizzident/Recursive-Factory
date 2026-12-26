@@ -29,7 +29,7 @@ function createFakeChild() {
 function runtime(mode: ClaudeOneShotRuntime["auth"]["mode"] = "cli_login"): () => Promise<ClaudeOneShotRuntime> {
   return async () => ({
     cwd: process.cwd(),
-    env: { ...process.env },
+    env: { ...process.env, CLAUDE_CODE_OAUTH_TOKEN: "test-login" },
     auth: mode === "unavailable" ? { mode, reason: "Claude CLI login is unavailable." } : { mode }
   });
 }
@@ -44,12 +44,6 @@ describe("buildOneShotArgs", () => {
     expect(disallowed).toEqual(expect.arrayContaining(["Bash", "Edit", "Write"]));
     expect(args[args.indexOf("--append-system-prompt") + 1]).toBe("Be a planner.");
     expect(args).not.toContain("--json-schema");
-  });
-
-  it("denies the file tools too when the run needs none", () => {
-    const args = buildOneShotArgs({ noTools: true });
-    expect(args).not.toContain("--allowedTools");
-    expect(args[args.indexOf("--disallowedTools") + 1].split(",")).toEqual(expect.arrayContaining(["Read", "Grep", "Glob", "Bash", "Edit", "Write", "Task"]));
   });
 
   it("passes a JSON schema for structured output when given", () => {

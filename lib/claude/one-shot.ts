@@ -3,6 +3,8 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
+import { hasEnvironmentLogin, isolatedEnv, ISOLATION_ARGS, makePrivateHome, MCP_TOOLS } from "@/lib/claude/one-shot-isolation";
+import type { PrivateHome } from "@/lib/claude/one-shot-isolation";
 import { modelRefusal, modelRefusedSentence, modelSettingsSentence, reportedAnother } from "@/lib/claude/models";
 import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -14,23 +16,31 @@ import type { ClaudeTokenUsage, ClaudeUsageSource, PlaybookEffort } from "@/lib/
 const logger = getLogger("claude.one-shot");
 
 /** Read-only tools: one-shot runs inspect the repository but never change it. */
-export const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
-const WRITE_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch"];
+const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
+/** Denied to every one-shot by name. Not needed for the tools `--tools` already leaves out: a second, independent list. */
+const DENIED_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent", "Skill", MCP_TOOLS];
 
 const DEFAULT_MAX_TURNS = 15;
 const DEFAULT_TIMEOUT_MS = 180_000;
+const FILE_LOGIN_ONLY =
+  "The Claude login of this project is only in files its agents can write, and the app's own Claude calls do not read those. Sign in again on the project's Claude login page, or set CLAUDE_CODE_OAUTH_TOKEN for the app.";
 
 export interface ClaudeOneShotInput {
   projectId: string;
   prompt: string;
   /** Read this directory instead of the project's shared checkout (plans read the code their session starts from). */
   cwd?: string;
+  /** Other directories the file tools may read. They are confined to the working directory and these. */
+  readDirs?: string[];
   systemPrompt?: string;
   maxTurns?: number;
   timeoutMs?: number;
-  /** Also deny the file tools: the run judges only the text in its prompt. */
+  /** No tools of any kind: the run judges only the text in its prompt. */
   noTools?: boolean;
-  /** Resume an existing Claude session (e.g. the execution run) so the turn has its full context. */
+  /**
+   * Resume an existing Claude session (e.g. the execution run) so the turn has its full context. Such a call is the one
+   * that keeps the project's own home (`needsProjectHome`).
+   */
   resumeSessionId?: string;
   /** With resumeSessionId: branch into a new session instead of appending to the original. */
   forkSession?: boolean;
@@ -119,10 +129,19 @@ async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRu
   };
 }
 
+/**
+ * The one exception to the private home: a conversation to resume is stored in the project's home, which its agents can
+ * write. The isolation arguments and variables still apply. Only the session reflection does this; its conversation is
+ * itself the agent's, so its answer is no check of that agent's work.
+ */
+function needsProjectHome(input: Pick<ClaudeOneShotInput, "resumeSessionId">): boolean {
+  return Boolean(input.resumeSessionId?.trim());
+}
+
 export function buildOneShotArgs(
   input: Pick<
     ClaudeOneShotInput,
-    "noTools" | "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort" | "noSessionPersistence"
+    "noTools" | "readDirs" | "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort" | "noSessionPersistence"
   >
 ): string[] {
   const args = [
@@ -131,10 +150,16 @@ export function buildOneShotArgs(
     "json",
     "--max-turns",
     String(input.maxTurns ?? DEFAULT_MAX_TURNS),
-    ...(input.noTools ? [] : ["--allowedTools", READ_ONLY_TOOLS.join(",")]),
+    ...ISOLATION_ARGS,
+    // The built-in tools that exist for the run ("" for none); --allowedTools lets it use them without being asked.
+    "--tools",
+    ...(input.noTools ? [""] : [READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(",")]),
     "--disallowedTools",
-    (input.noTools ? [...READ_ONLY_TOOLS, ...WRITE_TOOLS, "Task", "Agent", "Skill"] : WRITE_TOOLS).join(",")
+    (input.noTools ? [...READ_ONLY_TOOLS, ...DENIED_TOOLS] : DENIED_TOOLS).join(",")
   ];
+  if (input.readDirs?.length && !input.noTools) {
+    args.push("--add-dir", ...input.readDirs);
+  }
   if (input.systemPrompt?.trim()) {
     args.push("--append-system-prompt", input.systemPrompt.trim());
   }
@@ -316,6 +341,30 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     runtime = { ...runtime, cwd: input.cwd };
   }
 
+  const { uid, gid } = runtime;
+  let home: PrivateHome | undefined;
+  if (!needsProjectHome(input)) {
+    if (!hasEnvironmentLogin(runtime.env)) {
+      // Never the project's home instead: an agent could bring that about by removing the stored token.
+      logger.warn("auth unavailable", { ...context, reason: "the login is only in files of the project's home" });
+      return { ok: false, code: "auth_unavailable", reason: FILE_LOGIN_ONLY };
+    }
+    try {
+      home = makePrivateHome({ uid, gid });
+    } catch (error) {
+      logger.error("private home failed", { ...context, error: serializeError(error) });
+      return { ok: false, code: "process_error", reason: "Could not prepare a private folder for Claude." };
+    }
+  }
+  const env = isolatedEnv(runtime.env, home?.dir);
+  const removeHome = async () => {
+    try {
+      await home?.remove();
+    } catch (error) {
+      logger.warn("private home not removed", { ...context, folder: home?.dir, error: serializeError(error) });
+    }
+  };
+
   const spawnProcess = deps.spawnImpl ?? (spawn as SpawnFn);
   const args = buildOneShotArgs(input);
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -330,7 +379,12 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     effort: input.effort
   });
 
-  return new Promise<ClaudeOneShotResult>((resolve) => {
+  // Resolved once the process has ended: on a timeout that is after the result, and possibly never.
+  let ended = () => {};
+  const processEnded = new Promise<void>((resolve) => {
+    ended = resolve;
+  });
+  const result = await new Promise<ClaudeOneShotResult>((resolve) => {
     let settled = false;
     let stdout = "";
     let stderr = "";
@@ -384,10 +438,10 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     try {
       child = spawnProcess(deps.claudeBinary || "claude", args, {
         cwd: runtime.cwd,
-        env: runtime.env,
+        env,
         stdio: "pipe",
-        uid: runtime.uid,
-        gid: runtime.gid
+        uid,
+        gid
       });
     } catch (error) {
       logger.error("spawn failed", { ...context, error: serializeError(error) });
@@ -421,6 +475,7 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     });
 
     child.on("close", (code, signal) => {
+      ended();
       if (settled) {
         return;
       }
@@ -442,4 +497,10 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     });
     child.stdin.end(input.prompt);
   });
+  if (!result.ok && result.code === "timeout") {
+    void processEnded.then(removeHome);
+  } else {
+    await removeHome();
+  }
+  return result;
 }

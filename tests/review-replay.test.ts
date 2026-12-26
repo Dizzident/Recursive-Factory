@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ISOLATION_ARGS } from "@/lib/claude/one-shot-isolation";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { getDb, resolveDatabasePath } from "@/lib/db/connection";
 import { installOwnerTemplatesForProject, listPlaybooks } from "@/lib/mock-db";
@@ -350,7 +351,7 @@ describe("the bundled script", () => {
     return { bin, calls: () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]) };
   }
 
-  const HELP = "--model --effort --max-budget-usd --json-schema --allowedTools --disallowedTools --append-system-prompt --no-session-persistence --restricted --strict-mcp-config";
+  const HELP = "--model --effort --max-budget-usd --json-schema --allowedTools --disallowedTools --append-system-prompt --no-session-persistence --tools --restricted --strict-mcp-config --safe-mode --setting-sources --disable-slash-commands --settings";
 
   function start(claude: { bin: string }, ...args: string[]) {
     const data = dirname(paths.liveDb);
@@ -358,7 +359,7 @@ describe("the bundled script", () => {
     const temp = makePassableTempDir("rf-replay-tmp-");
     const result = spawnSync(process.execPath, [join(bundle.dir, "dist", "replay-owner-reviews.js"), "--project", PROJECT, "--sessions", "s-9001", ...args], {
       encoding: "utf8",
-      env: { PATH: `${claude.bin}:${process.env.PATH}`, NODE_ENV: "production", TMPDIR: temp, RF_DB_PATH: paths.liveDb, RF_RUNTIME_DATA_ROOT: data, RF_SOURCE_CODE_ROOT: code, RF_USER_HOME_ROOT: makePassableTempDir("rf-replay-home-") }
+      env: { PATH: `${claude.bin}:${process.env.PATH}`, NODE_ENV: "production", CLAUDE_CODE_OAUTH_TOKEN: "test-login", TMPDIR: temp, RF_DB_PATH: paths.liveDb, RF_RUNTIME_DATA_ROOT: data, RF_SOURCE_CODE_ROOT: code, RF_USER_HOME_ROOT: makePassableTempDir("rf-replay-home-") }
     });
     return { ...result, leftovers: readdirSync(temp) };
   }
@@ -387,7 +388,7 @@ describe("the bundled script", () => {
     expect(after("--max-budget-usd")).toBe("1.5");
     expect(after("--allowedTools")).toBe("Read,Grep,Glob");
     for (const tool of ["Bash", "Edit", "Write"]) expect(after("--disallowedTools").split(",")).toContain(tool);
-    expect(args).toEqual(expect.arrayContaining(["--restricted", "--strict-mcp-config", "--no-session-persistence"]));
+    expect(args).toEqual(expect.arrayContaining([...ISOLATION_ARGS, "--no-session-persistence"]));
     expect(args).not.toContain("--fallback-model");
     expect(liveContent().rest).toEqual(before);
     expect(liveContent().ledger).toEqual([expect.objectContaining({ source: "review_replay", costUsd: 0.25 })]);

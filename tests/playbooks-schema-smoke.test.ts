@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { parseOneShotOutput } from "@/lib/claude/one-shot";
+import { isolatedEnv, ISOLATION_ARGS, ISOLATION_FLAGS } from "@/lib/claude/one-shot-isolation";
 import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
 import {
   buildSmokeArgs,
@@ -129,8 +130,11 @@ describe("smoke child environment and arguments", () => {
       "json",
       "--max-turns",
       "5",
+      ...ISOLATION_ARGS,
+      "--tools",
+      "",
       "--disallowedTools",
-      "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Read,Grep,Glob",
+      "Read,Grep,Glob,Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task,Agent,Skill,mcp__*",
       "--json-schema",
       JSON.stringify(REVIEWER.schema),
       "--max-budget-usd",
@@ -139,9 +143,6 @@ describe("smoke child environment and arguments", () => {
       "haiku",
       "--effort",
       "low",
-      "--tools",
-      "",
-      "--strict-mcp-config",
       "--verbose"
     ]);
   });
@@ -157,7 +158,7 @@ const HELP = [
   "--allowedTools <tools...>",
   "--disallowedTools, --disallowed-tools <tools...>",
   "--tools <tools...>",
-  "--strict-mcp-config  x",
+  ...ISOLATION_FLAGS.map((flag) => `${flag}  x`),
   "--verbose  x",
   "--json-schema <schema>",
   "--max-budget-usd <amount>",
@@ -232,7 +233,7 @@ describe("smoke run", () => {
       buildSmokeArgs(TRIAGE.schema),
       ...buildSmokeCases().slice(2).map((smokeCase) => buildSmokeArgs(smokeCase.schema))
     ]);
-    expect(calls[2].env).toEqual({ PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "login-value" });
+    expect(calls[2].env).toEqual(isolatedEnv({ PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "login-value" } as unknown as NodeJS.ProcessEnv, undefined));
     expect(Object.keys(written)).toEqual(buildSmokeCases().map((smokeCase) => smokeCase.fixture));
     expect(written[REVIEWER.fixture]).not.toContain('"init"');
   });
@@ -243,8 +244,9 @@ describe("smoke run", () => {
     expect(written).toEqual({});
   });
 
-  it("makes no call with a schema when help lacks a flag", async () => {
-    const { outcome, calls } = await smoke({ help: HELP.replace("--tools <tools...>", "") });
+  it.each(["--tools <tools...>", "--safe-mode  x"])("makes no call with a schema when help lacks %s", async (line) => {
+    expect(HELP).toContain(line);
+    const { outcome, calls } = await smoke({ help: HELP.replace(line, "") });
     expect(outcome.ok).toBe(false);
     expect(calls).toHaveLength(1);
   });
