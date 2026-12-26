@@ -1255,3 +1255,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-928 (quiet period): a person-closed disk item quiets only the volumes it names, at its severity or lower
 - [ ] it-928 (playbook key matching): not built; not accepted
 - [x] it-928 (docs): decision record, architecture text, known gap and security change-log line
+## Application update it-964 (s-1596)
+
+- [x] it-964: planners are told, in prompt text only, to plan the stricter form by default, offer the smallest necessary weakening, say when only records would change and list changed files truthfully (`lib/claude/session-plan.ts:213-215`). Not built: the file-limit wording, the close proposal, duplicate-task matching and app-side planner checks.
+## Test files run side by side (operator, 2026-12-25)
+
+- [x] `npm test` runs up to 4 test files at the same time, each with its own database, `RF_*` paths and `TMPDIR` (`vitest.config.ts`, `tests/env-setup-lib.ts`, `tests/env-setup.ts`, `tests/global-setup.ts`; `tests/parallel-isolation.test.ts`); one at a time with `VITEST_MAX_WORKERS=1`, as root, or when an `RF_*` path is already set
+- [ ] The root runs (`scripts/ci-local.sh`, GitHub CI, `docker:test`) still run one file at a time

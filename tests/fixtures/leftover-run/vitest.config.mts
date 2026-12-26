@@ -8,6 +8,8 @@ export default defineConfig({
     environment: "node",
     globalSetup: [fileURLToPath(new URL("../../global-setup.ts", import.meta.url))],
     // Not named *.test.ts, so the main run never picks it up.
-    include: ["leak.ts"]
+    include: ["leak.ts"],
+    // The caller's RF_* paths are kept, which the global setup accepts only for files that run one at a time.
+    fileParallelism: false
   }
 });

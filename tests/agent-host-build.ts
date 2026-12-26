@@ -10,7 +10,8 @@ const root = resolve(__dirname, "..");
  * node_modules), so tests run them with plain node and never touch the repository's own dist/.
  */
 export function buildAgentHostBundle() {
-  const dir = mkdtempSync(join(tmpdir(), "rf-bundle-"));
+  // Short, as are the directories tests make below it: the bundled host's socket path must stay under 108 characters.
+  const dir = mkdtempSync(join(tmpdir(), "rfb-"));
   const remove = () => rmSync(dir, { recursive: true, force: true });
   copyFileSync(join(root, "package.json"), join(dir, "package.json"));
   symlinkSync(join(root, "node_modules"), join(dir, "node_modules"), "dir");
