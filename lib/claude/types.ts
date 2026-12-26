@@ -1,3 +1,5 @@
+import type { PlaybookEffort } from "@/lib/types";
+
 export type ClaudeAuthMode = "cli_login" | "api_key" | "unavailable";
 
 export interface ClaudeRuntimeAuthInfo {
@@ -18,6 +20,10 @@ export interface ClaudeSessionOptions {
   resumeSessionId?: string;
   env?: NodeJS.ProcessEnv;
   claudeBinary?: string;
+  /** `claude --model`. Absent: no flag, so Claude Code's own default. */
+  model?: string;
+  /** `claude --effort`. */
+  effort?: PlaybookEffort;
   onStdinWrite?: (payload: ClaudeMessageInput | ClaudePermissionResponseInput) => void;
   onStdoutLine?: (line: string) => void;
 }

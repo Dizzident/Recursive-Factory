@@ -279,7 +279,7 @@ describe("admin feedback", () => {
 
     const settings = getSystemSettings();
     const save = (extra: Record<string, string>) =>
-      form({ defaultAiModel: settings.defaultAiModel, sourceCodeRoot: settings.sourceCodeRoot, runtimeDataRoot: settings.runtimeDataRoot, userHomeRoot: settings.userHomeRoot, schedulerTimezone: "UTC", githubAppSettings: settings.githubAppSettings, ...extra });
+      form({ sourceCodeRoot: settings.sourceCodeRoot, runtimeDataRoot: settings.runtimeDataRoot, userHomeRoot: settings.userHomeRoot, schedulerTimezone: "UTC", githubAppSettings: settings.githubAppSettings, ...extra });
     expect(await redirectOf(saveSettingsAction(save({ feedbackSampleRate: "2" })))).toBe("/admin");
     expect(getSystemSettings().feedbackSampleRate).toBe(0.25);
     await redirectOf(saveSettingsAction(save({ feedbackSampleRate: "0.5", feedbackCooldownMinutes: "10" })));

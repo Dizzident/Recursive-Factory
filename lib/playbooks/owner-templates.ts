@@ -65,7 +65,9 @@ export const ARCHITECT_TEMPLATE: PlaybookTemplate = {
   ].join("\n\n"),
   collectors: ["owned_documents", "sessions", "improvement_queue"],
   windowHours: 168,
-  budget: { maxBudgetUsd: 1.5, maxTurns: 25, timeoutMinutes: 15 }
+  budget: { maxBudgetUsd: 1.5, maxTurns: 25, timeoutMinutes: 15 },
+  model: "claude-opus-5-6",
+  effort: "high"
 };
 
 export const SECURITY_TEMPLATE: PlaybookTemplate = {
@@ -129,8 +131,10 @@ export const SECURITY_TEMPLATE: PlaybookTemplate = {
   ].join("\n\n"),
   collectors: ["owned_documents", "npm_audit", "secrets_scan", "authz_scan", "container_config", "isolation_check", "claude_permissions", "host_safety"],
   windowHours: 24,
-  budget: { maxBudgetUsd: 0.5, maxTurns: 20, timeoutMinutes: 10 },
-  model: "haiku"
+  // Replayed on Opus at high effort, 18 past reviews took up to $1.14 and 28 turns.
+  budget: { maxBudgetUsd: 1.5, maxTurns: 40, timeoutMinutes: 10 },
+  model: "claude-opus-5-6",
+  effort: "high"
 };
 
 export const UX_DESIGNER_TEMPLATE: PlaybookTemplate = {

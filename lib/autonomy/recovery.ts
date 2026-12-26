@@ -24,6 +24,7 @@ import { listAllProjects, listSessionsForProject } from "@/lib/mock-db";
 import { buildHandBackMessage, handBackDetail, isHandedBack } from "@/lib/integration-state";
 import type { HandBackInfo } from "@/lib/integration-state";
 import { refreshHandBack } from "@/lib/integration-handback";
+import { MODEL_REFUSED, roleModelHold } from "@/lib/role-models";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { sessionWorkingDirectory } from "@/lib/session-workspace";
 import type { GateOutcome } from "@/lib/autonomy/policy";
@@ -37,12 +38,21 @@ export const RESTART_MESSAGE =
   "Run `git status`, check the current branch and `git log`, then continue the approved plan from where it stopped. " +
   "Do not redo work that is already committed.";
 
+/** Sent instead when the last turn never ran because Claude refused the model. */
+const MODEL_CHANGED_MESSAGE =
+  "Your last turn did not run, because the model that was set could not be used. Another one is set now. " +
+  "Run `git status`, check the current branch and `git log`, then carry out the last instructions you were given. " +
+  "Do not redo work that is already committed.";
+
 /**
  * The restart message, plus the outstanding instruction when the session was sent back to update its branch: a generic
  * "continue the approved plan" made an agent report the plan as done and drop the conflict it had been handed.
  */
 export function buildRestartMessage(session: Session, info: HandBackInfo | undefined = session.integrationState): string {
   const handedBack = session.integrationState?.status;
+  if (session.agentTurn?.subtype === MODEL_REFUSED) {
+    return isHandedBack(handedBack) ? `${MODEL_CHANGED_MESSAGE}\n\n${buildHandBackMessage(handedBack, handBackDetail(session), info)}` : MODEL_CHANGED_MESSAGE;
+  }
   if (isHandedBack(handedBack)) {
     return `${RESTART_MESSAGE}\n\nThe approved plan itself is finished; what you were doing when the app restarted is this:\n\n${buildHandBackMessage(handedBack, handBackDetail(session), info)}`;
   }
@@ -179,6 +189,11 @@ export async function recoverInterruptedSessions(deps: RecoveryDeps = {}): Promi
   for (const session of findInterruptedSessions(deps.now)) {
     // The list was made before this pass started restarting agents; an answer may have started this one meanwhile.
     if (isRestarting(session.id) || hasLiveRuntimeForAppSession(session.id) || hasHostOwnedRuntimeForAppSession(session.id)) {
+      continue;
+    }
+    // Nothing is tried or counted while the builder's model is refused; the next pass after it is set again resumes.
+    if (roleModelHold(session.projectId, "builder")) {
+      results.push({ sessionId: session.id, outcome: "skipped" });
       continue;
     }
     const rules = loadPolicy(session.projectId).rules;

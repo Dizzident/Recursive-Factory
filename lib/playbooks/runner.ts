@@ -229,6 +229,7 @@ export async function executePlaybookRun(runId: string, deps: PlaybookRunnerDeps
       timeoutMs: playbook.budget.timeoutMinutes * 60_000,
       model: playbook.model,
       effort: playbook.effort,
+      modelSetting: `the playbook "${playbook.name}"`,
       usageSource: "playbook",
       usageRefId: runId,
       requestId: runId

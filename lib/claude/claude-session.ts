@@ -260,6 +260,12 @@ export class ClaudeSessionManager extends EventEmitter {
     if (this.options.systemPrompt?.trim()) {
       args.push("--append-system-prompt", this.options.systemPrompt.trim());
     }
+    if (this.options.model?.trim()) {
+      args.push("--model", this.options.model.trim());
+    }
+    if (this.options.effort) {
+      args.push("--effort", this.options.effort);
+    }
     if (this.options.resumeSessionId?.trim()) {
       args.push("--resume", this.options.resumeSessionId.trim());
     }

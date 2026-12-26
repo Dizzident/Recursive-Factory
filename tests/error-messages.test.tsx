@@ -2,6 +2,7 @@
  * The `error` parameter carries codes and the pages show fixed sentences (lib/error-messages.ts). The real validators
  * and actions produce the messages here, so a reworded message that no longer has a sentence fails.
  */
+import { readModelFields } from "@/lib/claude/models";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -36,7 +37,7 @@ import NewPlaybookPage from "@/app/(workspace)/playbooks/new/page";
 import PlaybooksPage from "@/app/(workspace)/playbooks/page";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { ADMIN_ERROR_CODES, adminErrorSentence, ERROR_CODES, errorCodes, errorSentences, FALLBACK_ERROR_SENTENCE } from "@/lib/error-messages";
-import { createPlaybook, createPlaybookProposal, createPlaybookRun } from "@/lib/mock-db";
+import { createPlaybook, createPlaybookProposal, createPlaybookRun, setRoleModel } from "@/lib/mock-db";
 import { setHumanGrade, validateGradeInput } from "@/lib/playbooks/grading";
 import { MAX_PATTERNS } from "@/lib/playbooks/ownership";
 import { approveProposal, rejectProposal } from "@/lib/playbooks/proposals";
@@ -124,6 +125,11 @@ function producedMessages(): string[] {
   for (const result of [reason, rejectProposal(decided.proposal.id, "u-admin", "no"), approveProposal("pp-missing", "u-admin")]) {
     if (!result.ok) messages.push(result.error);
   }
+  for (const [role, author] of [["reviewer", "u-admin"], ["planner", "u-operator"]] as const) {
+    const refused = setRoleModel("p-recursive-core", role as "planner", {}, author);
+    if (!refused.ok) messages.push(...refused.errors);
+  }
+  messages.push(...[form({ model: "other" }), form({ otherModel: "claude-x" })].map((data) => readModelFields(data).problem!));
   // Deleting a playbook deletes its proposals, so no store call reaches this one: its wording is copied here.
   messages.push("The playbook no longer exists.");
   return messages;

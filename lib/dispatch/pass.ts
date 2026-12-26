@@ -7,6 +7,7 @@ import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { withProjectLock } from "@/lib/dispatch/lock";
 import { usageLimitedUntil } from "@/lib/dispatch/usage-limit";
 import { listAttentionItems, listSessionsForProject } from "@/lib/mock-db";
+import { roleModelHold } from "@/lib/role-models";
 import { sessionCapacity } from "@/lib/parallel/capacity";
 
 export interface PassOutcome {
@@ -23,6 +24,7 @@ function waitingSessionsCode(projectId: string): ReasonCode | undefined {
   const waiting = listSessionsForProject(projectId).filter((session) => session.status === "approved" && session.autoStart);
   if (!waiting.length) return undefined;
   if (usageLimitedUntil()) return "usage_limit";
+  if (roleModelHold(projectId, "builder")) return "model_refused";
   if (!mayAttemptHostWork()) return "host_unreachable";
   if (nextStartRetry(projectId)) return "start_failed";
   if (waiting.some((session) => !startBlocker(session))) return "ready";

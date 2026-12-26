@@ -8,11 +8,12 @@ import {
   getHostClient
 } from "@/lib/agent-host/client";
 import type { HostClient, HostSubscription } from "@/lib/agent-host/client";
-import { isLiveState } from "@/lib/agent-host/protocol";
+import { HOST_FEATURE_MODEL, isLiveState } from "@/lib/agent-host/protocol";
 import type { HostSessionInfo, HostSessionState, HostSpawnOptions } from "@/lib/agent-host/protocol";
 import { getRuntimeSessionById, updateRuntimeSession } from "@/lib/claude/runtime-session-repo";
 import type { ClaudeEvent } from "@/lib/claude/types";
-import { getProjectById } from "@/lib/mock-db";
+import { getProjectById, patchSession } from "@/lib/mock-db";
+import { getRoleModel, ModelRefusedError, roleModelHold } from "@/lib/role-models";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 
 const logger = getLogger("agent-host.link");
@@ -24,7 +25,8 @@ export interface HostStartParams {
   snapshotDir: string;
   /** Credentials only (never the app's environment); the host builds the project environment itself. */
   env?: Record<string, string>;
-  options: HostSpawnOptions;
+  /** The model and effort are not the caller's to choose: `attachOrStart` adds the project's builder setting. */
+  options: Omit<HostSpawnOptions, "model" | "effort">;
   /** First message of a process the host starts now (the execution prompt, or a continuation). */
   message?: string;
   messageKind: "execution" | "continuation";
@@ -130,10 +132,21 @@ export class HostSessionLink extends EventEmitter {
       this.follow();
       return "paused";
     }
+    const passesModel = (await this.client.hello()).features?.includes(HOST_FEATURE_MODEL) === true;
     // Checked here, with nothing awaited before the request: the host has no database and would make the project's
     // user and folders again.
     if (!getProjectById(params.projectId)) {
       throw new Error("This project was deleted.");
+    }
+    // Read for every new process, whoever starts it: a session that continues after a change uses the new setting.
+    const held = roleModelHold(params.projectId, "builder");
+    if (held) {
+      throw new ModelRefusedError(held);
+    }
+    const choice = getRoleModel(params.projectId, "builder");
+    if ((choice.model || choice.effort) && !passesModel) {
+      // It would drop the setting and run its default model unseen. Waits like an unreachable host: nothing is counted.
+      throw new HostUnreachable("The agent host is too old to be told which model to use. An administrator has to update it (scripts/deploy-agent-host.sh); the session starts by itself after that.");
     }
     try {
       const started = await this.client.request<HostSessionInfo>({
@@ -143,12 +156,13 @@ export class HostSessionLink extends EventEmitter {
         projectId: params.projectId,
         cwd: params.cwd,
         snapshotDir: params.snapshotDir,
-        options: params.options,
+        options: { ...params.options, ...choice },
         messageKind: params.messageKind,
         message: params.message,
         env: params.env
       });
       this.applyState(started);
+      patchSession(params.appSessionId, { agentModel: choice });
     } catch (error) {
       if (error instanceof HostRequestError && error.hostCode === "already_running") {
         this.follow();

@@ -4,6 +4,7 @@ import { FeedbackSlot } from "@/components/feedback-slot";
 import { EmptyState } from "@/components/empty-state";
 import { PlaybookRunStatusBadge } from "@/components/playbook-status-badge";
 import { requireRole } from "@/lib/auth";
+import { describeEffort, describeModel } from "@/lib/claude/models";
 import { errorSentences } from "@/lib/error-messages";
 import { listAllProjects, listPlaybookSummaries, listProjectsForUser, seedPlaybookTemplates } from "@/lib/mock-db";
 import { CATEGORY_LABELS } from "@/lib/playbooks/form";
@@ -35,6 +36,9 @@ export default async function PlaybooksPage({ searchParams }: { searchParams: Pr
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <Link href="/playbooks/models" className="rf-button-secondary">
+            Models and Effort
+          </Link>
           <Link href="/playbooks/developer-profile" className="rf-button-secondary">
             Developer Profile
           </Link>
@@ -62,6 +66,7 @@ export default async function PlaybooksPage({ searchParams }: { searchParams: Pr
               <tr>
                 <th className="px-2 py-2">Playbook</th>
                 <th className="px-2 py-2">Trigger / next run</th>
+                <th className="px-2 py-2">Model / effort</th>
                 <th className="px-2 py-2">Last run</th>
                 <th className="px-2 py-2">Last cost</th>
                 <th className="px-2 py-2">30 days</th>
@@ -83,6 +88,10 @@ export default async function PlaybooksPage({ searchParams }: { searchParams: Pr
                   <td className="px-2 py-3 text-xs">
                     <p>{describeTrigger(playbook)}</p>
                     <p className="text-muted">{nextRunOf(playbook) ? `next ${formatTimestamp(nextRunOf(playbook))}` : playbook.trigger.kind === "cron" ? "not scheduled (disabled)" : "on demand"}</p>
+                  </td>
+                  <td className="px-2 py-3 text-xs">
+                    <p>{describeModel(playbook)}</p>
+                    <p className="text-muted">{describeEffort(playbook)}</p>
                   </td>
                   <td className="px-2 py-3">
                     {lastRun ? (

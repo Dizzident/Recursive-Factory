@@ -1,4 +1,5 @@
-import { PLAYBOOK_CATEGORIES, PLAYBOOK_COLLECTOR_IDS, PLAYBOOK_EFFORTS } from "@/lib/types";
+import { readModelFields } from "@/lib/claude/models";
+import { PLAYBOOK_CATEGORIES, PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
 import type { PlaybookCategory, PlaybookCollectorId, PlaybookEffort, PlaybookReviewTargets } from "@/lib/types";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 
@@ -34,7 +35,7 @@ function parseReviewTargets(data: FormData): PlaybookReviewTargets | undefined {
 
 export function parsePlaybookForm(data: FormData): PlaybookInput {
   const kind = text(data, "triggerKind") === "cron" ? "cron" : "manual";
-  const effort = text(data, "effort");
+  const { model, effort } = readModelFields(data);
   return {
     name: text(data, "name"),
     description: text(data, "description"),
@@ -47,8 +48,9 @@ export function parsePlaybookForm(data: FormData): PlaybookInput {
     collectors: data.getAll("collectors").map(String).filter((id): id is PlaybookCollectorId => (PLAYBOOK_COLLECTOR_IDS as readonly string[]).includes(id)),
     windowHours: number(data, "windowHours"),
     budget: { maxBudgetUsd: number(data, "maxBudgetUsd"), maxTurns: number(data, "maxTurns"), timeoutMinutes: number(data, "timeoutMinutes") },
-    model: text(data, "model") || undefined,
-    effort: (PLAYBOOK_EFFORTS as readonly string[]).includes(effort) ? (effort as PlaybookEffort) : undefined,
+    model,
+    // Not dropped when unknown: the shared validation refuses it.
+    effort: effort as PlaybookEffort | undefined,
     requiresInput: data.get("requiresInput") === "on" || data.get("requiresInput") === "true",
     reviewTargets: parseReviewTargets(data),
     includeReferenceExample: data.get("includeReferenceExample") === "on" || data.get("includeReferenceExample") === "true",

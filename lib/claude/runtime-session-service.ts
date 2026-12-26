@@ -28,7 +28,7 @@ import {
   upsertRuntimeSessionByComposite
 } from "@/lib/claude/runtime-session-repo";
 import { noteAgentWorking } from "@/lib/autonomy/turns";
-import { listSessionsForProject, recordClaudeUsage, getProjectById } from "@/lib/mock-db";
+import { getSessionById, listSessionsForProject, recordClaudeUsage, getProjectById } from "@/lib/mock-db";
 import type { ClaudeRuntimeSessionRow, ClaudeRuntimeSessionStatus } from "@/lib/claude/runtime-session-repo";
 import type { RuntimeManager } from "@/lib/claude/session-store";
 import type { ClaudeEvent, ClaudePermissionRequest, ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
@@ -382,12 +382,15 @@ export function persistRuntimeEvent(runtimeSessionId: string, event: ClaudeEvent
   touchRuntimeSession(runtimeSessionId);
   if (event.type === "result" && typeof event.totalCostUsd === "number" && event.totalCostUsd > 0) {
     // The CLI reports cumulative spend for the process; keep one ledger entry per runtime session, updated in place.
+    const started = row.appSessionId ? getSessionById(row.appSessionId)?.agentModel : undefined;
     recordClaudeUsage({
       id: `usage-rs-${runtimeSessionId}`,
       projectId: row.projectId,
       source: "session",
       costUsd: event.totalCostUsd,
-      refId: row.appSessionId
+      refId: row.appSessionId,
+      model: started?.model,
+      effort: started?.effort
     });
   }
 }

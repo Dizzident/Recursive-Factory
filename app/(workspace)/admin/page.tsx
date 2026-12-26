@@ -338,15 +338,6 @@ export default async function AdminPage({
           ) : null}
           <form action={saveSettingsAction} className="mt-4 space-y-4">
             <label className="block text-xs uppercase tracking-wider text-accent">
-              Default AI Model
-              <input
-                name="defaultAiModel"
-                defaultValue={settings.defaultAiModel}
-                className="rf-input mt-2"
-                required
-              />
-            </label>
-            <label className="block text-xs uppercase tracking-wider text-accent">
               Source Code Root
               <input
                 name="sourceCodeRoot"

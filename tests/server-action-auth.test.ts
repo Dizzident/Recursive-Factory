@@ -170,7 +170,6 @@ describe("admin actions", () => {
     await expectRedirect(
       saveSettingsAction(
         form({
-          defaultAiModel: "x",
           sourceCodeRoot: "/tmp/attacker",
           runtimeDataRoot: "/tmp/attacker",
           userHomeRoot: "/tmp/attacker",

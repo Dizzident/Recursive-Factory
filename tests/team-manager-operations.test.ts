@@ -426,7 +426,7 @@ describe("the operation list", () => {
     };
     const globalCap = (globalMaxParallelSessions: number) => {
       const current = getSystemSettings();
-      updateSystemSettings({ defaultAiModel: current.defaultAiModel, storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
+      updateSystemSettings({ storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
     };
     const full = { ok: false, reason: "No session slot is free." };
 

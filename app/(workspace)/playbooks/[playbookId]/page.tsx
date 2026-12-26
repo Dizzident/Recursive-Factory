@@ -398,7 +398,7 @@ export default async function PlaybookDetailPage({
 
       <PlaybookVersionHistory playbookId={playbook.id} versions={versions} />
 
-      <div className="rf-panel p-6">
+      <div className="rf-panel p-6" id="edit">
         <h2 className="mb-3 text-lg font-semibold uppercase tracking-wider text-accent">Edit playbook</h2>
         <PlaybookForm
           action={updatePlaybookAction}

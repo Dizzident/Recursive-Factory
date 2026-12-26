@@ -237,7 +237,6 @@ describe("github integration", () => {
 
     const settings = getSystemSettings();
     updateSystemSettings({
-      defaultAiModel: settings.defaultAiModel,
       storagePath: makePassableTempDir("rf-storage-"),
       githubAppSettings: settings.githubAppSettings
     });

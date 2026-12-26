@@ -1249,6 +1249,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] A playbook schedule that runs more often counts as spending more whatever cron fields it uses.
 - [ ] A spending limit for scheduled playbook runs: not built; the project owner decides (threat-model gap 98).
 - [ ] Asking a person less often when every reviewer approves: a later change, not built.
+## Models and effort per role (built directly, 2026-12-25)
+
+- [x] `/playbooks/models` shows every role with its model and effort and sets the planner's and builder's; only a person can change them, a refused model holds the role with a clear message, and each run records what it used (`tests/role-models.test.tsx`)
+- [x] Past Security reviews can be replayed on another model (`scripts/replay-owner-reviews.mjs`)
+- [ ] The agent host is updated in the same release, or sessions wait for it.
 ## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
 
 - [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place

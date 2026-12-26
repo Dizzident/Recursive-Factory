@@ -148,6 +148,7 @@ describe("parseOneShotOutput against recorded CLI results", () => {
     expect(parseOneShotOutput(cliFixture("result-ok.json"))).toEqual({
       ok: true,
       text: "OK",
+      models: ["claude-haiku-5-5"],
       claudeSessionId: "00000000-0000-4000-8000-000000000001",
       costUsd: 0.0015236100000000001,
       usage: { inputTokens: 2, outputTokens: 4, cacheCreationTokens: 7012, cacheReadTokens: 11901 },

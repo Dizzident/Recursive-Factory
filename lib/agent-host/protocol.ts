@@ -12,6 +12,7 @@
  * `ProtocolMismatch` instead of guessing.
  */
 import type { ClaudeEvent } from "@/lib/claude/types";
+import type { PlaybookEffort } from "@/lib/types";
 
 export const PROTOCOL_VERSION = 1;
 /** One frame (a Claude event with a large tool result can be big) must fit in this many bytes. */
@@ -29,6 +30,9 @@ export function isLiveState(state: string | undefined | null): boolean {
   return state === "starting" || state === "running" || state === "idle";
 }
 
+/** In `HostInfo.features`: the host passes a session's model and effort to the CLI. An older host would drop them unseen. */
+export const HOST_FEATURE_MODEL = "model";
+
 export type PauseReason = "drain" | "manual";
 
 /** How the Claude CLI is started. Credentials are not part of it: they travel in `env` and are never persisted. */
@@ -40,6 +44,9 @@ export interface HostSpawnOptions {
   systemPrompt?: string;
   resumeSessionId?: string;
   claudeBinary?: string;
+  /** `claude --model` and `claude --effort`. Only a host that lists `HOST_FEATURE_MODEL` passes them on. */
+  model?: string;
+  effort?: PlaybookEffort;
 }
 
 export interface HostSessionInfo {
@@ -70,6 +77,8 @@ export interface HostInfo {
   startedAt: string;
   uptimeSec: number;
   draining: boolean;
+  /** What this host can do beyond the first protocol version. Absent on hosts from before this list. */
+  features?: string[];
   sessions: { starting: number; running: number; idle: number; paused: number; exited: number };
 }
 
