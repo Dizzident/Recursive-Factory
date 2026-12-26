@@ -28,7 +28,7 @@ import { markTrialQuestionAction, savePolicyAction, saveParallelSessionsAction, 
 const SELECT = "rf-input";
 const TRIAL_ERRORS: Record<string, string> = {
   trial_forbidden: "Only an administrator or power user of this project can stop the assistant trial, and only one who is a person can start it.",
-  trial_not_isolated: "The assistant trial was not started: this version of the app cannot keep its calls apart from files the project's agents can write.",
+  trial_not_isolated: "The assistant trial was not started: this version of the app cannot keep its calls apart from files the project's agents can write. Update the app, then try again.",
   trial_mark: "The question was not changed. Only a person who is an administrator or power user of this project can mark one, and only after it was answered.",
   invalid_trial: "The assistant trial was not changed. Reload the page and try again."
 };
@@ -98,7 +98,7 @@ export default async function AutonomyPage({
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">{TRIAL_ERRORS[query.error]}</p>
       ) : query.error === "pause_forbidden" || query.error === "invalid_pause" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
-          {query.error === "pause_forbidden" ? "Only an administrator of this project can pause or resume new work. Holding new tasks needs one too." : "Nothing was changed. Reload the page and try again."}
+          {query.error === "pause_forbidden" ? "Only an administrator of this project can pause, resume, hold or release." : "Nothing was changed. Reload the page and try again."}
         </p>
       ) : query.error === "parallel_forbidden" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">Only an administrator or power user of this project can change parallel sessions.</p>
@@ -133,7 +133,7 @@ export default async function AutonomyPage({
           While paused, the app plans no queued tasks and starts no approved session on its own. Work already under way carries on, and playbooks still run.
         </p>
         {user.role === "admin" ? (
-          <PendingSubmitButton pendingLabel="Saving..." className={pause ? "rf-button-primary" : "rf-button-secondary"}>
+          <PendingSubmitButton pendingLabel="Saving…" className={pause ? "rf-button-primary" : "rf-button-secondary"}>
             {pause ? "Resume" : "Pause new work"}
           </PendingSubmitButton>
         ) : (
@@ -154,10 +154,10 @@ export default async function AutonomyPage({
           <p className="text-sm text-muted">New tasks are not on hold.</p>
         )}
         <p className="max-w-3xl text-sm text-muted">
-          While on hold, no queued task is started, also one that is added later or that somebody approved. Approved sessions still start, and work already under way carries on.
+          While on hold, no queued task is started, also one that is added later or that somebody approved. Approved sessions still start unless new work is paused above, and work already under way carries on.
         </p>
         {user.role === "admin" ? (
-          <PendingSubmitButton pendingLabel="Saving..." className={hold ? "rf-button-primary" : "rf-button-secondary"}>
+          <PendingSubmitButton pendingLabel="Saving…" className={hold ? "rf-button-primary" : "rf-button-secondary"}>
             {hold ? "Release new tasks" : "Hold new tasks"}
           </PendingSubmitButton>
         ) : (

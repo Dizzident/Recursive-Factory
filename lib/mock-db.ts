@@ -6954,7 +6954,7 @@ export const WHO_STOPS_DELEGATE = "Only a person or the operator can switch the 
 export const DELEGATE_NOT_ISOLATED = "The assistant's trial cannot start: its call would not be cut off from the project's files.";
 
 let delegateCallLacks: (() => readonly string[]) | undefined;
-/** Set by lib/delegate/isolation.ts, which this file cannot import. While nothing has set it, the trial cannot start. */
+/** Set by lib/delegate/isolation.ts, which this file cannot import. While nothing has set it, the trial cannot start. Not on globalThis on purpose: a second copy of this module without it refuses. */
 export function setDelegateIsolationCheck(missing: () => readonly string[]): void {
   delegateCallLacks = missing;
 }

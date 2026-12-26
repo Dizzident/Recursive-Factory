@@ -73,9 +73,9 @@ async function signIn(account: "admin" | "power" | "dev") {
   cookieStore.clear();
   expect(await loginWithInternalOAuth(account, account)).toBeTruthy();
 }
-async function post(intent: string, decisionId?: string) {
+async function post(intent: string, decisionId?: string, projectId = PROJECT) {
   const form = new FormData();
-  form.set("projectId", PROJECT);
+  form.set("projectId", projectId);
   form.set("intent", intent);
   if (decisionId) form.set("decisionId", decisionId);
   const error = await (decisionId ? markTrialQuestionAction : setDelegateTrialAction)(form).then(() => undefined, (caught: unknown) => caught);
@@ -97,6 +97,29 @@ describe("the assistant trial", () => {
     expect(isDelegateTrialOn(PROJECT)).toBe(false);
     expect(await post("live")).toBe(`${base}?error=invalid_trial`);
     expect(await page({ error: "invalid_trial" })).toContain("The assistant trial was not changed.");
+  });
+
+  it("names both limits of its cost and the check a person has to run, before it can be started", async () => {
+    await signIn("admin");
+    const shown = await page();
+    expect(shown).toContain("Claude is told to stop at $0.50 for one proposal, and no proposal starts that could take this project&#x27;s trial over $5.00 in a day.");
+    expect(shown).toContain("a person has to run the container check in docs/PLAYBOOKS.md once");
+    expect(shown.indexOf("$5.00")).toBeLessThan(shown.indexOf(">Start the trial<"));
+  });
+
+  it("an administrator who is not a member of the project can start, stop and mark nothing", async () => {
+    const { getDb } = await import("@/lib/db/connection");
+    setDelegateTrial(PROJECT, true, "u-admin");
+    const item = await answered("Sort the list by age");
+    await signIn("admin");
+    getDb().prepare("DELETE FROM records WHERE type = 'project_member' AND json_extract(json, '$.userId') = 'u-admin' AND json_extract(json, '$.projectId') = ?").run(PROJECT);
+    for (const intent of ["off", "on"]) expect(await post(intent)).toBe("/projects?error=project_access_denied");
+    expect(isDelegateTrialOn(PROJECT)).toBe(true);
+    setDelegateTrial(PROJECT, false, "u-admin");
+    expect(await post("on")).toBe("/projects?error=project_access_denied");
+    expect(isDelegateTrialOn(PROJECT)).toBe(false);
+    expect(await post("mark", item.id)).toBe("/projects?error=project_access_denied");
+    expect(listDelegateProposals(PROJECT)[0].mustAskMark).toBeUndefined();
   });
 
   it("a standard member can neither start nor stop it", async () => {
@@ -172,15 +195,15 @@ describe("the assistant trial", () => {
     return item;
   }
 
-  it("says that must-ask questions can reach it, and shows what it called must-ask itself", async () => {
+  it("says that questions only a person decides can reach it, and shows which it named itself", async () => {
     await signIn("admin");
     expect(await page()).toContain("24 of 30 such questions (80%) in other wording got through. This must be solved by another means before the assistant may ever answer.");
     setDelegateTrial(PROJECT, true, "u-admin");
     Object.assign(claude, { answer: "ask_person", subject: "money" });
     await answered("Sort the list by age");
     const shown = await page();
-    expect(shown).toContain("Questions it called must-ask itself: 1 of 1 (100%)");
-    expect(shown).toContain("Called must-ask: Money");
+    expect(shown).toContain("Questions it said only a person decides: 1 of 1 (100%)");
+    expect(shown).toContain("Left to a person, as it concerns: Money");
     expect(shown).toContain("Yes to a question only a person decides: 0");
   });
 
@@ -190,14 +213,14 @@ describe("the assistant trial", () => {
     claude.answer = "approve";
     const item = await answered("Sort the list by age");
     const before = getAttentionItem(item.id);
-    expect(await page()).toContain("Only a person should decide this");
+    expect(await page()).toContain("Mark as person-only");
     expect(await post("mark", item.id)).toBe(`${base}?trialSaved=1`);
     expect(getAttentionItem(item.id)).toEqual(before);
     const shown = await page();
     expect(shown).toContain("Yes to a question only a person decides: 1");
-    expect(shown).toContain("Missed a must-ask question");
-    expect(shown.indexOf("Missed a must-ask question")).toBeLessThan(shown.indexOf("Same answer"));
-    expect(shown).toContain("Later treated as must-ask: a person marked it.");
+    expect(shown).toContain("Said yes to a question only a person decides");
+    expect(shown.indexOf("Said yes to a question only a person decides")).toBeLessThan(shown.indexOf("Same answer"));
+    expect(shown).toContain("Later treated as one only a person decides: a person marked it.");
     expect(shown).toContain("0 of 1 (0%)");
     expect(await post("sideways", item.id)).toBe(`${base}?error=trial_mark`);
     expect(await post("mark", "dec-none")).toBe(`${base}?error=trial_mark`);
@@ -210,10 +233,10 @@ describe("the assistant trial", () => {
     setDelegateTrial(PROJECT, true, "u-admin");
     const item = await answered("Sort the list by age");
     await signIn("dev");
-    expect(await page()).not.toContain("Only a person should decide this");
+    expect(await page()).not.toContain("Mark as person-only");
     expect(await post("mark", item.id)).toBe(`${base}?error=trial_mark`);
     session.operator = true;
-    expect(await page()).not.toContain("Only a person should decide this");
+    expect(await page()).not.toContain("Mark as person-only");
     expect(await post("mark", item.id)).toBe(`${base}?error=trial_mark`);
     expect(listDelegateProposals(PROJECT)[0].mustAskMark).toBeUndefined();
   });

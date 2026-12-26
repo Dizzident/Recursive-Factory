@@ -239,7 +239,12 @@ async function propose(item: AttentionItem, offer: Offer, earlier: DelegatePropo
   }
   const clear = () => {
     running.__rfDelegateCall = false;
-    folder?.remove();
+    // Runs after the call when nothing waits for it any more, so a failure here must not leave it.
+    try {
+      folder?.remove();
+    } catch (error) {
+      logger.warn("could not remove the folder of the assistant's call", { ...context, error: serializeError(error) });
+    }
   };
   // After a timeout the process may still run: the call counts as running until it has ended.
   if (watch.started) void watch.ended.then(clear);

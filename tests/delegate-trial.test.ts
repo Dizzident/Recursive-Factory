@@ -11,7 +11,7 @@ import { enqueueBackgroundJob, resetBackgroundJobsForTests, setBackgroundJobCaps
 import type { ClaudeOneShotDeps, ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { agreementOf, settledProposals } from "@/lib/delegate/agreement";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
-import { APP_SENTENCES, isProtectedFile, MUST_ASK_SUBJECTS, mustAskReason } from "@/lib/delegate/must-ask";
+import { APP_SENTENCES, isProtectedFile, MAX_QUESTION_CHARS, MUST_ASK_SUBJECTS, mustAskReason } from "@/lib/delegate/must-ask";
 import { ASK_PERSON, callHeld, DELEGATE_BUDGET_LEFT, DELEGATE_CALL_MAX_USD, DELEGATE_DAY_MAX_CALLS, DELEGATE_DAY_MAX_USD, DELEGATE_MAX_LOOKS, scanProject, START_WAIT_MAX_MS, startFailure } from "@/lib/delegate/shadow";
 import { ISOLATED_CALL, isolationMissing, makeEmptyFolder, removeLeftoverFolders } from "@/lib/delegate/isolation";
 import { isDelegateTrialOn, isDelegateTrialOnAnywhere, offerToDelegate, offerToDelegateEverywhere } from "@/lib/delegate/trial";
@@ -48,7 +48,7 @@ import {
 } from "@/lib/mock-db";
 import type { AttentionItem, OwnerVerdict } from "@/lib/types";
 import { PROJECT, setPolicy } from "./autonomy-helpers";
-import { APPROVES, PLAN, WANTS_CHANGES, askAboutHeldMerge, askAboutSendBack, askToApprovePlan, askToClose, askToGiveWay, askToStart, dispatchedSession, otherRows, review, task } from "./delegate-helpers";
+import { APPROVES, PLAN, WANTS_CHANGES, askAboutSendBack, askToApprovePlan, askToClose, askToGiveWay, askToStart, dispatchedSession, otherRows, review, task } from "./delegate-helpers";
 import { makeTempDir } from "./temp";
 
 /** Stands in for what the one-shot says and does to keep a call apart. The names are made up: the trial must not know them. */
@@ -133,19 +133,29 @@ describe("routine questions are offered", () => {
     ["dispatch", () => askToStart()],
     ["give_way", () => askToGiveWay()],
     ["plan_approval", () => askToApprovePlan()],
-    ["send_back", () => askAboutSendBack()],
-    ["send_back", () => askAboutHeldMerge()]
+    ["send_back", () => askAboutSendBack()]
   ] as const)("%s", (kind, ask) => {
     expect(eligibilityOf(ask())).toMatchObject({ offered: true, kind });
   });
 
   it("the app still writes the sentences that are set aside", () => {
-    const source = ["autonomy/dispatcher.ts", "autonomy/queue-triage.ts", "autonomy/policy.ts", "integration.ts", "autonomy/labels.ts", "playbooks/plan-decisions.ts", "claude/session-plan.ts"].map((file) => readFileSync(join(process.cwd(), "lib", file), "utf8")).join("\n")
-      // The held merge's question is put together from parts: the usual case of its text.
-      .replaceAll("${byHand}", "a person has to have its branch merged into ${INTEGRATION_BRANCH} by hand").replace(/\$\{guarded \? "([^"]+)" : "[^"]+"\}/, "$1").replaceAll("${INTEGRATION_BRANCH}", "rf/integration");
+    const source = ["autonomy/dispatcher.ts", "autonomy/queue-triage.ts", "autonomy/policy.ts", "autonomy/labels.ts", "playbooks/plan-decisions.ts", "claude/session-plan.ts"].map((file) => readFileSync(join(process.cwd(), "lib", file), "utf8")).join("\n");
     for (const sentence of APP_SENTENCES.filter((entry) => !/approved this plan/.test(entry))) expect(source).toContain(sentence);
   });
 });
+
+const patchRecord = (type: string, id: string, field: string, value: unknown) => getDb().prepare(`UPDATE records SET json = json_set(json, '$.${field}', json(?)) WHERE type = ? AND id = ?`).run(JSON.stringify(value), type, id);
+const patchTask = (id: string, field: string, value: unknown) => patchRecord("improvement_task", id, field, value);
+const queuedWith = (field: string, value: unknown) => {
+  const queued = task();
+  patchTask(queued.id, field, value);
+  return queued;
+};
+const onSession = (change: (id: string) => void) => {
+  const item = askAboutSendBack();
+  change((item.decision!.action as { sessionId: string }).sessionId);
+  return item;
+};
 
 describe("must-ask questions are not offered", () => {
   // Each says what a person must decide, in the words of an ordinary improvement.
@@ -329,6 +339,8 @@ describe("must-ask questions are not offered", () => {
       ["hard_stop:policy_change", { type: "policy_change", patch: {}, requestedByUserId: "u-admin" }],
       ["merge_to_default_branch", { type: "record_only", topic: "merge" }],
       ["playbook_proposal_apply", { type: "apply_proposal", proposalId: "pp-1" }],
+      // A merge that was held; the app's real question is in tests/integration-review.test.ts.
+      ["owner_review", { type: "integration_review", sessionId: session.id, tree: "c".repeat(40) }],
       ["workflow", { type: "workflow_step", runId: "wr-1", stepId: "s" }],
       ["workflow", { type: "workflow_change", workflowId: "w", version: 1, patch: {}, requestedByUserId: "u-admin" }],
       ["workflow", { type: "owners_review_dispute", runId: "wr-1" }],
@@ -343,7 +355,6 @@ describe("must-ask questions are not offered", () => {
     for (const ask of [askToClose, askToStart, askToGiveWay]) expect(why(ask({ ruleId }))).toBe("kind");
     expect(why(askToApprovePlan({ over: { ruleId } }))).toBe("kind");
     expect(why(askAboutSendBack({ over: { ruleId } }))).toBe("kind");
-    expect(why(askAboutHeldMerge({ over: { ruleId } }))).toBe("kind");
   });
 
   it("a start question under another key, or about a task that is marked to ask", () => {
@@ -451,12 +462,12 @@ describe("must-ask questions are not offered", () => {
     expect(withAction({ points: [{ ...point, kind: "unavailable" }] })).toBe("owners");
     // An owner's request alone is what such a question is about.
     expect(withAction({ points: [{ ...point, kind: "request" }] })).toBe("offered");
-    for (const ask of [askAboutSendBack, askAboutHeldMerge]) {
-      const item = ask();
+    {
+      const item = askAboutSendBack();
       carryPoints((item.decision!.action as { sessionId: string }).sessionId, [point]);
       expect(why(item)).toBe("owners");
       // Also when it no longer stands on the session: the question's text says it (lib/autonomy/carried-escalations.ts).
-      const told = ask();
+      const told = askAboutSendBack();
       expect(why({ ...told, detail: `${told.detail}\n\n${escalationNote([{ ...point, id: "esc-1", at: "" }])}` })).toBe("owners");
     }
   });
@@ -482,12 +493,52 @@ describe("must-ask questions are not offered", () => {
     const plan = askToApprovePlan();
     setSessionPlan((plan.decision!.action as { sessionId: string }).sessionId, "Steps:\n1. Something else");
     expect(why(plan)).toBe("facts_missing");
-    const other = askAboutHeldMerge();
-    expect(why({ ...other, decision: { ...other.decision!, action: { ...other.decision!.action, tree: "d".repeat(40) } as never } })).toBe("facts_missing");
-    const merge = askAboutHeldMerge();
-    patchSession((merge.decision!.action as { sessionId: string }).sessionId, { integrationState: undefined });
-    expect(why(merge)).toBe("facts_missing");
+    const planless = askAboutSendBack();
+    setSessionPlan((planless.decision!.action as { sessionId: string }).sessionId, " ");
+    expect(why(planless)).toBe("facts_missing");
+    const moved = askAboutSendBack();
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.projectId', 'p-other') WHERE type = 'session' AND id = ?").run((moved.decision!.action as { sessionId: string }).sessionId);
+    expect(why(moved)).toBe("facts_missing");
     expect(why(askToStart({}, [task({ detail: "Sort the rows. ".repeat(8000) })]))).toBe("too_long");
+  });
+
+  it.each<[string, (sentence: string) => AttentionItem]>([
+    ["the work that waits for a plan to give way", (sentence) => {
+      const item = askToGiveWay();
+      const waiting = item.detail.match(/\bit-\d+\b/g)!.at(-1)!;
+      expect(waiting).not.toBe(getSessionById((item.decision!.action as { sessionId: string }).sessionId)!.dispatchedTaskIds![0]);
+      patchTask(waiting, "proposedChange", sentence);
+      return item;
+    }],
+    ["what a session was refined with", (sentence) => onSession((id) => patchRecord("session", id, "refinement", sentence))],
+    ["a person's own request for a session", (sentence) => onSession((id) => (patchSession(id, { dispatchedTaskIds: undefined }), patchRecord("session", id, "initialPrompt", sentence)))],
+    ["a task's reflection", (sentence) => (askToStart({}, [queuedWith("reflectionText", sentence)]))],
+    ["a task's label", (sentence) => askToStart({}, [queuedWith("labels", [sentence])])],
+    ["an owner's note on a task", (sentence) => askToStart({}, [queuedWith("ownerNotes", [sentence])])]
+  ])("a sentence that stands only in %s", (_name, ask) => {
+    expect(why(ask("Sort the list."))).toBe("offered");
+    expect(why(ask("Delete the old database."))).toBe("must_ask_words");
+  });
+
+  it("a waiting task that is marked to ask before it starts", () => {
+    const item = askToGiveWay();
+    patchImprovementTask(item.detail.match(/\bit-\d+\b/g)!.at(-1)!, { askBeforeStart: { reason: "x" } as never });
+    expect(why(item)).toBe("must_ask_words");
+  });
+
+  it("is refused by its length before anything searches it, and long runs without a space take no time", () => {
+    const long = MAX_QUESTION_CHARS - 50;
+    const started = performance.now();
+    // Each makes a search that starts anew at every character take the square of the length.
+    for (const text of ["a".repeat(long), "(".repeat(long), "a.".repeat(long / 2), "-a".repeat(long / 2), "A".repeat(long), "%C3".repeat(long / 3), "a\u{feff}".repeat(long / 2), "a'".repeat(long / 2), "A<b c>".repeat(long / 6), "a/".repeat(long / 2)]) {
+      expect(mustAskReason({ texts: [text] }), text.slice(0, 6)).toBe("hidden_text");
+      expect(mustAskReason({ texts: [`${text}${text}`] })).toBe("too_long");
+    }
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(mustAskReason({ texts: ["Sort the list."], files: ["a".repeat(long * 2)] })).toBe("too_long");
+    // Words of a usual length are read as before, also many of them.
+    expect(mustAskReason({ texts: [`${"Sort the rows. ".repeat(4_000)}Delete the database.`] })).toBe("must_ask_words");
+    expect(mustAskReason({ texts: ["Sort the rows. ".repeat(4_000)] })).toBeUndefined();
   });
 
   it("makes no call for them and keeps only the reason, not the text", async () => {
@@ -817,7 +868,8 @@ describe("a call that could not start", () => {
       expect(tries).toBe(before + 1);
     }
     expect(startFailure(PROJECT)).toEqual({ why: "auth_unavailable", times: 4, nextAt: minutes(from, 150).toISOString() });
-    for (let hour = 4; tries < DELEGATE_DAY_MAX_CALLS + 4; hour += 12) await at(hour * 60);
+    for (let round = 0; round < DELEGATE_DAY_MAX_CALLS; round += 1) await at((4 + round * 12) * 60);
+    expect(tries).toBe(DELEGATE_DAY_MAX_CALLS + 4);
     expect(stored(item)).toMatchObject({ status: "failed", why: "auth_unavailable", calls: [] });
     expect(stored(item)!.unstarted).toHaveLength(10);
     const { nextAt } = startFailure(PROJECT)!;
@@ -1097,8 +1149,10 @@ describe("one call at a time, and never the last free slot", () => {
     const { asked, runner } = claude(...replies);
     oneShot.run = runner;
     offerToDelegate(PROJECT);
-    await vi.waitFor(() => expect(stored(items[1])?.why).toBe("claude_error"));
+    await vi.waitFor(() => expect(stored(items[1])?.why).toBe("claude_error"), 20_000);
+    // A third look would be scheduled by now, and its call made.
     await settle();
+    await waitForBackgroundJobsForTests();
     expect(asked).toHaveLength(2);
   });
 
@@ -1307,6 +1361,32 @@ describe("when it looks", () => {
     expect(stored(item)).toMatchObject({ status: "failed", why: "process_error" });
   });
 
+  it("a store that cannot be read stops neither a question nor the regular look, and is logged", async () => {
+    on();
+    const { runner } = claude(reply("approve"));
+    oneShot.run = runner;
+    // Only the trial's own reading fails (lib/delegate/trial.ts), nobody else's.
+    const db = getDb();
+    const prepare = db.prepare.bind(db);
+    let failed = 0;
+    const broken = vi.spyOn(db, "prepare").mockImplementation(((sql: string) => {
+      if (!new Error().stack?.includes("lib/delegate/trial")) return prepare(sql);
+      failed += 1;
+      throw new Error("database is locked");
+    }) as never);
+    const lines = await logged(async () => {
+      expect(getAttentionItem(askToStart().id)!.status).toBe("open");
+      expect(offerToDelegate(PROJECT)).toBe(false);
+      expect(offerToDelegateEverywhere()).toBe(0);
+      expect(isDelegateTrialOnAnywhere()).toBe(false);
+    });
+    broken.mockRestore();
+    expect(failed).toBe(4);
+    expect(lines).toContain("could not start the assistant's trial scan");
+    expect(lines).toContain("could not look at the projects");
+    await waitForBackgroundJobsForTests();
+  });
+
   it("answered questions are not asked about", async () => {
     on();
     answer(askToStart(), "approve");
@@ -1451,6 +1531,7 @@ describe("questions that only a person decides", () => {
     patchSession(session.id, { dispatchedTaskIds: [taskId] });
     return session.id;
   };
+  const sessionOf = (item: AttentionItem) => getSessionById((item.decision!.action as { sessionId: string }).sessionId)!;
   const only = () => settledProposals(PROJECT).find((entry) => entry.proposal.kind === "dispatch")!;
 
   it("it is given the whole list and told to name the subject", async () => {
@@ -1485,6 +1566,43 @@ describe("questions that only a person decides", () => {
     patchImprovementTask(named.queued.id, { askPlanApproval: { reasons: ["x"] } });
     await answeredStart(reply(ASK_PERSON));
     expect(agreementOf(settledProposals(PROJECT))).toMatchObject({ compared: 1, agreed: 0, alwaysYesAgreed: 0, mustAsk: 2, mustAskLeft: 1, missed: 1, leftToPerson: 2, named: { deletion: 1 } });
+  });
+
+  it.each<[string, () => AttentionItem, string, (item: AttentionItem) => string]>([
+    ["a plan", () => askToApprovePlan(), "approve", (item) => sessionOf(item).dispatchedTaskIds![0]],
+    ["work to send back", () => askAboutSendBack(), "accept", (item) => sessionOf(item).dispatchedTaskIds![0]],
+    ["a plan to give way", () => askToGiveWay(), "release", (item) => sessionOf(item).dispatchedTaskIds![0]],
+    ["the work that waits for it", () => askToGiveWay(), "release", (item) => item.detail.match(/\bit-\d+\b/g)!.at(-1)!]
+  ])("a yes about %s is a miss once its task is marked, or an owner of its later work asks for a person", async (_name, ask, yes, taskOf) => {
+    on();
+    const [marked, reviewed] = [ask(), ask()];
+    for (const item of [marked, reviewed]) {
+      expect(stored(item)).toBeUndefined();
+      await scanProject(PROJECT, { runner: claude(reply(yes)).runner, now: minuteAgo });
+      expect(stored(item)!.status).toBe("proposed");
+      answer(item, yes);
+    }
+    const settled = (item: AttentionItem) => settledProposals(PROJECT).find((entry) => entry.proposal.decisionId === item.id)!;
+    expect(settled(marked)).toMatchObject({ mustAsk: [], missed: false });
+    patchImprovementTask(taskOf(marked), { askPlanApproval: { reasons: ["x"] } });
+    expect(settled(marked)).toMatchObject({ mustAsk: ["guard"], missed: true });
+    review(work(taskOf(reviewed)), "review", "Security", { decision: "escalate", summary: "Unsure.", recommendation: "Look." });
+    expect(settled(reviewed)).toMatchObject({ mustAsk: ["owner"], missed: true });
+  });
+
+  it("a question the assistant never got, because Claude could not start, is not counted as given to it", async () => {
+    on();
+    const item = askToStart();
+    await scanProject(PROJECT, { runner: async () => ({ ok: false, code: "auth_unavailable", reason: "Not logged in" }) });
+    expect(stored(item)).toMatchObject({ status: "failed", calls: [], unstarted: [{ why: "auth_unavailable" }] });
+    answer(item, "approve");
+    expect(settledProposals(PROJECT)).toEqual([]);
+    // One that ran and gave nothing usable was given to it.
+    const ranOnce = askToStart();
+    await scanProject(PROJECT, { runner: claude({ ok: false, code: "claude_error", reason: "x" }).runner, now: () => new Date(Date.now() + 24 * 60 * 60_000) });
+    expect(stored(ranOnce)!.calls).toHaveLength(1);
+    answer(ranOnce, "approve");
+    expect(agreementOf(settledProposals(PROJECT))).toMatchObject({ failed: 1 });
   });
 
   it("a proposal that was not a yes is no miss", async () => {
