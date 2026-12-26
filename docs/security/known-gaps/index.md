@@ -1,0 +1,105 @@
+# Known gaps
+
+> Written by the app at each merge (decision 0060); a change to this file is refused. One line for each file in this folder.
+> A gap is a file of its own: `NNN.md` for the gaps the threat model numbered before decision 0060, which keep their numbers, and `<session id>-<n>.md` for a new one, so two sessions never take the same name. Citing a gap by its number or id stays valid.
+
+- [1](001.md): Token isolation: verified in the deployed container on 2026-12-22, recheck after changes.
+- [2](002.md): Claude auto-update runs as root.
+- [3](003.md): Default passwords.
+- [4](004.md): No sign-in rate limit or lockout.
+- [5](005.md): Built-in OAuth provider
+- [6](006.md): Narrow tool denial.
+- [7](007.md): No network, CPU, memory or disk limits for agents.
+- [8](008.md): Sessions of one project share a Unix user.
+- [9](009.md): Environment filtering is a deny list.
+- [10](010.md): No secret scan before a branch is pushed
+- [11](011.md): Parent-repository bookkeeping pushes the default branch
+- [12](012.md): Conversation logs are unredacted
+- [13](013.md): Hard-stop and risk detection is keyword based
+- [14](014.md): No backups
+- [15](015.md): Route role rules are per page and action.
+- [16](016.md): The runtime image installs development dependencies.
+- [17](017.md): Cancelling a workflow run does not stop its agents.
+- [18](018.md): Paid Claude calls from a session shell.
+- [19](019.md): The security change log can miss or misstate accepted work.
+- [20](020.md): The owner document search can be raced.
+- [21](021.md): Git config can replace the plan file's union merge.
+- [22](022.md): Project folder modes: closed in the code, not checked on the live host.
+- [23](023.md): Root follows links inside folders a project user controls.
+- [24](024.md): The shared-log conflict rule assumes nobody changes the repository during the merge.
+- [25](025.md): Text shaped like a git SSH remote is not redacted as an email address.
+- [26](026.md): The second check of set-aside mentions can be wrong or steered
+- [27](027.md): The completion check of sent-back work is not tamper-proof.
+- [28](028.md): Owner review shortcuts read what an agent can write.
+- [29](029.md): The improvement pipeline shows power users other projects' tasks.
+- [30](030.md): Git mirrors can outlive a deletion, and their removal rests on the folder modes.
+- [31](031.md): CI log text reaches tasks that can start without a person.
+- [32](032.md): The repository owner review reads is writable by sessions.
+- [33](033.md): A new security document is not checked for weakening.
+- [34](034.md): The held-back protected files can get through in known ways
+- [35](035.md): Owners' instructions can carry a permission the checks do not see, and their timing rests on an agent-writable repository.
+- [36](036.md): The mockup stop reads file names.
+- [37](037.md): Plan text can still reach owners of finished work as quoted or labelled data.
+- [38](038.md): The dependency audit is not tamper-proof
+- [39](039.md): The app and agent host containers run as root.
+- [40](040.md): The owners' review can act on text a person or an agent steered, without asking.
+- [41](041.md): Cancelling an owners' review does not stop what is already under way.
+- [42](042.md): Administrators who are not members can see what the owners' review did.
+- [43](043.md): The review's ask-before-start rule reads words.
+- [44](044.md): Removing a deleted project's worktrees checks, then acts.
+- [45](045.md): A record task can be suppressed through \`rf/integration\`.
+- [46](046.md): The cleanup of \`node\_modules\` can be raced, and it trusts an agent-writable repository
+- [47](047.md): The code volume figures are not tamper-proof
+- [48](048.md): The published-port check can miss an open port
+- [49](049.md): Removing a deleted project's server artifacts checks, then acts
+- [50](050.md): A GitHub token can outlive its connection here
+- [51](051.md): The hard-link check before a deleted project's folder is handed over can be raced
+- [52](052.md): The Quality Manager's evidence is not checked.
+- [53](053.md): A tool permission answer is not confirmed end to end
+- [54](054.md): The review at integration reads a checkout agents can write.
+- [55](055.md): A repeat can move an attention finding out of sight
+- [56](056.md): A session branch named \`rf/integration\` appears to be pushed without the checks of the integration push
+- [57](057.md): What the CI watch's "CI did not run" label can get wrong
+- [58](058.md): The agent host's network path to the app: reduced and still open.
+- [59](059.md): The developer profile check is not tamper-proof, and its text skips the instruction gate.
+- [60](060.md): The host updater is root on the server and takes the app's word
+- [61](061.md): The host updater's busy check cannot see all work.
+- [62](062.md): The Team Manager can be steered by untrusted text
+- [63](063.md): The duplicate-number check at integration fails open
+- [64](064.md): Security's judgement alone can clear a weakening flag
+- [65](065.md): A carried acceptance rests on a repository the agent can write and on a model's judgement
+- [66](066.md): A timed-out plan's spend is not recorded
+- [67](067.md): A deleted project leaves its \`backfill:\<session\>\` counters behind
+- [68](068.md): A named weakening is found by its words only
+- [69](069.md): The room check before an instruction task reads what sessions can write
+- [70](070.md): Removing agents took away two controls a person had
+- [71](071.md): A change-log line that claims nothing is weakened is not checked for truth
+- [72](072.md): A person's acceptance does not guarantee a change-log line, or a correct one.
+- [73](073.md): Decision rules cannot enforce the standing delegation or the must-ask list
+- [74](074.md): Two ways thrown text reaches the CI watch's log lines
+- [75](075.md): A delivery start that overlaps a live one is left out of the failure count and the failed-delivery trigger
+- [76](076.md): No check known that a plan restricting the owner or permissions of a file or folder covers the steps that would undo it
+- [77](077.md): A request for changes goes back before a person is asked about another owner's escalation or missing review
+- [78](078.md): The folder an owner reviews finished work in is live, and its check has limits
+- [79](079.md): The it-894 session rules are largely wording
+- [80](080.md): Closed on 2026-12-26 by s-1578 \(it-939\), in the commit that writes this line: one process run as a project user got the app's whole environment
+- [81](081.md): A partial owner review is held in part only
+- [82](082.md): Only marked reversals are detected
+- [83](083.md): The commit match compares recorded commit ids in a repository the project's agents can write
+- [84](084.md): A custom workflow can still send work back while another owner's review is missing or asks for a person; finished work and merges keep that for a person
+- [85](085.md): Whether a proposed rule concerns Security is a words and paths check, and a cut reason can lose a qualifier
+- [86](086.md): Reusing the finished-work review at a merge would leave gaps; it is not reused
+- [87](087.md): A run that is not production signs login cookies with a value that is in the repository
+- [88](088.md): A closed disk notice can keep another disk quiet, and an open one can carry another disk's severity
+- [89](089.md): The recorded kind of account is a record, not proof that a person acted
+- [90](090.md): Some temp files and folders are never cleaned
+- [91](091.md): Conversations of one project can reach each other's temp folders, and the folder's user can disturb its removal
+- [92](092.md): Why a session ended is partly inferred, and not always recorded
+- [93](093.md): Security can clear a change-log line that says weaken or loosen
+- [94](094.md): A new file in a gate-code folder is not protected until it is listed
+- [95](095.md): What a one-shot Claude call loads is limited by the CLI's own switches and a private home, not by a separate user
+- [96](096.md): An owner's earlier answer is used again for unchanged work
+- [97](097.md): Must-ask questions reach the delegate's trial, and its proposals can be read by those who read the database
+- [98](098.md): Some files that hold safeguards are not protected
+- [99](099.md): Held work can end as merged without a merge of the app's
+- [op-20261226-1](op-20261226-1.md): The app's change log is only as complete as its records and its record commit

@@ -1,4 +1,5 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { DECISION_NAME } from "@/lib/records/indexes";
 import { mergeMayCome } from "@/lib/autonomy/slice-order";
 import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -24,8 +25,9 @@ export const MAX_SLICES = 8;
 const MAX_SLICE_TITLE = 160;
 const MAX_SLICE_BODY = 6000;
 const GIT_TIMEOUT_MS = 30_000;
-/** A decision record a design may be read from: a numbered markdown file directly in docs/decisions. */
-const RECORD_PATH = /^docs\/decisions\/\d{4}-[a-z0-9][a-z0-9-]*\.md$/;
+/** A decision record a design may be read from: a numbered or session-named markdown file directly in docs/decisions. */
+const RECORD_PATH = new RegExp(`^docs/decisions/${DECISION_NAME.source.slice(1)}`);
+export const isDesignRecordPath = (path: string) => RECORD_PATH.test(path);
 
 export function isDesignFirst(task: Pick<ImprovementTask, "designFirst" | "labels" | "design">): boolean {
   // A slice of a design is built, never designed again.
@@ -37,7 +39,7 @@ export function designBriefLines(): string[] {
   return [
     "",
     "This task is DESIGN FIRST. In this session write the design only; change no code, tests or scripts. Work as the Architect would:",
-    "1. Write one new decision record in docs/decisions/ with the next free number, in the format of docs/decisions/README.md, and add it to that index. State the context, the design, and the alternatives you rejected and why.",
+    "1. Write one new decision record in docs/decisions/ named `<your session id>-1-<short-name>.md` (the session id is in your branch `rf/session-<id>`), in the format of docs/decisions/README.md; the app writes the index. State the context, the design, and the alternatives you rejected and why.",
     `2. End the record with a section headed exactly "${SLICES_HEADING}". Under it put one heading per slice, "### Slice N: <title>", in build order (at most ${MAX_SLICES}). Under each, say what the slice changes, the files it changes (at most 15), and its tests. Each slice must build and pass its tests on top of the slices before it.`,
     "3. Change docs/architecture/flows.md or another owner's document only where the design changes what it describes.",
     "When this work is finished, the owners review the design once. Once it is merged, each slice becomes its own task automatically."
@@ -124,7 +126,7 @@ export const readAddedDesignRecords: ReadDesignRecords = ({ projectId, mergedCom
   const added = git(["diff-tree", "-r", "--no-renames", "--name-only", "--diff-filter=A", `${mergedCommit}^1`, mergedCommit, "--", "docs/decisions/"]);
   if (!added.ok) return undefined;
   const files: DesignRecordFile[] = [];
-  for (const path of added.value.stdout.split("\n").map((line) => line.trim()).filter((line) => RECORD_PATH.test(line))) {
+  for (const path of added.value.stdout.split("\n").map((line) => line.trim()).filter(isDesignRecordPath)) {
     const blob = git(["cat-file", "blob", `${mergedCommit}:${path}`]);
     if (!blob.ok) return undefined;
     files.push({ path, content: blob.value.stdout });

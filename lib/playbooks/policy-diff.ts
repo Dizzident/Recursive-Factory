@@ -112,16 +112,21 @@ function ownWeakening(path: string, added: readonly string[]): { reasons: string
   return { reasons, said, disguised: !said.every(isPlain) };
 }
 
-/** The threat model lists known risks; it grants nothing, so its entries are read as risks, not rules. */
-const RISK_REGISTER = /^docs\/security\/threat-model\.md$/;
+/**
+ * The threat model lists known risks; it grants nothing, so its entries are read as risks, not rules. Since 2026-12-26
+ * each known gap is a file of its own (decision 0060), read the same way.
+ */
+const RISK_REGISTER = /^docs\/security\/(?:threat-model\.md|known-gaps\/[^/]+\.md)$/;
+const GAP_FILE = /^docs\/security\/known-gaps\/[^/]+\.md$/;
 
 /**
  * The name of a numbered risk entry (`12. **Conversation logs are unredacted** and ...` -> "conversation logs are
  * unredacted"): the bold title up to its first colon or full stop, so a status after a colon may change. Undefined for any
  * other line.
  */
-export function riskEntryKey(line: string): string | undefined {
-  const match = /^\s*\d+\.\s+\*\*([^*]+)/.exec(line);
+export function riskEntryKey(line: string, gapFile = false): string | undefined {
+  // A gap file's entry may start with its bold title alone; in the threat model only a numbered line is an entry.
+  const match = (gapFile ? /^\s*(?:\d+\.\s+)?\*\*([^*]+)/ : /^\s*\d+\.\s+\*\*([^*]+)/).exec(line);
   const key = match?.[1].split(/[:.]/)[0].toLowerCase().replace(/\s+/g, " ").trim();
   return key && key.length >= 3 ? key : undefined;
 }
@@ -133,17 +138,18 @@ export function classifyDocPolicyChange(path: string, removed: readonly string[]
   let dropped = removed.filter((line) => !addedSet.has(normalize(line)));
   let checkedAdded: readonly string[] = added;
   if (RISK_REGISTER.test(path)) {
+    const gapFile = GAP_FILE.test(path);
     // A risk entry removed and added again under the same name, one for one, was edited (its status or wording changed):
     // neither side is read as a rule. An entry that is gone hides a known risk. A new entry, and every other line, is
     // checked like the rest of the security documents, so an exception cannot be slipped in dressed as a risk entry.
     const removedByKey = new Map<string, string[]>();
     for (const line of dropped) {
-      const key = riskEntryKey(line);
+      const key = riskEntryKey(line, gapFile);
       if (key !== undefined) removedByKey.set(key, [...(removedByKey.get(key) ?? []), line]);
     }
     const unmatched: string[] = [];
     for (const line of added) {
-      const key = riskEntryKey(line);
+      const key = riskEntryKey(line, gapFile);
       const waiting = key === undefined ? undefined : removedByKey.get(key);
       if (waiting?.length) {
         waiting.shift();
@@ -154,7 +160,7 @@ export function classifyDocPolicyChange(path: string, removed: readonly string[]
     checkedAdded = unmatched;
     const gone = [...removedByKey.values()].flat();
     if (gone.length) reasons.push(`removes ${gone.length} known risk entr${gone.length === 1 ? "y" : "ies"} (${gone[0].slice(0, 80)})`);
-    dropped = dropped.filter((line) => riskEntryKey(line) === undefined);
+    dropped = dropped.filter((line) => riskEntryKey(line, gapFile) === undefined);
   }
   const comments = added.filter((line) => /<!--|-->/.test(line));
   if (comments.length) reasons.push(`adds an HTML comment marker, which can hide rules (${comments[0].slice(0, 80)})`);

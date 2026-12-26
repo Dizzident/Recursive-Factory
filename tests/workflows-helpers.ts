@@ -12,7 +12,7 @@ export function installOwners() {
   return listPlaybooks({ projectIds: [PROJECT] });
 }
 
-export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[]; findings?: Array<Record<string, unknown>> };
+export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[]; findings?: Array<Record<string, unknown>>; unnamedLoosenings?: unknown[] };
 
 /** A fake Claude for owner runs: the verdict depends on whose system prompt it is (Quality Manager, Security, UX Designer, Architect). */
 export function ownerVerdicts(map: { architect?: () => Verdict; security?: () => Verdict; ux?: () => Verdict; quality?: () => Verdict }, seen: ClaudeOneShotInput[] = []) {
@@ -25,7 +25,8 @@ export function ownerVerdicts(map: { architect?: () => Verdict; security?: () =>
   };
 }
 
-export const approve = (summary = "Fine."): Verdict => ({ decision: "approve", summary });
+/** Security also compares the named loosenings with the diff (decision 0060): an approval here found none unnamed. */
+export const approve = (summary = "Fine."): Verdict => ({ decision: "approve", summary, unnamedLoosenings: [] });
 export const changes = (...reasons: string[]): Verdict => ({ decision: "request_changes", summary: "Not yet.", reasons });
 
 const review = (id: string, templateKey: string, needs: string[]): StepDefinition => ({ id, name: `${id} review`, role: id, kind: "owner", uses: "release_review", params: { templateKey }, needs });

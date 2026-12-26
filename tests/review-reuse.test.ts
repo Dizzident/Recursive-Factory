@@ -156,6 +156,8 @@ describe("anything else is a new review", () => {
       }
     ],
     ["statuses that read differently", { change: { statuses: { "lib/mock-db.ts": "added" } } }],
+    ["a final report that names another loosening", (id) => void patchSession(id, { reportedLoosenings: { turnEndedAt: "t2", built: ["x"], loosenings: ["the cap is 5"] } })],
+    ["a final report that lists another thing built", (id) => void patchSession(id, { reportedLoosenings: { turnEndedAt: "t2", built: ["y"], loosenings: [] } })],
     [
       "requests of a merge review that nothing was done about",
       (id) => void patchSession(id, { integrationState: { status: "queued", attempts: 1, queuedAt: "", updatedAt: "", reviewRequests: ["Security: MERGE-REQUEST."] } })

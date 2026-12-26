@@ -877,6 +877,22 @@ describe("duplicate threat-model gap and decision-record numbers, with real git"
     await expectBothMerged(acceptedSession("rf/session-a"), acceptedSession("rf/session-b"));
   });
 
+  it("hands back a numbered gap file both took, and merges gaps named by their sessions", async () => {
+    const repo = setupNumberRepo();
+    const GAPS = "docs/security/known-gaps";
+    change(repo, "rf/session-a", () => write(repo, `${GAPS}/003.md`, gap(3, "From a")));
+    change(repo, "rf/session-b", () => write(repo, THREATS, threats(...BASE_GAPS, gap(3, "From b"))));
+    const b = acceptedSession("rf/session-b");
+    await expectHandedBack(acceptedSession("rf/session-a"), b);
+    expect(getSessionById(b)!.integrationState!.message!).toContain("known gaps numbered 3 (take 4)");
+    expect(sentMessage()).toContain("`docs/security/known-gaps/<your session id>-<n>.md`");
+
+    startAgent.mockClear();
+    change(repo, "rf/session-c", () => write(repo, `${GAPS}/s-c-1.md`, "**From c.** Text.\n"));
+    change(repo, "rf/session-d", () => write(repo, `${GAPS}/s-d-1.md`, "**From d.** Text.\n"));
+    await expectBothMerged(acceptedSession("rf/session-c"), acceptedSession("rf/session-d"));
+  });
+
   it.each(["merge-base", "ls-tree", "cat-file"])("reports nothing and warns when git cannot run %s", (broken) => {
     const warn = vi.spyOn(Object.getPrototypeOf(getLogger("integration")) as ReturnType<typeof getLogger>, "warn");
     // Both sides add entries under new numbers, so a read taken for "no entries" would report them.
@@ -937,7 +953,6 @@ describe("duplicate threat-model gap and decision-record numbers, with real git"
 describe("additions to the shared logs, with real git", REAL_GIT, () => {
   const CHANGE_LOG = "docs/security/change-log.md";
   const PLAN = "IMPLEMENTATION_PLAN.md";
-  const LOG_BASE = "# Security change log\n\n- old entry\n";
   const PLAN_BASE = "# Plan\n\n- [ ] first\n- [ ] second\n";
 
   type Edit = (repo: string) => void;
@@ -945,14 +960,15 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
     mkdirSync(dirname(join(repo, file)), { recursive: true });
     writeFileSync(join(repo, file), content);
   };
-  const addEntry = (name: string): Edit => write(CHANGE_LOG, LOG_BASE.replace("- old entry", `- entry ${name}\n- old entry`));
+  // The change log is frozen and only the app writes the records (decision 0060): the plan is the shared log left.
+  const addEntry = (name: string): Edit => write(PLAN, `${PLAN_BASE}- entry ${name}\n`);
   const addSection = (name: string): Edit => write(PLAN, `${PLAN_BASE}\n## ${name}\n\n- [x] ${name} done\n`);
 
   /** Two accepted sessions whose branches start from the same base; `b` is integrated after `a`. */
   async function integrateBoth(a: Edit[], b: Edit[], base: Edit[] = [], runner = fakeRunner().runner, prepare: Edit = () => {}) {
     const repo = setupRepo();
     mkdirSync(join(repo, "docs", "security"), { recursive: true });
-    for (const edit of [write(CHANGE_LOG, LOG_BASE), write(PLAN, PLAN_BASE), ...base]) edit(repo);
+    for (const edit of [write(PLAN, PLAN_BASE), ...base]) edit(repo);
     git(repo, "add", "-A");
     git(repo, "commit", "-q", "-m", "logs");
     git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
@@ -975,11 +991,10 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
     return { results: outcomes.map((outcome) => outcome.result), a: ids[0], b: ids[1], path, read };
   }
 
-  it("keeps both blocks of both logs, in each log's order, and runs the checks", async () => {
+  it("keeps both blocks of the plan, in its order, and runs the checks", async () => {
     const fake = fakeRunner();
-    const { results, b, path, read } = await integrateBoth([addEntry("a"), addSection("A")], [addEntry("b"), addSection("B")], [], fake.runner);
+    const { results, b, path, read } = await integrateBoth([addSection("A")], [addSection("B")], [], fake.runner);
     expect(results).toEqual(["merged", "merged"]);
-    expect(read(CHANGE_LOG)).toBe("# Security change log\n\n- entry b\n- entry a\n- old entry\n");
     expect(read(PLAN)).toBe(`${PLAN_BASE}\n## A\n\n- [x] A done\n\n## B\n\n- [x] B done\n`);
     expect(git(path, "status", "--porcelain")).toBe("");
     expect(git(path, "log", "-1", "--format=%B")).toBe(`Integrate ${b} (rf/session-b)`);
@@ -991,17 +1006,10 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
   /** This repository's own setup: git unions the plan file, so only the change log is left to the app. */
   const unionPlan = write(".gitattributes", `${PLAN} merge=union\n`);
 
-  it("resolves the change log where git already unions the plan file", async () => {
-    const { results, read } = await integrateBoth([addEntry("a"), addSection("A")], [addEntry("b"), addSection("B")], [unionPlan]);
-    expect(results).toEqual(["merged", "merged"]);
-    expect(read(CHANGE_LOG)).toBe("# Security change log\n\n- entry b\n- entry a\n- old entry\n");
-    for (const line of ["## A", "- [x] A done", "## B", "- [x] B done"]) expect(read(PLAN)).toContain(line);
-  });
-
-  it("still sends back an edited change log line where git unions the plan file", async () => {
-    const edit = (name: string) => [write(CHANGE_LOG, LOG_BASE.replace("old entry", `old entry, ${name}`)), addSection(name)];
-    const { results } = await integrateBoth(edit("a"), edit("b"), [unionPlan]);
-    expect(results).toEqual(["merged", "conflict"]);
+  it("refuses a change-log line, which git would combine, since the change log is frozen", async () => {
+    const line = (name: string) => [write(CHANGE_LOG, `# Security change log\n\n- entry ${name}\n`), addSection(name)];
+    const { results } = await integrateBoth(line("a"), line("b"), [unionPlan]);
+    expect(results).toEqual(["changes_requested", "changes_requested"]);
   });
 
   it("still undoes the whole merge when the checks fail afterwards", async () => {
@@ -1027,7 +1035,7 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
     ["both edit the same line", [plan(PLAN_BASE.replace("first", "first a"))], [plan(PLAN_BASE.replace("first", "first b"))]],
     ["one deletes a line the other edits", [plan(PLAN_BASE.replace("- [ ] second\n", ""))], [plan(PLAN_BASE.replace("[ ] second", "[x] second"))]],
     ["one inserts next to the other's edit", [appended("- added\n")], [plan(PLAN_BASE.replace("[ ] second", "[x] second"))]],
-    ["both add the file", [write("docs/security/change-log.md", "a\n")], [write("docs/security/change-log.md", "b\n")], [(repo) => rmSync(join(repo, CHANGE_LOG))]],
+    ["both add the file", [write(PLAN, "a\n")], [write(PLAN, "b\n")], [(repo) => rmSync(join(repo, PLAN)), write("other.txt", "x\n")]],
     ["one deletes the file", [remove], [appended("- b\n")]],
     ["a final newline is missing", [appended("- a")], [appended("- b\n")]],
     ["the content has CRLF", [appended("- a\r\n")], [appended("- b\r\n")]],
@@ -1115,8 +1123,8 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
     // Each version fits git's 1 MiB output buffer but the merge of the two does not. Blank lines, so that wherever the
     // output is cut it still ends on a newline and looks complete.
     const big = `head\n${"\n".repeat(900_000)}LAST-ENTRY\n`;
-    const added = (name: string) => write(CHANGE_LOG, big.replace("head\n", `head\n${Array.from({ length: 8000 }, (_, index) => `- ${name} entry ${index}\n`).join("")}`));
-    await expectHandBack([added("a")], [added("b")], [write(CHANGE_LOG, big)]);
+    const added = (name: string) => write(PLAN, `${big}${Array.from({ length: 8000 }, (_, index) => `- ${name} entry ${index}\n`).join("")}`);
+    await expectHandBack([added("a")], [added("b")], [write(PLAN, big)]);
   });
 });
 

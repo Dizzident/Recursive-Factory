@@ -25,6 +25,7 @@ One file: `RF_DB_PATH` (default `<data root>/recursive-factory.sqlite`); tests u
 | Repositories | `service_repository`, `parent_repository`, `repository_generated_file`, `git_derived_commit`, `github_authorization`, `github_org`, `github_remote_repo` |
 | Playbooks | `playbook`, `playbook_run`, `playbook_version`, `playbook_proposal`, `reference_example`, `instruction_proposal`, `attention_item`, `claude_usage` |
 | Autopilot | `intervention_policy`, `autopilot_audit`, `autopilot_counter`, `decision_rule`, `delegate_proposal` |
+| App's records | `app_log_entry` (one entry of the app's change log as rendered, with its status: pending, written, not landed or kept in the database only) and `app_log_note` (what the app noted for a session's entry); deleted with the project's audit list (`../decisions/0060-app-writes-its-records.md`) |
 | Workflows | `workflow_definition`, `workflow_version`, `workflow_run`, `workflow_message`, `owners_chat_message` (a project's owners' chat; deleted with it) |
 
 A decision request is an `attention_item` of kind `decision`.

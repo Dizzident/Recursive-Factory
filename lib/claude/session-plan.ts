@@ -10,7 +10,7 @@ import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { buildOwnerGuidance } from "@/lib/playbooks/owner-guidance";
 import { buildInstructionSection, executionPromptAreas, planPromptAreas } from "@/lib/playbooks/builder-instructions";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
-import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
+import { LOOSENINGS_LABEL, REPORT_LISTS_RULE } from "@/lib/records/loosenings";
 import { describePlanDrift } from "@/lib/plan-drift";
 import { describeRelatedWork, gatherRelatedWork } from "@/lib/related-work";
 import type { RelatedWork } from "@/lib/related-work";
@@ -50,6 +50,8 @@ export interface StructuredPlan {
   changedPaths: string[];
   testSuites: number;
   assumptions: string[];
+  /** Every loosening the plan makes or lets the builder make; `[]` says there is none. Undefined: the planner did not say. */
+  loosenings?: string[];
 }
 
 export interface SessionPlanInput {
@@ -216,11 +218,11 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
     "For verification steps such as leftover checks, follow the repository's agent instructions (for example AGENTS.md), and do not add steps that contradict them.",
     "If the change limits who can see an item, list every way to read it and act on it (list, count, detail, server actions, API routes, where they exist), state who is allowed for each, and include a test that a refused user cannot act on it.",
     "Any weakened result or widened access is a choice for the approver, never an assumption. When the change moves who runs something (user, process, container or host) or drops configuration it used to obey, list each setting and value that is lost or newly reaches the new identity (registry, CA, proxy, credentials), from every config source (environment, repository, user, global and application config, command-line flags). For each one that can make a check report clean without checking, or expose a value, either plan to fail closed or name it as a weakening to accept.",
-    "Put each such weakening in `summary` and in the first entries of `steps`, starting `Weakening to accept:`. Say what is weakened or widened and give the fail-closed option the approver can choose instead, by writing it in the approval conditions or sending the plan back. Include these two sentences as written: A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the security change log must then say that no person has accepted it. When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted. Do not leave the weakening under `assumptions`, and do not describe it as a tightening. A change with none says nothing about this.",
+    "Put each such weakening in `summary` and in the first entries of `steps`, starting `Weakening to accept:`. Say what is weakened or widened and give the fail-closed option the approver can choose instead, by writing it in the approval conditions or sending the plan back. Include these two sentences as written: A person's acceptance is needed; only a person's approval of this plan counts as that acceptance; automatic or owner approval does not, and records such as the builder's final report must then say that no person has accepted it. When no person has accepted it, the builder takes the stricter fail-closed option and records the weakening as not accepted. Do not leave the weakening under `assumptions`, and do not describe it as a tightening. A change with none says nothing about this.",
     "Plan the stricter form by default, without leaving out any of the task, its tests or its documents. Offer a weakening only when the task cannot be done without it, and offer the smallest one that does it. This removes optional offers only: every weakened result or widened access the plan makes or lets the builder make is still named as above, even if it could have been avoided.",
     "If the task asks for a change in behaviour but the plan, built without any acceptance not yet given, would not make that change and would change only records (such as a change log, a checklist or a note that it was not built), tests, comments or documents, say so plainly in the first sentence of `summary`. A task that asks only for documents or a design is not such a case.",
     "`filesToModify` and `changedPaths` always list every file the work creates or changes, truthfully, however large the count.",
-    `In a project that has \`docs/security/change-log.md\`: ${BUILDER_RULE_CHANGE_LOG} Plan the line as its own step, not as an assumption, and do not say that no line is needed.`,
+    "`loosenings` lists every loosening the plan makes or lets the builder make, one per entry: any check, gate, limit, redaction, access rule or safeguard that will ask, refuse, check or redact less often, or allow more, in code, tests, scripts, documents or settings, including each weakening to accept named above. Give `[]` only when there is none. The Security owner compares this list and the builder's final report with the finished diff, and work with a loosening that neither names goes back.",
     "Inspect the code as needed, then respond with ONLY a JSON object (no prose, no code fence) of this shape:",
     "{",
     '  "summary": "one sentence describing the outcome",',
@@ -229,7 +231,8 @@ export function buildPlanPrompt(input: SessionPlanInput, packageScripts?: Packag
     '  "filesToModify": <integer estimate of files created or modified>,',
     '  "changedPaths": ["repository-relative path of each file or directory you will create or modify, e.g. lib/foo.ts or app/(workspace)/x/; not files you only read", "..."],',
     '  "testSuites": <integer number of test suites to run>,',
-    '  "assumptions": ["assumption made or question the user should confirm", "..."]',
+    '  "assumptions": ["assumption made or question the user should confirm", "..."],',
+    '  "loosenings": ["one line per loosening this plan makes or lets the builder make", "..."]',
     "}",
     "Propose a new repository only when the work clearly belongs in a separate service; otherwise use an empty array."
   );
@@ -312,7 +315,8 @@ export function parsePlanResponse(text: string): StructuredPlan | undefined {
     filesToModify: toCount(raw.filesToModify),
     changedPaths: toChangedPaths(raw.changedPaths),
     testSuites: toCount(raw.testSuites),
-    assumptions: toStringList(raw.assumptions, MAX_LIST_ITEMS)
+    assumptions: toStringList(raw.assumptions, MAX_LIST_ITEMS),
+    ...(Array.isArray(raw.loosenings) ? { loosenings: toStringList(raw.loosenings, MAX_STEPS).map((item) => item.replace(/\s+/g, " ")) } : {})
   };
 }
 
@@ -371,6 +375,12 @@ export function formatPlanText(plan: StructuredPlan): string {
     }
   }
 
+  // Read back by lib/records/loosenings.ts: the label, then one item per line, or "none" on the label's line.
+  if (plan.loosenings) {
+    lines.push("", plan.loosenings.length ? `${LOOSENINGS_LABEL}:` : `${LOOSENINGS_LABEL}: none`);
+    for (const loosening of plan.loosenings) lines.push(`- ${loosening}`);
+  }
+
   return lines.join("\n");
 }
 
@@ -386,9 +396,10 @@ export const PLAN_SCHEMA = {
     filesToModify: { type: "integer" },
     changedPaths: { type: "array", items: { type: "string" } },
     testSuites: { type: "integer" },
-    assumptions: { type: "array", items: { type: "string" } }
+    assumptions: { type: "array", items: { type: "string" } },
+    loosenings: { type: "array", items: { type: "string" } }
   },
-  required: ["summary", "steps", "newRepositories", "filesToModify", "testSuites", "assumptions"]
+  required: ["summary", "steps", "newRepositories", "filesToModify", "testSuites", "assumptions", "loosenings"]
 };
 
 const NPM_COMMAND = /(?<![\w-])npm\s+(?:(test)(?![\w:-])|run\s+(?:--?[\w=-]+\s+)*([A-Za-z0-9_][\w:.-]*))/g;
@@ -616,6 +627,7 @@ export function buildExecutionPrompt(
     "- Do not change the repository's git config or hooks.",
     "- Before each commit, run the project's typecheck and tests. If the project has none, or they fail, say so. Chain them to the commit with `&&` (for example `npm run typecheck && npm test > <log> 2>&1 && git commit ...`), and never separate a check from the commit with `;` or by only printing its exit code.",
     "- Leave no temporary files or other artifacts behind. Report the full path of any you cannot remove.",
+    REPORT_LISTS_RULE,
     "- Put scratch files and test logs in a new folder made with `mktemp -d`, never at a fixed or guessed path, and report the full path of anything left in it.",
     `- These are denied in this session: ${resolveDisallowedTools(disallowedTools).map(deniedName).join(", ")}. Do not work around a denial, for example with another command or script that does the same.`,
     "- Before starting, check `git status`, the current branch and `git log` for work that already matches the plan. If it is there and the tests pass, report it as done instead of repeating it (the task may have been re-submitted).",

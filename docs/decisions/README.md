@@ -4,9 +4,11 @@ Owner: Architect. One short record per significant decision. These first records
 
 ## Format
 
-File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it.
+File `NNNN-short-name.md` for the records numbered before 2026-12-26; a new record is `<session id>-<n>-short-name.md` (for example `s-1610-1-cache-design.md`), so two sessions never take the same name (decision 0060). Each has: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it.
 
 ## Index
+
+[`index.md`](index.md), which the app writes at each merge, lists every record. The table below, with a one-line summary of each, was kept by hand until 2026-12-26 and is no longer added to.
 
 | Record | Decision |
 |---|---|
@@ -67,3 +69,4 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0055-session-end-reason.md` | Why a failed session ended is stored apart from `closedReason`, so a rejected or stopped session is worded neutrally and stays restartable; the project's success rate counts it as a failure, the sessions playbook does not count a rejected plan as one |
 | `0056-change-log-words.md` | At finished work and merge review, Security's verdict can clear a change-log line that says weaken or loosen; plans still ask |
 | `0058-delegate-trial.md` | Proposed: an AI proposes answers to routine questions to measure agreement; it cannot answer and is off by default; a words check holds back only some must-ask questions, so how it treats them is measured |
+| `0060-app-writes-its-records.md` | The app writes one change-log entry per merge from its records; `docs/security/change-log.md` is frozen; an agent's change to a file only the app writes is refused |

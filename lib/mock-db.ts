@@ -15,6 +15,8 @@ import {
 } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { deleteDerivedRecordsForProject, deleteDerivedRecordsForRepository } from "@/lib/git-derived-records";
+import { isAppWrittenPath } from "@/lib/records/app-written";
+import { describeDocChange } from "@/lib/playbooks/doc-change";
 import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
@@ -5185,6 +5187,10 @@ function deleteAutonomyDataForProject(projectId: string, sessionIds: Set<string>
     for (const entry of listRecords<AutopilotAuditEntry>(TYPE_AUTOPILOT_AUDIT).filter((row) => row.projectId === projectId)) {
       deleteRecord(TYPE_AUTOPILOT_AUDIT, entry.id);
     }
+    // The app's change log goes with the audit list, and is kept with it.
+    for (const type of ["app_log_entry", "app_log_note"]) {
+      for (const row of listRecords<{ id: string; projectId: string }>(type).filter((entry) => entry.projectId === projectId)) deleteRecord(type, row.id);
+    }
   }
   deleteRecord(TYPE_INTERVENTION_POLICY, projectId);
 }
@@ -5767,6 +5773,31 @@ export function createDocumentationTask(input: {
   const title = input.title.trim().slice(0, 200);
   if (listOpenImprovementTasksForProject(input.projectId).some((task) => task.type === "documentation_update" && task.description.trim().toLowerCase() === title.toLowerCase())) {
     return undefined;
+  }
+  // Files only the app writes (decision 0060): a change to them would be refused at every merge, so it becomes a note for
+  // the app's change log instead, its text kept whole; the task keeps only the other files, and is not filed without any.
+  const appWritten = input.docChange.files.filter((file) => isAppWrittenPath(file.path));
+  if (appWritten.length) {
+    addAppLogNote({
+      projectId: input.projectId,
+      text: [
+        `An owner's documentation task (${input.ownerPlaybookId}, run ${input.runId}) proposed a change to ${appWritten.length === 1 ? "a file" : "files"} only the app writes, so that part was not filed as a task.`,
+        `Title: ${title}`,
+        `Reason: ${input.docChange.reason}`,
+        `Proposed change: ${input.proposedChange}`,
+        ...appWritten.map((file) => `${file.path}: ${file.unifiedDiff ?? file.content ?? "(no text given)"}`)
+      ].join("\n")
+    });
+    const rest = input.docChange.files.filter((file) => !isAppWrittenPath(file.path));
+    if (!rest.length) return undefined;
+    const docChange = { ...input.docChange, files: rest };
+    // A brief made from the files is made again without them, so it does not still ask for them.
+    const brief = input.proposedChange === describeDocChange(input.docChange) ? describeDocChange(docChange) : input.proposedChange;
+    input = {
+      ...input,
+      docChange,
+      proposedChange: `${brief}\n\nThe app left out ${appWritten.map((file) => file.path).join(", ")}: only the app writes ${appWritten.length === 1 ? "it" : "them"}, so do not change ${appWritten.length === 1 ? "it" : "them"}; the proposed text is kept in a note for its change log.`
+    };
   }
   const timestamp = new Date().toISOString();
   const task: ImprovementTask = {
@@ -6370,7 +6401,7 @@ export function clearRoleSettingsFailures(projectId: string, role: ModelRole, mo
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt" | "reportedLoosenings">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -7043,4 +7074,91 @@ export function resetDatabaseForTests(): void {
   db().prepare("DELETE FROM claude_permission_requests").run();
   db().prepare("DELETE FROM claude_runtime_sessions").run();
   initializeStorage();
+}
+
+// --- The app's own change log (lib/records, decision 0060): entries and notes, written by the app only ---
+
+const TYPE_APP_LOG_ENTRY = "app_log_entry";
+const TYPE_APP_LOG_NOTE = "app_log_note";
+
+/**
+ * One entry of the app's change log as the app rendered it. `pending`: rendered, not yet in a commit that rf/integration
+ * holds; `written`: in `recordCommit`, which the app moved rf/integration to; `not_landed`: the branch did not move to
+ * the commit that held it, so another entry describes that merge when it happens. `head` is where rf/integration was
+ * left (the record commit, or the merge when no record commit could be made).
+ */
+export interface AppLogEntryRecord {
+  id: string;
+  projectId: string;
+  sessionId?: string;
+  status: "pending" | "written" | "not_landed" | "database_only";
+  rendered: string;
+  mergeCommit?: string;
+  recordCommit?: string;
+  head?: string;
+  /** The notes this merge's commit writes (all its entries), saved on its own entry: once that landed, they never wait again. */
+  noteIds?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * Facts for the next entry, in the app's own sentences; a note may quote text someone else wrote (a closed record task's
+ * change), which the entry then writes as an escaped value like any other.
+ */
+export interface AppLogNoteRecord {
+  id: string;
+  projectId: string;
+  sessionId?: string;
+  text: string;
+  /** The entry that wrote it; absent while it waits. */
+  entryId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export function saveAppLogEntry(entry: Omit<AppLogEntryRecord, "createdAt" | "updatedAt">): AppLogEntryRecord {
+  const timestamp = new Date().toISOString();
+  const existing = getRecord<AppLogEntryRecord>(TYPE_APP_LOG_ENTRY, entry.id);
+  const saved: AppLogEntryRecord = { ...entry, createdAt: existing?.createdAt ?? timestamp, updatedAt: timestamp };
+  upsertRecord(TYPE_APP_LOG_ENTRY, saved.id, saved);
+  return saved;
+}
+
+/** Oldest first. */
+export function listAppLogEntries(projectId: string): AppLogEntryRecord[] {
+  return listRecords<AppLogEntryRecord>(TYPE_APP_LOG_ENTRY)
+    .filter((row) => row.projectId === projectId)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+export function addAppLogNote(input: { projectId: string; sessionId?: string; text: string }): AppLogNoteRecord {
+  const timestamp = new Date().toISOString();
+  const note: AppLogNoteRecord = { id: `aln-${randomUUID()}`, projectId: input.projectId, ...(input.sessionId ? { sessionId: input.sessionId } : {}), text: input.text, createdAt: timestamp, updatedAt: timestamp };
+  upsertRecord(TYPE_APP_LOG_NOTE, note.id, note);
+  return note;
+}
+
+/** Oldest first; with `waiting`, only the notes no entry has written yet. */
+export function listAppLogNotes(projectId: string, options: { waiting?: boolean } = {}): AppLogNoteRecord[] {
+  return listRecords<AppLogNoteRecord>(TYPE_APP_LOG_NOTE)
+    .filter((row) => row.projectId === projectId && (!options.waiting || !row.entryId))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id));
+}
+
+/** With `from`, only notes still marked for that entry change: another merge may have taken a note since. */
+export function markAppLogNotes(noteIds: readonly string[], entryId: string | undefined, from?: string): void {
+  for (const id of noteIds) {
+    const note = getRecord<AppLogNoteRecord>(TYPE_APP_LOG_NOTE, id);
+    if (note && (from === undefined || note.entryId === from)) upsertRecord(TYPE_APP_LOG_NOTE, id, { ...note, entryId, updatedAt: new Date().toISOString() });
+  }
+}
+
+/** Notes marked for entries that never landed wait again, for the next entry. */
+export function releaseAppLogNotes(projectId: string, entryIds: readonly string[]): void {
+  if (!entryIds.length) return;
+  const ids = new Set(entryIds);
+  for (const note of listRecords<AppLogNoteRecord>(TYPE_APP_LOG_NOTE).filter((entry) => entry.projectId === projectId && entry.entryId && ids.has(entry.entryId))) {
+    upsertRecord(TYPE_APP_LOG_NOTE, note.id, { ...note, entryId: undefined, updatedAt: new Date().toISOString() });
+  }
 }
