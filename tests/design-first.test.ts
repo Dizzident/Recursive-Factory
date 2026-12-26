@@ -6,10 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { buildSessionBrief, dispatchProject, groupTasks, planSentBackTasksAlone } from "@/lib/autonomy/dispatcher";
-import { createDesignSlices, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
+import { createDesignSlices, designSummary, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
 import {
   createImprovementTaskFromPlaybook,
   getImprovementTask,
+  getSessionById,
   getSystemSettings,
   listAttentionItems,
   listImprovementTasks,
@@ -315,6 +316,91 @@ describe("a design's marks that ask a person", () => {
       expect(slice.askPlanApproval!.reasons).toEqual(expect.arrayContaining([...PLAN.reasons, expect.stringContaining("Too large.")]));
       expect(slice.askPlanApproval!.concerns).toEqual([...PLAN.concerns, "Split it."]);
     }
+  });
+});
+
+describe("an accepted design that the app does not merge", () => {
+  afterEach(() => {
+    setProjectMaxParallelSessions(PROJECT, 2);
+  });
+
+  const TITLE = "Design accepted, but no build tasks were made: ";
+  const items = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title.startsWith(TITLE));
+  /** Accepted the way the app does it, so whether it is queued for merging is the app's own answer. */
+  function accept(limit: number, marks: Parameters<typeof patchImprovementTask>[1] = {}) {
+    setProjectMaxParallelSessions(PROJECT, limit);
+    const { task: design, session } = acceptedDesign({ merged: false });
+    patchImprovementTask(design.id, marks);
+    patchSession(session.id, { branchName: `rf/session-${session.id}` });
+    transitionSession(session.id, "completed");
+    patchImprovementTask(design.id, { status: "deployed", dispatchSessionId: session.id });
+    return { design: getImprovementTask(design.id)!, session };
+  }
+
+  it("raises one inbox item, and only once, when the project runs one session at a time", () => {
+    const { design, session } = accept(1);
+    expect(getSessionById(session.id)!.integrationState).toBeUndefined();
+    const read = reader([{ path: RECORD_FILE, content: RECORD }]);
+
+    expect(createDesignSlices(PROJECT, { read })).toEqual([]);
+    expect(createDesignSlices(PROJECT, { read })).toEqual([]);
+
+    expect(read.calls).toEqual([]);
+    expect(slicesOf(design.id)).toEqual([]);
+    expect(items()).toHaveLength(1);
+    expect(items()[0]).toMatchObject({ status: "open", severity: "warning", link: `/projects/${PROJECT}/sessions/${session.id}` });
+    expect(items()[0].seenCount ?? 1).toBe(1);
+    expect(getImprovementTask(design.id)!.designSlices).toMatchObject({ taskIds: [], problem: expect.any(String) });
+    expect(designSummary(design.id)).not.toContain("merged without");
+  });
+
+  it("says in plain words what happened and what to do next", () => {
+    const { design, session } = accept(1);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    const [item] = items();
+    const text = [item.title, item.detail, item.recommendation].join("\n");
+    expect(item.title).toBe(`${TITLE}${design.description}`);
+    expect(text).toContain("one session at a time");
+    expect(text).toContain("main branch");
+    expect(item.recommendation).toContain("start a new session");
+    for (const code of [design.id, session.id, "task_dispatch", "integration", "rf/", "docs/", "designSlices"]) expect(text, code).not.toContain(code);
+    expect(text).not.toMatch(/\b(?:it|s|dec|p)-\w*\d/);
+    expect(text).not.toContain("check with a person");
+  });
+
+  it.each([
+    ["before it starts", { askBeforeStart: { reason: "Marked.", categories: [] } }],
+    ["before its plan is approved", { askPlanApproval: { reasons: ["Marked."] } }]
+  ])("says that a design marked to ask %s passes that on, since the app cannot", (_name, marks) => {
+    accept(1, marks);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(1);
+    expect(items()[0].recommendation).toContain("check with a person before you start each of them");
+  });
+
+  it("tells two designs apart", () => {
+    accept(1);
+    accept(1);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(2);
+  });
+
+  it("raises nothing while the design waits to be merged", () => {
+    const { design, session } = accept(2);
+    expect(getSessionById(session.id)!.integrationState?.status).toBe("queued");
+    createDesignSlices(PROJECT, { read: reader([]) });
+    patchSession(session.id, { integrationState: { ...mergedState(), status: "awaiting_review", mergedCommit: undefined } });
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toEqual([]);
+    expect(getImprovementTask(design.id)!.designSlices).toBeUndefined();
+  });
+
+  it("raises nothing while the session is still working", () => {
+    setProjectMaxParallelSessions(PROJECT, 1);
+    const { task: design } = acceptedDesign({ merged: false });
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toEqual([]);
+    expect(getImprovementTask(design.id)!.designSlices).toBeUndefined();
   });
 });
 

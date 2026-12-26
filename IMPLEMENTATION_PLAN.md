@@ -1277,3 +1277,4 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-939: system commands run as a project user, or as root on a project path, get a fixed `PATH` and `LANG` only (`SYSTEM_COMMAND_ENV`, `lib/project-user-runtime.ts`; `scripts/bootstrap-project-users.mjs`); Known gap 80 closed
 - [x] it-902: build tasks made from a design carry its two "ask a person" marks, and their full wording gets the risky-words check (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`)
+- [x] it-904: an accepted design that is never queued for merging (a project that runs one session at a time) raises one inbox item with what to do next (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`). The app does not make the build tasks itself

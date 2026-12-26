@@ -1,10 +1,10 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
+import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
 import { askForRisk } from "@/lib/playbooks/output";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
-import type { ImprovementTask } from "@/lib/types";
+import type { ImprovementTask, Session } from "@/lib/types";
 
 /**
  * Design first (docs/decisions/0043-design-first.md). A task marked design first is not built in one go: its session writes a
@@ -139,10 +139,35 @@ function sliceMarks(design: ImprovementTask, text: string): Pick<ImprovementTask
 }
 
 /**
+ * An accepted design that was never queued for merging: no merge will come, so its slices would never be made and nobody
+ * would know. A person is told once (`designSlices` is set last, and a repeat of the item is folded into the open one).
+ * The app does not make the tasks itself: they would be planned against code without the design's record.
+ */
+function reportUnmergedDesign(task: ImprovementTask, session: Session): void {
+  const projectId = session.projectId;
+  const why =
+    getProjectMaxParallelSessions(projectId) > 1
+      ? "The app did not merge its branch"
+      : "This project runs one session at a time, and then the app does not merge accepted work";
+  const ask = task.askBeforeStart || task.askPlanApproval ? " This design was marked so that a person is always asked: check with a person before you start each of them." : "";
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title: `Design accepted, but no build tasks were made: ${task.description}`,
+    detail: `The design for "${task.description}" was accepted. ${why}, so the tasks that would build it were not created.`,
+    recommendation: `Open the session and merge its branch into the main branch. Then start a new session for each slice listed at the end of the design record, in that order, each one after the slice before it is merged.${ask}`,
+    link: `/projects/${projectId}/sessions/${session.id}`
+  });
+  patchImprovementTask(task.id, { designSlices: { taskIds: [], problem: "The design was accepted, but the app did not merge it.", at: new Date().toISOString() } });
+  recordAutopilotEvent({ projectId, ruleId: "task_dispatch", kind: "automatic", summary: `No slices from the design for ${task.id}`, outcome: `${why}. An inbox item says what to do.`, refs: { sessionId: session.id } });
+}
+
+/**
  * Turns merged designs into slice tasks. For each design-first task whose session's work was accepted and merged, reads the
  * records the merge added and queues one task per slice (at most MAX_SLICES, first ones first). Safe to run on every
  * dispatcher pass: a task is handled once (`designSlices`), and each slice task has a review key, so a retry after a
- * crash creates nothing twice. Returns the ids of the tasks created.
+ * crash creates nothing twice. An accepted design that will not be merged is reported instead. Returns the ids of the
+ * tasks created.
  */
 export function createDesignSlices(projectId: string, options: { read?: ReadDesignRecords; mode?: GitRuntimeMode } = {}): string[] {
   const read = options.read ?? readAddedDesignRecords;
@@ -151,7 +176,11 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
   for (const task of pending) {
     const session = getSessionById(task.dispatchSessionId!);
     const merged = session?.integrationState?.status === "merged" ? session.integrationState.mergedCommit : undefined;
-    if (!merged) continue;
+    if (!merged) {
+      // Queued, waiting or handed back work has a state, and its merge may still come.
+      if (session?.status === "completed" && !session.integrationState) reportUnmergedDesign(task, session);
+      continue;
+    }
     let files: DesignRecordFile[] | undefined;
     try {
       files = read({ projectId, mergedCommit: merged, mode: options.mode });
@@ -226,7 +255,7 @@ export function designSummary(taskId: string): string | undefined {
   const task = getImprovementTask(taskId);
   if (!task) return undefined;
   if (task.design) return `Slice ${task.design.slice} of ${task.design.record} (from ${task.design.fromTaskId})`;
-  if (task.designSlices?.problem) return `Design merged without slices: ${task.designSlices.problem}`;
+  if (task.designSlices?.problem) return `No build tasks from this design: ${task.designSlices.problem}`;
   if (task.designSlices) return `Design ${task.designSlices.record} queued ${task.designSlices.taskIds.join(", ")}`;
   return isDesignFirst(task) ? "Design first" : undefined;
 }

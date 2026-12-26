@@ -506,7 +506,7 @@ export interface ImprovementTask {
   designFirst?: boolean;
   /** For a slice task: the merged design record it builds part of. */
   design?: { record: string; fromTaskId: string; slice: number; title: string };
-  /** For a design-first task whose design was merged: the slice tasks created from it, or why none were. */
+  /** For a design-first task whose design was accepted: the slice tasks created once it was merged, or why none were. */
   designSlices?: { taskIds: string[]; record?: string; problem?: string; at: string };
   /** When a waiting plan for this task made way for more urgent work. */
   gaveWayAt?: string;
