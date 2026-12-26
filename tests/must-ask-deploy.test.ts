@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { hostScripts, onlyReportsMore, scriptsCalled } from "@/lib/must-ask/deploy-script";
 import { mustAskEffects } from "@/lib/must-ask/effects";
 import type { ChangedFile } from "@/lib/must-ask/effects";
+import { limitWork, worked } from "@/lib/must-ask/source";
 
 const PATH = "scripts/deploy-web.sh";
 const CHECK = 'COMPOSE="$COMPOSE" node scripts/exposure-guard.mjs "${UP[@]}"';
@@ -58,6 +59,7 @@ describe("every other line of a deploy", () => {
     ["a condition that ends one that was there and starts another", put(STATUS, "fi", INSIDE)],
     ["the other branch of a condition that was there", put(STATUS, "else")],
     ["one more branch of a condition that was there", put(STATUS, "elif $COMPOSE ps; then")],
+    ["a condition that is never closed", put(START, INSIDE)],
     ["a stop for no reason", put(START, "exit 1")],
     ["a stop for no reason by the helper", put(START, 'fail "no"')],
     ["a stop that looks like success", put(START, INSIDE, "  exit 0", "fi")],
@@ -79,12 +81,12 @@ describe("every other line of a deploy", () => {
     ["a list for the container that is also used for a start", put(START, "MORE_ARGS=(node x.js)", '$COMPOSE exec -T app "${MORE_ARGS[@]}"', '"${MORE_ARGS[@]}"')],
     ["a list nothing uses", put(START, "MORE_ARGS=(node x.js)")],
     ["a list that compose reads itself", put(START, "COMPOSE_FILE=(node x.yml)", '$COMPOSE exec -T app "${COMPOSE_FILE[@]}"')],
-    ["a list with a program that changes things", put(START, "MORE_ARGS=(rm -r x)", '$COMPOSE exec -T app "${MORE_ARGS[@]}"')],
+    ["a list with a program that changes things", put(START, "MORE_ARGS=(rm x)", '$COMPOSE exec -T app "${MORE_ARGS[@]}"')],
     ["a list with code of its own", put(START, "MORE_ARGS=(node -e 'x()')", '$COMPOSE exec -T app "${MORE_ARGS[@]}"')],
     ["a list nobody made, in the container", put(START, '$COMPOSE exec -T app "${MORE_ARGS[@]}"')],
     ["code in the line itself", put(START, "$COMPOSE exec -T app node -e 'x()'")],
     ["code in the line itself, after a list that was there", put(START, `$COMPOSE exec -T app "\${AGENT_CTL[@]}" --eval='x()'`)],
-    ["a program that changes things", put(START, "$COMPOSE exec -T app rm -r x")],
+    ["a program that changes things", put(START, "$COMPOSE exec -T app rm x")],
     ["another shell in the container", put(START, "$COMPOSE exec -T app sh x.sh")],
     ["another container", put(START, "$COMPOSE exec -T agent-host node x.js")],
     ["another account in the container", put(START, "$COMPOSE exec -T -u root app node x.js")],
@@ -97,6 +99,8 @@ describe("every other line of a deploy", () => {
     ["the same program that is only read, not run", DEPLOY.replace(CTL, "AGENT_CTL=(node --check dist/agent-host-ctl.js)")],
     ["another program in place of one", DEPLOY.replace(CTL, "AGENT_CTL=(node dist/other.js)")],
     ["an earlier error that stops only after the next start", DEPLOY.replace(`${STATUS}\n  echo "It does not answer." >&2\n  exit 1\nfi\nsay done\n`, () => `${STATUS}\n  failed=1\nfi\nsay done\nif (( failed )); then\n  exit 1\nfi\n`)],
+    ["something else before an earlier error", DEPLOY.replace("  exit 1\n", () => "  touch x\n  failed=1\nfi\nif (( failed )); then\n  exit 1\n")],
+    ["an earlier error that ends the deploy only for another reason", DEPLOY.replace("  exit 1\n", () => `  failed=1\nfi\n${INSIDE}\n  exit 1\n`)],
     ["an earlier error that is forgotten", DEPLOY.replace("  exit 1\n", () => "  failed=1\nfi\nfailed=0\nif (( failed )); then\n  exit 1\n")]
   ])("%s asks", (_name, after) => {
     expect(after).not.toBe(DEPLOY);
@@ -115,6 +119,9 @@ describe("every other line of a deploy", () => {
     ["has the line after one that waits for a result", with_("a ||\nMORE\nb\n")],
     ["has the line between a condition and its branch", with_("if a\nMORE\nthen\nb\nfi\n")],
     ["has the line between two parts of a condition", with_("if a\nMORE\nb\nthen\nc\nfi\n")],
+    ["has the line in a function", with_("f() {\nMORE\nb\n}\n")],
+    ["has the line between a loop and what it does", with_("for a in b\nMORE\ndo\nc\ndone\n")],
+    ["runs what it only listed before", ["ls node", "node"].map((words) => `set -e\nEXTRA_CTL=(${words} x.js)\n$COMPOSE exec -T app "\${EXTRA_CTL[@]}"\n`) as [string, string]],
     ["uses the name of the new list already", with_('MORE\n$COMPOSE exec -T app "${EXTRA_CTL[@]}"\n', "EXTRA_CTL=(node x.js)")]
   ])("a harmless line where the deploy %s asks", (_name, [before, after]) => {
     expect(onlyReportsMore(before, after)).toBe(false);
@@ -147,6 +154,12 @@ describe("what a deploy runs on the server", () => {
     expect([...found!].sort()).toEqual(["scripts/check.sh", PATH, "scripts/exposure-guard.mjs", "scripts/last.sh", "scripts/look.mjs", "scripts/more.mjs", "scripts/shared.sh", "tools/run"]);
   });
 
+  it("is found however much work was counted before", async () => {
+    limitWork();
+    expect(() => { for (;;) worked(1_000_000); }).toThrow();
+    expect((await hostScripts(new Set(Object.keys(tree)), async (path) => tree[path]))?.size).toBe(8);
+  });
+
   it("is not known when one of them cannot be read", async () => {
     expect(await hostScripts(new Set(Object.keys(tree)), async (path) => (path === "scripts/look.mjs" ? undefined : tree[path]))).toBeUndefined();
   });
@@ -174,6 +187,12 @@ describe("what a deploy runs on the server", () => {
     const text = (inside: string) => `set -e\nA='\nx("it");\n${inside}'\nB="the app's"\nrun <<< "$A"\n`;
     expect(rules(text(""), text("# x\n"), "scripts/a.sh", { onServer: true })).toEqual(["deploy-script"]);
     expect(rules(text(""), text("").replace("B=", "# The app's.\nB="), "scripts/a.sh", { onServer: true })).toEqual([]);
+  });
+
+  it("asks about a line in such a script that a deploy itself may gain", () => {
+    const more = ["set -e\na\n", "set -e\na\n$COMPOSE ps\n"] as const;
+    expect(rules(...more, "scripts/a.sh", { onServer: true })).toEqual(["deploy-script"]);
+    expect(rules(...more)).toEqual([]);
   });
 
   it("compares a program by what it does", () => {

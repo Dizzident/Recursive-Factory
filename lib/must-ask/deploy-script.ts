@@ -170,9 +170,10 @@ export function onlyReportsMore(before: string, after: string): boolean {
     seen.add(`${at} ${next}`);
     for (let end = next; end <= now.length; end += 1) {
       worked(1);
+      if (at < old.length ? now[end] !== old[at] : end < now.length) continue;
       const added = now.slice(next, end);
-      const matches = at < old.length ? end < now.length && now[end] === old[at] : end === now.length;
-      if (matches && (!added.length || (free[at] && (harmless(added, lists, old) || later(added, at)))) && (at === old.length || follows(at + 1, end + 1))) return true;
+      worked(added.length);
+      if ((!added.length || (free[at] && (harmless(added, lists, old) || later(added, at)))) && (at === old.length || follows(at + 1, end + 1))) return true;
     }
     return false;
   };

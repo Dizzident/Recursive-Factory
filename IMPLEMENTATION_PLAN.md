@@ -1265,7 +1265,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Finished work and merges that would do something on `docs/security/must-ask.md` wait for a person's yes; pushes, spending limits, data upgrades and deploys refuse it where it happens (`lib/must-ask/`, `scripts/exposure-guard.mjs`, decision 0057). The operator's yes never counts as a person's at the merge.
 - [x] A playbook schedule that runs more often counts as spending more whatever cron fields it uses.
 - [ ] A spending limit for scheduled playbook runs: not built; the project owner decides (threat-model gap 103).
-- [x] All owners together, Security included, may settle a change that only makes one of six approval rules stricter or changes no decision; each one is on a daily list (`lib/must-ask/settle.ts`).
+- [x] All owners together, Security included, may settle a change that only makes one of eight approval rules stricter or changes no decision; each one is on a daily list (`lib/must-ask/settle.ts`).
 - [x] The operator may accept work once after its merge was held; a second hold, a hard stop or the list takes a person (`mayReaccept`, `lib/must-ask/gate.ts`).
 - [ ] Held work that changes protected files combined on the owners' approval alone: not built; the project owner decides.
 - [ ] A real review with the new `placeVerdicts` field in the verdict schemas: not run, a person runs it (`npm run smoke:reviewer-schemas`).

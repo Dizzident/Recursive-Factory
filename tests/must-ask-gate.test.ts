@@ -109,14 +109,6 @@ describe("nothing in the repository hides a change", () => {
     expect(await openFor(finishedSession({ files: { "scripts/check.sh": "a\n", "scripts/more.sh": "b\n" } }))).toEqual(["deploy-script:scripts/check.sh", "deploy-script:scripts/more.sh"]);
   });
 
-  it("many checks one after the other, each with the whole allowance of work", async () => {
-    const work = finishedSession({ files: cap(2000) });
-    repository({ ...cap(20), "scripts/deploy-web.sh": `set -e\n${"a b c d e f\n".repeat(400)}` });
-    const again = finishedSession({ files: cap(2000) });
-    for (let round = 0; round < 40; round += 1) expect(await openFor(again)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
-    expect(work.id).not.toBe(again.id);
-  }, 120_000);
-
   it("a file name with unusual characters", async () => {
     const work = finishedSession({ files: { "lib/a \"b\"\t\n.ts": "db.exec(\"DELETE FROM records\");\n" } });
     expect(await openFor(work)).toHaveLength(1);
