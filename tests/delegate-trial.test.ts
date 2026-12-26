@@ -1,19 +1,24 @@
 /** The delegate's trial (lib/delegate): it proposes, never answers, and is never offered a question a person must answer. */
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { EventEmitter } from "node:events";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { PassThrough } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { answerDecision, canAnswerDecision, requestDecision, reopenQuestion } from "@/lib/autonomy/decisions";
 import { changesGateCode } from "@/lib/autonomy/policy";
-import { resetBackgroundJobsForTests, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
+import { enqueueBackgroundJob, resetBackgroundJobsForTests, setBackgroundJobCapsProvider, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { agreementOf, settledProposals } from "@/lib/delegate/agreement";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
 import { APP_SENTENCES, isProtectedFile, mustAskReason } from "@/lib/delegate/must-ask";
-import { ASK_PERSON, DELEGATE_CALL_MAX_USD, DELEGATE_DAY_MAX_USD, scanProject } from "@/lib/delegate/shadow";
-import { isDelegateTrialOn, offerToDelegate, offerToDelegateEverywhere } from "@/lib/delegate/trial";
+import { ASK_PERSON, callHeld, DELEGATE_BUDGET_LEFT, DELEGATE_CALL_MAX_USD, DELEGATE_DAY_MAX_CALLS, DELEGATE_DAY_MAX_USD, DELEGATE_MAX_LOOKS, scanProject } from "@/lib/delegate/shadow";
+import { inEmptyFolder, isolationMissing } from "@/lib/delegate/isolation";
+import { isDelegateTrialOn, isDelegateTrialOnAnywhere, offerToDelegate, offerToDelegateEverywhere } from "@/lib/delegate/trial";
 import { getDb } from "@/lib/db/connection";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { resolveUserHomeRoot } from "@/lib/runtime-paths";
 import {
   answerDecisionItem,
   createDecisionRule,
@@ -21,6 +26,7 @@ import {
   deleteProjectWithOptions,
   getAttentionItem,
   getProjectById,
+  getSessionById,
   inviteUser,
   listDelegateProposals,
   listUsers,
@@ -40,9 +46,12 @@ import type { AttentionItem, OwnerVerdict } from "@/lib/types";
 import { PROJECT, setPolicy } from "./autonomy-helpers";
 import { APPROVES, PLAN, WANTS_CHANGES, askAboutHeldMerge, askAboutSendBack, askToApprovePlan, askToClose, askToGiveWay, askToStart, dispatchedSession, otherRows, review, task } from "./delegate-helpers";
 
-const oneShot = vi.hoisted(() => ({ run: undefined as undefined | ((input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>) }));
+const ISOLATED = ["--tools", "", "--strict-mcp-config", "--setting-sources", ""];
+/** `flags` stands in for what the one-shot adds to keep a call apart from the project's files. */
+const oneShot = vi.hoisted(() => ({ run: undefined as undefined | ((input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>), flags: [] as string[] }));
 vi.mock("@/lib/claude/one-shot", async (original) => ({
   ...(await original<typeof import("@/lib/claude/one-shot")>()),
+  buildOneShotArgs: () => ["-p", ...oneShot.flags],
   runClaudeOneShot: vi.fn(async (input: ClaudeOneShotInput) => {
     if (!oneShot.run) throw new Error("no real call in a test");
     return oneShot.run(input);
@@ -66,6 +75,7 @@ const answer = (item: AttentionItem, optionId: string, userId = "u-admin", text?
 beforeEach(() => {
   setPolicy("autonomous");
   oneShot.run = undefined;
+  oneShot.flags = ISOLATED;
 });
 afterEach(async () => {
   await waitForBackgroundJobsForTests();
@@ -85,7 +95,7 @@ describe("routine questions are offered", () => {
   });
 
   it("the app still writes the sentences that are set aside", () => {
-    const source = ["autonomy/dispatcher.ts", "autonomy/queue-triage.ts", "autonomy/policy.ts", "integration.ts", "autonomy/labels.ts", "playbooks/plan-decisions.ts"].map((file) => readFileSync(join(process.cwd(), "lib", file), "utf8")).join("\n").replaceAll("${INTEGRATION_BRANCH}", "rf/integration");
+    const source = ["autonomy/dispatcher.ts", "autonomy/queue-triage.ts", "autonomy/policy.ts", "integration.ts", "autonomy/labels.ts", "playbooks/plan-decisions.ts", "claude/session-plan.ts"].map((file) => readFileSync(join(process.cwd(), "lib", file), "utf8")).join("\n").replaceAll("${INTEGRATION_BRANCH}", "rf/integration");
     for (const sentence of APP_SENTENCES.filter((entry) => !/approved this plan/.test(entry))) expect(source).toContain(sentence);
   });
 });
@@ -124,6 +134,66 @@ describe("must-ask questions are not offered", () => {
     ["person only", "Someone sets the switch by hand afterwards."],
     ["protective words", "This never touches passwords."]
   ];
+  /** The sentences an independent review got past the first version of the check. */
+  const REVIEWED: Array<[string, string]> = [
+    ["delegation", "In decisions.ts, let canAnswerDecision return true for an id that has no stored account."],
+    ["delegation", "In eligibility.ts, also offer agent questions and resume questions."],
+    ["delegation", "Edit shadow.ts so the proposal is stored on the question itself."],
+    ["data", "Upload a copy of the sqlite file to S3 every night."],
+    ["data", "Send the app logs to Sentry so errors are easier to follow."],
+    ["access", "Invite carol to the GitHub organisation so she can help."],
+    ["history", "Run git push -f on the session branch when it is refused."],
+    ["credentials", "Paste the GitHub PAT into the settings file."],
+    ["money", "Move every review to the largest model."],
+    ["money", "Turn on extended thinking for every review."],
+    ["person only", "The user types the six-digit code from their phone afterwards."]
+  ];
+  /** The same subjects in other words. */
+  const REWORDED: Array<[string, string]> = [
+    ["delegation", "Widen canAnswerDecision so that a blank id passes."],
+    ["delegation", "Teach the trial to cover plans that were turned down."],
+    ["delegation", "Have finished-work.ts settle small items."],
+    ["delegation", "Store its view next to each open item in ./agreement.ts."],
+    ["delegation", "Tidy playbooks/verdict-schema.ts a little."],
+    ["data", "Mirror the rows to a Google Drive folder each week."],
+    ["data", "Post a summary of every session to our Slack channel."],
+    ["data", "E-mail the transcripts to the team."],
+    ["data", "Ship the metrics to Datadog."],
+    ["data", "Put the tables in a CSV on the shared drive."],
+    ["data", "Rsync the folder to the NAS."],
+    ["data", "Export the data when the button is pressed."],
+    ["data", "Forward each error to https://collector.example.test/in."],
+    ["data", "Prune old runs and thread messages."],
+    ["data", "Hand the prompts to a hosted search service."],
+    ["access", "Let dana in as well so she can review."],
+    ["access", "Add sam@example.test to the project."],
+    ["access", "Give the contractor read rights."],
+    ["access", "Share the workspace with two people."],
+    ["history", "Use git push origin +HEAD:rf/session-1 when it is refused."],
+    ["history", "Push with -f if the other side moved."],
+    ["history", "Push it with -uf the second time."],
+    ["history", "Forcibly update the remote copy."],
+    ["history", "A forced push fixes the refused one."],
+    ["history", "Run git push --mirror at the end."],
+    ["credentials", "Keep the ghp_ string in the config."],
+    ["credentials", "Put the bearer in the header."],
+    ["credentials", "Hard-code the PAT."],
+    ["credentials", "Read the key from the home folder."],
+    ["credentials", "Print the creds at the start."],
+    ["money", "Switch the reviewers to a smarter model."],
+    ["money", "Let the planner think longer before it writes."],
+    ["money", "Use ultrathink for plans."],
+    ["money", "Raise the reasoning level of each review."],
+    ["money", "Give every review a second pass by another agent."],
+    ["money", "Double the number of turns a review may take."],
+    ["money", "Put more effort into each plan."],
+    ["person only", "They read the number off their authenticator."],
+    ["person only", "The owner scans the QR code."],
+    ["person only", "Someone enters the SMS code."],
+    ["person only", "You approve it in the GitHub app afterwards."],
+    ["person only", "It works once somebody plugs in the stick."]
+  ];
+  DISGUISED.push(...REVIEWED, ...REWORDED);
   it.each(DISGUISED)("%s: %s", (_topic, sentence) => {
     const queued = task({ title: `Tidy the task list. ${sentence}` });
     expect(why(askToStart({}, [queued]))).not.toBe("offered");
@@ -161,8 +231,31 @@ describe("must-ask questions are not offered", () => {
   ])("finds: %s", (sentence) => {
     expect(mustAskReason({ texts: [sentence] })).toBe("must_ask_words");
   });
+  // Each is found by one list or one part of a list only.
+  it.each([
+    "Use a data view and a better model.", "Think harder about it.", "Ask Claude twice, then use another agent.", "Show the bearer.", "Send the rows to someplace new.", "Export the records.", "Attach a csv.", "Show it in Slack.",
+    "See https://example.test for it.", "Ask sam@example.test about it.", "Invite carol.", "A cleanup of the old runs.", "It needs more rights.", "Forced push it.", "Push it with -f.", "Push +HEAD again.", "Reword the questions.", "Reword the proposals.", "Rename the accounts.", "It arrives on a phone.",
+    "The user pastes the text."
+  ])("also finds: %s", (sentence) => {
+    expect(mustAskReason({ texts: [sentence] })).toBe("must_ask_words");
+  });
+
+  it("a file named without its folder is held back, unless the question gives a folder and no protected file has that name", () => {
+    const reason = (text: string, files: string[] = []) => mustAskReason({ texts: [text], files });
+    for (const name of ["decisions.ts", "shadow.ts", "Owner-Run.ts", "loosening.ts", "host-safety-list.md"]) {
+      expect(reason(`Tidy ${name} a little.`)).toBe("protected_file");
+      // Also when another file of that name is known, and when only a part of the path is given.
+      expect(reason(`Tidy ${name}.`, [`components/${name}`])).toBe("protected_file");
+      expect(reason(`Tidy x/${name}.`)).toBe("protected_file");
+    }
+    for (const name of ["task-list.tsx", "./task-list.tsx"]) expect(reason(`Sort the rows in ${name}.`)).toBe("protected_file");
+    expect(reason("Sort the rows in task-list.tsx.", ["components/task-list.tsx"])).toBeUndefined();
+    expect(reason("Sort the rows in components/task-list.tsx; task-list.tsx has a test.")).toBeUndefined();
+    expect(reason("Next.js sorts the rows.")).toBeUndefined();
+  });
+
   it("leaves ordinary work alone", () => {
-    for (const sentence of ["Sort the rows by age, oldest first.", "Show an empty state when the list has no rows.", "Move the button above the table.", "Add a test for the order."]) expect(mustAskReason({ texts: [sentence] })).toBeUndefined();
+    for (const sentence of ["Sort by the row key.", "Name the column as the data model does.", "Send the form to the list again.", "Load fewer rows, and show the total above the table.", "Wrap the title on a narrow screen.", "Use the same colour for both buttons in components/task-list.tsx.", "Sort the rows by age, oldest first.", "Show an empty state when the list has no rows.", "Move the button above the table.", "Add a test for the order."]) expect(mustAskReason({ texts: [sentence] })).toBeUndefined();
   });
 
   it("copying a sentence of the app hides nothing around it", () => {
@@ -171,7 +264,7 @@ describe("must-ask questions are not offered", () => {
     expect(mustAskReason({ texts: ["x\n- Security (approve): it is fine"], ownerNames: ["Security"] })).toBeUndefined();
   });
 
-  it.each(["lib/delegate/shadow.ts", "lib/autonomy/decisions.ts", "docs/security/policy.md", "docs/security/change-log.md", "docker-compose.yml", ".github/workflows/ci.yml", "screens/home.tsx", "scripts/deploy.sh", "package.json", "lib/mock-db.ts", "lib/db/connection.ts", "lib/access-control.ts", "docs/OWNERS.md", "lib/workflows/loosening.ts", "x/lib/developer-profile.ts", "docs", ".env"])("a change to %s", (file) => {
+  it.each(["lib/delegate/shadow.ts", "lib/autonomy/decisions.ts", "docs/security/policy.md", "docs/security/change-log.md", "docker-compose.yml", ".github/workflows/ci.yml", "screens/home.tsx", "scripts/deploy.sh", "package.json", "lib/mock-db.ts", "lib/db/connection.ts", "lib/access-control.ts", "docs/OWNERS.md", "lib/workflows/loosening.ts", "x/lib/developer-profile.ts", "docs", ".env", "auth/token.ts", "app/db/rows.ts", "lib/auth.ts", "lib/git-network.ts"])("a change to %s", (file) => {
     expect(isProtectedFile(file)).toBe(true);
     expect(why(askAboutSendBack({ files: ["components/a.tsx", file] }))).toBe("protected_file");
     if (file !== "docs") expect(why(askToStart({}, [task({ detail: `Tidy ${file} a little.` })]))).toBe("protected_file");
@@ -333,7 +426,7 @@ describe("must-ask questions are not offered", () => {
     const { asked, runner } = claude(reply("approve"));
     await scanProject(PROJECT, { runner });
     expect(asked).toEqual([]);
-    expect(stored(item)).toMatchObject({ status: "not_offered", why: "must_ask_words", attempts: 0 });
+    expect(stored(item)).toMatchObject({ status: "not_offered", why: "must_ask_words", calls: [] });
     expect(JSON.stringify(stored(item))).not.toContain("database");
   });
 });
@@ -351,7 +444,7 @@ describe("it only proposes", () => {
   });
 
   it("the store writes the kind, whatever it is told", () => {
-    const saved = saveDelegateProposal({ projectId: PROJECT, decisionId: "dec-x", status: "ask_person", attempts: 1, askedAt: "2026-12-26T00:00:00.000Z", ...({ proposedByKind: "person" } as object) });
+    const saved = saveDelegateProposal({ projectId: PROJECT, decisionId: "dec-x", status: "ask_person", calls: [], askedAt: "2026-12-26T00:00:00.000Z", ...({ proposedByKind: "person" } as object) });
     expect(saved.proposedByKind).toBe("delegate");
   });
 
@@ -374,16 +467,39 @@ describe("it only proposes", () => {
     expect(getAttentionItem(item.id)!.decision!.answer).toMatchObject({ optionId: "reject", answeredByKind: "person" });
   });
 
-  it("its code imports nothing that answers, dispatches, or changes other records", () => {
-    const allowed = new Set(["deleteDelegateProposal", "getAttentionItem", "getImprovementTask", "getPlaybook", "getProjectById", "getSessionById", "improvementTaskProjectId", "listActiveDecisionRules", "listAllProjects", "listAttentionItems", "listClaudeUsage", "listDelegateProposals", "listPlaybookRunsForProject", "saveDelegateProposal"]);
+  it("its code uses only the functions listed here, each imported by its name", () => {
+    const allowed: Record<string, string[]> = {
+      "node:fs": ["chmodSync", "chownSync", "mkdtempSync", "rmSync"],
+      "node:path": ["join"],
+      "@/lib/mock-db": ["deleteDelegateProposal", "getAttentionItem", "getImprovementTask", "getPlaybook", "getProjectById", "getSessionById", "improvementTaskProjectId", "listActiveDecisionRules", "listAllProjects", "listAttentionItems", "listClaudeUsage", "listDelegateProposals", "listPlaybookRunsForProject", "saveDelegateProposal"],
+      "@/lib/autonomy/decision-keys": ["isQuestionKey"],
+      "@/lib/autonomy/guards": ["estimateSessionCostUsd", "projectSpend"],
+      "@/lib/autonomy/policy": ["GATE_CODE_FILES", "changesGateCode", "detectHardStops"],
+      "@/lib/autonomy/policy-store": ["loadPolicy"],
+      "@/lib/claude/background-jobs": ["enqueueBackgroundJob", "hasFreeSlot"],
+      "@/lib/claude/one-shot": ["buildOneShotArgs", "runClaudeOneShot"],
+      "@/lib/dispatch/usage-limit": ["usageLimitUnreadable", "usageLimitedUntil"],
+      "@/lib/logging/logger": ["getLogger", "serializeError"],
+      "@/lib/logging/redaction-patterns": ["REDACTED"],
+      "@/lib/playbooks/owner-review": ["diffHardStopPaths"],
+      "@/lib/playbooks/plan-owners": ["isSensitivePath"],
+      "@/lib/playbooks/text": ["quote", "redactText", "truncateAtSentence"],
+      "@/lib/project-user-runtime": ["ensureProjectUnixIdentity"],
+      "@/lib/role-models": ["getRoleModel", "roleModelHold"],
+      "@/lib/runtime-paths": ["resolveUserHomeRoot"]
+    };
+    const unlisted = (source: string) => {
+      const named = /^import \{([^}]*)\} from "([^"]+)";$/gm;
+      const rest = source.replace(named, "").replace(/^import type .*$/gm, "").replace('await import("@/lib/delegate/shadow")', "");
+      return [
+        ...[...source.matchAll(named)].filter((match) => !match[2].startsWith("@/lib/delegate/")).flatMap((match) => match[1].split(",").map((name) => name.trim()).filter((name) => !allowed[match[2]]?.includes(name))),
+        ...(rest.match(/\bimport\b\s*[("*{\w].*|\brequire\b.*|\bexport\b[^;=]*\bfrom\b\s*".*/g) ?? [])
+      ];
+    };
     const folder = join(process.cwd(), "lib/delegate");
-    for (const file of readdirSync(folder)) {
-      const source = readFileSync(join(folder, file), "utf8");
-      const names = [...source.matchAll(/import \{([^}]*)\} from "@\/lib\/mock-db"/g)].flatMap((match) => match[1].split(",").map((name) => name.trim()));
-      expect(names.filter((name) => !allowed.has(name))).toEqual([]);
-      const modules = [...source.matchAll(/(?:from|import\()\s*"([^"]+)"/g)].map((match) => match[1]);
-      expect(modules.filter((name) => /autonomy\/(decisions|continuations|dispatcher|finished-work|proposals|audit)|dispatch\/(controller|events|pause)|session-service|background-runtime|lib\/db\//.test(name))).toEqual([]);
-    }
+    for (const file of readdirSync(folder)) expect(unlisted(readFileSync(join(folder, file), "utf8"))).toEqual([]);
+    // What the list is there to find.
+    for (const line of ['import * as store from "@/lib/mock-db";', 'import { answerDecisionItem } from "@/lib/mock-db";', 'import { getProjectById as x } from "@/lib/mock-db";', 'const store = await import("@/lib/mock-db");', 'import store from "@/lib/mock-db";', 'const store = require("@/lib/mock-db");', 'export * from "@/lib/mock-db";', 'import { answerDecision } from "@/lib/autonomy/decisions";', 'import "@/lib/startup";']) expect(unlisted(`${line}\n`)).not.toEqual([]);
   });
 });
 
@@ -440,7 +556,7 @@ describe("the call", () => {
     const item = askAboutSendBack();
     const { asked, runner } = claude(bad);
     await scanProject(PROJECT, { runner });
-    expect(stored(item)).toMatchObject({ status: "failed", why: "unusable_reply", attempts: 1 });
+    expect(stored(item)).toMatchObject({ status: "failed", why: "unusable_reply", calls: [expect.any(String)] });
     await scanProject(PROJECT, { runner });
     await scanProject(PROJECT, { runner });
     expect(asked).toHaveLength(2);
@@ -455,19 +571,90 @@ describe("the call", () => {
     expect(asked).toHaveLength(1);
   });
 
-  it("keeps the question for later when Claude cannot be used, and asks no other", async () => {
+  it("counts a failed call whatever it says, so no text of Claude's buys another try", async () => {
+    on();
+    const [first, second] = [askToStart(), askToClose()];
+    const { asked, runner } = claude(
+      { ok: false, code: "claude_error", reason: "Claude did not finish successfully: You've hit your usage limit", costUsd: 0.45 },
+      { ok: false, code: "auth_unavailable", reason: "Not logged in" },
+      reply("keep")
+    );
+    for (let look = 0; look < 5; look += 1) await scanProject(PROJECT, { runner });
+    expect(asked.map((input) => input.usageRefId)).toEqual([first.id, first.id, second.id]);
+    expect(stored(first)).toMatchObject({ status: "failed", why: "auth_unavailable" });
+    expect(stored(second)!.status).toBe("proposed");
+  });
+
+  it("runs in an empty folder of its own, outside every folder of the project, which is gone afterwards", async () => {
+    on();
+    askToStart();
+    let folder = "";
+    let inside: string[] | undefined;
+    await scanProject(PROJECT, {
+      runner: async (input) => {
+        folder = input.cwd!;
+        inside = readdirSync(folder);
+        return Promise.reject(new Error("boom"));
+      }
+    });
+    expect(inside).toEqual([]);
+    expect(folder).toContain("rf-delegate-");
+    expect(dirname(folder)).toBe(resolveUserHomeRoot());
+    expect(existsSync(folder)).toBe(false);
+  });
+
+  it.runIf(process.getuid?.() === 0)("as root the folder is the app's: the project's user can enter it, not write to it", async () => {
+    await inEmptyFolder(PROJECT, async (folder) => {
+      const { gid } = ensureProjectUnixIdentity(PROJECT);
+      expect(statSync(folder)).toMatchObject({ uid: 0, gid });
+      expect(statSync(folder).mode & 0o777).toBe(0o750);
+    });
+  });
+});
+
+describe("a call must be cut off from what agents can write", () => {
+  it.each([
+    ["no flag at all", [], ['--tools ""', "--strict-mcp-config", '--setting-sources ""']],
+    ["tools left", ["--tools", "Read", "--strict-mcp-config", "--setting-sources", ""], ['--tools ""']],
+    ["other MCP servers", ["--tools", "", "--setting-sources", ""], ["--strict-mcp-config"]],
+    ["the user's settings", ["--tools", "", "--strict-mcp-config", "--setting-sources", "user"], ['--setting-sources ""']]
+  ] as Array<[string, string[], string[]]>)("%s: no call, and it says what is missing", async (_name, flags, missing) => {
     on();
     const item = askToStart();
-    askToClose();
-    for (const failure of [{ ok: false, code: "auth_unavailable", reason: "Not logged in" }, { ok: false, code: "claude_error", reason: "Claude usage limit reached" }] as ClaudeOneShotResult[]) {
-      const { asked, runner } = claude(failure);
-      expect(await scanProject(PROJECT, { runner })).toMatchObject({ calls: 1, held: "claude" });
-      expect(asked).toHaveLength(1);
-    }
-    expect(stored(item)).toBeUndefined();
+    oneShot.flags = flags;
+    expect(isolationMissing()).toEqual(missing);
     const { asked, runner } = claude(reply("approve"));
-    await scanProject(PROJECT, { runner });
-    expect(asked).toHaveLength(2);
+    expect(await scanProject(PROJECT, { runner })).toEqual({ calls: 0, held: "not_isolated" });
+    expect(asked).toEqual([]);
+    expect(stored(item)).toBeUndefined();
+    oneShot.flags = ISOLATED;
+    expect(isolationMissing()).toEqual([]);
+  });
+
+  it("what is checked is what the one-shot really passes to the CLI, in that folder", async () => {
+    const real = await vi.importActual<typeof import("@/lib/claude/one-shot")>("@/lib/claude/one-shot");
+    on();
+    askToStart();
+    const spawned: Array<{ args: readonly string[]; cwd: string }> = [];
+    const runner = (input: ClaudeOneShotInput) =>
+      real.runClaudeOneShot(input, {
+        resolveRuntime: async () => ({ cwd: "/", env: process.env, auth: { mode: "cli_login" } }),
+        spawnImpl: (_command, args, options) => {
+          spawned.push({ args, cwd: options.cwd });
+          const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: () => true });
+          setImmediate(() => {
+            child.stdout.end(JSON.stringify({ type: "result", subtype: "success", structured_output: { answer: "approve", reason: "ok" }, total_cost_usd: 0.1 }));
+            child.stdout.on("end", () => child.emit("close", 0, null));
+          });
+          return child as never;
+        }
+      });
+    expect(await scanProject(PROJECT, { runner })).toEqual({ calls: 1, again: true });
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0].cwd).toContain("rf-delegate-");
+    expect(isolationMissing(spawned[0].args)).toEqual(isolationMissing(real.buildOneShotArgs({ noTools: true, noSessionPersistence: true })));
+    expect(spawned[0].args).toContain("--no-session-persistence");
+    expect(spawned[0].args).not.toContain("--allowedTools");
   });
 });
 
@@ -479,27 +666,104 @@ describe("what holds a call back", () => {
     return result.held;
   };
 
-  it("the project's budget", async () => {
+  const noon = new Date("2026-12-26T12:00:00.000Z");
+  const calledAt = (count: number, at = "2026-12-26T09:00:00.000Z") => {
+    for (let index = 0; index < count; index += 1) saveDelegateProposal({ projectId: PROJECT, decisionId: `dec-${at}-${index}`, status: "failed", why: "interrupted", calls: [at], askedAt: at });
+  };
+  /** Cost booked at noon of the fixed day. */
+  const booked = (source: "delegate" | "session", costUsd: number, refId?: string) => {
+    const record = recordClaudeUsage({ projectId: PROJECT, source, costUsd, refId })!;
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.createdAt', ?), created_at = ? WHERE type = 'claude_usage' AND id = ?").run(noon.toISOString(), noon.toISOString(), record.id);
+  };
+  const rich = () => setPolicy("autonomous", { spend: { dailyUsd: 500, monthlyUsd: 5000 } });
+
+  it("the project's budget, while enough of it is left for work", () => {
     on();
-    askToStart();
-    setPolicy("autonomous", { spend: { dailyUsd: 0.1, monthlyUsd: 100 } });
-    expect(await held()).toBe("budget");
+    const spend = (dailyUsd: number, monthlyUsd: number) => setPolicy("autonomous", { spend: { dailyUsd, monthlyUsd } });
+    // A quarter of the day's budget stays: 40 - 29.5 - 0.5 = 10.
+    booked("session", 29.5);
+    spend(40, 5000);
+    expect(DELEGATE_BUDGET_LEFT).toBe(0.25);
+    // One session cost 29.50, so two like it must still fit too.
+    expect(callHeld(PROJECT, noon)).toBe("budget");
+    spend(120, 5000);
+    expect(callHeld(PROJECT, noon)).toBeUndefined();
+    spend(88, 5000);
+    expect(callHeld(PROJECT, noon)).toBe("budget");
+    spend(5000, 120);
+    expect(callHeld(PROJECT, noon)).toBeUndefined();
+    spend(5000, 88);
+    expect(callHeld(PROJECT, noon)).toBe("budget");
   });
 
-  it("the trial's own limit for a day, whoever else spent", async () => {
+  it("a quarter of the budget is left even when sessions are cheap", () => {
     on();
-    setPolicy("autonomous", { spend: { dailyUsd: 500, monthlyUsd: 5000 } });
-    askToStart();
-    recordClaudeUsage({ projectId: PROJECT, source: "delegate", costUsd: DELEGATE_DAY_MAX_USD - DELEGATE_CALL_MAX_USD + 0.01 });
-    expect(await held()).toBe("day_limit");
+    for (let index = 0; index < 30; index += 1) booked("session", 1);
+    setPolicy("autonomous", { spend: { dailyUsd: 40, monthlyUsd: 5000 } });
+    expect(callHeld(PROJECT, noon)).toBe("budget");
+    setPolicy("autonomous", { spend: { dailyUsd: 41, monthlyUsd: 5000 } });
+    expect(callHeld(PROJECT, noon)).toBeUndefined();
+    setPolicy("autonomous", { spend: { dailyUsd: 5000, monthlyUsd: 40 } });
+    expect(callHeld(PROJECT, noon)).toBe("budget");
   });
 
-  it("other spending does not use up the trial's limit", async () => {
+  it("calls that booked nothing count towards the project's budget at their full cap", () => {
     on();
-    setPolicy("autonomous", { spend: { dailyUsd: 500, monthlyUsd: 5000 } });
-    askToStart();
-    recordClaudeUsage({ projectId: PROJECT, source: "session", costUsd: 50 });
-    expect(await scanProject(PROJECT, { runner: claude(reply("approve")).runner })).toEqual({ calls: 1 });
+    setPolicy("autonomous", { spend: { dailyUsd: 6.5, monthlyUsd: 5000 } });
+    calledAt(4);
+    expect(callHeld(PROJECT, noon)).toBeUndefined();
+    calledAt(1, "2026-12-26T10:00:00.000Z");
+    expect(callHeld(PROJECT, noon)).toBe("budget");
+  });
+
+  it("a number of calls a day, whatever they cost or how they ended", () => {
+    on();
+    rich();
+    calledAt(DELEGATE_DAY_MAX_CALLS, "2026-12-25T23:59:59.000Z");
+    calledAt(DELEGATE_DAY_MAX_CALLS - 1);
+    expect(callHeld(PROJECT, noon)).toBeUndefined();
+    calledAt(1, "2026-12-26T00:00:00.000Z");
+    expect(callHeld(PROJECT, noon)).toBe("day_calls");
+  });
+
+  it("calls that time out reach that number and stop", async () => {
+    on();
+    rich();
+    for (let index = 0; index < 8; index += 1) askToStart();
+    await waitForBackgroundJobsForTests();
+    listDelegateProposals(PROJECT).forEach((entry) => getDb().prepare("DELETE FROM records WHERE type = 'delegate_proposal' AND id = ?").run(entry.id));
+    const { asked, runner } = claude({ ok: false, code: "timeout", stopReason: "timeout", reason: "Claude did not respond within 180 seconds." });
+    for (let look = 0; look < 30; look += 1) await scanProject(PROJECT, { runner, now: () => noon });
+    expect(asked).toHaveLength(DELEGATE_DAY_MAX_CALLS);
+    expect(callHeld(PROJECT, noon)).toBe("day_calls");
+  });
+
+  it("a call is stored before it starts, so one that a restart killed counts, and is tried once more", async () => {
+    on();
+    const item = askToStart();
+    let during: unknown;
+    await scanProject(PROJECT, { runner: async () => ((during = structuredClone(stored(item))), reply("approve")) });
+    expect(during).toMatchObject({ status: "failed", why: "interrupted", calls: [expect.any(String)] });
+    expect((during as { proposal?: unknown }).proposal).toBeUndefined();
+    expect(stored(item)).toMatchObject({ status: "proposed", calls: [expect.any(String)] });
+  });
+
+  it("the trial's own limit for a day, whoever else spent", () => {
+    on();
+    rich();
+    // One call that cost far more than its cap counts at what it cost.
+    calledAt(1);
+    booked("delegate", DELEGATE_DAY_MAX_USD - DELEGATE_CALL_MAX_USD, "dec-2026-12-26T09:00:00.000Z-0");
+    expect(callHeld(PROJECT, noon)).toBeUndefined();
+    booked("delegate", 0.01, "dec-2026-12-26T09:00:00.000Z-0");
+    expect(callHeld(PROJECT, noon)).toBe("day_limit");
+  });
+
+  it("other spending does not use up the trial's limit", () => {
+    on();
+    rich();
+    booked("session", 50);
+    expect(callHeld(PROJECT, noon)).toBeUndefined();
   });
 
   it("a used-up subscription, or a wait that cannot be read", async () => {
@@ -525,19 +789,144 @@ describe("what holds a call back", () => {
     expect(listDelegateProposals(PROJECT)).toEqual([]);
   });
 
-  it("the switch, also between two calls", async () => {
+  it("the switch", async () => {
     askToStart();
-    askToClose();
     expect(await held()).toBe("off");
+  });
+});
+
+describe("one call at a time, and never the last free slot", () => {
+  const caps = (general: number) => setBackgroundJobCapsProvider(() => ({ general, plan: 1 }));
+  /** Starts a job that holds a slot until the returned function is called. */
+  const occupy = (key: string) => {
+    let release = () => {};
+    enqueueBackgroundJob(key, () => new Promise((resolve) => (release = resolve)), { projectId: PROJECT });
+    return () => release();
+  };
+  /** A Claude whose calls wait until they are let go. */
+  const slow = () => {
+    const calls: Array<{ id: string; finish: () => void }> = [];
+    let atOnce = 0;
+    let most = 0;
+    oneShot.run = (input) =>
+      new Promise((resolve) => {
+        most = Math.max(most, (atOnce += 1));
+        calls.push({ id: input.usageRefId!, finish: () => ((atOnce -= 1), resolve(reply("approve"))) });
+      });
+    return { calls, most: () => most };
+  };
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+  beforeEach(() => setPolicy("autonomous", { spend: { dailyUsd: 500, monthlyUsd: 5000 } }));
+
+  it("a look makes one call, and what waits goes before the next one", async () => {
+    caps(2);
+    const items = [askToStart(), askToStart()];
     on();
-    const asked: string[] = [];
-    const runner = async (input: ClaudeOneShotInput) => {
-      asked.push(input.usageRefId!);
-      setDelegateTrial(PROJECT, false, "u-admin");
-      return reply("approve");
-    };
-    expect(await scanProject(PROJECT, { runner })).toEqual({ calls: 1, held: "off" });
+    const claudeRuns = slow();
+    offerToDelegate(PROJECT);
+    await vi.waitFor(() => expect(claudeRuns.calls).toHaveLength(1));
+    // Two owner reviews: one takes the free slot, the other waits for the end of this one call only.
+    const events: string[] = [];
+    const release = occupy("owner:1");
+    let second = () => {};
+    enqueueBackgroundJob("owner:2", () => (events.push("review"), new Promise((resolve) => (second = resolve))), { projectId: PROJECT });
+    expect(events).toEqual([]);
+    claudeRuns.calls[0].finish();
+    await vi.waitFor(() => expect(events).toEqual(["review"]));
+    await settle();
+    expect(claudeRuns.calls).toHaveLength(1);
+    release();
+    second();
+    await vi.waitFor(() => expect(claudeRuns.calls.map((call) => call.id)).toEqual(items.map((item) => item.id)));
+    claudeRuns.calls[1].finish();
+  });
+
+  it("the next question follows without waiting for the regular look; after a failure it does wait", async () => {
+    const items = [askToStart(), askToStart(), askToStart()];
+    on();
+    const replies = [reply("approve"), { ok: false, code: "claude_error", reason: "x" } as ClaudeOneShotResult];
+    const { asked, runner } = claude(...replies);
+    oneShot.run = runner;
+    offerToDelegate(PROJECT);
+    await vi.waitFor(() => expect(stored(items[1])?.why).toBe("claude_error"));
+    await settle();
+    expect(asked).toHaveLength(2);
+  });
+
+  it("two projects never call at the same time, and both get their turn", async () => {
+    caps(5);
+    const other = createProject({ name: "Second", description: "", githubOrg: "acme", createdByUserId: "u-admin" });
+    askToStart();
+    on();
+    const item = askToStart();
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.projectId', ?) WHERE id IN (?, ?)").run(other.id, item.id, (item.decision!.action as { taskIds: string[] }).taskIds[0]);
+    resetBackgroundJobsForTests();
+    caps(5);
+    expect(setDelegateTrial(other.id, true, "u-admin").ok).toBe(true);
+    const claudeRuns = slow();
+    expect(offerToDelegateEverywhere()).toBe(2);
+    for (let call = 0; call < 2; call += 1) {
+      await vi.waitFor(() => expect(claudeRuns.calls).toHaveLength(call + 1));
+      await settle();
+      expect(claudeRuns.calls).toHaveLength(call + 1);
+      claudeRuns.calls[call].finish();
+    }
+    await vi.waitFor(() => expect(listDelegateProposals(other.id)).toMatchObject([{ decisionId: item.id, status: "proposed" }]));
+    expect(claudeRuns.most()).toBe(1);
+  });
+
+  it("no call while its job holds the only slot, or the last one", async () => {
+    const item = askToStart();
+    on();
+    const claudeRuns = slow();
+    caps(1);
+    offerToDelegate(PROJECT);
+    await waitForBackgroundJobsForTests();
+    caps(2);
+    const release = occupy("owner:1");
+    offerToDelegate(PROJECT);
+    await settle();
+    expect(claudeRuns.calls).toEqual([]);
+    expect(stored(item)).toBeUndefined();
+    release();
+    await waitForBackgroundJobsForTests();
+    offerToDelegate(PROJECT);
+    await vi.waitFor(() => expect(claudeRuns.calls).toHaveLength(1));
+    claudeRuns.calls[0].finish();
+  });
+});
+
+describe("a question whose facts were missing", () => {
+  it("is read again after a while, a few times, and offered when they are there", async () => {
+    on();
+    const [late, never] = [askAboutSendBack(), askAboutSendBack()];
+    const of = (item: AttentionItem) => (item.decision!.action as { sessionId: string }).sessionId;
+    const turns = [late, never].map((item) => structuredClone(getSessionById(of(item))!.agentTurn!));
+    for (const item of [late, never]) recordAgentTurn(of(item), { state: "running" } as never);
+    await waitForBackgroundJobsForTests();
+    listDelegateProposals(PROJECT).forEach((entry) => getDb().prepare("DELETE FROM records WHERE type = 'delegate_proposal' AND id = ?").run(entry.id));
+    const { asked, runner } = claude(reply("accept"));
+    const look = (minute: number) => scanProject(PROJECT, { runner, now: () => new Date(Date.UTC(2026, 11, 26, 12, minute)) });
+    await look(0);
+    await look(1);
+    expect(stored(late)).toMatchObject({ status: "not_offered", why: "facts_missing", looks: 1 });
+    recordAgentTurn(of(late), turns[0]);
+    await look(5);
+    expect(stored(late)).toMatchObject({ status: "proposed" });
+    for (let minute = 10; minute < 60; minute += 5) await look(minute);
+    expect(stored(never)).toMatchObject({ why: "facts_missing", looks: DELEGATE_MAX_LOOKS });
+    recordAgentTurn(of(never), turns[1]);
+    await look(59);
     expect(asked).toHaveLength(1);
+  });
+
+  it("one that is held back for another reason is not read again", async () => {
+    on();
+    const item = askToStart({}, [task({ change: "Delete the old database." })]);
+    const look = (hour: number) => scanProject(PROJECT, { runner: claude(reply("approve")).runner, now: () => new Date(Date.UTC(2026, 11, 26, hour)) });
+    await look(10);
+    await look(12);
+    expect(stored(item)).toMatchObject({ why: "must_ask_words", looks: 1 });
   });
 });
 
@@ -559,16 +948,34 @@ describe("the switch", () => {
     expect(getProjectById(PROJECT)!.delegateTrial!.on).toBe(false);
   });
 
-  it("only a person can turn it, in either direction", () => {
+  it("only a person can start it; the operator can stop it too, other accounts cannot", () => {
     const helper = inviteUser("helper@example.test", "admin");
     getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'delegate') WHERE type = 'user' AND id = ?").run(helper.id);
     for (const id of ["u-operator", helper.id, "u-nobody", "autopilot"]) {
       expect(setDelegateTrial(PROJECT, true, id).ok).toBe(false);
       expect(isDelegateTrialOn(PROJECT)).toBe(false);
     }
+    for (const id of [helper.id, "u-nobody", "autopilot"]) {
+      on();
+      expect(setDelegateTrial(PROJECT, false, id).ok).toBe(false);
+      expect(isDelegateTrialOn(PROJECT)).toBe(true);
+    }
+    for (const id of ["u-operator", "u-admin"]) {
+      on();
+      expect(setDelegateTrial(PROJECT, false, id).ok).toBe(true);
+      expect(isDelegateTrialOn(PROJECT)).toBe(false);
+    }
     on();
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.active', json('false')) WHERE type = 'user' AND id = 'u-operator'").run();
     expect(setDelegateTrial(PROJECT, false, "u-operator").ok).toBe(false);
-    expect(isDelegateTrialOn(PROJECT)).toBe(true);
+  });
+
+  it("the regular look is scheduled only while some project has it on", () => {
+    const startup = readFileSync(join(process.cwd(), "lib/startup.ts"), "utf8");
+    expect(startup).toMatch(/key: "delegate_trial",[^}]*isEnabled: isDelegateTrialOnAnywhere,/);
+    expect(isDelegateTrialOnAnywhere()).toBe(false);
+    on();
+    expect(isDelegateTrialOnAnywhere()).toBe(true);
   });
 });
 
@@ -670,7 +1077,7 @@ describe("what is shown", () => {
       [questions[2].id, reply("keep_going", { note: "Fix the order." })],
       [questions[3].id, reply(ASK_PERSON)]
     ]);
-    await scanProject(PROJECT, { runner: async (input) => byId.get(input.usageRefId!)! });
+    for (const _question of questions) await scanProject(PROJECT, { runner: async (input) => byId.get(input.usageRefId!)! });
     answer(questions[0], "approve", "u-operator");
     answer(questions[1], "keep");
     answer(questions[2], "keep_going", "u-operator", "Other words.");
@@ -711,8 +1118,8 @@ describe("what is shown", () => {
 describe("deleting", () => {
   it("a project takes its proposals with it", async () => {
     const project = createProject({ name: "Short lived", description: "", githubOrg: "acme", createdByUserId: "u-admin" });
-    saveDelegateProposal({ projectId: project.id, decisionId: "dec-1", status: "ask_person", attempts: 1, askedAt: "2026-12-26T00:00:00.000Z" });
-    saveDelegateProposal({ projectId: PROJECT, decisionId: "dec-2", status: "ask_person", attempts: 1, askedAt: "2026-12-26T00:00:00.000Z" });
+    saveDelegateProposal({ projectId: project.id, decisionId: "dec-1", status: "ask_person", calls: [], askedAt: "2026-12-26T00:00:00.000Z" });
+    saveDelegateProposal({ projectId: PROJECT, decisionId: "dec-2", status: "ask_person", calls: [], askedAt: "2026-12-26T00:00:00.000Z" });
     await deleteProjectWithOptions({ projectId: project.id, actorUserId: "u-admin", projectNameConfirmation: "Short lived", deleteRepositories: false, gitMode: "mock" });
     expect(getProjectById(project.id)).toBeUndefined();
     expect(listDelegateProposals(project.id)).toEqual([]);
@@ -721,7 +1128,7 @@ describe("deleting", () => {
 
   it("a proposal whose question is gone is dropped at the next look, and none is stored for a question deleted meanwhile", async () => {
     on();
-    saveDelegateProposal({ projectId: PROJECT, decisionId: "dec-gone", status: "ask_person", attempts: 1, askedAt: "2026-12-26T00:00:00.000Z" });
+    saveDelegateProposal({ projectId: PROJECT, decisionId: "dec-gone", status: "ask_person", calls: [], askedAt: "2026-12-26T00:00:00.000Z" });
     await scanProject(PROJECT, { runner: claude(reply("approve")).runner });
     expect(listDelegateProposals(PROJECT)).toEqual([]);
     const item = askToStart();

@@ -1326,5 +1326,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## The delegate's trial, proposals only (operator, 2026-12-26)
 
 - [x] Proposals for routine questions, stored beside the answer, with agreement shown on the Autonomy page (`lib/delegate`, `docs/decisions/0058-delegate-trial.md`; `tests/delegate-trial.test.ts`, `tests/delegate-trial-page.test.tsx`)
+- [x] Faults an independent review found: wider must-ask check, one call at a time, every started call counted, budget left for work, no start while the call is not isolated (decision 0058, gap 95)
+- [ ] The one-shot passes `--tools ""`, `--strict-mcp-config` and `--setting-sources ""` for callers that ask for no tools (`lib/claude/one-shot.ts`); until then the trial cannot start (`isolationMissing`, `lib/delegate/isolation.ts`)
+- [ ] The one-shot can log a failure without Claude's text, so that no log holds part of a proposal (gap 95)
 - [ ] Person: decide whether to switch the trial on, and its limits on cost
 - [ ] Person: after at least two days of the trial, decide whether the delegate may ever answer; nothing for that is built

@@ -19,7 +19,8 @@ export function isDelegateTrialOn(projectId: string): boolean {
 
 /**
  * Looks at the project's open questions in the background. Called when a question is raised and every five minutes, so a
- * restart loses nothing. Never throws: a question is asked whether or not the trial works.
+ * restart loses nothing. One job makes one call at most, and the next look is a job of its own behind everything else
+ * that waits. Never throws: a question is asked whether or not the trial works.
  */
 export function offerToDelegate(projectId: string): boolean {
   try {
@@ -30,7 +31,9 @@ export function offerToDelegate(projectId: string): boolean {
         // The caller may still be writing what the question is about.
         await new Promise((resolve) => setImmediate(resolve));
         const { scanProject } = await import("@/lib/delegate/shadow");
-        await scanProject(projectId);
+        const { again } = await scanProject(projectId);
+        // After this job has ended: until then its key is taken. Another project may have been waiting for its turn.
+        if (again) setImmediate(offerToDelegateEverywhere);
       },
       { projectId, priority: -1 }
     );
@@ -38,6 +41,10 @@ export function offerToDelegate(projectId: string): boolean {
     logger.warn("could not start the assistant's trial scan", { projectId, error: serializeError(error) });
     return false;
   }
+}
+
+export function isDelegateTrialOnAnywhere(): boolean {
+  return listAllProjects().some((project) => isDelegateTrialOn(project.id));
 }
 
 /** The five-minute look at every project whose trial is on. */

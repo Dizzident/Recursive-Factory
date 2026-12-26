@@ -1380,7 +1380,7 @@ export interface DelegateProposal {
   proposedByKind: Extract<AccountKind, "delegate">;
   /**
    * "proposed": one of the question's options; "ask_person": it leaves this one to a person; "failed": no usable reply,
-   * tried again while `attempts` allows; "not_offered": it was never shown the question, `why` says which rule kept it out.
+   * tried once more; "not_offered": it was never shown the question, `why` says which rule kept it out.
    */
   status: "proposed" | "ask_person" | "failed" | "not_offered";
   /** Absent when the question was not offered. */
@@ -1394,7 +1394,10 @@ export interface DelegateProposal {
     note?: string;
   };
   why?: string;
-  attempts: number;
+  /** When each call about the question started. Written before the call, so one that never came back counts too. */
+  calls: string[];
+  /** How often a question that was not offered was read. */
+  looks?: number;
   model?: string;
   effort?: PlaybookEffort;
   /** When the question was read for the proposal; it was open then. */

@@ -9,6 +9,7 @@ import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { applyPolicyChange, canChangePolicy } from "@/lib/autonomy/policy-store";
 import { resolvePolicy } from "@/lib/autonomy/policy";
+import { isolationMissing } from "@/lib/delegate/isolation";
 import { offerToDelegate } from "@/lib/delegate/trial";
 import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import { getLogger } from "@/lib/logging/logger";
@@ -111,7 +112,7 @@ export async function setDispatchPauseAction(formData: FormData) {
 
 /**
  * Switches the assistant's trial on or off (lib/delegate): proposals only, there is nothing here that lets it answer.
- * Off by default because each proposal is a paid call. The store refuses anyone but a person.
+ * Off by default because each proposal is a paid call. The store lets only a person start it, and the operator stop it.
  */
 export async function setDelegateTrialAction(formData: FormData) {
   const projectId = String(formData.get("projectId") || "");
@@ -128,8 +129,12 @@ export async function setDelegateTrialAction(formData: FormData) {
       setMeta({ rejected: "invalid_trial" });
       redirect(`${basePath}?error=invalid_trial`);
     }
+    if (intent === "on" && isolationMissing().length) {
+      setMeta({ rejected: "not_isolated" });
+      redirect(`${basePath}?error=trial_not_isolated`);
+    }
     if (!setDelegateTrial(projectId, intent === "on", actor.id).ok) {
-      setMeta({ rejected: "not_a_person" });
+      setMeta({ rejected: "account_kind" });
       redirect(`${basePath}?error=trial_forbidden`);
     }
     recordAutopilotEvent({

@@ -1,6 +1,8 @@
 import { PendingSubmitButton } from "@/components/pending-submit-button";
 import { agreementOf, settledProposals } from "@/lib/delegate/agreement";
 import type { SettledProposal } from "@/lib/delegate/agreement";
+import { isolationMissing } from "@/lib/delegate/isolation";
+import { DELEGATE_DAY_MAX_CALLS } from "@/lib/delegate/shadow";
 import type { ActorKind, DelegateQuestionKind } from "@/lib/types";
 
 const KIND: Record<DelegateQuestionKind, string> = {
@@ -18,7 +20,7 @@ const WHY: Record<string, string> = {
   facts_missing: "what it is about was missing or out of date",
   owners: "the owners did not agree, asked for a person or could not review it",
   owner_finding: "an owner named a safety stop or a weakening",
-  protected_file: "it names a protected file",
+  protected_file: "it names a protected file, or a file without its folder",
   must_ask_words: "its words may concern something only a person decides",
   hidden_text: "part of its text was hidden or cut",
   unreadable_text: "part of its text could not be read",
@@ -37,7 +39,8 @@ function Verdict({ entry }: { entry: SettledProposal }) {
 }
 
 /** The trial of the assistant on a project's Autonomy page. It shows a proposal only after its question was answered. */
-export function DelegateTrial({ projectId, on, mayChange, action }: { projectId: string; on: boolean; mayChange: boolean; action: (form: FormData) => Promise<void> }) {
+export function DelegateTrial({ projectId, on, mayStart, mayStop, action }: { projectId: string; on: boolean; mayStart: boolean; mayStop: boolean; action: (form: FormData) => Promise<void> }) {
+  const blocked = isolationMissing().length > 0;
   const settled = settledProposals(projectId);
   const figures = agreementOf(settled);
   const offered = settled.filter((entry) => entry.proposal.status !== "not_offered");
@@ -46,10 +49,11 @@ export function DelegateTrial({ projectId, on, mayChange, action }: { projectId:
     <section className="rf-panel space-y-3 p-5" id="assistant-trial">
       <h2 className="text-lg uppercase tracking-wider text-accent">Assistant trial</h2>
       <p className="max-w-3xl text-sm text-muted">
-        An AI in the app says how it would answer routine questions. It only proposes: it answers nothing, and no setting lets it. Its proposal is shown here after the question was answered. Each proposal is a paid Claude call.
+        An AI in the app says how it would answer routine questions. It only proposes: it answers nothing, and no setting lets it. Its proposal is shown here after the question was answered. Each proposal is a paid Claude call. The app makes at most {DELEGATE_DAY_MAX_CALLS} a day for a project, one at a time, and none while the project&apos;s budget is nearly used up or no second background slot is free.
       </p>
       <p className="text-sm">The trial is {on ? "on" : "off"}.</p>
-      {mayChange ? (
+      {blocked ? <p className="text-xs text-warning">It cannot make a call: this version of the app cannot keep its calls apart from files the project&apos;s agents can write.</p> : null}
+      {(on ? mayStop : mayStart && !blocked) ? (
         <form action={action}>
           <input type="hidden" name="projectId" value={projectId} />
           <input type="hidden" name="intent" value={on ? "off" : "on"} />
@@ -57,8 +61,9 @@ export function DelegateTrial({ projectId, on, mayChange, action }: { projectId:
             {on ? "Stop the trial" : "Start the trial"}
           </PendingSubmitButton>
         </form>
-      ) : (
-        <p className="text-xs text-warning">Only an administrator or power user of this project can change this.</p>
+      ) : null}
+      {(on ? mayStop : mayStart) ? null : (
+        <p className="text-xs text-warning">Only an administrator or power user of this project can {on ? "stop it" : "start it, and only one who is a person"}.</p>
       )}
       {settled.length ? (
         <>

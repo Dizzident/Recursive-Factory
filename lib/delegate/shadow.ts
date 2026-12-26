@@ -1,16 +1,18 @@
 /**
  * The work of the delegate's trial: for each open routine question it asks Claude for the answer it would give and
- * stores that as a proposal. The only records it writes are its own proposals; the call's cost is booked by the one-shot
- * itself. It imports nothing that can answer, dispatch or change a session or task (tests/delegate-trial.test.ts).
+ * stores that as a proposal. Of the store it uses only read functions and the two that write and delete its own
+ * proposals (tests/delegate-trial.test.ts lists every import); the call's cost is booked by the one-shot itself.
  */
-import { checkSpend } from "@/lib/autonomy/guards";
+import { estimateSessionCostUsd, projectSpend } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { hasFreeSlot } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
-import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import type { ClaudeOneShotInput, ClaudeOneShotResult, ClaudeOneShotStopReason } from "@/lib/claude/one-shot";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
-import type { Offer } from "@/lib/delegate/eligibility";
+import type { NotOfferedReason, Offer } from "@/lib/delegate/eligibility";
+import { inEmptyFolder, ISOLATED_CALL, isolationMissing } from "@/lib/delegate/isolation";
 import { isDelegateTrialOn } from "@/lib/delegate/trial";
-import { classifyUsageLimit, usageLimitedUntil, usageLimitUnreadable } from "@/lib/dispatch/usage-limit";
+import { usageLimitedUntil, usageLimitUnreadable } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { deleteDelegateProposal, getAttentionItem, listAttentionItems, listClaudeUsage, listDelegateProposals, saveDelegateProposal } from "@/lib/mock-db";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
@@ -19,12 +21,19 @@ import type { AttentionItem, DelegateProposal } from "@/lib/types";
 
 const logger = getLogger("delegate.shadow");
 
-/** The most one call may cost. */
+/** Claude is told to stop at this cost. It checks between steps, so one call can cost somewhat more. */
 export const DELEGATE_CALL_MAX_USD = 0.5;
-/** The most the trial may cost a project in one UTC day; no call starts that could go over it. */
+/** No call starts that would take the project's trial over this in one UTC day. */
 export const DELEGATE_DAY_MAX_USD = 5;
+/** The most calls for a project in one UTC day, however they end. */
+export const DELEGATE_DAY_MAX_CALLS = 8;
+/** The share of the project's daily and monthly budget the trial leaves for work, and never less than two sessions' estimate. */
+export const DELEGATE_BUDGET_LEFT = 0.25;
 /** A question whose call failed is tried once more. */
 export const DELEGATE_MAX_ATTEMPTS = 2;
+/** A question whose facts were missing may have been read while they were being written: it is read again this often. */
+export const DELEGATE_MAX_LOOKS = 4;
+const LOOK_AGAIN_AFTER_MS = 4 * 60_000;
 /** The structured answer takes a turn of its own. */
 const MAX_TURNS = 4;
 const TIMEOUT_MS = 180_000;
@@ -60,17 +69,60 @@ function dropOrphans(projectId: string): void {
   }
 }
 
-const isFinal = (proposal: DelegateProposal | undefined) => proposal !== undefined && (proposal.status !== "failed" || proposal.attempts >= DELEGATE_MAX_ATTEMPTS);
+/** Whether a question needs no further look now. */
+function isDone(proposal: DelegateProposal | undefined, now: Date): boolean {
+  if (!proposal) return false;
+  if (proposal.status === "failed") return proposal.calls.length >= DELEGATE_MAX_ATTEMPTS || proposal.why === ("budget" satisfies ClaudeOneShotStopReason);
+  if (proposal.why !== ("facts_missing" satisfies NotOfferedReason)) return true;
+  return (proposal.looks ?? 0) >= DELEGATE_MAX_LOOKS || now.getTime() - Date.parse(proposal.askedAt) < LOOK_AGAIN_AFTER_MS;
+}
 
-/** Why no call may start now, or undefined. Read again before every call. */
-export function callHeld(projectId: string, now: Date): "off" | "usage_limit" | "model" | "budget" | "day_limit" | undefined {
-  if (!isDelegateTrialOn(projectId)) return "off";
+/**
+ * The trial's calls and cost of the UTC day. A call counts from the moment it starts and at its full cap, also when it
+ * timed out or a restart killed it and nothing was booked; one that cost more counts at what was booked.
+ */
+function trialToday(projectId: string, now: Date): { calls: number; usd: number; unbookedUsd: number } {
+  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+  const booked = new Map<string | undefined, number>();
+  for (const record of listClaudeUsage(projectId, today)) {
+    if (record.source === "delegate") booked.set(record.refId, (booked.get(record.refId) ?? 0) + record.costUsd);
+  }
+  let calls = 0;
+  let unbookedUsd = 0;
+  for (const proposal of listDelegateProposals(projectId)) {
+    const started = proposal.calls.filter((at) => at >= today).length;
+    calls += started;
+    unbookedUsd += Math.max(0, started * DELEGATE_CALL_MAX_USD - (booked.get(proposal.decisionId) ?? 0));
+  }
+  return { calls, usd: unbookedUsd + [...booked.values()].reduce((total, cost) => total + cost, 0), unbookedUsd };
+}
+
+/** Whether a call would leave work less than its share of the project's budget, or less than two sessions may cost. */
+function nearsBudget(projectId: string, unbookedUsd: number, now: Date): boolean {
+  const { dailyUsd, monthlyUsd } = loadPolicy(projectId).rules.spend;
+  const { todayUsd, monthUsd } = projectSpend(projectId, now);
+  const sessions = 2 * estimateSessionCostUsd(projectId, now);
+  const leaves = (budget: number, spent: number) => budget - spent - unbookedUsd - DELEGATE_CALL_MAX_USD;
+  return leaves(dailyUsd, todayUsd) < Math.max(sessions, dailyUsd * DELEGATE_BUDGET_LEFT) || leaves(monthlyUsd, monthUsd) < Math.max(sessions, monthlyUsd * DELEGATE_BUDGET_LEFT);
+}
+
+// Next.js may load this module once per bundle; the one call at a time is per process.
+const running = globalThis as typeof globalThis & { __rfDelegateCall?: boolean };
+
+export type HeldReason = "off" | "not_isolated" | "busy" | "no_free_slot" | "usage_limit" | "model" | "day_calls" | "day_limit" | "budget";
+
+/** Why no call of a trial that is on may start now, or undefined. Read right before every call. */
+export function callHeld(projectId: string, now: Date): HeldReason | undefined {
+  if (isolationMissing().length) return "not_isolated";
+  if (running.__rfDelegateCall) return "busy";
+  // The trial's own job holds one slot; another must stay free for owner reviews and other work.
+  if (!hasFreeSlot("general")) return "no_free_slot";
   if (usageLimitUnreadable() || usageLimitedUntil(now)) return "usage_limit";
   if (roleModelHold(projectId, "planner")) return "model";
-  if (checkSpend(loadPolicy(projectId).rules, projectId, DELEGATE_CALL_MAX_USD, now).outcome === "ask") return "budget";
-  const today = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
-  const spent = listClaudeUsage(projectId, today).reduce((total, record) => total + (record.source === "delegate" ? record.costUsd : 0), 0);
-  return spent + DELEGATE_CALL_MAX_USD > DELEGATE_DAY_MAX_USD ? "day_limit" : undefined;
+  const { calls, usd, unbookedUsd } = trialToday(projectId, now);
+  if (calls >= DELEGATE_DAY_MAX_CALLS) return "day_calls";
+  if (usd + DELEGATE_CALL_MAX_USD > DELEGATE_DAY_MAX_USD) return "day_limit";
+  return nearsBudget(projectId, unbookedUsd, now) ? "budget" : undefined;
 }
 
 type Reply = Pick<DelegateProposal, "status" | "proposal">;
@@ -93,9 +145,10 @@ export function parseReply(text: string, item: AttentionItem): Reply | undefined
   return { status: "proposed", proposal: { optionId: option.id, reason, ...(option.needsText ? { note } : {}) } };
 }
 
-function callInput(item: AttentionItem, offer: Offer): ClaudeOneShotInput {
+function callInput(item: AttentionItem, offer: Offer, cwd: string): ClaudeOneShotInput {
   return {
     projectId: item.projectId,
+    cwd,
     systemPrompt: DELEGATE_SYSTEM_PROMPT,
     prompt: `${offer.material}\n\nHow would you answer? Choose one of the listed option ids, or ${ASK_PERSON}.`,
     jsonSchema: {
@@ -108,9 +161,7 @@ function callInput(item: AttentionItem, offer: Offer): ClaudeOneShotInput {
       required: ["answer", "reason"]
     },
     ...getRoleModel(item.projectId, "planner"),
-    noTools: true,
-    // Without a transcript, no agent of the project can read the proposal from a file.
-    noSessionPersistence: true,
+    ...ISOLATED_CALL,
     maxTurns: MAX_TURNS,
     maxBudgetUsd: DELEGATE_CALL_MAX_USD,
     timeoutMs: TIMEOUT_MS,
@@ -119,68 +170,70 @@ function callInput(item: AttentionItem, offer: Offer): ClaudeOneShotInput {
   };
 }
 
-/** Asks about one question. False: no further call should start now. */
+/** Asks about one question. True when the reply could be used. */
 async function propose(item: AttentionItem, offer: Offer, earlier: DelegateProposal | undefined, runner: DelegateRunner, now: Date): Promise<boolean> {
   const { projectId } = item;
   const { model, effort } = getRoleModel(projectId, "planner");
   const context = { projectId, decisionId: item.id, kind: offer.kind };
-  let result: ClaudeOneShotResult;
-  try {
-    result = await runner(callInput(item, offer));
-  } catch (error) {
-    logger.warn("the assistant's call threw", { ...context, error: serializeError(error) });
-    result = { ok: false, code: "process_error", reason: "the call threw" };
-  }
-  // Nothing is stored for a project or a question that was deleted meanwhile.
-  if (!getAttentionItem(item.id)) return true;
-  // Claude cannot be used at all: the question keeps its attempts for later.
-  if (!result.ok && (result.code === "auth_unavailable" || classifyUsageLimit(result.reason, now))) {
-    logger.info("the assistant's trial waits for Claude", { ...context, code: result.code });
-    return false;
-  }
-  const reply = result.ok ? parseReply(result.text, item) : undefined;
-  // A call that used up its cap would use it up again.
-  const attempts = !result.ok && result.stopReason === "budget" ? DELEGATE_MAX_ATTEMPTS : (earlier?.attempts ?? 0) + 1;
-  saveDelegateProposal({
+  const record = {
     projectId,
     decisionId: item.id,
     kind: offer.kind,
-    ...(reply ?? { status: "failed" as const, why: result.ok ? "unusable_reply" : (result.stopReason ?? result.code) }),
-    attempts,
+    calls: [...(earlier?.calls ?? []), now.toISOString()],
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     askedAt: now.toISOString()
-  });
+  };
+  // Written before the call, so that it counts towards the limits even if the app stops during it.
+  const started = saveDelegateProposal({ ...record, status: "failed", why: "interrupted" });
+  let result: ClaudeOneShotResult;
+  running.__rfDelegateCall = true;
+  try {
+    result = await inEmptyFolder(projectId, (folder) => runner(callInput(item, offer, folder)));
+  } catch (error) {
+    logger.warn("the assistant's call threw", { ...context, error: serializeError(error) });
+    result = { ok: false, code: "process_error", reason: "the call threw" };
+  } finally {
+    running.__rfDelegateCall = false;
+  }
+  // Nothing is kept for a project or a question that was deleted meanwhile.
+  if (!getAttentionItem(item.id)) {
+    deleteDelegateProposal(started.id);
+    return false;
+  }
+  const reply = result.ok ? parseReply(result.text, item) : undefined;
+  // Every failure counts alike. Its text can hold words of Claude's, so no usage limit is read from it.
+  saveDelegateProposal({ ...record, ...(reply ?? { status: "failed" as const, why: result.ok ? "unusable_reply" : (result.stopReason ?? result.code) }) });
   // The answer itself is not logged: the logs can be read while the question is open.
-  logger.info("the assistant's call ended", { ...context, usable: Boolean(reply), attempts });
-  return result.ok || result.code !== "model_refused";
+  logger.info("the assistant's call ended", { ...context, usable: Boolean(reply), calls: record.calls.length });
+  return Boolean(reply);
 }
 
-/** One look at the project's open questions, oldest first. Each question is read again right before its call. */
-export async function scanProject(projectId: string, deps: ShadowDeps = {}): Promise<{ calls: number; held?: string }> {
+/**
+ * One look at the project's open questions, oldest first, up to the first that needs a call: a look makes one call at
+ * most. `again` says that another look is worthwhile at once; after a failure the next one waits for the regular look.
+ */
+export async function scanProject(projectId: string, deps: ShadowDeps = {}): Promise<{ calls: number; held?: HeldReason; again?: boolean }> {
   const { runner = runClaudeOneShot, now = () => new Date() } = deps;
   if (!isDelegateTrialOn(projectId)) return { calls: 0, held: "off" };
   dropOrphans(projectId);
-  const seen = new Set<string>();
-  let calls = 0;
-  for (;;) {
-    const done = new Map(listDelegateProposals(projectId).map((proposal) => [proposal.decisionId, proposal]));
-    const item = listAttentionItems({ projectIds: [projectId], status: "open" })
-      .filter((candidate) => candidate.kind === "decision" && !seen.has(candidate.id) && !isFinal(done.get(candidate.id)))
-      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
-    if (!item) return { calls };
-    seen.add(item.id);
+  const known = new Map(listDelegateProposals(projectId).map((proposal) => [proposal.decisionId, proposal]));
+  const waiting = listAttentionItems({ projectIds: [projectId], status: "open" })
+    .filter((item) => item.kind === "decision" && !isDone(known.get(item.id), now()))
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  for (const item of waiting) {
+    const earlier = known.get(item.id);
     const eligibility = eligibilityOf(item);
     if (!eligibility.offered) {
-      saveDelegateProposal({ projectId, decisionId: item.id, status: "not_offered", why: eligibility.why, attempts: 0, askedAt: now().toISOString() });
+      saveDelegateProposal({ projectId, decisionId: item.id, status: "not_offered", why: eligibility.why, calls: earlier?.calls ?? [], looks: (earlier?.looks ?? 0) + 1, askedAt: now().toISOString() });
       continue;
     }
     const held = callHeld(projectId, now());
     if (held) {
       logger.info("the assistant's trial makes no call now", { projectId, held });
-      return { calls, held };
+      return { calls: 0, held };
     }
-    calls += 1;
-    if (!(await propose(item, eligibility, done.get(item.id), runner, now()))) return { calls, held: "claude" };
+    return { calls: 1, again: await propose(item, eligibility, earlier, runner, now()) };
   }
+  return { calls: 0 };
 }

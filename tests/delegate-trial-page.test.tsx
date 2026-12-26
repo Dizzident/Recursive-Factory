@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const cookieStore = new Map<string, string>();
-const session = vi.hoisted(() => ({ operator: false }));
+const session = vi.hoisted(() => ({ operator: false, flags: [] as string[] }));
 
 vi.mock("next/headers", () => ({
   cookies: vi.fn(async () => ({
@@ -31,6 +31,7 @@ vi.mock("@/lib/access-control", async (original) => {
 });
 vi.mock("@/lib/claude/one-shot", async (original) => ({
   ...(await original<typeof import("@/lib/claude/one-shot")>()),
+  buildOneShotArgs: () => session.flags,
   runClaudeOneShot: vi.fn(async () => ({ ok: true, text: JSON.stringify({ answer: "reject", reason: "UNIQUE-REASON" }), costUsd: 0.2 }))
 }));
 
@@ -48,6 +49,7 @@ const base = `/projects/${PROJECT}/autonomy`;
 beforeEach(() => {
   cookieStore.clear();
   session.operator = false;
+  session.flags = ["--tools", "", "--strict-mcp-config", "--setting-sources", ""];
   setPolicy("autonomous");
 });
 afterEach(async () => {
@@ -87,13 +89,40 @@ describe("the assistant trial", () => {
     expect(await page()).not.toContain("Start the trial");
     expect(await post("on")).toBe(`${base}?error=trial_forbidden`);
     expect(isDelegateTrialOn(PROJECT)).toBe(false);
+    setDelegateTrial(PROJECT, true, "u-admin");
+    expect(await page()).not.toContain("Stop the trial");
+    expect(await post("off")).toBe(`${base}?error=trial_forbidden`);
+    expect(isDelegateTrialOn(PROJECT)).toBe(true);
   });
 
-  it("the operator cannot start it, even as an administrator", async () => {
+  it("the operator can stop it but not start it, even as an administrator", async () => {
     session.operator = true;
     const { getDb } = await import("@/lib/db/connection");
     getDb().prepare("UPDATE records SET json = json_set(json, '$.role', 'admin') WHERE type = 'user' AND id = 'u-operator'").run();
+    expect(await page()).not.toContain("Start the trial");
+    expect(await page()).toContain("can start it, and only one who is a person.");
     expect(await post("on")).toBe(`${base}?error=trial_forbidden`);
+    expect(await page({ error: "trial_forbidden" })).toContain("only one who is a person can start it");
+    expect(isDelegateTrialOn(PROJECT)).toBe(false);
+    setDelegateTrial(PROJECT, true, "u-admin");
+    expect(await page()).toContain("Stop the trial");
+    expect(await post("off")).toBe(`${base}?trialSaved=1`);
+    expect(isDelegateTrialOn(PROJECT)).toBe(false);
+    expect(listAutopilotAudit(PROJECT)[0]).toMatchObject({ ruleId: "delegate_trial", actorKind: "operator" });
+  });
+
+  it("nobody can start it while its calls are not cut off from the project's files; it can still be stopped", async () => {
+    await signIn("admin");
+    session.flags = [];
+    const shown = await page();
+    expect(shown).toContain("It cannot make a call");
+    expect(shown).not.toContain("Start the trial");
+    expect(await post("on")).toBe(`${base}?error=trial_not_isolated`);
+    expect(await page({ error: "trial_not_isolated" })).toContain("The assistant trial was not started");
+    expect(isDelegateTrialOn(PROJECT)).toBe(false);
+    setDelegateTrial(PROJECT, true, "u-admin");
+    expect(await page()).toContain("Stop the trial");
+    expect(await post("off")).toBe(`${base}?trialSaved=1`);
     expect(isDelegateTrialOn(PROJECT)).toBe(false);
   });
 

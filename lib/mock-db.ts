@@ -6904,11 +6904,17 @@ export function pageRepositories(scope: ListScope, projectId: string, filters: L
 // --- The delegate's trial (lib/delegate): its switch and its proposals. A proposal is never an answer. ---
 
 const TYPE_DELEGATE_PROPOSAL = "delegate_proposal";
-export const ONLY_PERSON_SETS_DELEGATE = "Only a person can switch the assistant's trial on or off.";
+export const ONLY_PERSON_STARTS_DELEGATE = "Only a person can switch the assistant's trial on.";
+export const WHO_STOPS_DELEGATE = "Only a person or the operator can switch the assistant's trial off.";
 
-/** Switches the trial on or off. It spends money, so the check that a person asks is here, where every caller passes. */
+/**
+ * Switches the trial on or off. It spends money, so only a person may switch it on; the operator may stop it too. The
+ * check is here, where every caller passes. Whether the account may change this project's policy is the caller's check.
+ */
 export function setDelegateTrial(projectId: string, on: boolean, userId: string): { ok: true; project: Project } | { ok: false; error: string } {
-  if (!isActivePerson(userId)) return { ok: false, error: ONLY_PERSON_SETS_DELEGATE };
+  const user = getUserById(userId);
+  if (on && !isActivePerson(userId)) return { ok: false, error: ONLY_PERSON_STARTS_DELEGATE };
+  if (!user?.active || (user.kind !== "person" && user.kind !== "operator")) return { ok: false, error: WHO_STOPS_DELEGATE };
   const project = getProjectById(projectId);
   if (!project) return { ok: false, error: "Project does not exist." };
   const timestamp = new Date().toISOString();

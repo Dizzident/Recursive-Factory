@@ -78,6 +78,11 @@ function activeIn(lane: JobLane): number {
   return count;
 }
 
+/** Whether another job of the lane could start now. A running job that asks counts itself as running. */
+export function hasFreeSlot(lane: JobLane): boolean {
+  return activeIn(lane) < currentCaps()[lane];
+}
+
 /** When this process started; identical across module instances. Records last touched before this were orphaned by a restart. */
 export function processBootTimeIso(): string {
   return new Date(Date.now() - process.uptime() * 1000).toISOString();

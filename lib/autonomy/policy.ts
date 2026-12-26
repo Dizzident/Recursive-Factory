@@ -434,6 +434,7 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/policy.ts",
   "lib/delegate/must-ask.ts",
   "lib/delegate/eligibility.ts",
+  "lib/delegate/isolation.ts",
   "lib/delegate/trial.ts",
   "lib/delegate/shadow.ts",
   "lib/delegate/agreement.ts",

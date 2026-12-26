@@ -26,6 +26,11 @@ import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
 import { savePolicyAction, saveParallelSessionsAction, setDelegateTrialAction, setDispatchPauseAction } from "./actions";
 
 const SELECT = "rf-input";
+const TRIAL_ERRORS: Record<string, string> = {
+  trial_forbidden: "Only an administrator or power user of this project can stop the assistant trial, and only one who is a person can start it.",
+  trial_not_isolated: "The assistant trial was not started: this version of the app cannot keep its calls apart from files the project's agents can write.",
+  invalid_trial: "The assistant trial was not changed. Reload the page and try again."
+};
 
 export default async function AutonomyPage({
   params,
@@ -85,10 +90,8 @@ export default async function AutonomyPage({
       {query.pauseSaved === "pause" && pause ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New work is paused.</p> : null}
       {query.pauseSaved === "resume" && !pause ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">New work has resumed.</p> : null}
       {query.trialSaved ? <p className="border border-success bg-success/10 px-3 py-2 text-sm text-success">Assistant trial saved.</p> : null}
-      {query.error === "trial_forbidden" || query.error === "invalid_trial" ? (
-        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
-          {query.error === "trial_forbidden" ? "Only a person who is an administrator or power user of this project can start or stop the assistant trial." : "The assistant trial was not changed. Reload the page and try again."}
-        </p>
+      {query.error && Object.hasOwn(TRIAL_ERRORS, query.error) ? (
+        <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">{TRIAL_ERRORS[query.error]}</p>
       ) : query.error === "pause_forbidden" || query.error === "invalid_pause" ? (
         <p className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
           {query.error === "pause_forbidden" ? "Only an administrator of this project can pause or resume new work." : "The pause was not changed. Reload the page and try again."}
@@ -163,7 +166,7 @@ export default async function AutonomyPage({
         )}
       </form>
 
-      <DelegateTrial projectId={projectId} on={isDelegateTrialOn(projectId)} mayChange={mayChange} action={setDelegateTrialAction} />
+      <DelegateTrial projectId={projectId} on={isDelegateTrialOn(projectId)} mayStop={mayChange} mayStart={mayChange && user.kind === "person"} action={setDelegateTrialAction} />
 
       {/* Read-only: the commands are fixed in `inspectCheckout` (finished work) and `mergeReviewAndCheck` (combining). */}
       <article className="rf-panel space-y-3 p-5" id="check-commands">

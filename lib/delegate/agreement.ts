@@ -48,10 +48,12 @@ function subjectsOf(action: DecisionAction): string[] {
 
 /** Proposals whose question was answered, newest first. A withdrawn question had no answer to compare with. */
 export function settledProposals(projectId: string): SettledProposal[] {
+  const proposals = listDelegateProposals(projectId);
+  if (!proposals.length) return [];
   const items = listAttentionItems({ projectIds: [projectId] }).filter((item) => item.kind === "decision" && item.decision);
   const open = new Set(items.filter((item) => item.status === "open").flatMap((item) => subjectsOf(item.decision!.action)));
   const byId = new Map(items.map((item) => [item.id, item]));
-  return listDelegateProposals(projectId)
+  return proposals
     .flatMap((proposal) => {
       const item = byId.get(proposal.decisionId);
       return item && isSettled(item) && !subjectsOf(item.decision!.action).some((subject) => open.has(subject)) ? [compare(proposal, item)] : [];
