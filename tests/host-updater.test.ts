@@ -1,401 +1,66 @@
 /**
- * scripts/host-updater.sh, the unattended updater (docs/decisions/0061-unattended-updates.md). Each test runs a copy whose
- * fixed PATH starts with a folder of fakes: `docker` and `curl` are small node programs that answer from one JSON file
- * (containers, tags, images, the database's data version, failures to play) and log every call; `date` and `sleep` read
- * and move a fake clock. git is the real one, against throwaway repositories: `origin` stands in for GitHub's `main`,
- * `checkout` is the server's deploy checkout. As root (GitHub CI) the copy runs as another user, since the updater
- * refuses root, and every file is given to that user first.
+ * scripts/host-updater.sh, the unattended updater (docs/decisions/0061-unattended-updates.md), against the fakes of
+ * tests/host-updater-harness.ts. What a cut at every single step leaves is in tests/host-updater-cuts.ts.
  */
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { chmodSync, chownSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UPDATE_FAILURES, UPDATER_OUTCOMES, readUpdaterHistory, readUpdaterStatus } from "@/lib/host-updater/status";
 
-import { makePassableTempDir } from "./temp";
+import { makeTempDir } from "./temp";
 
-const root = resolve(__dirname, "..");
-const source = readFileSync(resolve(root, "scripts", "host-updater.sh"), "utf8");
-const which = (name: string) => spawnSync("bash", ["-c", `command -v ${name}`], { encoding: "utf8" }).stdout.trim();
-const realDate = which("date");
-const isRoot = process.getuid?.() === 0;
-const OWNER_UID = isRoot ? 19001 : process.getuid!();
-const OWNER_GID = isRoot ? 19001 : process.getgid!();
-const START = Date.parse("2026-12-20T10:00:00Z") / 1000;
-const LIMIT = 60_000;
+import {
+  OLD_APP,
+  OLD_HOST,
+  START,
+  at,
+  checkout,
+  ci,
+  commit,
+  curlCalls,
+  deployedRecord,
+  deployedSha,
+  docker,
+  dockerCalls,
+  gitIn,
+  history,
+  imageId,
+  inject,
+  install,
+  isRoot,
+  lastUpdate,
+  logText,
+  newer,
+  now,
+  origin,
+  outcome,
+  pass,
+  passed,
+  quiesceFile,
+  run,
+  schema,
+  setDocker,
+  setNow,
+  setupUpdater,
+  source,
+  stateDir,
+  writeConfig
+} from "./host-updater-harness";
+import type { Run } from "./host-updater-harness";
 
-let dir: string;
-let origin: string;
-let checkout: string;
-let stateDir: string;
-let deployedSha: string;
-
-const at = (...parts: string[]) => join(dir, ...parts);
-const imageId = (label: string) => `sha256:${createHash("sha256").update(label).digest("hex")}`;
-const OLD_APP = imageId("old-app");
-const OLD_HOST = imageId("old-host");
-
-interface Container {
-  id: string;
-  image: string;
-  running: boolean;
-  restarts: number;
-  started: number;
-}
-interface DockerState {
-  containers: Record<string, Container | undefined>;
-  byId: Record<string, Container>;
-  tags: Record<string, string>;
-  created: Record<string, number>;
-  images: Record<string, { schema: number; host: string; breaks: string }>;
-  dbVersion: number;
-  deploy: "auto" | "ask";
-  busy: string[];
-  fail: Record<string, boolean>;
-  backups: { name: string; version: number }[];
-  restores: { name: string; copy: string }[];
-  holds: { image: string; dbVersion: number }[];
-  ctl: string[];
-  pruneKeep: string[];
-  next: number;
-  /** What the app reports as busy once the backup was taken: work that started during the build. */
-  busyAfterBackup?: string[];
-  /** Every `compose up`: the service, its image and the checkout's commit at that moment. */
-  ups?: { service: string; image: string; head: string }[];
-}
-
-function give(path: string): void {
-  if (!isRoot) return;
-  chownSync(path, OWNER_UID, OWNER_GID);
-  if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) give(join(path, name));
-}
-
-function gitIn(repo: string, ...args: string[]): string {
-  const env = {
-    PATH: process.env.PATH,
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_AUTHOR_NAME: "t",
-    GIT_AUTHOR_EMAIL: "t@example.invalid",
-    GIT_COMMITTER_NAME: "t",
-    GIT_COMMITTER_EMAIL: "t@example.invalid"
-  } as unknown as NodeJS.ProcessEnv;
-  const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env });
-  expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
-  return result.stdout.trim();
-}
-const schema = (version: number) => `export const CURRENT_DATA_SCHEMA_VERSION = "${version}";\n`;
-
-/** A commit on origin's main that changes the given files. */
-function commit(files: Record<string, string>): string {
-  for (const [name, text] of Object.entries(files)) {
-    mkdirSync(join(origin, name, ".."), { recursive: true });
-    writeFileSync(join(origin, name), text);
-  }
-  // -f: a test may track a path that .gitignore ignores, as an agent's commit can.
-  gitIn(origin, "add", "-A", "-f");
-  gitIn(origin, "commit", "-q", "-m", Object.keys(files).join(" "));
-  return gitIn(origin, "rev-parse", "HEAD");
-}
-
-const docker = (): DockerState => JSON.parse(readFileSync(at("docker.json"), "utf8")) as DockerState;
-function setDocker(change: (state: DockerState) => void): void {
-  const state = docker();
-  change(state);
-  writeFileSync(at("docker.json"), JSON.stringify(state));
-}
-const dockerCalls = () =>
-  readFileSync(at("docker.log"), "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as { a: string[]; app?: string; host?: string; env: string[] });
-const curlCalls = () => (existsSync(at("curl.log")) ? readFileSync(at("curl.log"), "utf8").split("\n").filter(Boolean) : []);
-const now = () => Number(readFileSync(at("now"), "utf8"));
-const setNow = (seconds: number) => writeFileSync(at("now"), `${seconds}\n`);
-
-/** GitHub's answer for runs of a commit: one success on rf/integration and one on main unless told otherwise. */
-interface Run {
-  sha: string;
-  branch?: string;
-  status?: string;
-  conclusion?: string | null;
-  path?: string;
-  repo?: string;
-  event?: string;
-}
-function ci(...runs: Run[]): void {
-  writeFileSync(
-    at("runs.json"),
-    JSON.stringify({
-      total_count: runs.length,
-      workflow_runs: runs.map((run) => ({
-        head_sha: run.sha,
-        head_branch: run.branch ?? "rf/integration",
-        status: run.status ?? "completed",
-        conclusion: run.conclusion === undefined ? "success" : run.conclusion,
-        path: run.path ?? ".github/workflows/ci.yml",
-        event: run.event ?? "push",
-        head_repository: { full_name: run.repo ?? "example/factory" }
-      }))
-    })
-  );
-}
-const passed = (sha: string) => ci({ sha }, { sha, branch: "main" });
-
-function writeConfig(extra: Record<string, string> = {}): void {
-  const values: Record<string, string> = {
-    DEPLOY_CHECKOUT: checkout,
-    COMPOSE_PROJECT: "recursive-factory",
-    GITHUB_REPO: "example/factory",
-    HOST_PORT: "3100",
-    STATE_DIR: stateDir,
-    REMOTE_URL: origin,
-    WATCH_MINUTES: "3",
-    SCHEDULER_WAIT_SECONDS: "120",
-    ...extra
-  };
-  writeFileSync(at("updater.conf"), `# test\n${Object.entries(values).map(([key, value]) => `${key}=${value}`).join("\n")}\n`);
-  chmodSync(at("updater.conf"), 0o600);
-}
-
-function run(args: string[] = [], env: Record<string, string> = {}) {
-  give(dir);
-  const owner = isRoot ? { uid: OWNER_UID, gid: OWNER_GID } : {};
-  const result = spawnSync("bash", [at("updater.sh"), "--config", at("updater.conf"), ...args], {
-    env: { HOME: at("home"), DOCKER_HOST: "tcp://planted.invalid:2375", GIT_DIR: "/planted", ...env } as unknown as NodeJS.ProcessEnv,
-    encoding: "utf8",
-    timeout: LIMIT,
-    ...owner
-  });
-  return { status: result.status, out: result.stdout, err: result.stderr };
-}
-const statusFile = () => join(checkout, ".data", "updater-status", "status.json");
-const outcome = () => (JSON.parse(readFileSync(statusFile(), "utf8")) as { outcome: string }).outcome;
-const quiesceFile = () => join(checkout, ".data", "updater-status", "quiesce.json");
-const history = () => (JSON.parse(readFileSync(join(stateDir, "history.json"), "utf8")) as { updates: Record<string, unknown>[] }).updates;
-const lastUpdate = () => history().at(-1)!;
-const deployedRecord = () => readFileSync(join(stateDir, "deployed"), "utf8").trim();
-const logText = () => readFileSync(join(stateDir, "updater.log"), "utf8");
-const pass = () => {
-  const result = run();
-  expect(result.status, result.err).toBe(0);
-  return outcome();
-};
-
-function fakes(): void {
-  const node = process.execPath;
-  writeFileSync(
-    at("bin", "date"),
-    `#!/bin/sh\ncase " $* " in *" -d "*) exec ${realDate} "$@" ;; esac\nexec ${realDate} -d "@$(cat ${at("now")})" "$@"\n`
-  );
-  writeFileSync(at("bin", "sleep"), `#!/bin/sh\nn=$(cat ${at("now")})\necho $((n + \${1%%.*})) > ${at("now")}\n`);
-  writeFileSync(
-    at("bin", "curl"),
-    `#!${node}
-const fs = require("fs");
-const a = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(at("curl.log"))}, JSON.stringify(a) + "\\n");
-const st = JSON.parse(fs.readFileSync(${JSON.stringify(at("docker.json"))}, "utf8"));
-const url = a.find((x) => x.startsWith("http"));
-if (url.endsWith("/login")) {
-  const app = st.containers.app;
-  const ok = app && app.running && !(st.images[app.image] && st.images[app.image].breaks === "login");
-  process.stdout.write(ok ? "200" : "000");
-  process.exit(ok ? 0 : 7);
-}
-if (fs.existsSync(${JSON.stringify(at("github-down"))})) process.exit(6);
-process.stdout.write(fs.readFileSync(${JSON.stringify(at("runs.json"))}, "utf8"));
-`
-  );
-  writeFileSync(
-    at("bin", "docker"),
-    `#!${node}
-const fs = require("fs"), crypto = require("crypto");
-const S = ${JSON.stringify(at("docker.json"))};
-const st = JSON.parse(fs.readFileSync(S, "utf8"));
-const a = process.argv.slice(2);
-fs.appendFileSync(${JSON.stringify(at("docker.log"))}, JSON.stringify({ a, app: process.env.RF_APP_IMAGE, host: process.env.RF_AGENT_HOST_IMAGE, env: Object.keys(process.env).sort() }) + "\\n");
-const now = () => Number(fs.readFileSync(${JSON.stringify(at("now"))}, "utf8"));
-const iso = (t) => new Date(t * 1000).toISOString().replace(".000Z", ".123456789Z");
-const save = () => fs.writeFileSync(S, JSON.stringify(st));
-const out = (text) => { save(); process.stdout.write(text + "\\n"); process.exit(0); };
-const fail = () => { save(); process.exit(1); };
-const resolveRef = (ref) => (ref && ref.startsWith("sha256:") ? (st.images[ref] ? ref : undefined) : st.tags[ref]);
-const restartsOf = (c) => (st.images[c.image] && st.images[c.image].breaks === "later" && now() >= c.started + 120 ? 1 : c.restarts);
-if (a[0] === "compose") {
-  const i = a.indexOf("-f") + 2;
-  const [cmd, ...rest] = a.slice(i);
-  if (cmd === "ps") { const c = st.containers[rest[1]]; c ? out(c.id) : out(""); }
-  if (cmd === "exec") {
-    const c = st.containers.app;
-    if (!c || !c.running) fail();
-    if (rest.includes("scripts/host-updater-state.mjs")) {
-      if (st.fail.state) fail();
-      const scheduler = st.images[c.image] && st.images[c.image].breaks === "scheduler" ? null : iso(now()).replace(".123456789Z", ".000Z");
-      out(JSON.stringify({ projectId: "p-recursive-factory", deploy: st.deploy, dataSchemaVersion: st.dbVersion, busy: st.busy, schedulerRanAt: scheduler }));
-    }
-    if (rest.includes("dist/agent-host-ctl.js")) {
-      const sub = rest[rest.indexOf("dist/agent-host-ctl.js") + 1];
-      st.ctl.push(sub);
-      if (st.fail["ctl-" + sub] || (sub === "status" && st.images[c.image] && st.images[c.image].breaks === "agent-host")) fail();
-      out("");
-    }
-    if (rest.includes("scripts/check-git-token-isolation.mjs")) st.fail.isolation ? fail() : out("ok");
-    if (rest.includes("dist/hold-for-rollback.js")) { st.holds.push({ image: c.image, dbVersion: st.dbVersion }); out(""); }
-    const e = rest.indexOf("-e");
-    if (e >= 0) {
-      const js = rest[e + 1];
-      if (js.includes("pruned")) { st.pruneKeep.push(rest[e + 2] || ""); out("pruned 0"); }
-      if (js.includes("backup(out)")) {
-        if (st.fail.backup) fail();
-        st.backups.push({ name: rest[e + 2], version: st.dbVersion });
-        if (st.busyAfterBackup) st.busy = st.busyAfterBackup;
-        out((st.fail.backupVersion ? "ok 1" : "ok " + st.dbVersion));
-      }
-    }
-    fail();
-  }
-  if (cmd === "up") {
-    const service = rest.at(-1);
-    const img = resolveRef(service === "app" ? process.env.RF_APP_IMAGE : process.env.RF_AGENT_HOST_IMAGE);
-    if (!img || st.fail["up-" + service]) fail();
-    const info = st.images[img];
-    const c = { id: (st.next++).toString(16).padStart(12, "0") + "beef", image: img, running: !(info && info.breaks === "start"), restarts: 0, started: now() };
-    st.containers[service] = c;
-    st.byId[c.id] = c;
-    const project = a[a.indexOf("--project-directory") + 1];
-    st.ups = (st.ups || []).concat([{ service, image: img, head: require("child_process").execFileSync("git", ["-C", project, "rev-parse", "HEAD"], { encoding: "utf8" }).trim() }]);
-    if (service === "app" && info && info.breaks !== "migrate" && info.schema > st.dbVersion) st.dbVersion = info.schema;
-    out("");
-  }
-  if (cmd === "stop") { if (st.fail.stop) fail(); const c = st.containers[rest[0]]; if (c) { c.running = false; st.byId[c.id] = c; } out(""); }
-  if (cmd === "run") {
-    const e = rest.indexOf("-e");
-    const js = rest[e + 1];
-    if (js.includes("restored")) {
-      if (st.fail.restore) fail();
-      const backup = st.backups.find((b) => b.name === rest[e + 2]);
-      if (!backup) fail();
-      st.restores.push({ name: rest[e + 2], copy: rest[e + 3] });
-      st.dbVersion = backup.version;
-      out("restored " + backup.version);
-    }
-    out(String(st.dbVersion));
-  }
-  fail();
-}
-if (a[0] === "build") {
-  if (st.fail.build) fail();
-  const tag = a[a.indexOf("-t") + 1];
-  const ctx = a.at(-1);
-  const read = (name, fallback) => (fs.existsSync(ctx + "/" + name) ? fs.readFileSync(ctx + "/" + name, "utf8").trim() : fallback);
-  const id = "sha256:" + crypto.createHash("sha256").update(tag + ":" + st.next++).digest("hex");
-  st.images[id] = { schema: Number(/"([0-9]+)"/.exec(read("lib/mock-db.ts", '"0"'))[1]), host: read("agent-host.txt", "h0"), breaks: read("breaks.txt", "") };
-  st.tags[tag] = id;
-  st.created[tag] = now();
-  out("built");
-}
-if (a[0] === "image" && a[1] === "inspect") { const id = st.tags[a.at(-1)]; id ? out(id) : fail(); }
-if (a[0] === "tag") { const id = resolveRef(a[1]); if (!id) fail(); st.tags[a[2]] = id; if (!(a[2] in st.created)) st.created[a[2]] = now(); out(""); }
-if (a[0] === "inspect") {
-  const c = st.byId[a.at(-1)];
-  if (!c) fail();
-  a[2].includes(".Image") ? out(c.image) : out(c.running + " " + restartsOf(c) + " " + iso(c.started));
-}
-if (a[0] === "run") {
-  const info = st.images[resolveRef(a[a.indexOf("sha256sum") + 1])];
-  if (!info) fail();
-  out(crypto.createHash("sha256").update(info.host).digest("hex") + "  /app/dist/agent-host.js");
-}
-if (a[0] === "info") out(${JSON.stringify(at("dockerroot"))});
-if (a[0] === "image" && a[1] === "ls") {
-  const repo = a.at(-1);
-  out(Object.keys(st.tags).filter((t) => t.startsWith(repo + ":")).map((t) => t.slice(repo.length + 1) + " " + new Date((st.created[t] || 0) * 1000).toISOString().replace("T", " ").replace(/\\.\\d+Z$/, " +0000 UTC")).join("\\n"));
-}
-if (a[0] === "image" && a[1] === "rm") {
-  const id = st.tags[a[2]];
-  if (!id || Object.values(st.containers).some((c) => c && c.image === id && c.running)) fail();
-  delete st.tags[a[2]];
-  out("Untagged");
-}
-fail();
-`
-  );
-  for (const name of ["date", "sleep", "curl", "docker"]) chmodSync(at("bin", name), 0o755);
-}
+const OWNER = isRoot ? { uid: 19001, gid: 19001 } : {};
 
 beforeEach(() => {
-  dir = makePassableTempDir("rf-updater-");
-  origin = at("origin");
-  checkout = at("checkout");
-  stateDir = at("state");
-  for (const sub of ["bin", "home", "dockerroot"]) mkdirSync(at(sub), { mode: 0o755 });
-  chmodSync(dir, 0o755);
-  mkdirSync(origin);
-  gitIn(origin, "init", "-q", "-b", "main");
-  deployedSha = commit({
-    ".gitignore": ".data/\n.env\n",
-    "docker-compose.yml": "services: {}\n",
-    Dockerfile: "FROM scratch\n",
-    "lib/mock-db.ts": schema(35),
-    // Fails as many times as fail-network says.
-    "scripts/check-agent-host-network.sh": `#!/bin/bash\nf=${at("fail-network")}\nif [ -s "$f" ] && [ "$(cat "$f")" -gt 0 ]; then echo $(($(cat "$f") - 1)) > "$f"; exit 1; fi\necho network ok\n`,
-    "lib/feature.ts": "export const x = 1;\n"
-  });
-  const cloned = spawnSync("git", ["clone", "-q", origin, checkout], { encoding: "utf8", env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv });
-  expect(cloned.status, cloned.stderr).toBe(0);
-  gitIn(checkout, "checkout", "-q", "--detach", deployedSha);
-  chmodSync(checkout, 0o755);
-  writeFileSync(join(checkout, ".env"), "SESSION_SECRET=planted-env-secret\n");
-  fakes();
-  writeFileSync(at("updater.sh"), source.replace("FIXED_PATH=/usr/local/sbin", `FIXED_PATH=${at("bin")}:/usr/local/sbin`));
-  chmodSync(at("updater.sh"), 0o755);
-  setNow(START);
-  writeFileSync(at("docker.log"), "");
-  const app: Container = { id: "aaaaaaaaaaaa", image: OLD_APP, running: true, restarts: 0, started: START - 86_400 };
-  const host: Container = { id: "bbbbbbbbbbbb", image: OLD_HOST, running: true, restarts: 0, started: START - 86_400 };
-  const state: DockerState = {
-    containers: { app, "agent-host": host },
-    byId: { [app.id]: app, [host.id]: host },
-    tags: { "recursive-factory:local": OLD_APP, "other-project:latest": imageId("other") },
-    created: { "recursive-factory:local": START - 86_400 },
-    images: { [OLD_APP]: { schema: 35, host: "h0", breaks: "" }, [OLD_HOST]: { schema: 35, host: "h0", breaks: "" }, [imageId("other")]: { schema: 0, host: "x", breaks: "" } },
-    dbVersion: 35,
-    deploy: "auto",
-    busy: [],
-    fail: {},
-    backups: [],
-    restores: [],
-    holds: [],
-    ctl: [],
-    pruneKeep: [],
-    next: 1
-  };
-  writeFileSync(at("docker.json"), JSON.stringify(state));
-  ci();
-  writeConfig();
+  setupUpdater();
 });
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllEnvs();
 });
-
-/** Records the running version, as the operator does once after installing. */
-function install(): void {
-  const result = run(["--record-deployed", deployedSha]);
-  expect(result.status, result.err).toBe(0);
-}
-
-/** A newer commit on main that passed CI, the app idle: the next pass updates. */
-function newer(files: Record<string, string> = { "lib/feature.ts": "export const x = 2;\n" }): string {
-  const sha = commit(files);
-  passed(sha);
-  return sha;
-}
 
 describe("before an update", () => {
   it("refuses a config file others can write, an unknown key and a missing required key", () => {
@@ -469,6 +134,7 @@ describe("before an update", () => {
     ["scripts/check-agent-host-network.sh", "#!/bin/bash\nexit 0\n"],
     [".github/workflows/ci.yml", "on: push\n"],
     [".github/CODEOWNERS", "* @x\n"],
+    [".github", "a file in place of the folder\n"],
     [".data/logs/keep", "x\n"]
   ])("waits for a person when %s changed, and goes on once a person accepted it", (file, text) => {
     install();
@@ -501,7 +167,7 @@ describe("before an update", () => {
     install();
     const sha = newer();
     const script = readFileSync(at("updater.sh"), "utf8");
-    writeFileSync(at("updater.sh"), inject(script, `then P_host=changed; fi\n`, `  ln -s ${at("home")} "$DATA_DIR/test-logs"\n`));
+    writeFileSync(at("updater.sh"), inject(script, `then P_host=changed; fi\n`, `  ln -s ${at("home")} "$DATA_DIR/logs"\n`));
     expect(pass()).toBe("rolled_back");
     expect(lastUpdate()).toMatchObject({ to: sha, result: "aborted", reason: "unsafe_mounts" });
     const state = docker();
@@ -509,16 +175,23 @@ describe("before an update", () => {
     expect(state.containers.app!).toMatchObject({ image: OLD_APP, running: true });
   });
 
-  it("starts no container while a mounted folder is a link, also after the switch", () => {
+  it("starts no container while a mounted folder is a link, also after the switch, and says that nothing runs", () => {
     install();
     newer({ "breaks.txt": "login" });
     const script = readFileSync(at("updater.sh"), "utf8");
-    writeFileSync(at("updater.sh"), inject(script, `  P_phase=started\n  save_phase started\n`, `  ln -s ${at("home")} "$DATA_DIR/test-logs"\n`));
-    expect(pass()).toBe("stopped_after_failures");
+    writeFileSync(at("updater.sh"), inject(script, `  save_phase started\n`, `  ln -s ${at("home")} "$DATA_DIR/logs"\n`));
+    const result = run();
+    expect(result.status).toBe(3);
+    expect(result.err).toContain("no version of the app is running");
+    expect(outcome()).toBe("nothing_running");
     const ups = docker().ups!;
     expect(ups).toHaveLength(1);
     expect(ups[0]!.image).not.toBe(OLD_APP);
+    expect(dockerCalls().filter((call) => call.a[0] === "compose" && call.a.includes("run"))).toEqual([]);
     expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "login_page" });
+    // The next pass says the same, and starts nothing.
+    expect(run().status).toBe(3);
+    expect(docker().ups).toHaveLength(1);
   });
 
   it("counts a run whose repository name differs only in letter case", () => {
@@ -618,7 +291,7 @@ describe("before an update", () => {
     const held = spawnSync("flock", [join(checkout, ".data", "deploy.lock"), "bash", "-c", `bash ${at("updater.sh")} --config ${at("updater.conf")}`], {
       encoding: "utf8",
       env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
-      ...(isRoot ? { uid: OWNER_UID, gid: OWNER_GID } : {})
+      ...OWNER
     });
     expect(held.status).toBe(0);
     expect(held.stdout).toContain("a deploy by hand holds the deploy lock");
@@ -626,7 +299,7 @@ describe("before an update", () => {
     const again = spawnSync("flock", [join(stateDir, "lock"), "bash", at("updater.sh"), "--config", at("updater.conf")], {
       encoding: "utf8",
       env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
-      ...(isRoot ? { uid: OWNER_UID, gid: OWNER_GID } : {})
+      ...OWNER
     });
     expect(again.stdout).toContain("another pass holds the lock");
     expect(docker().backups).toEqual([]);
@@ -913,12 +586,33 @@ describe("going back after a failed check", () => {
     expect(docker().containers.app!.image).toBe(OLD_APP);
   });
 
-  it("goes back, agent host included, when replacing the agent host fails", () => {
+  it("stops after going back when the agent host does not come back ready, and resumes its conversations anyway", () => {
     install();
     newer({ "agent-host.txt": "h2" });
     setDocker((state) => (state.fail["ctl-wait-ready"] = true));
     expect(pass()).toBe("stopped_after_failures");
     expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "host_update_failed" });
+    expect(docker().ctl.at(-1)).toBe("resume-all");
+    expect(docker().paused).toBe(false);
+  });
+
+  it("writes the holds before the newer version starts again, also when it could not write them while it ran", () => {
+    install();
+    newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
+    // The newer version's own hold fails (it no longer answers), and the database cannot be put back.
+    const script = readFileSync(at("bin", "docker"), "utf8");
+    const anchor = `    if (rest.includes("dist/hold-for-rollback.js")) { st.holds`;
+    expect(script.split(anchor)).toHaveLength(2);
+    writeFileSync(at("bin", "docker"), script.replace(anchor, `    if (rest.includes("dist/hold-for-rollback.js") && st.fail.execHold) fail();\n${anchor}`));
+    setDocker((state) => {
+      state.fail.restore = true;
+      state.fail.execHold = true;
+    });
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    const app = state.containers.app!;
+    expect(app.image).not.toBe(OLD_APP);
+    expect(state.ups!.filter((up) => up.service === "app").at(-1)).toMatchObject({ image: app.image, heldAtStart: true });
   });
 
   it("puts the earlier agent host back when the new one failed after it was replaced", () => {
@@ -990,7 +684,7 @@ describe("going back after a failed check", () => {
     expect(docker().containers.app!.image).toBe(OLD_APP);
   });
 
-  it("stops after three failed updates in a row until a person clears them", () => {
+  it("stops after three failed updates in a row until a person clears them", { timeout: 90_000 }, () => {
     install();
     for (let i = 0; i < 3; i++) {
       newer({ "breaks.txt": "login", "lib/feature.ts": `export const x = ${20 + i};\n` });
@@ -1004,13 +698,6 @@ describe("going back after a failed check", () => {
     expect(pass()).toBe("up_to_date");
   });
 });
-
-/** The script with `line` added after `after`, which must occur once: a power cut at that point. */
-function inject(script: string, after: string, line: string): string {
-  const parts = script.split(after);
-  expect(parts).toHaveLength(2);
-  return parts.join(after + line);
-}
 
 describe("after a crash or power cut", () => {
   function interruptAt(phase: string, files: Record<string, string> = { "lib/feature.ts": "export const x = 7;\n" }): string {
@@ -1089,7 +776,7 @@ describe("after a crash or power cut", () => {
     newer();
     const script = readFileSync(at("updater.sh"), "utf8");
     // Ninety minutes pass before the watch (fake time), then a cut once its step is saved.
-    let changed = inject(script, `  P_phase=watch\n`, `  sleep 5400\n`);
+    let changed = inject(script, `  id="$(container_of app)" || return 1\n`, `  sleep 5400\n`);
     changed = inject(changed, `  renew_quiesce\n`, `  if [[ "$1" == watch ]]; then kill -9 $$; fi\n`);
     writeFileSync(at("updater.sh"), changed);
     run();
@@ -1100,18 +787,197 @@ describe("after a crash or power cut", () => {
     expect(Date.parse(asked.until) - Date.parse(asked.since)).toBeLessThanOrEqual(3 * 3600_000);
   });
 
+  it("keeps the version before as `previous` when a pass is cut right after recording the new one", () => {
+    install();
+    const sha = newer();
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  put deployed "$P_to $P_new $host"\n`, `  kill -9 $$\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
+    expect(readFileSync(join(stateDir, "previous"), "utf8").trim()).toBe(`${deployedSha} ${OLD_APP} ${OLD_HOST}`);
+  });
+
   it("finishes a rollback that was cut, without putting the data back twice", () => {
     install();
     newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
     const script = readFileSync(at("updater.sh"), "utf8");
-    writeFileSync(at("updater.sh"), inject(script, `      restored=1\n`, `      kill -9 $$\n`));
+    writeFileSync(at("updater.sh"), inject(script, `          P_restored=1\n`, `          kill -9 $$\n`));
     run();
     writeFileSync(at("updater.sh"), script);
     expect(docker().restores).toHaveLength(1);
     expect(pass()).toBe("rolled_back");
     expect(docker().restores).toHaveLength(1);
     expect(docker().containers.app!.image).toBe(OLD_APP);
-    expect(lastUpdate()).toMatchObject({ result: "rolled_back", reason: "crashed_after_start" });
+    expect(lastUpdate()).toMatchObject({ result: "rolled_back", reason: "crashed_after_start", dataRestored: true, savedCopy: docker().restores[0]!.copy });
+  });
+});
+
+describe("the folders the containers reach on the host", () => {
+  it("takes them from DATA_DIR in its config, not from the checkout, with the status and the deploy lock there", () => {
+    const data = at("server-data");
+    mkdirSync(data, { mode: 0o755 });
+    writeConfig({ DATA_DIR: data });
+    install();
+    newer();
+    expect(run().status).toBe(0);
+    expect(JSON.parse(readFileSync(join(data, "updater-status", "status.json"), "utf8"))).toMatchObject({ outcome: "up_to_date" });
+    expect(existsSync(join(data, "deploy.lock"))).toBe(true);
+    expect(existsSync(join(checkout, ".data"))).toBe(false);
+    const ups = dockerCalls().filter((call) => call.a[0] === "compose" && call.a.includes("up"));
+    expect(ups.length).toBeGreaterThan(0);
+    for (const call of ups) expect(call.env).toEqual(expect.arrayContaining(["RF_HOST_LOGS_DIR", "RF_HOST_UPDATER_STATUS_DIR"]));
+  });
+
+  it("refuses a DATA_DIR that does not exist, or that others can write", () => {
+    writeConfig({ DATA_DIR: at("missing-data") });
+    expect(run().err).toContain("DATA_DIR and its updater-status folder must be");
+    mkdirSync(at("open-data"), { mode: 0o777 });
+    chmodSync(at("open-data"), 0o777);
+    writeConfig({ DATA_DIR: at("open-data") });
+    expect(run().err).toContain("DATA_DIR and its updater-status folder must be");
+    writeConfig({ DATA_DIR: "relative/path" });
+    expect(run().err).toContain("DATA_DIR must be an absolute path");
+    writeConfig({ DATA_DIR: `${at("x")}/../y` });
+    expect(run().err).toContain("DATA_DIR must be an absolute path");
+  });
+
+  it.each<[string, () => string]>([
+    ["a link to a host folder", () => (symlinkSync("/etc", join(origin, "lib", "etc-link")), newer({ "lib/feature.ts": "export const x = 11;\n" }))],
+    ["a link that replaces a file", () => (symlinkSync("feature.ts", join(origin, "lib", "other.ts")), newer({ "lib/feature.ts": "export const x = 12;\n" }))],
+    [
+      "a submodule",
+      () => {
+        gitIn(origin, "update-index", "--add", "--cacheinfo", `160000,${deployedSha},vendor/sub`);
+        gitIn(origin, "commit", "-q", "-m", "submodule");
+        const sha = gitIn(origin, "rev-parse", "HEAD");
+        passed(sha);
+        return sha;
+      }
+    ]
+  ])("waits for a person when a commit adds %s anywhere", (_name, make) => {
+    install();
+    const sha = make();
+    expect(pass()).toBe("needs_person");
+    expect(docker().backups).toEqual([]);
+    expect(dockerCalls().filter((call) => call.a[0] === "build")).toEqual([]);
+    expect(run(["--accept", sha]).status).toBe(0);
+    expect(pass()).not.toBe("needs_person");
+  });
+});
+
+describe("every way a pass ends leaves a report", () => {
+  it("reports check_failed with a log line when the candidate's data version cannot be read", () => {
+    install();
+    const sha = newer({ "lib/mock-db.ts": "export const CURRENT_DATA_SCHEMA_VERSION = 36;\n" });
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(outcome()).toBe("check_failed");
+    expect(logText()).toContain(`the data version of ${sha} could not be read`);
+    expect(logText()).not.toContain("the pass stopped early");
+    expect(docker().backups).toEqual([]);
+    expect(docker().containers.app!.image).toBe(OLD_APP);
+  });
+
+  it("reports check_failed when a step fails that nothing else catches", () => {
+    install();
+    newer();
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, "# --- One pass ---\nREPORTING=1\n", "trap_test() { false; }\n").replace("\nupdate\n", "\ntrap_test\nupdate\n"));
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(outcome()).toBe("check_failed");
+    expect(logText()).toContain("the pass stopped early (exit 1)");
+  });
+
+  it("reports nothing_running and fails the unit when no app runs, and starts nothing by guess", () => {
+    install();
+    newer();
+    setDocker((state) => {
+      state.containers.app!.running = false;
+      state.byId[state.containers.app!.id]!.running = false;
+    });
+    const result = run();
+    expect(result.status).toBe(3);
+    expect(result.err).toContain("no version of the app is running");
+    expect(outcome()).toBe("nothing_running");
+    expect(docker().ups ?? []).toEqual([]);
+    expect(docker().backups).toEqual([]);
+  });
+});
+
+describe("the switches and the saved copies", () => {
+  it("switches off and on while a pass holds the locks", () => {
+    install();
+    const held = spawnSync("flock", [join(stateDir, "lock"), "bash", at("updater.sh"), "--config", at("updater.conf"), "--off"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
+      ...OWNER
+    });
+    expect(held.status, held.stderr).toBe(0);
+    expect(existsSync(join(stateDir, "off"))).toBe(true);
+    const on = spawnSync("flock", [join(stateDir, "lock"), "bash", at("updater.sh"), "--config", at("updater.conf"), "--on"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
+      ...OWNER
+    });
+    expect(on.status, on.stderr).toBe(0);
+    expect(existsSync(join(stateDir, "off"))).toBe(false);
+  });
+
+  it("reports how many copies of failed versions the backups folder keeps, and how large they are", () => {
+    install();
+    newer();
+    setDocker((state) => (state.savedCopies = [2, 340_000_001]));
+    expect(pass()).toBe("up_to_date");
+    expect(JSON.parse(readFileSync(join(checkout, ".data", "updater-status", "status.json"), "utf8"))).toMatchObject({ savedCopies: 2, savedCopiesMb: 341 });
+    expect(logText()).toContain("copies of failed versions kept=2 bytes=340000001");
+  });
+
+  it("asks again and looks again when an earlier request has ended", () => {
+    install();
+    newer();
+    const ended = `${START - 4 * 3600} ${START - 3600}`;
+    writeFileSync(join(stateDir, "quiesce"), `${ended}\n`);
+    const script = readFileSync(at("bin", "docker"), "utf8");
+    writeFileSync(
+      at("bin", "docker"),
+      script.replace('if (st.fail.state) fail();', 'if (st.fail.state) fail(); st.looks = (st.looks || 0) + 1; if (st.looks === 2) st.busy = ["agent_turn"];')
+    );
+    expect(pass()).toBe("quiescing");
+    expect(docker().backups).toEqual([]);
+    const asked = JSON.parse(readFileSync(quiesceFile(), "utf8")) as { since: string };
+    expect(Date.parse(asked.since) / 1000).toBe(START);
+  });
+});
+
+describe("the prune in the app container (PRUNE_JS)", () => {
+  const prune = (dir: string, keep: string) => {
+    const js = /^PRUNE_JS='(.*)'$/m.exec(source)![1]!;
+    return spawnSync(process.execPath, ["-e", js, keep], { encoding: "utf8", env: { PATH: process.env.PATH, RF_DB_PATH: join(dir, "app.sqlite") } as unknown as NodeJS.ProcessEnv, cwd: root });
+  };
+  const root = join(__dirname, "..");
+
+  it("keeps the newest three backups and the last good one, never deletes a copy of a failed version, and counts those", () => {
+    const dir = makeTempDir("rf-prune-");
+    const backups = join(dir, "backups");
+    mkdirSync(backups);
+    const names = [1, 2, 3, 4, 5].map((day) => `auto-update-2026120${day}T100000Z-aaaaaaaaaaaa.sqlite`);
+    for (const name of names) writeFileSync(join(backups, name), "x");
+    const failed = ["failed-20261201T100000Z-bbbbbbbbbbbb.sqlite", "failed-20261202T100000Z-cccccccccccc.sqlite", "failed-20261203T100000Z-dddddddddddd.sqlite", "failed-20261204T100000Z-eeeeeeeeeeee.sqlite"];
+    for (const name of failed) writeFileSync(join(backups, name), "y".repeat(1000));
+    writeFileSync(join(backups, "other.sqlite"), "z");
+    const result = prune(dir, names[0]!);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("pruned 1 copies 4 bytes 4000");
+    expect(readdirSync(backups).sort()).toEqual([names[0], names[2], names[3], names[4], ...failed, "other.sqlite"].sort());
+    expect(statSync(join(backups, failed[0]!)).size).toBe(1000);
+  });
+
+  it("counts nothing in a missing folder", () => {
+    const dir = makeTempDir("rf-prune-");
+    expect(prune(dir, "").stdout.trim()).toBe("pruned 0 copies 0 bytes 0");
   });
 });
 

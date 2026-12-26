@@ -1,11 +1,11 @@
 // What the host updater (scripts/host-updater.sh) reads from the app, inside the app container and read-only:
 //   docker compose exec -T app node scripts/host-updater-state.mjs --project <factory project id> --since <app start time>
-//     [--format 2 [--quiet-since <time>]]
+//     [--format 2 [--quiet-since <time>] [--gated]]
 //
 // Prints one JSON object with a fixed key order. Without --format (the report-only updater of decision 0035, which
 // matches it as a whole):
 //   { projectId, integration: { status, head }, dataSchemaVersion, busy: [reason] }
-// With --format 2 (the updater of decision 0061, which reads it with jq):
+// With --format 2 (the updater of decision 0061, which checks it field by field with python3):
 //   { projectId, deploy: "auto" | "ask", dataSchemaVersion, busy: [reason], schedulerRanAt: time | null }
 // where `deploy` is the factory project's "Deploying" rule (anything unreadable reads "ask"), `busy` also names
 // agent_turn (below), and `schedulerRanAt` is when the newest scheduled job run started.
@@ -28,6 +28,9 @@
 //   agent_turn             (format 2 only) an executing session whose agent has a turn running
 // With --quiet-since (format 2), the time the updater asked the app to start nothing new: a turn that ended after it
 // is not finished_work_check, because no check of finished work starts while the request holds (isHostDraining).
+// With --gated (format 2), the request holds now: a session queued for integration is not integration_merging, nor is
+// the project's "merging" state while sessions wait and none merges, because no merge starts while the request holds
+// (runIntegration). A merge already running still counts.
 //
 // Left out, on purpose:
 //   - agent conversations, in format 1: they run in the agent-host container and survive an app restart;
@@ -69,7 +72,7 @@ export function readState({ dbPath, projectId, since, now = Date.now() }) {
 }
 
 /** The answer in format 2 (decision 0061). */
-export function readStateV2({ dbPath, projectId, since, quietSince, now = Date.now() }) {
+export function readStateV2({ dbPath, projectId, since, quietSince, gated = false, now = Date.now() }) {
   const sinceMs = Date.parse(since);
   if (!Number.isFinite(sinceMs)) throw new Error("bad start time");
   const quietMs = quietSince === undefined ? undefined : Date.parse(quietSince);
@@ -77,7 +80,7 @@ export function readStateV2({ dbPath, projectId, since, quietSince, now = Date.n
   const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
     return db.transaction(() => {
-      const state = query(db, projectId, sinceMs, now, { turns: true, quietMs });
+      const state = query(db, projectId, sinceMs, now, { turns: true, quietMs, gated });
       const ran = db.prepare("SELECT max(started_at) AS at FROM job_runs").get()?.at;
       const schedulerRanAt = typeof ran === "string" && Number.isFinite(Date.parse(ran)) ? new Date(Date.parse(ran)).toISOString() : null;
       return { projectId: state.projectId, deploy: deployRule(db, projectId), dataSchemaVersion: state.dataSchemaVersion, busy: state.busy, schedulerRanAt };
@@ -143,6 +146,8 @@ function query(db, projectId, sinceMs, now, options = {}) {
     }
   }
 
+  // Projects with sessions waiting for a merge (for --gated). A session merging counts as busy by itself.
+  const waiting = new Set();
   for (const session of records("session")) {
     const job = session.planJob;
     if (job !== undefined) {
@@ -151,7 +156,8 @@ function query(db, projectId, sinceMs, now, options = {}) {
     }
     if (session.integrationState !== undefined) {
       const status = session.integrationState?.status;
-      if (status === "queued" || status === "merging") busy.add("integration_merging");
+      if (status === "queued" && options.gated) waiting.add(session.projectId);
+      else if (status === "queued" || status === "merging") busy.add("integration_merging");
       else if (!RESTING_INTEGRATION_STATUSES.includes(status)) busy.add("unknown_status");
     }
     if (session.reflectionStatus === "running") busy.add("reflection");
@@ -181,7 +187,8 @@ function query(db, projectId, sinceMs, now, options = {}) {
     const state = object(JSON.parse(row.value));
     const status = INTEGRATION_STATUSES.includes(state.status) ? state.status : "unknown";
     if (status === "unknown") busy.add("unknown_status");
-    if (status === "merging") busy.add("integration_merging");
+    const stateProject = row.key.slice("integration_state:".length);
+    if (status === "merging" && !(options.gated && waiting.has(stateProject))) busy.add("integration_merging");
     if (row.key === `integration_state:${projectId}`) {
       if (status === "attention") busy.add("integration_attention");
       if (state.head !== undefined && !/^[0-9a-f]{40}$/.test(state.head)) throw new Error("unexpected head");
@@ -210,9 +217,10 @@ function main(argv) {
   const since = option("--since");
   const format = option("--format") ?? "1";
   const quietSince = option("--quiet-since");
+  const gated = argv.includes("--gated");
   const dbPath = process.env.RF_DB_PATH;
-  if (!/^p-[a-z0-9_-]+$/.test(projectId ?? "") || !since || !dbPath || !["1", "2"].includes(format) || (quietSince !== undefined && format !== "2")) throw new Error("usage");
-  const state = format === "2" ? readStateV2({ dbPath, projectId, since, quietSince }) : readState({ dbPath, projectId, since });
+  if (!/^p-[a-z0-9_-]+$/.test(projectId ?? "") || !since || !dbPath || !["1", "2"].includes(format) || ((quietSince !== undefined || gated) && format !== "2")) throw new Error("usage");
+  const state = format === "2" ? readStateV2({ dbPath, projectId, since, quietSince, gated }) : readState({ dbPath, projectId, since });
   process.stdout.write(`${JSON.stringify(state)}\n`);
 }
 

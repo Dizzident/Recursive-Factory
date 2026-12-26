@@ -15,8 +15,8 @@ const INTEGRATION_LABEL: Record<ParallelSummary["integration"]["status"], string
 /** One sentence per outcome of the host updater; its colour always comes with these words. */
 export const UPDATER_MESSAGES: Record<UpdaterOutcome, { tone: "text-muted" | "text-warning" | "text-danger"; text: string }> = {
   up_to_date: { tone: "text-muted", text: "The server runs the newest tested version of main." },
-  busy: { tone: "text-muted", text: "A newer version waits until no agent turn, merge, review or planning is running. The updater looks every 5 minutes." },
-  quiescing: { tone: "text-warning", text: "A newer version waits: the app starts no new work until the running turns end, for at most 90 minutes." },
+  busy: { tone: "text-muted", text: "A newer version waits until no agent turn, merge, review, scheduled job or planning is running. The updater looks every 5 minutes." },
+  quiescing: { tone: "text-warning", text: "A newer version waits: the app starts no new merge, scheduled job, review or planning until what runs has ended, for at most 90 minutes." },
   gave_up_waiting: { tone: "text-warning", text: "The app did not become idle in time, so it starts new work again. The updater asks again in 3 hours." },
   updating: { tone: "text-muted", text: "The server is being updated now. The app is away for about a minute while the new version starts." },
   rolled_back: { tone: "text-danger", text: "The last update failed and the earlier version runs again. The updater waits for a newer commit on main; the notice says why." },
@@ -31,7 +31,8 @@ export const UPDATER_MESSAGES: Record<UpdaterOutcome, { tone: "text-muted" | "te
   hand_deploy_seen: { tone: "text-warning", text: "The running version was changed by hand, so the updater waits. Record it on the server, see docs/HOST_UPDATER.md." },
   main_rewritten: { tone: "text-danger", text: "main no longer contains the running version. The updater never goes back by itself; a person decides, see docs/HOST_UPDATER.md." },
   disk_low: { tone: "text-danger", text: "Not enough free disk space for an update, so none was started. Free some space on the server." },
-  check_failed: { tone: "text-danger", text: "The updater could not check the app or the server, so it did nothing. Read its log on the server, see docs/HOST_UPDATER.md." }
+  check_failed: { tone: "text-danger", text: "The updater could not check the app or the server, so it did nothing. Read its log on the server, see docs/HOST_UPDATER.md." },
+  nothing_running: { tone: "text-danger", text: "At the last look no version of the app was running, so the updater did nothing. A person deploys by hand, see docs/HOST_UPDATER.md." }
 };
 
 const utcMinute = (time: string) => `${time.slice(0, 16).replace("T", " ")} UTC`;
@@ -76,6 +77,11 @@ function ServerUpdates({ status, history }: { status: ParallelSummary["updater"]
             {status.report.deployed ? ` • Running version ${status.report.deployed.slice(0, 7)}` : ""}
             {status.report.candidate ? ` • Waiting version ${status.report.candidate.slice(0, 7)}` : ""}
           </p>
+          {status.report.savedCopies ? (
+            <p className="mt-1 text-xs text-warning">
+              Copies of the database left by failed updates: {status.report.savedCopies} ({status.report.savedCopiesMb} MB) in the backups folder of the data volume. They can hold records no other copy has, so they are kept until a person deletes them.
+            </p>
+          ) : null}
         </>
       )}
       {history?.state === "rejected" ? <p className="mt-1 text-xs text-muted">The list of updates could not be read.</p> : null}

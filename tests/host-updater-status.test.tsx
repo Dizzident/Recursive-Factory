@@ -45,7 +45,7 @@ const file = () => join(dir, "status.json");
 
 /** `ago` in milliseconds before now, in the script's time format. */
 const time = (ago = 0) => `${new Date(Date.now() - ago).toISOString().slice(0, 19)}Z`;
-const report = (over: Record<string, unknown> = {}) => ({ time: time(), outcome: "ci_waiting", candidate: CANDIDATE, deployed: DEPLOYED, schemaChanged: false, ...over });
+const report = (over: Record<string, unknown> = {}) => ({ time: time(), outcome: "ci_waiting", candidate: CANDIDATE, deployed: DEPLOYED, schemaChanged: false, savedCopies: 0, savedCopiesMb: 0, ...over });
 const put = (value: unknown) => writeFileSync(file(), typeof value === "string" ? value : `${JSON.stringify(value)}\n`);
 const panel = (projectId = TEMPLATE_PROJECT_ID) => renderToStaticMarkup(<ParallelSessionsPanel projectId={projectId} summary={buildParallelSummary(projectId)} />);
 /** The block alone, so the rest of the panel cannot satisfy an assertion. */
@@ -81,7 +81,8 @@ describe("the panel", () => {
     hand_deploy_seen: "text-warning",
     main_rewritten: "text-danger",
     disk_low: "text-danger",
-    check_failed: "text-danger"
+    check_failed: "text-danger",
+    nothing_running: "text-danger"
   };
   const expected = Object.fromEntries(UPDATER_OUTCOMES.map((outcome) => [outcome, [tones[outcome], UPDATER_MESSAGES[outcome].text]])) as Record<
     (typeof UPDATER_OUTCOMES)[number],
@@ -101,6 +102,23 @@ describe("the panel", () => {
     const script = readFileSync(resolve(__dirname, "..", "scripts", "host-updater.sh"), "utf8");
     const written = [...script.matchAll(/\breport (?:"?)([a-z_]+)\b/g)].map((match) => match[1]);
     expect(new Set(written)).toEqual(new Set(UPDATER_OUTCOMES));
+  });
+
+  it("shows how many copies of the database failed updates left, and how large, only when there are some", () => {
+    put(report());
+    expect(block()).not.toContain("Copies of the database");
+    put(report({ savedCopies: 2, savedCopiesMb: 340 }));
+    expect(block()).toContain("Copies of the database left by failed updates: 2 (340 MB)");
+    expect(block()).toContain("kept until a person deletes them");
+  });
+
+  it.each([
+    ["a negative count", { savedCopies: -1 }],
+    ["a size that is not a whole number", { savedCopiesMb: 1.5 }],
+    ["a count as text", { savedCopies: "2" }]
+  ])("rejects a report with %s of saved copies", (_name, over) => {
+    put(report(over));
+    expect(readUpdaterStatus()).toEqual({ state: "rejected" });
   });
 
   it("shows the time in UTC and short commits with plain labels", () => {

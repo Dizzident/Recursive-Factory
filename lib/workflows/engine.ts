@@ -6,6 +6,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { answeredSentence } from "@/lib/autonomy/labels";
+import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getAttentionItem, sumClaudeUsage, withdrawDecisionItem } from "@/lib/mock-db";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
@@ -152,6 +153,10 @@ export function isAdvancing(runId: string): boolean {
  * advance looks again when it is done (steps may cause signals about their own run).
  */
 export async function advanceRun(runId: string, options: AdvanceOptions = {}): Promise<WorkflowRun | undefined> {
+  // No step starts while the host updater waits to replace the app; the autopilot's tick advances the run afterwards.
+  if (isUpdateQuiesced()) {
+    return getRun(runId);
+  }
   if (advancing.has(runId)) {
     rerun.add(runId);
     return getRun(runId);

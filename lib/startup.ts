@@ -103,6 +103,8 @@ export function ensureApplicationRuntimeStarted(): void {
     scheduleKind: "cron",
     cronExpression: "*/5 * * * *",
     isEnabled: () => true,
+    // Quick and harmless: it also shows the updater that the new version's scheduler runs.
+    duringUpdate: true,
     run: async () => ({ status: "success", output: `raised ${raiseHostUpdateNotices()}` })
   });
   // The app's own move of the default branch: at most hourly per project, only when its rule is Automatically.

@@ -332,7 +332,7 @@ function topologyProblems(composeFile: string): string[] {
   const networks = /^networks:\n((?: .*\n?)*)/m.exec(settings)?.[1].trimEnd();
   if (networks !== "  agents:") found.push("agents is not declared as a plain bridge");
   const mounts = ["code:/srv/recursive-factory/code", "data:/srv/recursive-factory/data", "homes:/srv/recursive-factory/homes", "run:/srv/recursive-factory/run"];
-  const expected = [...mounts.map((mount) => `- rf_${mount}`), "- ./.data/logs:/srv/recursive-factory/logs"];
+  const expected = [...mounts.map((mount) => `- rf_${mount}`), "- ${RF_HOST_LOGS_DIR:-./.data/logs}:/srv/recursive-factory/logs"];
   if (JSON.stringify(list("agent-host", "volumes")) !== JSON.stringify(expected)) found.push("agent-host's mounts changed");
   return found;
 }

@@ -88,7 +88,7 @@ describe("notices from the updater's files", () => {
   });
   const history = (...updates: unknown[]) => writeFileSync(join(dir, "history.json"), JSON.stringify({ updates }));
   const status = (outcome: string, candidate: string | null = B) =>
-    writeFileSync(join(dir, "status.json"), JSON.stringify({ time: time(), outcome, candidate, deployed: A, schemaChanged: false }));
+    writeFileSync(join(dir, "status.json"), JSON.stringify({ time: time(), outcome, candidate, deployed: A, schemaChanged: false, savedCopies: 0, savedCopiesMb: 0 }));
   beforeEach(() => {
     if (!getProjectById(TEMPLATE_PROJECT_ID)) createProject({ name: "Recursive Factory", description: "self", githubOrg: "acme", createdByUserId: "u-admin" });
     expect(getProjectById(TEMPLATE_PROJECT_ID)).toBeTruthy();
@@ -115,10 +115,22 @@ describe("notices from the updater's files", () => {
     expect(raiseHostUpdateNotices()).toBe(0);
   });
 
-  it("is critical when the earlier version did not come back either", () => {
+  it("is critical when going back did not finish, and says which version may run", () => {
     history(failed({ result: "rollback_failed" }));
     raiseHostUpdateNotices();
-    expect(items()[0]).toMatchObject({ severity: "critical", title: "Server update to bbbbbbb failed and the earlier version did not come back" });
+    expect(items()[0]).toMatchObject({ severity: "critical", title: "Server update to bbbbbbb failed and going back did not finish" });
+    expect(items()[0].detail).toContain("started bbbbbbb again with new tasks held");
+    expect(items()[0].detail).not.toContain("did not answer either");
+  });
+
+  it("raises one notice, not two, for the failure that stopped the updates", () => {
+    history(failed());
+    status("stopped_after_failures");
+    expect(raiseHostUpdateNotices()).toBe(1);
+    expect(items()).toHaveLength(1);
+    expect(items()[0]).toMatchObject({ severity: "critical" });
+    expect(items()[0].detail).toContain("automatic updates stopped until a person clears them");
+    expect(raiseHostUpdateNotices()).toBe(0);
   });
 
   it("raises one item for a version that waits for a person, and one when updates stopped", () => {

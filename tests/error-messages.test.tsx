@@ -143,7 +143,7 @@ async function actionCodes(): Promise<string[]> {
   const playbook = makePlaybook({ name: "Action target" });
   const run = createPlaybookRun({ playbookId: playbook.id, trigger: "manual" })!;
   const codes: string[] = [];
-  for (const reason of ["already_running", "input_required", "other"]) {
+  for (const reason of ["already_running", "input_required", "update_waiting", "other"]) {
     vi.mocked(startPlaybookRun).mockReturnValueOnce({ ok: false, reason } as ReturnType<typeof startPlaybookRun>);
     codes.push(...(await codesOf(runPlaybookAction(form({ playbookId: playbook.id })))));
   }

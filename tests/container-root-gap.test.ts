@@ -30,7 +30,8 @@ function differences(docker: string, composeFile: string): string[] {
     if (!/^\s+RF_APP_USER: root$/m.test(byName[name] ?? "")) found.push(`${name} RF_APP_USER is not root`);
   }
   for (const name of ["app", "agent-host"]) {
-    if (!/^\s+- \.\/\.data\/logs:\/srv\/recursive-factory\/logs$/m.test(byName[name] ?? "")) found.push(`${name} has no logs bind mount`);
+    // The host folder is `.data/logs`, or the one the host updater names from its config (RF_HOST_LOGS_DIR).
+    if (!/^\s+- \$\{RF_HOST_LOGS_DIR:-\.\/\.data\/logs\}:\/srv\/recursive-factory\/logs$/m.test(byName[name] ?? "")) found.push(`${name} has no logs bind mount`);
   }
   const settings = composeFile.replace(/^\s*#.*$/gm, "");
   const active = services(settings);
@@ -85,7 +86,7 @@ describe("containers running as root (threat model Known gap)", () => {
     ["host network", dockerfile, inService("app", 'network_mode: "host"')],
     ["a compose user", dockerfile, inService("agent-host", 'user: "1000"')],
     ["the Docker socket", dockerfile, compose.replace("- rf_run:", "- /var/run/docker.sock:/var/run/docker.sock\n      - rf_run:")],
-    ["a removed logs mount", dockerfile, compose.replace("- ./.data/logs:", "- rf_logs:")]
+    ["a removed logs mount", dockerfile, compose.replace("- ${RF_HOST_LOGS_DIR:-./.data/logs}:", "- rf_logs:")]
   ])("notices %s", (_name, docker, composeFile) => {
     expect(differences(docker, composeFile)).not.toEqual([]);
   });

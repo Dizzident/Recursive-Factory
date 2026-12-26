@@ -4,36 +4,78 @@ A script on the server that brings the server to the newest commit of `main` tha
 
 It runs as the **operator's account** (in the `docker` group, no sudo), from a copy installed outside every checkout, on a systemd user timer every 5 minutes. No root is needed, and no session or agent installs or runs it.
 
-## Before you install
+## Its own checkout, and the folders that stay where they are
 
-1. Deploy this version once by hand (`AGENT_HOST.md`, "Deploys without an outage"). The running app must hold `scripts/host-updater-state.mjs` with format 2, `dist/hold-for-rollback.js --hold-all` and the quiesce request (`lib/host-updater/quiesce.ts`).
-2. The server needs `bash`, `git`, `flock`, `timeout`, `python3`, `curl`, `df`, systemd with user services, and Docker with the compose plugin.
-3. On the Autonomy page of the factory's project, set **Deploying** to Automatically. **Merging to the main branch** set to Automatically lets the app move `main` itself (`lib/auto-update/main-move.ts`); the updater works without it, but then `main` only moves by hand.
-4. If a root timer of the earlier report-only updater is installed, remove it: `systemctl disable --now recursive-factory-updater.timer` as root. The new one needs no root.
+The updater checks out commits (detached) in a **checkout of its own**, `~/rf-deploy`, which nobody works in. It never touches the checkout people work in (on this server `/home/josh/Recursive-Factory`, with other worktrees attached): checking out commits there would move someone's work.
 
-## Install (once, as the operator's account)
+Compose's project directory becomes `~/rf-deploy`, but nothing the containers reach on the host comes from that checkout. The two host folders compose mounts are named by `RF_HOST_LOGS_DIR` and `RF_HOST_UPDATER_STATUS_DIR`, which the updater sets from `DATA_DIR` in its config, and the deploy lock is `DATA_DIR/deploy.lock`. With `DATA_DIR=/home/josh/Recursive-Factory/.data` the app keeps writing its logs to the same folder as today and reads the updater's status from the same place; the database, code and homes stay in their named volumes, which carry over because the compose project name stays the same. Nothing is moved or copied. A deploy by hand that sets neither variable mounts `./.data/...` of its own checkout, as before.
 
-A dedicated deploy checkout: the updater checks out commits there (detached), so it must not be a checkout anyone works in. Compose's project directory becomes this folder: the app's logs then go to `<checkout>/.data/logs` and its status folder to `<checkout>/.data/updater-status`. The named volumes (database, code, homes) carry over as long as `COMPOSE_PROJECT` is the name `docker compose ls` shows today.
+## First installation on this server, step by step
 
-```bash
-loginctl enable-linger "$USER"     # the timer runs without a login; no password is asked on this server
-git clone https://github.com/<owner>/<repository>.git ~/rf-deploy
-git -C ~/rf-deploy checkout --detach <the commit that runs now>
-install -m 600 <the checkout deployed today>/.env ~/rf-deploy/.env   # the same .env as today, unchanged
-chmod go-w ~/rf-deploy ~/rf-deploy/.git
-install -d -m 700 ~/.local/lib/recursive-factory ~/.config/recursive-factory
-install -m 700 ~/rf-deploy/scripts/host-updater.sh ~/.local/lib/recursive-factory/recursive-factory-updater
-install -m 600 /dev/null ~/.config/recursive-factory/updater.conf
-```
+This is the riskiest update: it is done by hand, once, by the operator. Today the app runs from the compose project in `/home/josh/Recursive-Factory`. Nothing below needs root.
+
+1. **Wait for `main`.** The commit with this updater (call it `C`) is on `main` and GitHub CI passed on it. The server needs `bash`, `git`, `flock`, `timeout`, `python3`, `curl`, `df`, systemd user services and Docker with the compose plugin.
+2. **Find the compose project name:** `docker compose ls`. The row whose config file is `/home/josh/Recursive-Factory/docker-compose.yml` gives the name (without `COMPOSE_PROJECT_NAME` in `.env` it is `recursive-factory`). Call it `P`. The same name keeps the named volumes, and with them the database.
+3. **The updater's own checkout:**
+   ```bash
+   git clone https://github.com/<owner>/Recursive-Factory.git ~/rf-deploy
+   git -C ~/rf-deploy checkout --detach C
+   ln -s /home/josh/Recursive-Factory/.env ~/rf-deploy/.env   # one .env, unchanged; compose reads it
+   chmod go-w ~/rf-deploy ~/rf-deploy/.git
+   ```
+4. **The status folder.** Docker created `/home/josh/Recursive-Factory/.data/updater-status` as root when the app started, so the updater cannot write it. It is empty; replace it with one of your own (`.data` is yours, so no root is needed). Do this right before the deploy in step 5, which mounts the new folder:
+   ```bash
+   rmdir /home/josh/Recursive-Factory/.data/updater-status
+   install -d -m 700 /home/josh/Recursive-Factory/.data/updater-status
+   ```
+5. **Deploy `C` by hand from `~/rf-deploy`**, with the same project name, the live folders and the live lock, so that the image is built from exactly `C`:
+   ```bash
+   cd ~/rf-deploy
+   export COMPOSE_PROJECT_NAME=P RF_DEPLOY_LOCK=/home/josh/Recursive-Factory/.data/deploy.lock \
+     RF_HOST_LOGS_DIR=/home/josh/Recursive-Factory/.data/logs RF_HOST_UPDATER_STATUS_DIR=/home/josh/Recursive-Factory/.data/updater-status
+   scripts/deploy-web.sh
+   scripts/deploy-agent-host.sh      # only if the agent host's code changed since the running version
+   ```
+   `docker compose ps` must then show both containers running, and the login page must answer on `http://127.0.0.1:3100/login` and on `http://10.67.67.251:3100/login`.
+6. **Install the copy, the config and the timer:**
+   ```bash
+   loginctl enable-linger "$USER"     # the timer runs without a login
+   install -d -m 700 ~/.local/lib/recursive-factory ~/.config/recursive-factory
+   install -m 700 ~/rf-deploy/scripts/host-updater.sh ~/.local/lib/recursive-factory/recursive-factory-updater
+   install -m 600 /dev/null ~/.config/recursive-factory/updater.conf
+   ```
+   Put into `~/.config/recursive-factory/updater.conf` (the keys are in the table below):
+   ```
+   DEPLOY_CHECKOUT=/home/josh/rf-deploy
+   DATA_DIR=/home/josh/Recursive-Factory/.data
+   COMPOSE_PROJECT=P
+   GITHUB_REPO=<owner>/Recursive-Factory
+   HOST_PORT=3100
+   ```
+   Write the two systemd units below, then:
+   ```bash
+   systemctl --user daemon-reload
+   ~/.local/lib/recursive-factory/recursive-factory-updater --record-deployed C
+   systemctl --user enable --now recursive-factory-updater.timer
+   ```
+7. **Switch it on in the app:** on the factory project's Autonomy page set **Deploying** to Automatically. Until then every pass reports `policy_off` and does nothing. **Merging to the main branch** set to Automatically lets the app move `main` itself (`lib/auto-update/main-move.ts`); without it the updater still works, but `main` only moves by hand.
+8. **Watch the first update:** the project page's **Server Updates** shows each pass; the log is `~/.local/state/recursive-factory-updater/updater.log`.
+
+**Backing out of the installation:** `systemctl --user disable --now recursive-factory-updater.timer`, then deploy as before from `/home/josh/Recursive-Factory` (`scripts/deploy-web.sh` there). The project name, volumes and folders are the same, so the app comes back with its data. `~/rf-deploy` and the state folder can stay or be removed by a person.
+
+**Deploys by hand afterwards** go through the lock: either from `~/rf-deploy` as in step 5, or from `/home/josh/Recursive-Factory`, whose own `.data/deploy.lock` is the same file as `DATA_DIR/deploy.lock` and whose `./.data` folders are the live ones. After any deploy by hand, run `--record-deployed <commit>` with `~/rf-deploy` at that commit; until then the updater waits (`hand_deploy_seen`).
+
+## Configuration
 
 `~/.config/recursive-factory/updater.conf` holds `KEY=VALUE` lines (no quotes, no spaces around `=`; `#` starts a comment line). It is read, never run.
 
 | Key | Meaning | Default |
 |---|---|---|
-| `DEPLOY_CHECKOUT` | absolute path of the deploy checkout | required |
+| `DEPLOY_CHECKOUT` | absolute path of the updater's own checkout | required |
 | `COMPOSE_PROJECT` | the compose project name, as `docker compose ls` shows it | required |
 | `GITHUB_REPO` | `owner/name` on GitHub, for the CI results (read without a credential: the repository is public) | required |
 | `HOST_PORT` | the app's port (`RF_HOST_PORT` in `.env`); the login page is checked on `127.0.0.1` there | required |
+| `DATA_DIR` | the host folder with `logs`, `updater-status` and `deploy.lock`; must exist, belong to this account and not be writable by others | `<DEPLOY_CHECKOUT>/.data` |
 | `BRANCH` | the branch the server deploys from | `main` |
 | `REMOTE_URL` | where `main` is fetched from, without a credential | `https://github.com/<GITHUB_REPO>.git` |
 | `FACTORY_PROJECT_ID` | the factory's own project | `p-recursive-factory` |
@@ -42,6 +84,7 @@ install -m 600 /dev/null ~/.config/recursive-factory/updater.conf
 | `QUIESCE_AFTER_MINUTES`, `QUIESCE_LIMIT_MINUTES`, `COOLDOWN_MINUTES` | busy this long before the app is asked to start nothing new; how long that lasts; the pause after giving up | `60`, `90`, `180` |
 | `WATCH_MINUTES` | probation after the checks | `10` |
 | `BUILD_TIMEOUT_MINUTES` | the image build's limit | `45` |
+| `SCHEDULER_WAIT_SECONDS` | how long the checks wait for a scheduler job after the start | `420` |
 | `MAX_FAILURES` | failed updates in a row before it stops | `3` |
 
 `~/.config/systemd/user/recursive-factory-updater.service`:
@@ -53,8 +96,10 @@ Description=Recursive Factory host updater
 [Service]
 Type=oneshot
 ExecStart=%h/.local/lib/recursive-factory/recursive-factory-updater
-TimeoutStartSec=6h
+TimeoutStartSec=26h
 ```
+
+One pass can wait up to 12 hours for an agent turn when the agent host is replaced, and up to 12 hours more when going back replaces it again; 26 hours covers both. If systemd stops a pass anyway, the next pass finishes or undoes the update from its saved step.
 
 `~/.config/systemd/user/recursive-factory-updater.timer`:
 
@@ -70,12 +115,6 @@ RandomizedDelaySec=20
 WantedBy=timers.target
 ```
 
-```bash
-systemctl --user daemon-reload
-~/.local/lib/recursive-factory/recursive-factory-updater --record-deployed <the commit that runs now>
-systemctl --user enable --now recursive-factory-updater.timer
-```
-
 `--record-deployed` checks that the checkout is clean and at that commit, and records the running app and agent-host images. **Run it after every deploy by hand**; until then the updater does nothing ("changed by hand").
 
 ## A normal update, minute by minute
@@ -83,48 +122,52 @@ systemctl --user enable --now recursive-factory-updater.timer
 The timer looks every 5 minutes. When `main` has a newer commit:
 
 - **Minute 0 to CI:** the commit waits until every CI run on it has passed (`ci_waiting`). The updater reads the results from GitHub without a credential.
-- **While the app is busy:** it waits (`busy`). After 60 minutes busy it asks the app to start nothing new (`quiescing`): no plan, new session, resumed session or new check of finished work starts; what runs finishes, and merges, reviews, scheduled jobs and a person's message to an agent still go on. After 90 more minutes it gives up and lets the app work again for 3 hours.
+- **While the app is busy:** it waits (`busy`). After 60 minutes busy it asks the app to start nothing new (`quiescing`): no plan or planning job, new or resumed session, check of finished work, merge, scheduled job (except the updater's notices), playbook run or owners' review, or workflow step starts; what runs finishes. A person can still write to an agent, and the updater waits for that turn too. Sessions queued for a merge stay queued and do not count as busy. After 90 more minutes it gives up and lets the app work again for 3 hours.
 - **The app is idle (minute 0 of the update):** free disk is checked, the app is asked to start nothing new for the update's length, and the checkout moves to the commit.
 - **Minutes 0 to about 10:** `docker build` of the new image under a temporary tag. The old app keeps serving.
-- **About 10:** the database is backed up inside the app container (SQLite's backup), and the copy is opened and checked. The app is asked once more whether anything runs (a merge, a review, a job or a turn that started during the build); if so, the update stops before the switch and waits again (`quiescing`, and `gave_up_waiting` after 150 minutes).
+- **About 10:** the database is backed up inside the app container (SQLite's backup), and the copy is opened and checked. The app is asked once more whether anything runs (a turn a person started, or work that began before the request and still runs); if so, the checkout goes back, the update stops before the switch and waits again (`quiescing`, and `gave_up_waiting` 150 minutes after it first found the app busy). That is not a failure of the commit.
 - **About 10, for about a minute:** the app container is replaced with the new image. **In a normal update this is the only time the app is away**, while the new version starts and upgrades the data. The agent host keeps running, so agents are not touched.
 - **About 11 to 18:** checks: running, the login page on `127.0.0.1`, the data version, a scheduler job that ran after the start (up to 7 minutes), the agent host, the token isolation check and the network check.
-- **Only if the agent host's code changed:** it is drained (with no turn running, this is quick; it waits up to 12 hours for a turn rather than cut it off), replaced and resumed. Turns pause and resume, as in `AGENT_HOST.md`, "Updating the host".
+- **Only if the agent host's code changed:** it is drained (with no turn running, this is quick; it waits up to 12 hours for a turn rather than cut it off), replaced and resumed, then the network check runs again. Turns pause and resume, as in `AGENT_HOST.md`, "Updating the host". The drain does not ask the app first; a turn that a person started during the checks is paused at its end and resumed.
 - **About 18 to 28:** probation: the same container must keep running without a restart, and the login page must answer.
-- **About 28:** recorded as deployed; `recursive-factory:local` points to the new image; old images and backups are pruned; the app may start new work again (`up_to_date`).
+- **About 28:** recorded as deployed; `recursive-factory:local` points to the new image; old images and backups are pruned (copies of failed versions are kept and counted); the app may start new work again (`up_to_date`).
+
+**How long the app is away:** about one minute, while the new app container starts and upgrades the data. Agents keep working in the agent host meanwhile. From the request to start nothing new until the end of the watch (about 28 minutes, longer while the app was busy) no new work starts. When the agent host is replaced, each running turn pauses at its end for the time the replace takes (seconds to a minute).
 
 ## When something fails
 
-Any failed check goes back: the newer version holds new tasks in every project, the app stops (if it does not stop, the database is left alone and updates stop), the checkout goes back to the earlier commit, the database goes back to the backup **only if its data version changed** (what the newer version wrote is kept as `backups/failed-<time>-<commit>.sqlite` in the data volume), the earlier image starts and holds new tasks again, the earlier agent host comes back if the new one may have replaced it, and the network check runs again. If the database cannot be put back or the earlier version does not start, the newer version starts again with new tasks held, so that one of them runs, and updates stop; if that fails too, the app stays away until a person deploys by hand. The page lists the update with its reason, and one notice says what happened and what to do. The commit is never tried again by itself.
+Any failed check goes back: the newer version holds new tasks in every project, the app stops (if it does not stop, the database is left alone and updates stop), the checkout goes back to the earlier commit, the database goes back to the backup **only if its data version changed** (what the newer version wrote is kept as `backups/failed-<time>-<commit>.sqlite` in the data volume, and never deleted by the updater), the earlier image writes the holds into the database, the earlier app starts with new tasks held, the earlier agent host comes back if the new one may have replaced it, and the network check runs again. If the database cannot be put back or the earlier version does not start, the newer version starts again with its holds written first, so that one of them runs, and updates stop. If that fails too, no version runs: the pass reports `nothing_running` and fails, so `systemctl --user status recursive-factory-updater` shows it failed with the reason in the journal, and later passes start nothing until a person deploys by hand. The page lists the update with its reason, and one notice says what happened and what to do. The commit is never tried again by itself. A cut at any step (crash, restart, power cut) is finished or undone by the next pass.
 
 | Message (outcome) | What to do |
 |---|---|
 | The last update failed … (`rolled_back`) | Read the notice. New tasks are held in every project: release the hold on the Autonomy page once you have looked. If the database was put back, records written by the newer version are only in the saved copy. A newer commit on `main` is tried by itself. |
 | Automatic updates stopped after three failed updates (`stopped_after_failures`) | Find out why, then `recursive-factory-updater --clear-failures`. After a failed rollback, first check that the app runs and which version (`docker compose ps`), deploy by hand if needed, then `--record-deployed`. |
-| … changes files that run on the server itself (`needs_person`) | Read the change (`git -C <checkout> diff <recorded>..<commit> -- docker-compose.yml Dockerfile .dockerignore scripts .github .data`). Anything tracked under `.data` should be refused: it can replace a folder compose mounts. If you accept it: `recursive-factory-updater --accept <commit>`. Even then nothing starts while a mounted folder is a link (`unsafe_mounts`). |
+| No version of the app was running (`nothing_running`) | Deploy by hand (above), then `--record-deployed`. The updater starts nothing by itself. |
+| … changes files that run on the server itself (`needs_person`) | Read the change: `git -C ~/rf-deploy diff <recorded>..<commit> -- 'docker-compose*.yml' 'compose*.yml' 'Dockerfile*' .dockerignore '.env*' '*/.env*' scripts .github .data`, and `git -C ~/rf-deploy diff --raw <recorded>..<commit> \| grep -E ' (120000\|160000) '` for links and submodules. A link or anything tracked under `.data` should be refused. If you accept it: `recursive-factory-updater --accept <commit>`. Even then nothing starts while a mounted folder is a link or others can write it (`unsafe_mounts`). |
 | The running version was changed by hand (`hand_deploy_seen`) | `--record-deployed <commit>` after making the checkout match. |
 | main no longer contains the running version (`main_rewritten`) | Someone rewrote `main`. Decide by hand; the updater never goes back by itself. |
 | GitHub CI did not pass (`ci_failed`), waits for CI (`ci_waiting`) | Nothing; a newer commit is tried by itself. |
 | could not reach GitHub (`github_unreachable`) | Nothing; it tries again. |
 | Not enough free disk space (`disk_low`) | Free space. The updater prunes only its own images and backups. |
-| could not check (`check_failed`) | Read the log. |
+| could not check (`check_failed`) | Read the log. Every pass that stops on an error says so there ("the pass stopped early"). |
+| Copies of the database left by failed updates: N (M MB) | They can hold records no other copy has. Keep them until you have looked; delete them in the data volume's `backups` folder when you decide to. |
 | has not reported since … | `systemctl --user status recursive-factory-updater.timer`, then the log. |
 
 ## How to stop it
 
 - On the page: **Deploying: Ask me** on the factory's Autonomy page. The next pass does nothing (`policy_off`).
-- On the server: `recursive-factory-updater --off` (and `--on` again). An update that already runs finishes or is undone first.
+- On the server: `recursive-factory-updater --off` (and `--on` again). It takes no lock, so it works while a pass runs; an update that already runs finishes or is undone first.
 - Entirely: `systemctl --user disable --now recursive-factory-updater.timer`.
 
-A deploy by hand while it is installed: run it with the deploy lock, from the deploy checkout (`scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh` take it themselves), or wrap another command in `flock -n <checkout>/.data/deploy.lock <command>`. Then `--record-deployed`.
+A deploy by hand while it is installed: run it with the deploy lock (`scripts/deploy-web.sh` and `scripts/deploy-agent-host.sh` take it themselves: `RF_DEPLOY_LOCK`, or `.data/deploy.lock` of their checkout), or wrap another command in `flock -n <DATA_DIR>/deploy.lock <command>`. Then `--record-deployed`.
 
 ## Log and files
 
 - Log: `<STATE_DIR>/updater.log` (commits, outcomes, steps, why a pass stopped; rotated at 5 MB). The build's output is in `last-build.log`, the network check's in `last-network-check.log`.
 - `<STATE_DIR>/phase`: the update in progress; the next pass finishes or undoes it. Do not edit it.
 - `<STATE_DIR>/deployed`, `previous`, `failed`, `failures`, `accepted`, `history.json`.
-- For the app (read-only mount): `<checkout>/.data/updater-status/status.json`, `history.json` and, while it waits for the app, `quiesce.json`.
-- It refuses to run as root, and refuses a config file, state folder, checkout or status folder that others can write.
+- For the app (read-only mount): `<DATA_DIR>/updater-status/status.json` (with the count and size of saved copies), `history.json` and, while it waits for the app, `quiesce.json`.
+- It refuses to run as root, and refuses a config file, state folder, checkout, `DATA_DIR` or status folder that others can write.
 - Children run with an empty environment, without the caller's Docker or git settings. It never opens `.env`; `docker compose` reads it.
 
 ## After an update of the updater

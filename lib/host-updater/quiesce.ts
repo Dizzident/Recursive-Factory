@@ -2,8 +2,10 @@
  * The host updater's request that the app start nothing new (docs/HOST_UPDATER.md): `quiesce.json` in the folder the
  * updater writes and the app mounts read-only. While it holds, every project counts as paused (no plan, no new session,
  * `isDispatchPaused`), and the app takes the agent host as away for new work (no resumed or recovered session, no new
- * check of finished work, lib/agent-host/backoff.ts). Running turns, merges, reviews and scheduled jobs go on, and a
- * person can still write to an agent. Nothing is stopped or cut off.
+ * check of finished work, lib/agent-host/backoff.ts), and no merge (`runIntegration`), scheduled job other than the ones
+ * marked `duringUpdate` (`runDueJobsOnce`), playbook run or owners' review (`startPlaybookRun`), workflow step
+ * (`advanceRun`) or planning job (`queuePlanJob`) starts. Each reads the request when it would start: what already runs
+ * goes on, and a person can still write to an agent. Nothing is stopped or cut off.
  *
  * Fails open: a file that is missing, cannot be read, is in the future, has ended or asks for longer than three hours
  * counts as no request, so a stale or planted file cannot stop the app for long. The updater then simply finds the app

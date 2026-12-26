@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
 import { carryEscalations, linesForAgent } from "@/lib/autonomy/carried-escalations";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
@@ -216,6 +217,12 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
       return outcomes;
     }
     for (let next = queuedSessions(projectId)[0]; next; next = queuedSessions(projectId)[0]) {
+      // While the host updater waits to replace the app, no merge starts: the session stays queued, and the autopilot's
+      // scan picks it up once the request ends (lib/host-updater/quiesce.ts). finishRun pushes nothing while one is queued.
+      if (isUpdateQuiesced()) {
+        logger.info("integration waits for the server update", { projectId, sessionId: next.id });
+        break;
+      }
       const prepared = await prepareIntegrationWorktree(projectId, parent.defaultBranch, deps);
       if (!prepared.ok) {
         logger.error("integration worktree unavailable", { projectId, reason: prepared.reason });

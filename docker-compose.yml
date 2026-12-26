@@ -49,9 +49,11 @@ services:
       - rf_homes:/srv/recursive-factory/homes
       # The agent host's control socket (root-only, 0600 in a 0700 folder). Both containers run as root.
       - rf_run:/srv/recursive-factory/run
-      - ./.data/logs:/srv/recursive-factory/logs
+      # Host folders: the host updater names them from its own config (DATA_DIR in docs/HOST_UPDATER.md), so that nothing
+      # in its checkout decides what the containers reach on the host; a deploy by hand uses the defaults, as before.
+      - ${RF_HOST_LOGS_DIR:-./.data/logs}:/srv/recursive-factory/logs
       # Written by the host updater on the server, read-only here (docs/HOST_UPDATER.md).
-      - ./.data/updater-status:/srv/recursive-factory/updater-status:ro
+      - ${RF_HOST_UPDATER_STATUS_DIR:-./.data/updater-status}:/srv/recursive-factory/updater-status:ro
     # Loopback by default: only this host reaches the app. Put a TLS proxy in front, or set RF_HOST_BIND in .env to open it.
     # The second entry keeps the app on loopback at the same port when RF_HOST_BIND names another address (the host
     # updater checks the login page there). When RF_HOST_BIND is unset or 127.0.0.1 the two are the same, and compose
@@ -99,7 +101,7 @@ services:
       - rf_data:/srv/recursive-factory/data
       - rf_homes:/srv/recursive-factory/homes
       - rf_run:/srv/recursive-factory/run
-      - ./.data/logs:/srv/recursive-factory/logs
+      - ${RF_HOST_LOGS_DIR:-./.data/logs}:/srv/recursive-factory/logs
     healthcheck:
       test: ["CMD", "node", "-e", "require('net').connect('/srv/recursive-factory/run/agent-host.sock').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
       interval: 15s

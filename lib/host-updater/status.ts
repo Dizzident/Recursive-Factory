@@ -29,7 +29,8 @@ export const UPDATER_OUTCOMES = [
   "hand_deploy_seen",
   "main_rewritten",
   "disk_low",
-  "check_failed"
+  "check_failed",
+  "nothing_running"
 ] as const;
 export type UpdaterOutcome = (typeof UPDATER_OUTCOMES)[number];
 
@@ -42,6 +43,9 @@ export interface UpdaterReport {
   deployed: string | null;
   /** Whether the candidate has another data schema version than the running app. */
   schemaChanged: boolean | null;
+  /** Copies of the database that failed versions left (`failed-*`): kept until a person deletes them. */
+  savedCopies: number;
+  savedCopiesMb: number;
 }
 
 export type UpdaterStatus = { state: "missing" } | { state: "rejected" } | { state: "report"; stale: boolean; report: UpdaterReport };
@@ -104,12 +108,12 @@ export type UpdaterHistory = { state: "missing" } | { state: "rejected" } | { st
 
 /** Twelve runs of the 5-minute timer. */
 export const UPDATER_STALE_MS = 60 * 60_000;
-/** An update reports "updating" once and nothing more until it ends: the build, the checks and the watch take up to two hours. */
-export const UPDATING_STALE_MS = 3 * 60 * 60_000;
+/** An update reports "updating" at each step; its longest step, the agent host's drain, waits up to 12 hours for a turn. */
+export const UPDATING_STALE_MS = 13 * 60 * 60_000;
 const MAX_BYTES = 1024;
 const MAX_HISTORY_BYTES = 16 * 1024;
 export const MAX_HISTORY = 20;
-const FIELDS = ["time", "outcome", "candidate", "deployed", "schemaChanged"];
+const FIELDS = ["time", "outcome", "candidate", "deployed", "schemaChanged", "savedCopies", "savedCopiesMb"];
 const RECORD_FIELDS = ["id", "from", "to", "startedAt", "endedAt", "result", "reason", "hostUpdated", "dataRestored", "savedCopy"];
 const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -151,13 +155,15 @@ export function pastTime(value: unknown, now: number): value is string {
 }
 
 function parseReport(text: string, now: number): UpdaterReport {
-  const { time, outcome, candidate, deployed, schemaChanged } = exactObject(JSON.parse(text), FIELDS);
+  const { time, outcome, candidate, deployed, schemaChanged, savedCopies, savedCopiesMb } = exactObject(JSON.parse(text), FIELDS);
   const commit = (entry: unknown) => entry === null || (typeof entry === "string" && COMMIT.test(entry));
   if (!pastTime(time, now)) throw new Error("bad time");
   if (!UPDATER_OUTCOMES.includes(outcome as UpdaterOutcome)) throw new Error("unknown outcome");
   if (!commit(candidate) || !commit(deployed)) throw new Error("bad commit");
   if (schemaChanged !== null && typeof schemaChanged !== "boolean") throw new Error("bad flag");
-  return { time, outcome: outcome as UpdaterOutcome, candidate: candidate as string | null, deployed: deployed as string | null, schemaChanged };
+  const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+  if (!count(savedCopies) || !count(savedCopiesMb)) throw new Error("bad count");
+  return { time, outcome: outcome as UpdaterOutcome, candidate: candidate as string | null, deployed: deployed as string | null, schemaChanged, savedCopies, savedCopiesMb };
 }
 
 function parseRecord(value: unknown, now: number): UpdateRecord {

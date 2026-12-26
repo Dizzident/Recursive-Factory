@@ -6,8 +6,9 @@
 # Runs as the operator's own account (in the docker group, not root), from a copy installed outside every checkout, on a
 # timer of that account (systemd --user). Never by an agent, a session or the app: none of them can write the copy, the
 # config or the state folder, or reach this account's timer. What a commit on `main` changes reaches the server only
-# through the image it builds and the files listed in HELD below (anything under .data included, whose folders compose
-# mounts), and a change to those waits for a person (--accept); the mounted folders are checked again before any start.
+# through the image it builds and the files listed in HELD below; a change to those, and any link or submodule a commit
+# adds, waits for a person (--accept). The folders the containers mount from the server come from this updater's config
+# (DATA_DIR), not from the checkout, and are checked before any container starts.
 #
 #   host-updater.sh [--config FILE]                        one pass (the timer runs this every 5 minutes)
 #   host-updater.sh [--config FILE] --record-deployed SHA  record the version that runs now, after a deploy by hand
@@ -90,6 +91,7 @@ HOST_PORT=""
 BRANCH=main
 FACTORY_PROJECT_ID=p-recursive-factory
 STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/recursive-factory-updater"
+DATA_DIR=""
 REMOTE_URL=""
 API_URL=https://api.github.com
 IMAGE_REPO=recursive-factory
@@ -109,7 +111,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   key="${BASH_REMATCH[1]}"
   value="${BASH_REMATCH[2]}"
   case "$key" in
-    DEPLOY_CHECKOUT | STATE_DIR) [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ ]] || die "$key must be an absolute path" ;;
+    DEPLOY_CHECKOUT | STATE_DIR | DATA_DIR) [[ "$value" =~ ^/[A-Za-z0-9._/-]+$ && "$value" != *..* ]] || die "$key must be an absolute path" ;;
     COMPOSE_PROJECT) [[ "$value" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || die "COMPOSE_PROJECT is not a compose project name" ;;
     GITHUB_REPO) [[ "$value" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}$ ]] || die "GITHUB_REPO must be owner/name" ;;
     HOST_PORT) [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] || die "HOST_PORT is not a port" ;;
@@ -128,8 +130,11 @@ while IFS= read -r line || [[ -n "$line" ]]; do
 done <"$config"
 [[ -n "$DEPLOY_CHECKOUT" && -n "$COMPOSE_PROJECT" && -n "$GITHUB_REPO" && -n "$HOST_PORT" ]] || die "DEPLOY_CHECKOUT, COMPOSE_PROJECT, GITHUB_REPO and HOST_PORT must be set"
 [[ -n "$REMOTE_URL" ]] || REMOTE_URL="https://github.com/$GITHUB_REPO.git"
-# The app asks for no longer than three hours (lib/host-updater/quiesce.ts): the wait, the build and the checks fit.
-((QUIESCE_LIMIT_MINUTES + BUILD_TIMEOUT_MINUTES + WATCH_MINUTES + 20 <= 180)) || die "QUIESCE_LIMIT_MINUTES, BUILD_TIMEOUT_MINUTES and WATCH_MINUTES add up to more than the app accepts"
+# The app accepts a request to start nothing new of at most three hours (lib/host-updater/quiesce.ts). The wait fits in
+# one, and so do the build, the scheduler's wait, the watch and an hour for the backup and the other checks; the request
+# is made longer at each step of an update, up to three hours from its start.
+((QUIESCE_LIMIT_MINUTES <= 180 && BUILD_TIMEOUT_MINUTES + WATCH_MINUTES + SCHEDULER_WAIT_SECONDS / 60 + 60 <= 180)) ||
+  die "QUIESCE_LIMIT_MINUTES, or BUILD_TIMEOUT_MINUTES, WATCH_MINUTES and SCHEDULER_WAIT_SECONDS, are more than the app accepts"
 
 # --- State folder, log and locks ---
 mkdir -p -m 700 -- "$STATE_DIR"
@@ -140,21 +145,38 @@ chmod 600 "$STATE_DIR/updater.log"
 if (($(stat -c %s -- "$STATE_DIR/updater.log") > 5000000)); then mv -f -- "$STATE_DIR/updater.log" "$STATE_DIR/updater.log.1"; fi
 LOG="$STATE_DIR/updater.log"
 
+# The server's off switch needs no lock: it takes effect at the next pass, and an update that runs finishes or is undone.
+case "$command" in
+  off)
+    put_off() { printf '%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >"$STATE_DIR/off.tmp" && mv -f -T -- "$STATE_DIR/off.tmp" "$STATE_DIR/off"; }
+    put_off
+    log "switched off on the server"
+    echo "Automatic updates are off. An update already running finishes or is undone first."
+    exit 0
+    ;;
+  on)
+    rm -f -- "$STATE_DIR/off"
+    log "switched on on the server"
+    echo "Automatic updates are on."
+    exit 0
+    ;;
+esac
+
 [[ -d "$DEPLOY_CHECKOUT/.git" && ! -L "$DEPLOY_CHECKOUT" ]] && private_to_us "$DEPLOY_CHECKOUT" || die "the deploy checkout must be a git checkout of this user that others cannot write"
-DATA_DIR="$DEPLOY_CHECKOUT/.data"
+# The folders the containers mount from the server (docker-compose.yml: RF_HOST_LOGS_DIR, RF_HOST_UPDATER_STATUS_DIR)
+# and the deploy lock: from this config, so that nothing a commit contains decides what the containers reach on the host.
+if [[ -z "$DATA_DIR" ]]; then
+  DATA_DIR="$DEPLOY_CHECKOUT/.data"
+  if [[ ! -e "$DATA_DIR" ]]; then mkdir -m 755 -- "$DATA_DIR"; fi
+fi
 STATUS_DIR="$DATA_DIR/updater-status"
-if [[ ! -e "$DATA_DIR" ]]; then mkdir -m 755 -- "$DATA_DIR"; fi
-if [[ ! -e "$STATUS_DIR" ]]; then mkdir -m 700 -- "$STATUS_DIR"; fi
-private_to_us "$DATA_DIR" && private_to_us "$STATUS_DIR" || die "the checkout's .data and .data/updater-status must be folders of this user that others cannot write"
-# The folders compose mounts from the checkout (docker-compose.yml): the updater's own, and never links. A commit that
-# tracks one is held (HELD); this looks again after every checkout and before every container starts.
+if [[ -d "$DATA_DIR" && ! -L "$DATA_DIR" && ! -e "$STATUS_DIR" && ! -L "$STATUS_DIR" ]]; then mkdir -m 700 -- "$STATUS_DIR"; fi
+private_to_us "$DATA_DIR" && private_to_us "$STATUS_DIR" || die "DATA_DIR and its updater-status folder must be folders of this user that others cannot write: $DATA_DIR"
+# The mounted folders are this user's and never links: looked at again before every container starts.
 mounts_ok() {
-  local sub
   private_to_us "$DATA_DIR" && private_to_us "$STATUS_DIR" || return 1
-  for sub in logs test-logs updater-status; do
-    [[ ! -L "$DATA_DIR/$sub" ]] || return 1
-    [[ ! -e "$DATA_DIR/$sub" || -d "$DATA_DIR/$sub" ]] || return 1
-  done
+  [[ ! -L "$DATA_DIR/logs" ]] || return 1
+  [[ ! -e "$DATA_DIR/logs" || -d "$DATA_DIR/logs" ]] || return 1
 }
 
 exec 9>>"$STATE_DIR/lock"
@@ -193,7 +215,13 @@ HOST_IMAGE=""
 compose_() {
   local seconds="$1"
   shift
-  clean RF_APP_IMAGE="${APP_IMAGE:-$IMAGE_REPO:local}" RF_AGENT_HOST_IMAGE="${HOST_IMAGE:-$IMAGE_REPO:local}" timeout --kill-after=10 "$seconds" \
+  # A container that compose creates mounts the host folders: only while they are this user's and not links.
+  if [[ "$1" == run || "$1" == up ]] && ! mounts_ok; then
+    log "a folder compose mounts is a link or not the updater's own: nothing is started"
+    return 1
+  fi
+  clean RF_APP_IMAGE="${APP_IMAGE:-$IMAGE_REPO:local}" RF_AGENT_HOST_IMAGE="${HOST_IMAGE:-$IMAGE_REPO:local}" \
+    RF_HOST_LOGS_DIR="$DATA_DIR/logs" RF_HOST_UPDATER_STATUS_DIR="$STATUS_DIR" timeout --kill-after=10 "$seconds" \
     docker compose --project-name "$COMPOSE_PROJECT" --project-directory "$DEPLOY_CHECKOUT" -f "$DEPLOY_CHECKOUT/docker-compose.yml" "$@" 2>/dev/null
 }
 curl_() { clean timeout --kill-after=5 40 curl --silent --show-error --max-time 30 "$@" 2>/dev/null; }
@@ -235,10 +263,14 @@ candidate=""
 schema_changed=null
 quoted() { if [[ -n "$1" ]]; then printf '"%s"' "$1"; else printf 'null'; fi; }
 report() { # <outcome>
-  local tmp
+  local tmp copies=0 megabytes=0
+  if [[ "$(get saved_copies)" =~ ^([0-9]{1,6})\ ([0-9]{1,9})$ ]]; then
+    copies="${BASH_REMATCH[1]}"
+    megabytes="${BASH_REMATCH[2]}"
+  fi
   tmp="$(mktemp "$STATUS_DIR/.status.XXXXXX")" || fatal "the status file could not be saved"
-  printf '{"time":"%s","outcome":"%s","candidate":%s,"deployed":%s,"schemaChanged":%s}\n' \
-    "$(iso "$(now)")" "$1" "$(quoted "$candidate")" "$(quoted "$REC_COMMIT")" "$schema_changed" >"$tmp" &&
+  printf '{"time":"%s","outcome":"%s","candidate":%s,"deployed":%s,"schemaChanged":%s,"savedCopies":%s,"savedCopiesMb":%s}\n' \
+    "$(iso "$(now)")" "$1" "$(quoted "$candidate")" "$(quoted "$REC_COMMIT")" "$schema_changed" "$copies" "$megabytes" >"$tmp" &&
     chmod 600 "$tmp" && mv -f -T -- "$tmp" "$STATUS_DIR/status.json" || {
     rm -f -- "$tmp"
     fatal "the status file could not be saved"
@@ -264,7 +296,7 @@ print(json.dumps({"updates": (updates + [entry])[-20:]}, separators=(",", ":")))
 '
 record_update() { # <result> <reason or ""> <data restored 0/1> <saved copy or "">
   python3 -I -S -c "$HISTORY_PY" "$STATE_DIR/history.json" "$P_id" "$P_from" "$P_to" "$(iso "$P_started")" "$(iso "$(now)")" "$1" "$2" \
-    "$([[ "$P_host" == replaced ]] && echo 1 || echo 0)" "$3" "$4" >"$STATE_DIR/history.json.tmp" || die "the list of updates could not be written"
+    "$([[ "$P_host" == replaced || "$P_host" == resumed ]] && echo 1 || echo 0)" "$3" "$4" >"$STATE_DIR/history.json.tmp" || die "the list of updates could not be written"
   mv -f -T -- "$STATE_DIR/history.json.tmp" "$STATE_DIR/history.json"
   cp -- "$STATE_DIR/history.json" "$STATUS_DIR/.history.tmp" && chmod 600 "$STATUS_DIR/.history.tmp" && mv -f -T -- "$STATUS_DIR/.history.tmp" "$STATUS_DIR/history.json"
   log "update id=$P_id from=$P_from to=$P_to result=$1 reason=${2:-none} restored=$3"
@@ -282,6 +314,13 @@ read_quiesce() {
   [[ "$text" =~ ^([0-9]{1,12})\ ([0-9]{1,12})$ ]] || return 1
   Q_SINCE="${BASH_REMATCH[1]}"
   Q_UNTIL="${BASH_REMATCH[2]}"
+}
+# A request in force now: neither ended nor in the future (a clock that went back).
+quiesce_active() {
+  local t
+  read_quiesce || return 1
+  t="$(now)"
+  ((Q_SINCE <= t && t < Q_UNTIL))
 }
 write_quiesce() { # <since> <until>, epoch seconds
   printf '{"since":"%s","until":"%s"}\n' "$(iso "$1")" "$(iso "$2")" >"$STATUS_DIR/.quiesce.tmp"
@@ -322,11 +361,7 @@ S_BUSY=""
 S_SCHEDULER=""
 APP_ID=""
 APP_STARTED=""
-compose_up() { # <service>: started on $APP_IMAGE / $HOST_IMAGE, only while the mounted folders are safe
-  mounts_ok || {
-    log "a folder compose mounts from the checkout is a link or not the updater's own: nothing is started"
-    return 1
-  }
+compose_up() { # <service>: started on $APP_IMAGE / $HOST_IMAGE, only while the mounted folders are safe (compose_)
   compose_ 300 up -d --no-deps --no-build --force-recreate "$1" >/dev/null
 }
 container_of() { # <service>
@@ -366,7 +401,11 @@ app_state() { # [all]: with "all", turns that ended during the quiet time count 
   state="$(state_of "$APP_ID")" || return 1
   APP_STARTED="${state##* }"
   local args=(--project "$FACTORY_PROJECT_ID" --since "$(iso "$APP_STARTED")" --format 2)
-  if [[ "${1:-}" != all ]] && read_quiesce; then args+=(--quiet-since "$(iso "$Q_SINCE")"); fi
+  # While a request holds, sessions queued for a merge wait (runIntegration starts none), so they do not count as busy.
+  if quiesce_active; then
+    args+=(--gated)
+    if [[ "${1:-}" != all ]]; then args+=(--quiet-since "$(iso "$Q_SINCE")"); fi
+  fi
   out="$(compose_ 120 exec -T app node scripts/host-updater-state.mjs "${args[@]}" | head -c 4096)" || return 1
   out="$(python3 -I -S -c "$STATE_PY" "$FACTORY_PROJECT_ID" <<<"$out")" || return 1
   read -r S_DEPLOY S_VERSION S_BUSY S_SCHEDULER <<<"$out"
@@ -379,17 +418,25 @@ schema_at() { # <commit>: CURRENT_DATA_SCHEMA_VERSION in that commit, or nothing
   local text
   text="$(git_ show "$1:lib/mock-db.ts")" || return 0
   [[ $'\n'"$text" =~ $'\n'export\ const\ CURRENT_DATA_SCHEMA_VERSION\ =\ \"([0-9]+)\" ]] && printf '%s' "${BASH_REMATCH[1]}"
+  return 0
 }
 # Files that run on the server itself, outside the image: compose reads the compose file and .env files, docker builds
 # with the Dockerfile and .dockerignore, this updater and the deploy scripts run here, the network check runs here, and
 # the CI workflows decide what "passed CI" means. Anything tracked under .data could replace a folder compose mounts
 # from the checkout (a link to a host folder, mounted read-write by the root Docker daemon). A change to any of them is
 # deployed only after a person's --accept.
-HELD='^(docker-compose[^/]*\.ya?ml|compose[^/]*\.ya?ml|Dockerfile[^/]*|\.dockerignore|scripts/host-updater[^/]*|scripts/deploy-[^/]*|scripts/check-agent-host-network\.sh|\.github/.*|\.data(/.*)?)$|(^|/)\.env[^/]*$'
+HELD='^(docker-compose[^/]*\.ya?ml|compose[^/]*\.ya?ml|Dockerfile[^/]*|\.dockerignore|scripts/host-updater[^/]*|scripts/deploy-[^/]*|scripts/check-agent-host-network\.sh|\.github(/.*)?|\.data(/.*)?)$|(^|/)\.env[^/]*$'
 held_changes() { # <from> <to>: prints the held files that differ; fails when git cannot tell
   local names
   names="$(git_ diff --name-only --no-renames -z "$1" "$2" | tr '\0' '\n')" || return 1
   printf '%s\n' "$names" | grep -E "$HELD" || true
+}
+# Links and submodules a commit adds or changes anywhere: a link can point a held file or a folder outside the checkout,
+# and a submodule brings code from elsewhere. Each waits for a person too.
+link_changes() { # <from> <to>: prints their paths; fails when git cannot tell
+  local raw
+  raw="$(git_ diff --raw --no-renames --no-abbrev -z "$1" "$2" | tr '\0' '\n')" || return 1
+  printf '%s\n' "$raw" | awk '/^:/ { mode = $2; next } mode == "120000" || mode == "160000" { print; mode = "" } { mode = "" }'
 }
 # success, pending, failed or unreachable: every push run of the CI workflow on exactly this commit, on main or
 # rf/integration of this repository (not a fork), as GitHub reports its newest attempt. All must have finished with
@@ -429,10 +476,13 @@ BACKUP_JS='const fs=require("fs"),path=require("path"),D=require("better-sqlite3
 VERSION_JS='const D=require("better-sqlite3");try{const d=new D(process.env.RF_DB_PATH,{readonly:true,fileMustExist:true});const v=d.prepare("SELECT value FROM metadata WHERE key=?").get("data_schema_version")?.value;d.close();if(!/^[1-9][0-9]*$/.test(String(v)))throw 0;console.log(v)}catch{process.exit(1)}'
 # Keeps what the new version wrote as a copy, then puts the backup in place of the database (and drops its WAL files).
 RESTORE_JS='const fs=require("fs"),path=require("path"),D=require("better-sqlite3");(async()=>{process.umask(0o077);const[name,copyName]=process.argv.slice(1);if(!/^auto-update-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(name)||!/^failed-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(copyName))throw 0;const db=process.env.RF_DB_PATH,dir=path.join(path.dirname(db),"backups"),backup=path.join(dir,name),copy=path.join(dir,copyName);const b=new D(backup,{readonly:true,fileMustExist:true});if(b.pragma("integrity_check",{simple:true})!=="ok")throw 0;b.close();if(fs.existsSync(db)&&!fs.existsSync(copy)){const c=new D(db,{fileMustExist:true});await c.backup(copy);c.close();fs.chmodSync(copy,0o600)}const tmp=db+".restore-tmp";fs.copyFileSync(backup,tmp);fs.chmodSync(tmp,0o600);for(const s of["-wal","-shm"]){try{fs.unlinkSync(db+s)}catch(e){if(e.code!=="ENOENT")throw e}}fs.renameSync(tmp,db);const r=new D(db,{readonly:true});const v=r.prepare("SELECT value FROM metadata WHERE key=?").get("data_schema_version")?.value;r.close();console.log("restored "+v)})().catch(()=>{console.error("restore failed");process.exit(1)})'
-# Our own backups only: the newest three, and the one to keep (the last known good); copies of failed versions, three.
-PRUNE_JS='const fs=require("fs"),path=require("path");const keep=process.argv[1]||"";const dir=path.join(path.dirname(process.env.RF_DB_PATH),"backups");let n=0;for(const re of[/^auto-update-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/,/^failed-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/]){const names=fs.readdirSync(dir).filter(f=>re.test(f)).sort().reverse();for(const f of names.slice(3))if(f!==keep){fs.unlinkSync(path.join(dir,f));n++}}console.log("pruned "+n)'
+# Our own backups only: the newest three, and the one to keep (the last known good). Copies of failed versions are kept
+# and counted: they can hold records no other copy has, and deleting them is a person's decision.
+PRUNE_JS='const fs=require("fs"),path=require("path");const keep=process.argv[1]||"";const dir=path.join(path.dirname(process.env.RF_DB_PATH),"backups");let n=0,c=0,b=0;const all=fs.existsSync(dir)?fs.readdirSync(dir):[];const names=all.filter(f=>/^auto-update-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(f)).sort().reverse();for(const f of names.slice(3))if(f!==keep){fs.unlinkSync(path.join(dir,f));n++}for(const f of all.filter(f=>/^failed-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{12}\.sqlite$/.test(f))){c++;b+=fs.statSync(path.join(dir,f)).size}console.log("pruned "+n+" copies "+c+" bytes "+b)'
 
-# --- An update in progress: "<key>=<value>" lines, rewritten whole at each step ---
+# --- An update in progress: "<key>=<value>" lines, rewritten whole before each step ---
+# Every step is written down before it runs and is safe to run again, so that a pass cut off anywhere (a crash, a restart,
+# a power cut, systemd's limit) is finished or undone by the next pass from what is written here.
 P_phase=""
 P_id=""
 P_from=""
@@ -445,9 +495,11 @@ P_backup=""
 P_oldschema=""
 P_newschema=""
 P_host=""
-P_attempt=""
 P_reason=""
-P_FIELDS=(phase id from to started new oldapp oldhost backup oldschema newschema host attempt reason)
+P_copy=""
+P_restored=""
+P_result=""
+P_FIELDS=(phase id from to started new oldapp oldhost backup oldschema newschema host reason copy restored result)
 save_phase() { # <phase>
   P_phase="$1"
   local text="" field var
@@ -459,6 +511,8 @@ save_phase() { # <phase>
   mv -f -T -- "$STATE_DIR/phase.tmp" "$STATE_DIR/phase"
   log "phase=$1 id=$P_id"
   renew_quiesce
+  # The page sees each step: a long step (the build, a drain) is what keeps it at "updating".
+  [[ "$1" == ending || "$1" == yield ]] || report updating
 }
 load_phase() {
   [[ -f "$STATE_DIR/phase" ]] || return 1
@@ -470,8 +524,9 @@ load_phase() {
     [[ " ${P_FIELDS[*]} " == *" $key "* ]] || die "the saved update cannot be read: $STATE_DIR/phase"
     printf -v "P_$key" '%s' "$value"
   done <"$STATE_DIR/phase"
-  [[ "$P_phase" =~ ^(build|backup|switch|started|host|watch|rollback)$ && "$P_from" =~ ^[0-9a-f]{40}$ && "$P_to" =~ ^[0-9a-f]{40}$ && "$P_started" =~ ^[0-9]+$ ]] ||
+  [[ "$P_phase" =~ ^(build|backup|yield|switch|started|host|watch|record|rollback|ending)$ && "$P_from" =~ ^[0-9a-f]{40}$ && "$P_to" =~ ^[0-9a-f]{40}$ && "$P_started" =~ ^[0-9]+$ ]] ||
     die "the saved update cannot be read: $STATE_DIR/phase"
+  [[ "$P_host" =~ ^(|changed|draining|replacing|replaced|resumed)$ ]] || die "the saved update cannot be read: $STATE_DIR/phase"
 }
 
 ctl() { # <seconds> <agent-host-ctl arguments...>: the app's control tool for the agent host
@@ -491,10 +546,26 @@ wait_login() { # <seconds>
     sleep 5
   done
 }
+# The app container runs this image (an image id) and is running.
+app_is() {
+  local id state
+  id="$(container_of app)" && [[ "$(image_of "$id")" == "$1" ]] && state="$(state_of "$id")" && [[ "${state%% *}" == true ]]
+}
+app_running() {
+  local id state
+  id="$(container_of app)" && state="$(state_of "$id")" && [[ "${state%% *}" == true ]]
+}
 network_check() {
   clean RF_APP_IMAGE="${APP_IMAGE:-$IMAGE_REPO:local}" RF_AGENT_HOST_IMAGE="${HOST_IMAGE:-$IMAGE_REPO:local}" \
+    RF_HOST_LOGS_DIR="$DATA_DIR/logs" RF_HOST_UPDATER_STATUS_DIR="$STATUS_DIR" \
     COMPOSE="docker compose --project-name $COMPOSE_PROJECT --project-directory $DEPLOY_CHECKOUT -f $DEPLOY_CHECKOUT/docker-compose.yml" DOCKER=docker \
     timeout --kill-after=10 600 bash "$DEPLOY_CHECKOUT/scripts/check-agent-host-network.sh" >"$STATE_DIR/last-network-check.log" 2>&1
+}
+# hold-for-rollback in a one-off container of the given image, on the database as it is now, before an app starts on it.
+hold_in_database() { # <image tag>
+  local code=0
+  APP_IMAGE="$1" compose_ 180 run --rm --no-deps -T --entrypoint node app dist/hold-for-rollback.js --hold-all >/dev/null || code=$?
+  log "hold-for-rollback in the database with $1 exit=$code"
 }
 FAIL=""
 # The new app, from its start: running, the login page, the data version, the scheduler, the agent host, the two checks.
@@ -547,27 +618,38 @@ checks() {
     return 1
   }
 }
-# The agent host on the new image, only when its code changed: drain (no turn runs: the app was idle and starts nothing),
-# replace, wait, resume (docs/AGENT_HOST.md, "Updating the host"). The drain waits up to 12 hours for a turn, so none is
-# cut off in practice.
+# The agent host on the new image, only when its code changed (docs/AGENT_HOST.md, "Updating the host"). The steps are
+# draining, replacing, replaced, resumed: each is saved before it runs and can run again. The drain pauses a turn only at
+# its end and waits up to 12 hours for it (the unit's limit is longer); resume-all also ends a drain.
 host_update() {
-  P_host=drained
-  save_phase host
-  ctl 43500 drain 43200 || return 1
-  HOST_IMAGE="$(tag_of "$P_new")"
-  # Saved before the replace: a crash in between is known to have may-be replaced it (host_back looks at the image).
-  P_host=replacing
-  save_phase host
-  compose_up agent-host || return 1
-  P_host=replaced
-  save_phase host
-  ctl 180 wait-ready 120 && ctl 600 resume-all && network_check
+  case "$P_host" in
+    changed | draining | replacing)
+      P_host=draining
+      save_phase host
+      ctl 43500 drain 43200 || return 1
+      P_host=replacing
+      save_phase host
+      HOST_IMAGE="$(tag_of "$P_new")"
+      compose_up agent-host || return 1
+      P_host=replaced
+      save_phase host
+      ;&
+    replaced)
+      HOST_IMAGE="$(tag_of "$P_new")"
+      ctl 180 wait-ready 120 && ctl 600 resume-all || return 1
+      P_host=resumed
+      save_phase host
+      ;&
+    resumed)
+      HOST_IMAGE="$(tag_of "$P_new")"
+      network_check
+      ;;
+  esac
 }
 # Ten minutes on probation: the same container keeps running, never restarts, and the login page answers.
 watch() {
   local id state deadline
   id="$(container_of app)" || return 1
-  P_phase=watch
   save_phase watch
   deadline=$(($(now) + WATCH_MINUTES * 60))
   while (($(now) < deadline)); do
@@ -580,130 +662,206 @@ watch() {
   done
 }
 
+# Old images and backups. Copies of the database that a failed version left (failed-*) are never deleted here: they can
+# hold records that no other copy has. Their number and size are reported instead.
 prune() {
-  local keep=() previous list tag
+  local keep=() previous list tag out
   keep+=("$(tag_of "$REC_APP")" "$(tag_of "$REC_HOST")")
   previous="$(get previous)"
   if [[ "$previous" =~ ^[0-9a-f]{40}\ (sha256:[0-9a-f]{64})\ (sha256:[0-9a-f]{64})$ ]]; then keep+=("$(tag_of "${BASH_REMATCH[1]}")" "$(tag_of "${BASH_REMATCH[2]}")"); fi
-  list="$(docker_ 60 image ls --format '{{.Tag}} {{.CreatedAt}}' "$IMAGE_REPO")" || return 0
+  list="$(docker_ 60 image ls --format '{{.Tag}} {{.CreatedAt}}' "$IMAGE_REPO")" || list=""
   while read -r tag; do keep+=("$IMAGE_REPO:$tag"); done < <(printf '%s\n' "$list" | grep -E '^id-[0-9a-f]{12} ' | sort -r -k2 | head -n 3 | cut -d' ' -f1)
   while read -r tag _; do
     [[ "$tag" =~ ^(id|build)-[0-9a-f]{12}$ ]] || continue
     [[ " ${keep[*]} " == *" $IMAGE_REPO:$tag "* ]] && continue
     docker_ 60 image rm "$IMAGE_REPO:$tag" >/dev/null && log "image untagged: $IMAGE_REPO:$tag" || log "image kept (in use or not removable): $IMAGE_REPO:$tag"
   done <<<"$list"
-  compose_ 120 exec -T app node -e "$PRUNE_JS" "$(get good_backup)" >/dev/null || log "backups were not pruned"
+  if out="$(compose_ 120 exec -T app node -e "$PRUNE_JS" "$(get good_backup)")" && [[ "$out" =~ ^pruned\ ([0-9]+)\ copies\ ([0-9]+)\ bytes\ ([0-9]+)$ ]]; then
+    put saved_copies "${BASH_REMATCH[2]} $(((BASH_REMATCH[3] + 999999) / 1000000))"
+    log "backups pruned=${BASH_REMATCH[1]}; copies of failed versions kept=${BASH_REMATCH[2]} bytes=${BASH_REMATCH[3]}"
+  else
+    log "backups were not pruned"
+  fi
 }
 
-end_update() { # <result> <reason> <restored> <copy>
-  record_update "$@"
-  if [[ "$1" != deployed ]]; then
-    printf '%s\n' "$P_to" >>"$STATE_DIR/failed"
-    put failures "$(($(number failures) + 1))"
-    if [[ "$1" == rollback_failed ]]; then put failures "$MAX_FAILURES"; fi
+# Failed updates in a row, counted once per update: "<count> <update id>".
+failure_count() {
+  local text
+  text="$(get failures)"
+  [[ "$text" =~ ^([0-9]{1,6})( .*)?$ ]] && printf '%s' "${BASH_REMATCH[1]}" || printf 0
+}
+count_failure() { # <result>
+  local text count
+  text="$(get failures)"
+  [[ "$text" == *" $P_id" ]] && return 0
+  count="$(($(failure_count) + 1))"
+  if [[ "$1" == rollback_failed ]]; then count="$MAX_FAILURES"; fi
+  put failures "$count $P_id"
+}
+# The end of an update, written down first, then each part safe to repeat.
+end_update() { # <result> <reason> <restored 0/1> <copy>
+  P_result="$1"
+  P_reason="$2"
+  P_restored="$3"
+  P_copy="$4"
+  save_phase ending
+  record_update "$1" "$2" "$3" "$4"
+  if [[ "$1" == deployed ]]; then
+    put failures 0
+  else
+    grep -qxF -- "$P_to" "$STATE_DIR/failed" 2>/dev/null || printf '%s\n' "$P_to" >>"$STATE_DIR/failed"
+    count_failure "$1"
   fi
-  drop phase
   drop waiting
+  drop interrupted
   release
+  drop phase
+}
+# What the pass reports once an update ended. When no version runs, a person is told on the server too: the pass fails
+# (systemd shows the unit as failed, the journal has the line) and the app shows it once it runs again.
+conclude() {
+  case "$P_result" in
+    deployed)
+      read_record || true
+      prune
+      candidate=""
+      report up_to_date
+      ;;
+    rolled_back)
+      read_record || true
+      prune
+      if (($(failure_count) >= MAX_FAILURES)); then report stopped_after_failures; else report rolled_back; fi
+      ;;
+    rollback_failed)
+      if app_running; then
+        ctl 600 resume-all || log "the agent host's paused conversations could not be resumed"
+        report stopped_after_failures
+      else
+        nothing_running
+      fi
+      ;;
+    *) report rolled_back ;;
+  esac
+}
+nothing_running() {
+  report nothing_running
+  echo "host-updater: no version of the app is running; a person must deploy by hand (docs/HOST_UPDATER.md)" >&2
+  exit 3
 }
 
-# Back to the earlier version. The newer version writes the holds first while it still runs; once the app is stopped (and
-# only then) the database goes back to the backup if its data version changed; the checkout goes back, so that the
-# earlier compose file starts the earlier app; then the earlier agent host if the new one may have replaced it, and the
-# network check. When the earlier version cannot start, the newer one starts again on hold, so that one of them runs.
+# Back to the earlier version, step by step, each step safe to repeat: the newer version holds new tasks while it still
+# runs; the app stops, and a running app's database is never touched; the checkout goes back, so that the earlier compose
+# file is used; the database goes back to the backup only if its data version changed (the newer one is kept as a copy);
+# the earlier version's own image writes the holds into the database before it starts; the earlier app starts; the
+# earlier agent host comes back if the new one may have replaced it; the network check runs. When the earlier version
+# cannot run, the newer one starts again on hold, so that one of them runs.
 rollback() { # <reason>
-  local code restored=0 copy="" db_version id state
-  P_reason="$1"
-  save_phase rollback
+  local db_version id state
+  if [[ "$P_phase" != rollback ]]; then
+    P_reason="$1"
+    save_phase rollback
+  fi
   report updating
-  if id="$(container_of app)" && [[ "$(image_of "$id")" == "$P_new" ]]; then
-    code=0
-    compose_ 180 exec -T app node dist/hold-for-rollback.js --hold-all >/dev/null || code=$?
-    log "hold-for-rollback by the newer version exit=$code"
-  fi
-  compose_ 120 stop app >/dev/null || log "the app could not be stopped"
-  if id="$(container_of app)" && state="$(state_of "$id")" && [[ "${state%% *}" == true ]]; then
-    log "the app still runs after it was stopped: the database is left as it is"
-    end_update rollback_failed "$P_reason" 0 ""
-    report stopped_after_failures
-    return 0
-  fi
-  git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
   APP_IMAGE="$(tag_of "$P_oldapp")"
   HOST_IMAGE="$(tag_of "$P_oldhost")"
-  db_version="$(compose_ 120 run --rm --no-deps -T --entrypoint node app -e "$VERSION_JS")" || db_version=""
-  if [[ "$db_version" != "$P_oldschema" ]]; then
-    copy="failed-$(date -u -d "@$(now)" +%Y%m%dT%H%M%SZ)-${P_to:0:12}.sqlite"
-    if compose_ 300 run --rm --no-deps -T --entrypoint node app -e "$RESTORE_JS" "$P_backup" "$copy" >/dev/null; then
-      restored=1
-      log "database put back to $P_backup; what the newer version wrote is in $copy"
+  # A rollback cut after the earlier app started: it has its data and its holds; only the agent host and the check remain.
+  if ! { app_is "$P_oldapp" && login_ok; }; then
+    if app_is "$P_new"; then
+      APP_IMAGE="$(tag_of "$P_new")" compose_ 180 exec -T app node dist/hold-for-rollback.js --hold-all >/dev/null || log "hold-for-rollback by the newer version failed"
+    fi
+    compose_ 120 stop app >/dev/null || log "the app could not be stopped"
+    if app_running; then
+      log "the app still runs after it was stopped: the database is left as it is"
+      end_update rollback_failed "$P_reason" "${P_restored:-0}" "$P_copy"
+      conclude
+      return 0
+    fi
+    git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
+    # Without a schema change the data version cannot have changed; with one, an unreadable version is put back too.
+    if [[ "$P_newschema" == "$P_oldschema" ]]; then
+      db_version="$P_oldschema"
     else
-      log "the database could not be put back: the earlier version is not started on newer data"
-      newer_on_hold
-      end_update rollback_failed "$P_reason" 0 ""
-      report stopped_after_failures
+      db_version="$(compose_ 120 run --rm --no-deps -T --entrypoint node app -e "$VERSION_JS")" || db_version=""
+    fi
+    if [[ "$P_restored" != 1 ]]; then
+      if [[ "$db_version" != "$P_oldschema" ]]; then
+        if [[ -z "$P_copy" ]]; then
+          P_copy="failed-$(date -u -d "@$(now)" +%Y%m%dT%H%M%SZ)-${P_to:0:12}.sqlite"
+          save_phase rollback
+        fi
+        if compose_ 300 run --rm --no-deps -T --entrypoint node app -e "$RESTORE_JS" "$P_backup" "$P_copy" >/dev/null; then
+          P_restored=1
+          save_phase rollback
+          log "database put back to $P_backup; what the newer version wrote is in $P_copy"
+        else
+          log "the database could not be put back: the earlier version is not started on newer data"
+          newer_on_hold || true
+          end_update rollback_failed "$P_reason" 0 ""
+          conclude
+          return 0
+        fi
+      elif [[ -n "$P_copy" ]]; then
+        # Cut after the restore and before it was written down: the data version shows it happened.
+        P_restored=1
+        save_phase rollback
+      fi
+    fi
+    hold_in_database "$(tag_of "$P_oldapp")"
+    if ! compose_up app || ! wait_login 180; then
+      log "the earlier version did not start"
+      newer_on_hold || true
+      end_update rollback_failed "$P_reason" "${P_restored:-0}" "$P_copy"
+      conclude
       return 0
     fi
   fi
-  if ! compose_up app || ! wait_login 180; then
-    log "the earlier version did not start"
-    newer_on_hold
-    end_update rollback_failed "$P_reason" "$restored" "$copy"
-    report stopped_after_failures
-    return 0
-  fi
-  code=0
-  compose_ 180 exec -T app node dist/hold-for-rollback.js --hold-all >/dev/null || code=$?
-  log "hold-for-rollback by the earlier version exit=$code"
-  if [[ "$P_host" =~ ^(drained|replacing|replaced)$ ]] && ! host_back; then
-    end_update rollback_failed "$P_reason" "$restored" "$copy"
-    report stopped_after_failures
+  if [[ "$P_host" =~ ^(draining|replacing|replaced|resumed)$ ]] && ! host_back; then
+    end_update rollback_failed "$P_reason" "${P_restored:-0}" "$P_copy"
+    conclude
     return 0
   fi
   if ! network_check; then
     log "the network check failed after going back"
-    end_update rollback_failed "$P_reason" "$restored" "$copy"
-    report stopped_after_failures
+    end_update rollback_failed "$P_reason" "${P_restored:-0}" "$P_copy"
+    conclude
     return 0
   fi
-  end_update rolled_back "$P_reason" "$restored" "$copy"
-  prune
-  if (($(number failures) >= MAX_FAILURES)); then report stopped_after_failures; else report rolled_back; fi
+  end_update rolled_back "$P_reason" "${P_restored:-0}" "$P_copy"
+  conclude
 }
-# The earlier agent host: resumed when it still runs the earlier image, else drained, replaced and resumed.
+# The earlier agent host: resumed when it still runs the earlier image (resume-all also ends its drain), else drained,
+# replaced and resumed.
 host_back() {
   local id
+  HOST_IMAGE="$(tag_of "$P_oldhost")"
   if id="$(container_of agent-host)" && [[ "$(image_of "$id")" == "$P_oldhost" ]]; then
-    ctl 600 resume-all || log "the drained agent host could not be resumed"
-    return 0
+    ctl 180 wait-ready 120 && ctl 600 resume-all
+    return
   fi
   ctl 43500 drain 43200 && compose_up agent-host && ctl 180 wait-ready 120 && ctl 600 resume-all
 }
-# The last resort when the earlier version cannot run: the newer one again, on its own data, with new tasks held.
+# The last resort when the earlier version cannot run: the newer one again, with new tasks held in its database first.
 newer_on_hold() {
-  local code=0
-  [[ -n "$P_new" ]] || return 0
-  APP_IMAGE="$(tag_of "$P_new")"
-  if compose_up app && wait_login 180; then
-    compose_ 180 exec -T app node dist/hold-for-rollback.js --hold-all >/dev/null || code=$?
-    log "the newer version runs again, with new tasks held (exit=$code)"
-  else
-    log "neither version could be started"
+  [[ -n "$P_new" ]] || return 1
+  hold_in_database "$(tag_of "$P_new")"
+  if APP_IMAGE="$(tag_of "$P_new")" compose_up app && wait_login 180; then
+    log "the newer version runs again, with new tasks held"
+    return 0
   fi
+  log "neither version could be started"
+  return 1
 }
 
 # From the start of the new app to "deployed": the checks, the agent host when its code changed, and the watch.
 finish() {
   APP_IMAGE="$(tag_of "$P_new")"
   HOST_IMAGE="$(tag_of "$P_oldhost")"
-  if [[ "$P_host" == replaced ]]; then HOST_IMAGE="$APP_IMAGE"; fi
-  P_phase=started
   save_phase started
   checks || {
     rollback "$FAIL"
     return 0
   }
-  if [[ "$P_host" == drained || "$P_host" == changed || "$P_host" == replacing ]]; then
+  if [[ -n "$P_host" ]]; then
     host_update || {
       rollback host_update_failed
       return 0
@@ -713,18 +871,55 @@ finish() {
     rollback crashed_after_start
     return 0
   }
-  local host="$P_oldhost"
-  if [[ "$P_host" == replaced ]]; then host="$P_new"; fi
-  [[ -z "$(get deployed)" ]] || put previous "$(get deployed)"
+  save_phase record
+  finish_record
+  conclude
+}
+# Written down before it runs: a pass cut here records the same again, and `previous` keeps the version before this one.
+finish_record() {
+  local host="$P_oldhost" current
+  if [[ "$P_host" == replaced || "$P_host" == resumed ]]; then host="$P_new"; fi
+  current="$(get deployed)"
+  if [[ -n "$current" && "${current%% *}" != "$P_to" ]]; then put previous "$current"; fi
   put deployed "$P_to $P_new $host"
   put good_backup "$P_backup"
   docker_ 60 tag "$P_new" "$IMAGE_REPO:local" >/dev/null || log "$IMAGE_REPO:local could not be moved to the new image"
-  read_record
-  put failures 0
   end_update deployed "" 0 ""
-  prune
-  candidate=""
-  report up_to_date
+}
+
+# Before the switch nothing changed: the checkout goes back; a first cut may be tried once more, a second is a failure.
+undo_before_switch() {
+  git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
+  if [[ "$(get interrupted)" == "$P_to "* ]]; then
+    drop interrupted
+    end_update aborted interrupted 0 ""
+    conclude
+  else
+    put interrupted "$P_to 1"
+    drop phase
+    release
+    report busy
+  fi
+}
+# The app was busy right before the switch: back to the earlier commit and wait again; not a failure of the commit.
+yield_back() {
+  local waiting t
+  git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
+  waiting="$(get waiting)"
+  t="$(now)"
+  if ! [[ "$waiting" =~ ^$P_to\ ([0-9]+)$ ]] || ((BASH_REMATCH[1] > t)); then
+    waiting="$P_to $t"
+    put waiting "$waiting"
+  fi
+  if ((t - ${waiting##* } >= (QUIESCE_AFTER_MINUTES + QUIESCE_LIMIT_MINUTES) * 60)); then
+    release
+    put cooldown "$((t + COOLDOWN_MINUTES * 60))"
+    drop phase
+    report gave_up_waiting
+  else
+    drop phase
+    report quiescing
+  fi
 }
 
 update() {
@@ -741,28 +936,30 @@ update() {
   P_backup=""
   P_host=""
   P_reason=""
-  P_attempt="$(($(number "interrupted") + 1))"
+  P_copy=""
+  P_restored=""
+  P_result=""
   [[ -n "$P_newschema" ]] || die "the data version of $candidate could not be read"
-  # The wait, the build and the checks, from now: the app keeps starting nothing new.
+  # The build and the checks, from now: the app keeps starting nothing new (made longer at each step).
   quiesce $((BUILD_TIMEOUT_MINUTES + WATCH_MINUTES + 30))
   save_phase build
-  report updating
   git_ checkout --quiet --detach "$candidate" || {
     drop phase
     release
     die "the deploy checkout could not be moved to $candidate"
   }
+  # A checkout can change the default DATA_DIR (inside it): nothing is built or started on folders that became links.
   if ! mounts_ok; then
     git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
     end_update aborted unsafe_mounts 0 ""
-    report rolled_back
+    conclude
     return 0
   fi
   if ! clean timeout --kill-after=30 $((BUILD_TIMEOUT_MINUTES * 60)) docker build --target runtime -t "$IMAGE_REPO:build-${candidate:0:12}" "$DEPLOY_CHECKOUT" >"$STATE_DIR/last-build.log" 2>&1 ||
     ! P_new="$(docker_ 60 image inspect --format '{{.Id}}' "$IMAGE_REPO:build-${candidate:0:12}")" || ! [[ "$P_new" =~ ^sha256:[0-9a-f]{64}$ ]]; then
     git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
     end_update aborted build_failed 0 ""
-    report rolled_back
+    conclude
     return 0
   fi
   docker_ 60 tag "$P_new" "$(tag_of "$P_new")" >/dev/null && docker_ 60 tag "$P_oldapp" "$(tag_of "$P_oldapp")" >/dev/null &&
@@ -784,29 +981,15 @@ update() {
   # review, a scheduled job, a turn a person started) is waited for, never cut off.
   if ! app_state all || [[ -n "$S_BUSY" ]]; then
     log "busy before the switch: ${S_BUSY:-state unreadable}"
-    git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
-    drop phase
-    local waiting t
-    waiting="$(get waiting)"
-    t="$(now)"
-    if ! [[ "$waiting" =~ ^$P_to\ ([0-9]+)$ ]] || ((BASH_REMATCH[1] > t)); then
-      waiting="$P_to $t"
-      put waiting "$waiting"
-    fi
-    if ((t - ${waiting##* } >= (QUIESCE_AFTER_MINUTES + QUIESCE_LIMIT_MINUTES) * 60)); then
-      release
-      put cooldown "$((t + COOLDOWN_MINUTES * 60))"
-      report gave_up_waiting
-    else
-      report quiescing
-    fi
+    save_phase yield
+    yield_back
     return 0
   fi
-  # And the mounted folders once more: a link that appeared during the build ends the update with the old app untouched.
+  # And the mounted folders once more: one that became a link ends the update with the old app untouched.
   if ! mounts_ok; then
     git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
     end_update aborted unsafe_mounts 0 ""
-    report rolled_back
+    conclude
     return 0
   fi
   save_phase switch
@@ -819,33 +1002,34 @@ update() {
   finish
 }
 
-# An update a crash, a restart or a power cut interrupted: before the switch nothing changed, so it is undone and may be
-# tried once more; after it, a new app that runs is checked from the start, anything else is rolled back.
+# An update a crash, a restart or a power cut interrupted, finished or undone from the step written down last.
 recover() {
   log "an interrupted update was found: phase=$P_phase id=$P_id"
   case "$P_phase" in
-    build | backup)
-      git_ checkout --quiet --detach "$P_from" || log "the deploy checkout could not be put back to $P_from"
-      if [[ "$(get interrupted)" == "$P_to "* ]]; then
-        end_update aborted interrupted 0 ""
-        drop interrupted
-        report rolled_back
-      else
-        put interrupted "$P_to 1"
-        drop phase
-        release
-        report busy
-      fi
-      ;;
-    switch | started | host | watch)
-      local id state
-      if id="$(container_of app)" && [[ "$(image_of "$id")" == "$P_new" ]] && state="$(state_of "$id")" && [[ "${state%% *}" == true ]]; then
+    build | backup) undo_before_switch ;;
+    yield) yield_back ;;
+    switch)
+      # The switch may not have happened yet: the earlier app still runs, so nothing changed.
+      if app_is "$P_oldapp"; then
+        undo_before_switch
+      elif app_is "$P_new"; then
         finish
       else
         rollback interrupted
       fi
       ;;
-    rollback) rollback "${P_reason:-interrupted}" ;;
+    started | host | watch)
+      if app_is "$P_new"; then finish; else rollback interrupted; fi
+      ;;
+    record)
+      finish_record
+      conclude
+      ;;
+    rollback) rollback "$P_reason" ;;
+    ending)
+      end_update "$P_result" "$P_reason" "${P_restored:-0}" "$P_copy"
+      conclude
+      ;;
   esac
 }
 
@@ -857,18 +1041,6 @@ resolve() { # <hex>: the full commit, from the checkout's own objects
 }
 
 case "$command" in
-  off)
-    put off "$(iso "$(now)")"
-    log "switched off on the server"
-    echo "Automatic updates are off. An update already running finishes or is undone first."
-    exit 0
-    ;;
-  on)
-    drop off
-    log "switched on on the server"
-    echo "Automatic updates are on."
-    exit 0
-    ;;
   clear-failures)
     drop failures
     drop failed
@@ -901,6 +1073,17 @@ esac
 
 # --- One pass ---
 REPORTING=1
+# Every way a pass ends leaves a report: one that stops early on an error (set -e) says check_failed, with a log line.
+on_exit() {
+  local code=$?
+  # die() reports by itself, and exit 3 comes after nothing_running was reported.
+  if ((code != 0 && code != 3 && REPORTING)); then
+    REPORTING=0
+    log "the pass stopped early (exit $code)"
+    report check_failed
+  fi
+}
+trap on_exit EXIT
 if load_phase; then
   read_record || true
   candidate="$P_to"
@@ -917,6 +1100,8 @@ if ! read_record; then
   exit 0
 fi
 
+# No version runs: a person is needed (the app cannot show it), nothing is started by guess.
+app_running || nothing_running
 # What runs must be what was recorded: a deploy by hand is not guessed at.
 app="$(container_of app)" && app_image="$(image_of "$app")" || die "no running app container in the compose project"
 host="$(container_of agent-host)" && host_image="$(image_of "$host")" || die "no running agent-host container in the compose project"
@@ -929,7 +1114,7 @@ fi
 status="$(git_ status --porcelain --untracked-files=normal)" || die "git status failed in the deploy checkout"
 [[ -z "$status" ]] || die "the deploy checkout is not clean"
 
-if (($(number failures) >= MAX_FAILURES)); then
+if (($(failure_count) >= MAX_FAILURES)); then
   candidate="$(tail -n 1 "$STATE_DIR/failed" 2>/dev/null || true)"
   [[ "$candidate" =~ ^[0-9a-f]{40}$ ]] || candidate=""
   release
@@ -971,6 +1156,8 @@ if [[ "$accepted" =~ ^[0-9a-f]{40}$ ]] && git_ merge-base --is-ancestor "$REC_CO
   base="$accepted"
 fi
 held="$(held_changes "$base" "$candidate")" || die "git could not list the changed files"
+links="$(link_changes "$base" "$candidate")" || die "git could not list the changed files"
+held="$held${links:+$'\n'$links}"
 if [[ -n "$held" ]]; then
   log "held files changed since $base: $(printf '%s' "$held" | tr '\n' ' ' | head -c 500)"
   release
@@ -1037,12 +1224,12 @@ if ((free < MIN_FREE_GB)); then
   report disk_low
   exit 0
 fi
-if (($(number cooldown) > $(now))) && ! read_quiesce; then
+if (($(number cooldown) > $(now))) && ! quiesce_active; then
   report busy
   exit 0
 fi
-# Asked first, then looked at again: what started in between is waited for.
-if ! read_quiesce; then
+# Asked first, then looked at again: what started in between is waited for. An expired request counts as none.
+if ! quiesce_active; then
   quiesce "$QUIESCE_LIMIT_MINUTES"
   app_state || die "the app's state could not be read"
   if [[ -n "$S_BUSY" ]]; then

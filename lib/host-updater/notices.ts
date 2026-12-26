@@ -45,8 +45,8 @@ function failureNotice(record: UpdateRecord) {
   if (record.result === "rollback_failed") {
     return {
       severity: "critical" as const,
-      title: `Server update to ${short(record.to)} failed and the earlier version did not come back`,
-      detail: `The update from ${short(record.from)} began at ${minute(record.startedAt)} and failed: ${reason}. The updater went back to ${short(record.from)}, which did not answer either.${restored} New tasks are held in every project. Automatic updates stop until a person clears them on the server.`,
+      title: `Server update to ${short(record.to)} failed and going back did not finish`,
+      detail: `The update from ${short(record.from)} began at ${minute(record.startedAt)} and failed: ${reason}. Going back to ${short(record.from)} did not finish: the app could not be stopped, the database could not be put back, ${short(record.from)} did not start, its agent host did not come back or the network check failed (the updater's log says which). When ${short(record.from)} could not run on its data, the updater started ${short(record.to)} again with new tasks held; the running version is on the factory's project page.${restored} New tasks are held in every project. Automatic updates stop until a person clears them on the server.`,
       recommendation: `A person must look at the server now. ${SERVER_LOG}`
     };
   }
@@ -62,7 +62,7 @@ const WAIT_NOTICES: Partial<Record<UpdaterOutcome, (candidate: string) => { seve
   needs_person: (candidate) => ({
     severity: "warning",
     title: `Server update to ${short(candidate)} waits for a person`,
-    detail: `Since the running version, main changed files that run on the server itself and are never deployed without a person: the compose file, the Dockerfile, .dockerignore, .env files, the updater, the deploy scripts, the network check or the CI workflows.`,
+    detail: `Since the running version, main changed files that run on the server itself and are never deployed without a person: the compose file, the Dockerfile, .dockerignore, .env files, the updater, the deploy scripts, the network check, the CI workflows or anything under .data; or it added or changed a link or a submodule.`,
     recommendation: `A person reads the changes to those files, and if they are right runs on the server: recursive-factory-updater --accept ${candidate} (docs/HOST_UPDATER.md).`
   }),
   stopped_after_failures: (candidate) => ({
@@ -79,24 +79,36 @@ export function raiseHostUpdateNotices(now: number = Date.now()): number {
     if (!getProjectById(TEMPLATE_PROJECT_ID)) return 0;
     const noticed = readNoticed();
     const raised: string[] = [];
+    let items = 0;
     const history = readUpdaterHistory(now);
     const failed = history.state === "history" ? history.updates.filter((record) => record.result !== "deployed") : [];
+    const status = readUpdaterStatus(now);
+    const report = status.state === "report" && !status.stale ? status.report : undefined;
+    const stopId = report?.outcome === "stopped_after_failures" && report.candidate ? `stopped_after_failures:${report.candidate}` : undefined;
     for (const record of failed.reverse()) {
       if (noticed.includes(record.id)) continue;
-      createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...failureNotice(record) });
+      const notice = failureNotice(record);
+      // The failure that stopped the updates says so itself: one notice, not two.
+      if (stopId && record.to === report!.candidate && !noticed.includes(stopId)) {
+        notice.severity = "critical";
+        notice.detail += " It was the third failed update in a row: automatic updates stopped until a person clears them on the server (recursive-factory-updater --clear-failures).";
+        raised.push(stopId);
+      }
+      createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...notice });
       raised.push(record.id);
+      items++;
     }
-    const status = readUpdaterStatus(now);
-    if (status.state === "report" && !status.stale && status.report.candidate) {
-      const notice = WAIT_NOTICES[status.report.outcome];
-      const id = `${status.report.outcome}:${status.report.candidate}`;
-      if (notice && !noticed.includes(id)) {
-        createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...notice(status.report.candidate) });
+    if (report?.candidate) {
+      const notice = WAIT_NOTICES[report.outcome];
+      const id = `${report.outcome}:${report.candidate}`;
+      if (notice && !noticed.includes(id) && !raised.includes(id)) {
+        createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...notice(report.candidate) });
         raised.push(id);
+        items++;
       }
     }
     if (raised.length) writeMetadataValue(NOTICED_KEY, JSON.stringify([...noticed, ...raised].slice(-MAX_NOTICED)));
-    return raised.length;
+    return items;
   } catch (error) {
     logger.warn("host update notices could not be raised", { error: serializeError(error) });
     return 0;

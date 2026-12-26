@@ -400,8 +400,8 @@ describe("what it does not know or cannot read", () => {
 });
 
 describe("format 2, for the updater that deploys (decision 0061)", () => {
-  const v2 = (options: { quietSince?: string; now?: number } = {}) =>
-    readStateV2({ dbPath: resolveDatabasePath(), projectId: PROJECT, since: started(), quietSince: options.quietSince, now: options.now });
+  const v2 = (options: { quietSince?: string; now?: number; gated?: boolean } = {}) =>
+    readStateV2({ dbPath: resolveDatabasePath(), projectId: PROJECT, since: started(), quietSince: options.quietSince, gated: options.gated, now: options.now });
 
   it("reports the deploy rule, the schema version, what is busy and when the scheduler last ran a job", () => {
     setPolicy("balanced");
@@ -431,6 +431,29 @@ describe("format 2, for the updater that deploys (decision 0061)", () => {
     expect(v2({ now: later() }).busy).toEqual(["agent_turn"]);
     // Format 1 leaves it out: the report-only updater keeps its meaning.
     expect(busy({ now: later() })).toEqual([]);
+  });
+
+  it("with --gated, does not wait for sessions queued for a merge, since none starts; a merge already running still counts", () => {
+    const made = session();
+    transitionSessionStatus(made.id, "completed", { skipReflection: true });
+    patchSession(made.id, { integrationState: { status: "queued", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    saveProjectIntegrationState(PROJECT, { status: "merging", mergedSessionIds: [], queuedSessionIds: [made.id] });
+    expect(v2().busy).toEqual(["integration_merging"]);
+    expect(v2({ gated: true }).busy).toEqual([]);
+    // A second session merging in the same project: the run goes on, and the project's state counts again.
+    const other = session();
+    transitionSessionStatus(other.id, "completed", { skipReflection: true });
+    patchSession(other.id, { integrationState: { status: "merging", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    expect(v2({ gated: true }).busy).toEqual(["integration_merging"]);
+    patchSession(other.id, { integrationState: { status: "merged", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    expect(v2({ gated: true }).busy).toEqual([]);
+    // A project merging with no session waiting (its push after the last merge) counts.
+    patchSession(made.id, { integrationState: { status: "merged", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    expect(v2({ gated: true }).busy).toEqual(["integration_merging"]);
+    // Another project's merge, while sessions wait here, counts.
+    patchSession(made.id, { integrationState: { status: "queued", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    saveProjectIntegrationState("p-other", { status: "merging", mergedSessionIds: [], queuedSessionIds: [] });
+    expect(v2({ gated: true }).busy).toEqual(["integration_merging"]);
   });
 
   it("does not wait for a finished-work check for a turn that ended after the app was asked to start nothing new", () => {
