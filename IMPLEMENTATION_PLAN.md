@@ -1291,3 +1291,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-1011: the 2026-12-23 change-log line about `scripts/bootstrap-project-users.mjs` says it is a weakening in part that no person has accepted yet, and states what is let through (`docs/security/change-log.md`; wording only, no code change)
 - [ ] it-1011 (person): accept or reject the 2026-12-23 loosening of the start-up check. If accepted, who and when are added to that change-log line. If rejected, a separate task makes the check stricter, for example by stopping when the database lists no projects but project folders exist on disk. Neither is built.
+## it-1010: the secrets scan keeps its line numbers (s-1602, 2026-12-26)
+
+- [x] it-1010: secrets scan findings print as `line N of <file> (pattern)`, so the unchanged final redaction no longer hides the line number when the file name holds a secret word (`tests/owners-security.test.ts`)
+- [x] it-1010 (docs): `docs/OWNERS.md` and one line in `docs/security/change-log.md`. Not changed: the authorization scan still prints `file:line`
