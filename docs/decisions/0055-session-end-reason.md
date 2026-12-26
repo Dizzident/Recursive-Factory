@@ -1,4 +1,4 @@
-# 0054. Why a failed session ended is stored apart from `closedReason`
+# 0055. Why a failed session ended is stored apart from `closedReason`
 
 - **Status:** accepted
 - **Date:** 2026-12-26

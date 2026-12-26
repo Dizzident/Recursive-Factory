@@ -33,7 +33,7 @@ export function sessionStatusLabel(status: Session["status"]): string {
 /** A plan the app closed before it started is "Closed", not "Failed". */
 export const CLOSED_LABEL = "Closed";
 
-/** A rejection or a Stop is not an error: stored as failed, not worded so. Counts differ (docs/decisions/0054-session-end-reason.md). */
+/** A rejection or a Stop is not an error: stored as failed, not worded so. Counts differ (docs/decisions/0055-session-end-reason.md). */
 export const END_LABELS: Record<NonNullable<Session["endReason"]>, string> = {
   rejected: "Rejected",
   stopped: "Stopped"
