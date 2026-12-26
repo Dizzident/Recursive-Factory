@@ -5,7 +5,7 @@ import type { Socket } from "node:net";
 import type { ClaudeEvent } from "@/lib/claude/types";
 import { resolveAgentHostSocketPath } from "@/lib/agent-host/paths";
 import { FrameSplitter, PROTOCOL_VERSION, buildRequest, decodeFrame } from "@/lib/agent-host/protocol";
-import type { HostErrorCode, HostInfo, HostRequest, HostSessionInfo } from "@/lib/agent-host/protocol";
+import type { HostErrorCode, HostInfo, HostRequest, HostSessionInfo, HostTempFolder } from "@/lib/agent-host/protocol";
 
 // Next.js loads separate copies of a module for the boot-time runtime (instrumentation: scheduler, autopilot) and for
 // route bundles, so an error made by one copy's class failed `instanceof` against the other copy's class. Each class
@@ -170,8 +170,13 @@ export class HostClient {
     return this.request<HostInfo>({ op: "hello", client: "web" });
   }
 
-  status(runtimeSessionId?: string): Promise<{ host: HostInfo; sessions: HostSessionInfo[] }> {
+  status(runtimeSessionId?: string): Promise<{ host: HostInfo; sessions: HostSessionInfo[]; tempFolders?: HostTempFolder[] }> {
     return this.request({ op: "status", runtimeSessionId });
+  }
+
+  /** Asks the host to delete an ended conversation's private temp folder. */
+  removeTemp(runtimeSessionId: string, projectId: string): Promise<{ started: number }> {
+    return this.request({ op: "remove_temp", runtimeSessionId, projectId });
   }
 
   /**

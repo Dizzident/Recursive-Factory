@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import Database from "better-sqlite3";
 
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
-const CURRENT_DATA_SCHEMA_VERSION = Number(process.env.RF_CURRENT_DATA_SCHEMA_VERSION || "34");
+const CURRENT_DATA_SCHEMA_VERSION = Number(process.env.RF_CURRENT_DATA_SCHEMA_VERSION || "35");
 const dbPath = resolve(process.cwd(), process.env.RF_DB_PATH || "/srv/recursive-factory/data/recursive-factory.sqlite");
 
 function ensureMetadataTable(db) {

@@ -11,7 +11,7 @@ import { filterNames, LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { requireSessionUser } from "@/lib/auth";
 import { memberScope } from "@/lib/list-scope";
 import { countSessions, getProjectById, isProjectInitializationRequired, pageSessions } from "@/lib/mock-db";
-import { CLOSED_LABEL, sessionStatusLabel } from "@/lib/session-status";
+import { CLOSED_LABEL, END_LABELS, sessionStatusLabel } from "@/lib/session-status";
 import { applyFiltersAction } from "./actions";
 
 const STATUS_FILTER_VALUES = ["executing", "completed", "failed", "refining", "approved"] as const;
@@ -78,7 +78,7 @@ export default async function ProjectSessionsPage({
             params={paramsQuery}
             hidden={{ projectId }}
             selects={[
-              { name: "status", label: "Status", options: [...STATUS_FILTER_VALUES.map((status) => ({ value: status, label: sessionStatusLabel(status) })), { value: "closed", label: CLOSED_LABEL }] },
+              { name: "status", label: "Status", options: [...STATUS_FILTER_VALUES.map((status) => ({ value: status, label: sessionStatusLabel(status) })), { value: "closed", label: CLOSED_LABEL }, ...Object.entries(END_LABELS).map(([value, label]) => ({ value, label }))] },
               { name: "type", label: "Type", options: LIST_SPECS.sessions.types }
             ]}
           />
@@ -114,7 +114,7 @@ export default async function ProjectSessionsPage({
                         </td>
                         <td className="px-2 py-3">{session.type}</td>
                         <td className="px-2 py-3">
-                          <SessionStatusBadge status={session.status} closedReason={session.closedReason} />
+                          <SessionStatusBadge status={session.status} closedReason={session.closedReason} endReason={session.endReason} />
                         </td>
                         <td className="px-2 py-3">{new Date(session.createdAt).toLocaleString()}</td>
                         <td className="px-2 py-3">{endTime === "In progress" ? endTime : new Date(endTime).toLocaleString()}</td>
