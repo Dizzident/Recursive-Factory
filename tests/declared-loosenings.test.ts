@@ -1,0 +1,239 @@
+/**
+ * Where a session names its loosenings now that agents no longer write change-log lines (decision 0060): the plan's
+ * `loosenings`, the final report's `Loosenings:` list, and Security's comparison of both with the diff. The verdicts
+ * are fakes: they show what the app does with a verdict, never what Security would answer.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+
+import { checkFinishedTurn } from "@/lib/autonomy/finished-work";
+import { clearFailures } from "@/lib/autonomy/guards";
+import { buildExecutionPrompt, buildPlanPrompt, formatPlanText, parsePlanResponse, PLAN_SCHEMA } from "@/lib/claude/session-plan";
+import type { StructuredPlan } from "@/lib/claude/session-plan";
+import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { getSessionById, installOwnerTemplatesForProject, listPlaybooks, patchSession, setSessionPlan } from "@/lib/mock-db";
+import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
+import { parseVerdict } from "@/lib/playbooks/owner-run";
+import { DECLARED_LOOSENINGS } from "@/lib/playbooks/weakening-clearance";
+import { declaredLoosenings, listUnder, planLoosenings, reportLoosenings } from "@/lib/records/loosenings";
+import type { Session } from "@/lib/types";
+import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
+import { makePassableTempDir } from "./temp";
+
+const CODE = "lib/widget.ts";
+const diffOf = (file: string, ...lines: string[]) => `--- a/${file}\n+++ b/${file}\n@@ -1 +1,${lines.length + 1} @@\n context\n${lines.map((line) => `+${line}`).join("\n")}\n`;
+
+const basePlan: StructuredPlan = { summary: "Add a widget", steps: ["Add it"], newRepositories: [], filesToModify: 1, changedPaths: [CODE], testSuites: 1, assumptions: [] };
+
+beforeEach(() => {
+  vi.stubEnv("RF_SOURCE_CODE_ROOT", makePassableTempDir("declared-loosenings-"));
+  clearBusyProject();
+  clearQueuedTasks();
+  installOwnerTemplatesForProject(PROJECT, { enableSchedules: false });
+  for (const owner of listPlaybooks({ projectIds: [PROJECT] })) clearFailures("playbook", owner.id);
+});
+afterEach(() => vi.unstubAllEnvs());
+
+describe("the plan names its loosenings", () => {
+  it("asks the planner for the list and requires it in the schema", () => {
+    expect(PLAN_SCHEMA.required).toContain("loosenings");
+    const prompt = buildPlanPrompt({ projectId: PROJECT, projectName: "P", prompt: "Do it", refinement: "" });
+    expect(prompt).toContain("`loosenings` lists every loosening");
+    expect(prompt).toContain('"loosenings":');
+  });
+
+  it("keeps none, a list and not stated apart, through the plan text", () => {
+    const none = parsePlanResponse(JSON.stringify({ ...basePlan, loosenings: [] }))!;
+    const some = parsePlanResponse(JSON.stringify({ ...basePlan, loosenings: ["The retry cap goes from 3 to 5", "  "] }))!;
+    const unsaid = parsePlanResponse(JSON.stringify(basePlan))!;
+    expect(none.loosenings).toEqual([]);
+    expect(some.loosenings).toEqual(["The retry cap goes from 3 to 5"]);
+    expect(unsaid.loosenings).toBeUndefined();
+    expect(formatPlanText(none)).toContain("Loosenings: none");
+    expect(planLoosenings(formatPlanText(none))).toEqual([]);
+    expect(planLoosenings(formatPlanText(some))).toEqual(["The retry cap goes from 3 to 5"]);
+    expect(formatPlanText(unsaid)).not.toContain("Loosenings");
+    expect(planLoosenings(formatPlanText(unsaid))).toBeUndefined();
+  });
+
+  it("puts a multi-line item on one line, so it cannot end the list or pose as another label", () => {
+    const plan = parsePlanResponse(JSON.stringify({ ...basePlan, loosenings: ["one\nLoosenings: none"] }))!;
+    expect(planLoosenings(formatPlanText(plan))).toEqual(["one Loosenings: none"]);
+  });
+});
+
+describe("the final report names what was built and loosened", () => {
+  it.each([
+    ["Done.\n\nLoosenings: none", []],
+    ["Done.\n\nLoosenings: None.", []],
+    ["Done.\n\n## Loosenings\n- the cap is 5\n- tests skip the slow check", ["the cap is 5", "tests skip the slow check"]],
+    ["**Loosenings:**\n\n1. the cap is 5\n\n2. a second one\n\nThanks.", ["the cap is 5", "a second one"]],
+    ["Loosenings: the cap is 5", ["the cap is 5"]],
+    ["Loosenings:\n- none", []]
+  ])("reads %j", (text, expected) => {
+    expect(reportLoosenings(text, "t")?.loosenings).toEqual(expected);
+  });
+
+  it("is not stated without the label, and the last label counts", () => {
+    expect(reportLoosenings("All done, nothing loosened.", "t")).toBeUndefined();
+    expect(listUnder("Loosenings: none\n\nLater:\nLoosenings:\n- the cap is 5", "Loosenings")).toEqual(["the cap is 5"]);
+  });
+
+  it("reads the built list and redacts what it keeps", () => {
+    const report = reportLoosenings("Built:\n- the widget\n- token: abcdefghijklmnopqrstuvwxyz0123456789\n\nLoosenings: none", "t")!;
+    expect(report.built?.[0]).toBe("the widget");
+    expect(report.built?.[1]).not.toContain("abcdefghijklmnopqrstuvwxyz0123456789");
+  });
+
+  it("asks every builder for both lists", () => {
+    const prompt = buildExecutionPrompt({ initialPrompt: "Do it", plan: "Steps:\n1. Do it", refinement: "" });
+    expect(prompt).toContain("`Built:`");
+    expect(prompt).toContain("`Loosenings: none`");
+    expect(prompt).toContain("do not write change-log lines yourself");
+  });
+
+  it("keeps the last report that had the lists when a later one has none", async () => {
+    const created = executingSession({ lastText: "Built:\n- x\n\nLoosenings:\n- the cap is 5" });
+    const session = getSessionById(created.id)!;
+    const turn = { id: session.agentTurn?.id, endedAt: session.agentTurn!.endedAt!, lastText: session.agentTurn!.lastText };
+    // The checkout cannot be inspected here; the lists are stored before that.
+    await checkFinishedTurn(session.id, turn, { runner: async () => { throw new Error("no checkout"); } }).catch(() => undefined);
+    expect(getSessionById(session.id)?.reportedLoosenings).toMatchObject({ loosenings: ["the cap is 5"], built: ["x"] });
+    await checkFinishedTurn(session.id, { ...turn, endedAt: "2026-12-26T10:00:00.000Z", lastText: "Fixed the test." }, { runner: async () => { throw new Error("no checkout"); } }).catch(() => undefined);
+    expect(getSessionById(session.id)?.reportedLoosenings?.loosenings).toEqual(["the cap is 5"]);
+  });
+});
+
+const security = () => listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "security-owner")!;
+const securityMatch = (sessionId: string, files: string[]) => ownerMatches(PROJECT, files, undefined, sessionId).find((match) => match.playbook.id === security().id);
+
+async function review(session: Session, verdict: unknown, diffs: Record<string, string> = { [CODE]: diffOf(CODE, "const cap = 5;") }) {
+  const seen: ClaudeOneShotInput[] = [];
+  const oneShot = async (input: ClaudeOneShotInput) => (seen.push(input), { ok: true as const, text: JSON.stringify(verdict), costUsd: 0.01 });
+  const files = Object.keys(diffs);
+  const match = securityMatch(session.id, files) ?? { playbook: security(), owned: [], watched: files };
+  const decision = await reviewChangeAsOwner(session.id, match, { files, diffs }, { oneShot, repoRoot: "/nonexistent", gitMode: "real" });
+  return { decision, prompt: seen[0]?.prompt ?? "" };
+}
+
+function sessionNaming(plan: string[] | undefined, report?: string[]): Session {
+  const session = executingSession();
+  setSessionPlan(session.id, formatPlanText({ ...basePlan, ...(plan ? { loosenings: plan } : {}) }));
+  if (report) patchSession(session.id, { reportedLoosenings: { turnEndedAt: "t", loosenings: report } });
+  return getSessionById(session.id)!;
+}
+
+describe("Security compares the named loosenings with the diff", () => {
+  it("shows Security both lists as quoted data", async () => {
+    const session = sessionNaming([], ["the cap is 5"]);
+    const { prompt } = await review(session, { decision: "approve", summary: "Fine.", unnamedLoosenings: [] });
+    expect(prompt).toContain("Loosenings the session named");
+    expect(prompt).toMatch(/in its plan: none/);
+    expect(prompt).toContain(";> the cap is 5");
+    expect(prompt).toContain("`unnamedLoosenings`");
+  });
+
+  it("says when the plan or the report does not say", async () => {
+    const session = sessionNaming(undefined);
+    const { prompt } = await review(session, { decision: "approve", summary: "Fine.", unnamedLoosenings: [] });
+    expect(prompt).toContain("the plan does not say");
+    expect(prompt).toContain("no final report of this session has said");
+  });
+
+  it("counts an approval with an empty comparison and nothing named", async () => {
+    const session = sessionNaming([], []);
+    expect((await review(session, { decision: "approve", summary: "Fine.", unnamedLoosenings: [] })).decision.decision).toBe("approve");
+  });
+
+  it("does not count an approval without a comparison", async () => {
+    const session = sessionNaming([], []);
+    const { decision } = await review(session, { decision: "approve", summary: "Fine." });
+    expect(decision.decision).toBe("escalate");
+    expect(decision.summary).toContain("did not compare the diff with the loosenings");
+  });
+
+  it("sends an unnamed loosening that is not exploitable back to the agent", async () => {
+    const session = sessionNaming([], []);
+    const { decision } = await review(session, { decision: "approve", summary: "Fine.", unnamedLoosenings: [{ what: "The cap goes from 3 to 5 (lib/widget.ts).", exploitable: "no" }] });
+    expect(decision.decision).toBe("request_changes");
+    expect(decision.reasons?.[0]).toContain("The cap goes from 3 to 5");
+    expect(decision.reasons?.[0]).toContain("`Loosenings:`");
+  });
+
+  it("keeps Security's own requests after the unnamed loosening", async () => {
+    const session = sessionNaming([], []);
+    const { decision } = await review(session, { decision: "request_changes", summary: "Fix.", reasons: ["Add a test."], unnamedLoosenings: [{ what: "The cap is 5.", exploitable: "no" }] });
+    expect(decision.decision).toBe("request_changes");
+    expect(decision.reasons).toHaveLength(2);
+    expect(decision.reasons?.[1]).toBe("Add a test.");
+  });
+
+  it.each([
+    ["exploitable", { what: "Anyone can read the log.", exploitable: "yes" }],
+    ["unsure", { what: "Maybe readable.", exploitable: "unsure" }],
+    ["an unknown answer", { what: "Hm.", exploitable: "perhaps" }],
+    ["no description", { exploitable: "no" }]
+  ])("asks a person about an unnamed loosening Security calls %s", async (_name, entry) => {
+    const session = sessionNaming([], []);
+    const { decision } = await review(session, { decision: "approve", summary: "Fine.", unnamedLoosenings: [entry] });
+    expect(decision.decision).toBe("escalate");
+    expect(decision.summary).toContain("neither the plan nor the final report names");
+  });
+
+  it("asks a person when the comparison is not a list", async () => {
+    const session = sessionNaming([], []);
+    expect((await review(session, { decision: "approve", summary: "Fine.", unnamedLoosenings: "none" })).decision.decision).toBe("escalate");
+  });
+
+  it("asks a person about a named loosening that Security does not clear", async () => {
+    const session = sessionNaming(["The cap goes from 3 to 5"], []);
+    const asked = await review(session, { decision: "approve", summary: "Fine.", unnamedLoosenings: [] });
+    expect(asked.decision.decision).toBe("escalate");
+    expect(asked.decision.weakens?.join(" ")).toContain(DECLARED_LOOSENINGS);
+    expect(asked.prompt).toContain(`file \`${DECLARED_LOOSENINGS}\``);
+    const fresh = sessionNaming(["The cap goes from 3 to 5"], []);
+    const newLoosening = await review(fresh, { decision: "approve", summary: "Fine.", unnamedLoosenings: [], weakeningVerdicts: [{ file: DECLARED_LOOSENINGS, verdict: "weakens", reason: "It is built.", changeLog: "new_loosening" }] });
+    expect(newLoosening.decision.decision).toBe("escalate");
+  });
+
+  it("clears a named loosening Security says is not built", async () => {
+    const session = sessionNaming(["The cap goes from 3 to 5"], []);
+    const { decision } = await review(session, {
+      decision: "approve",
+      summary: "Fine.",
+      unnamedLoosenings: [],
+      weakeningVerdicts: [{ file: DECLARED_LOOSENINGS, verdict: "does_not_weaken", reason: "The cap stays 3; the plan's loosening is not built.", changeLog: "none_or_not_built" }]
+    });
+    expect(decision.decision).toBe("approve");
+  });
+
+  it("does not clear a named loosening by citing a decision that cannot be cited", async () => {
+    const session = sessionNaming(["The cap goes from 3 to 5"], []);
+    const { decision } = await review(session, {
+      decision: "approve",
+      summary: "Fine.",
+      unnamedLoosenings: [],
+      weakeningVerdicts: [{ file: DECLARED_LOOSENINGS, verdict: "does_not_weaken", reason: "Accepted in ai-123.", changeLog: "accepted", acceptedDecision: "ai-123" }]
+    });
+    expect(decision.decision).toBe("escalate");
+  });
+});
+
+describe("a named loosening brings in Security", () => {
+  it("adds Security for a change outside its area only when the session names a loosening", () => {
+    const quiet = sessionNaming([], []);
+    expect(securityMatch(quiet.id, [CODE])).toBeUndefined();
+    const named = sessionNaming(undefined, ["the cap is 5"]);
+    expect(securityMatch(named.id, [CODE])).toMatchObject({ owned: [], watched: [CODE], declaredOnly: true });
+    expect(declaredLoosenings(named).report?.loosenings).toEqual(["the cap is 5"]);
+  });
+});
+
+describe("the verdict parser", () => {
+  it("keeps the comparison and reads anything unclear as unsure", () => {
+    const verdict = parseVerdict(JSON.stringify({ decision: "approve", summary: "ok", unnamedLoosenings: [{ what: "a", exploitable: "no" }, { what: "b", exploitable: "maybe" }, { exploitable: "no" }] }))!;
+    expect(verdict.unnamedLoosenings?.map((entry) => entry.exploitable)).toEqual(["no", "unsure", "unsure"]);
+    expect(parseVerdict(JSON.stringify({ decision: "approve", summary: "ok" }))!.unnamedLoosenings).toBeUndefined();
+  });
+});

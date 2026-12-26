@@ -6362,7 +6362,7 @@ export function clearRoleSettingsFailures(projectId: string, role: ModelRole, mo
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt" | "reportedLoosenings">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

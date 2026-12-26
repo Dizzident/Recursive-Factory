@@ -76,7 +76,7 @@ const whoIs = (input: ClaudeOneShotInput): Who => {
   return prompt.includes("docs/quality/") ? "Quality Manager" : prompt.includes("docs/security/") ? "Security" : "Architect";
 };
 
-const APPROVE: Verdict = { decision: "approve", summary: "Fine." };
+const APPROVE: Verdict = { decision: "approve", summary: "Fine.", unnamedLoosenings: [] };
 const changes = (...reasons: string[]): Verdict => ({ decision: "request_changes", summary: "Not yet.", reasons });
 const escalate = (summary: string): Verdict => ({ decision: "escalate", summary, recommendation: "Look." });
 const finding = (problem: string) => ({ file: "lib/util.ts", line: 3, input: "an empty list", problem, fix: "Guard it." });

@@ -255,26 +255,26 @@ async function finish(verdict: Record<string, unknown>, options: Finish = {}) {
 describe("a finished-work question", () => {
   it("suggests accepting when the checks passed, the owners approved and only the policy asks", async () => {
     setPolicy("balanced", { sessionAcceptance: "ask" });
-    const { item } = await finish({ decision: "approve", summary: "Fits." });
+    const { item } = await finish({ decision: "approve", summary: "Fits.", unnamedLoosenings: [] });
     expect(item.recommendation).toContain('Suggested answer: "Accept the work".');
     expect(item.recommendation).toContain("Security approved: Fits.");
   });
 
   it("says why work asked only because of the policy, and that no risk was assessed", async () => {
     setPolicy("balanced", { sessionAcceptance: "ask" });
-    const { item } = await finish({ decision: "approve", summary: "Fits." });
+    const { item } = await finish({ decision: "approve", summary: "Fits.", unnamedLoosenings: [] });
     expect(lineStarting(item.recommendation, "Why you are asked:")).toBe("Why you are asked: Your policy asks you to accept finished work yourself.");
     expect(lineStarting(item.recommendation, "Risk:")).toBe(NOT_ASSESSED);
   });
 
   it("suggests nothing when the checks failed", async () => {
     setPolicy("balanced", { sessionAcceptance: "ask" });
-    const { item } = await finish({ decision: "approve", summary: "Fits." }, { state: { tests: 1 } });
+    const { item } = await finish({ decision: "approve", summary: "Fits.", unnamedLoosenings: [] }, { state: { tests: 1 } });
     expect(item.recommendation).toContain("No suggested answer");
     expect(item.recommendation).not.toContain("Suggested answer:");
   });
 
-  const approved = { decision: "approve", summary: "Fits." };
+  const approved = { decision: "approve", summary: "Fits.", unnamedLoosenings: [] };
   const profile = () =>
     expect(
       saveDeveloperProfile({
@@ -328,7 +328,7 @@ const render = (item: AttentionItem) => renderToStaticMarkup(createElement(Decis
 describe("the panel", () => {
   it("shows the advice and selects nothing", async () => {
     setPolicy("balanced", { sessionAcceptance: "ask" });
-    const { item } = await finish({ decision: "approve", summary: "Fits." });
+    const { item } = await finish({ decision: "approve", summary: "Fits.", unnamedLoosenings: [] });
     const html = render(item);
     expect(html).toContain('Suggested answer: "Accept the work".');
     expect(html).not.toContain("checked");
@@ -353,7 +353,7 @@ describe("the panel", () => {
 
   it("hides advice about finished work once the agent has run again", async () => {
     setPolicy("balanced", { sessionAcceptance: "ask" });
-    const { sessionId, item } = await finish({ decision: "approve", summary: "Fits." });
+    const { sessionId, item } = await finish({ decision: "approve", summary: "Fits.", unnamedLoosenings: [] });
     recordAgentTurn(sessionId, { state: "idle", endedAt: "2030-01-01T00:00:00.000Z", subtype: "success", lastText: "More." });
     expect(render(item)).toContain(STALE_ADVICE);
     expect(render(item)).not.toContain("Suggested answer:");

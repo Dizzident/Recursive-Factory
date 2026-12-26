@@ -138,7 +138,7 @@ function owners() {
   const seen: ClaudeOneShotInput[] = [];
   const oneShot = async (input: ClaudeOneShotInput) => {
     seen.push(input);
-    return { ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine." }), costUsd: 0.01 };
+    return { ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine.", unnamedLoosenings: [] }), costUsd: 0.01 };
   };
   return { seen, oneShot };
 }

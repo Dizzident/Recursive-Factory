@@ -197,6 +197,20 @@ function parseChangeLogAnswer(item: Record<string, unknown>): Pick<WeakeningVerd
   return { changeLog: known ? (changeLog as WeakeningVerdict["changeLog"]) : "cannot_tell", ...(id ? { acceptedDecision: id } : {}) };
 }
 
+/**
+ * Security's comparison of the diff with the loosenings the session named. Anything but a plain `no` is `unsure`, and an
+ * entry without a description is kept as one: a malformed entry can only ask more. Undefined: no list was given.
+ */
+function parseUnnamedLoosenings(value: unknown): NonNullable<OwnerVerdict["unnamedLoosenings"]> | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) return [{ what: "Security's answer about unnamed loosenings could not be read.", exploitable: "unsure" }];
+  return value.map((entry) => {
+    const item = (entry ?? {}) as Record<string, unknown>;
+    const what = hasVisibleText(str(item.what, 600)) ? prose(item.what, 600) : "(Security did not describe it.)";
+    return { what, exploitable: item.exploitable === "yes" ? "yes" : item.exploitable === "no" && what !== "(Security did not describe it.)" ? "no" : "unsure" };
+  });
+}
+
 /** Security's answer on what changed since a person's acceptance; anything unclear is `cannot_judge`. */
 function parseSinceAcceptance(value: unknown): { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string } | undefined {
   if (value === undefined || value === null) return undefined;
@@ -303,7 +317,8 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   const ownersChat = prose(obj.ownersChat, 1000);
   const weakeningVerdicts = parseWeakeningVerdicts(obj.weakeningVerdicts);
   const sinceAcceptance = parseSinceAcceptance(obj.sinceAcceptance);
-  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(weakeningVerdicts ? { weakeningVerdicts } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(ownersChat ? { ownersChat } : {}) });
+  const unnamedLoosenings = parseUnnamedLoosenings(obj.unnamedLoosenings);
+  const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(weakeningVerdicts ? { weakeningVerdicts } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(unnamedLoosenings ? { unnamedLoosenings } : {}), ...(ownersChat ? { ownersChat } : {}) });
   if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
   if (obj.decision === "request_changes") {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);

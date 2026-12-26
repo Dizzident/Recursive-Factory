@@ -51,7 +51,7 @@ const isConsult = (input: ClaudeOneShotInput) => (input.jsonSchema as { required
 const whoIs = (input: ClaudeOneShotInput) => ((input.systemPrompt ?? "").includes("docs/security/") ? "Security" : "Architect") as "Architect" | "Security";
 const consultAnswer = { ok: true as const, text: JSON.stringify({ answer: "Follow the documents.", sources: [], confidence: "high" }), costUsd: 0.01 };
 
-function verdicts(security: Verdict | "down", seen: ClaudeOneShotInput[] = [], architect: Verdict = { decision: "approve", summary: "Fine." }) {
+function verdicts(security: Verdict | "down", seen: ClaudeOneShotInput[] = [], architect: Verdict = { decision: "approve", summary: "Fine.", unnamedLoosenings: [] }) {
   return async (input: ClaudeOneShotInput) => {
     if (isConsult(input)) return consultAnswer;
     const who = whoIs(input);
@@ -63,7 +63,7 @@ function verdicts(security: Verdict | "down", seen: ClaudeOneShotInput[] = [], a
 }
 
 const fine = (...files: string[]) => files.map((file) => ({ file, verdict: "does_not_weaken", reason: "It only records what the code does." }));
-const approveWith = (entries: unknown) => ({ decision: "approve", summary: "Fine.", weakeningVerdicts: entries });
+const approveWith = (entries: unknown) => ({ decision: "approve", summary: "Fine.", weakeningVerdicts: entries, unnamedLoosenings: [] });
 const added = (file: string, ...lines: string[]) => `--- a/${file}\n+++ b/${file}\n@@ -1 +1,2 @@\n context\n${lines.map((line) => `+${line}`).join("\n")}\n`;
 const removed = (file: string, ...lines: string[]) => `--- a/${file}\n+++ b/${file}\n@@ -1,2 +1 @@\n context\n${lines.map((line) => `-${line}`).join("\n")}\n`;
 
@@ -213,7 +213,7 @@ describe("finished work", () => {
 
   it.each(SLIPS)("asks a person about '%s' when Security gives no verdict", async (line) => {
     const file = line.startsWith("31.") ? TM : LOG;
-    const { result, detail } = await finish({ [file]: added(file, line) }, { decision: "approve", summary: "Fine." });
+    const { result, detail } = await finish({ [file]: added(file, line) }, { decision: "approve", summary: "Fine.", unnamedLoosenings: [] });
     expect(result.action).toBe("asked");
     expect(detail).toContain("weakens a security policy");
     expect(clearedEvents()).toEqual([]);
@@ -368,7 +368,7 @@ describe("the plan gate", () => {
   });
 
   it.each([
-    ["gives no verdict", { decision: "approve", summary: "Fine." }],
+    ["gives no verdict", { decision: "approve", summary: "Fine.", unnamedLoosenings: [] }],
     ["says it weakens", approveWith([{ file: OTHER, verdict: "weakens", reason: "It grants." }])],
     ["escalates", { decision: "escalate", summary: "A person.", recommendation: "Look.", weakeningVerdicts: fine(OTHER) }]
   ])("asks when Security %s", async (_name, security) => {

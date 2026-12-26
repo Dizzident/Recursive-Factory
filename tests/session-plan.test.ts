@@ -346,7 +346,7 @@ describe("buildPlanPrompt", () => {
     expect(prompt).not.toContain(secret);
     expect(prompt).toContain("x".repeat(7_000));
     expect(prompt).not.toContain("x".repeat(8_000));
-    expect(prompt.length).toBeLessThan(14_300);
+    expect(prompt.length).toBeLessThan(14_900);
   });
 });
 

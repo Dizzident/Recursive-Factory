@@ -21,7 +21,7 @@ const KEY_HEADER = `-----BEGIN ${"PRIVATE"} KEY-----`;
 const KEY_FOOTER = `-----END ${"PRIVATE"} KEY-----`;
 const POLICY = "docs/security/policy.md";
 const LOG = "docs/security/change-log.md";
-const APPROVE = { decision: "approve", summary: "Fine." };
+const APPROVE = { decision: "approve", summary: "Fine.", unnamedLoosenings: [] };
 const MARKER_RULE =
   '"[REDACTED]" in this material is the output of this app\'s redactor and may not be what the file says. Where you would report a marker as a code defect or a syntax error, do not send the work back for it: escalate and say that content is hidden. If your verdict depends on what it hides, say so and escalate. Do not guess, look for or repeat a hidden value.';
 const FILE_RULE =

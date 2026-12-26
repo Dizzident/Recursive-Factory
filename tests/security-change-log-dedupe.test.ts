@@ -448,7 +448,7 @@ describe("before a queued record task is dispatched", () => {
       gitMode: "real",
       owner: {
         change: async () => ({ files: ["Dockerfile"], diffs: { Dockerfile: "+RUN echo hi" }, judged: JUDGED }),
-        oneShot: async () => ({ ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine." }), costUsd: 0 }),
+        oneShot: async () => ({ ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine.", unnamedLoosenings: [] }), costUsd: 0 }),
         repoRoot: "/nonexistent"
       }
     });

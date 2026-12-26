@@ -62,7 +62,7 @@ function verdictsBy(map: { Architect?: Verdict; Security?: Verdict }, seen: Clau
 }
 
 const change = (files: string[], diffs: Record<string, string> = {}) => async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files, diffs), judged: JUDGED });
-const APPROVE = { decision: "approve", summary: "Fits the design." };
+const APPROVE = { decision: "approve", summary: "Fits the design.", unnamedLoosenings: [] };
 /** An approval that also gives Security's verdict that the change to each file weakens nothing. */
 const approveClearing = (...files: string[]) => ({ ...APPROVE, weakeningVerdicts: files.map((file) => ({ file, verdict: "does_not_weaken", reason: "It only records." })) });
 const APPROVE_LOG = approveClearing("docs/security/change-log.md");
@@ -702,7 +702,7 @@ describe("owner plan review", () => {
     const result = await launchBatch(PROJECT, [queued("Rotate lib/git-runtime.ts keys", "Rotate the api key used by lib/git-runtime.ts")], {
       planRunner: plan("Rotate the API key in lib/git-runtime.ts"),
       startAgent,
-      owner: { oneShot: verdictsBy({ Security: { decision: "approve", summary: "Rotation is routine." } }) }
+      owner: { oneShot: verdictsBy({ Security: { decision: "approve", summary: "Rotation is routine.", unnamedLoosenings: [] } }) }
     });
     expect(result).toMatchObject({ plan: "asked" });
     const [decision] = listAttentionItems({ status: "open" });

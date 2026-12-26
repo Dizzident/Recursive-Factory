@@ -114,7 +114,7 @@ const options = (extra: Partial<ReplayOptions> = {}): ReplayOptions => ({
   name: "test", projectId: PROJECT, ownerTemplateKey: "security-owner", model: MODEL, effort: "high", limit: 50, always: [], ceilingUsd: 100, perRunUsd: 1.5, perRunTurns: 40, perRunMinutes: 20, ...extra
 });
 
-const APPROVE = { decision: "approve", summary: "New approval." };
+const APPROVE = { decision: "approve", summary: "New approval.", unnamedLoosenings: [] };
 function reviewer(answer: Partial<ClaudeOneShotResult> | ((input: ClaudeOneShotInput) => Partial<ClaudeOneShotResult>) = {}) {
   const seen: Array<ClaudeOneShotInput & { file: string }> = [];
   const oneShot = async (input: ClaudeOneShotInput) => {

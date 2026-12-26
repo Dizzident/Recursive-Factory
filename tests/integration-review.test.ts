@@ -158,7 +158,7 @@ const state = (id: string) => getSessionById(id)!.integrationState!;
 const openReviews = () => listAttentionItems({ status: "open" }).filter((item) => item.decision?.action.type === "integration_review");
 
 type Verdict = Record<string, unknown> | (() => never);
-const APPROVE = { decision: "approve", summary: "Fine." };
+const APPROVE = { decision: "approve", summary: "Fine.", unnamedLoosenings: [] };
 const CHANGES = { decision: "request_changes", summary: "No.", reasons: ["Add the missing check."] };
 const ESCALATE = { decision: "escalate", summary: "A person should look.", recommendation: "Look." };
 

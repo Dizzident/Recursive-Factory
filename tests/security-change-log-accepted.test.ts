@@ -207,7 +207,7 @@ describe("what a finished-work question saves", () => {
 
   it("saves them on the question the policy raises after the owners approved", async () => {
     setPolicy("balanced", { sessionAcceptance: "ask" });
-    const action = await finish({ decision: "approve", summary: "Fits." });
+    const action = await finish({ decision: "approve", summary: "Fits.", unnamedLoosenings: [] });
     // The question as finished work really raised it: its acceptance counts as the latest turn's.
     await runDecisionContinuation(action.item, action.item.decision!.options.find((option) => option.id === "accept")!, undefined, ADMIN, { gitMode: "real" });
     expect(onlyTask(action.session.id).ownerApproved).toBe(true);
@@ -216,7 +216,7 @@ describe("what a finished-work question saves", () => {
 
   it("saves nothing when Security did not review", async () => {
     setPolicy("balanced", { sessionAcceptance: "ask" });
-    const action = await finish({ decision: "approve", summary: "Fits." }, ["lib/scheduler.ts"]);
+    const action = await finish({ decision: "approve", summary: "Fits.", unnamedLoosenings: [] }, ["lib/scheduler.ts"]);
     expect(action.reviewedCommit).toBe(action.commit);
     expect(action).not.toHaveProperty("securityReview");
   });

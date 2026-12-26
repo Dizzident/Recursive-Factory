@@ -45,7 +45,7 @@ const NAMED = "- 2026-12-25, s-1: loosens the finished-work stop, accepted at pl
 type Entry = Record<string, unknown>;
 const nothing = (extra: Entry = {}): Entry => ({ file: LOG, verdict: "does_not_weaken", reason: "It says nothing is loosened.", changeLog: "none_or_not_built", ...extra });
 const accepted = (id: string, extra: Entry = {}): Entry => ({ file: LOG, verdict: "does_not_weaken", reason: `A person accepted it in ${id}.`, changeLog: "accepted", acceptedDecision: id, ...extra });
-const approve = (...entries: Entry[]) => ({ decision: "approve", summary: "Fine.", weakeningVerdicts: entries });
+const approve = (...entries: Entry[]) => ({ decision: "approve", summary: "Fine.", weakeningVerdicts: entries, unnamedLoosenings: [] });
 const diffOf = (file: string, ...lines: string[]) => `--- a/${file}\n+++ b/${file}\n@@ -1 +1,${lines.length + 1} @@\n context\n${lines.map((line) => `+${line}`).join("\n")}\n`;
 
 const securityMatch = (files: string[] = [LOG]) => ownerMatches(PROJECT, files).find((match) => (match.playbook as { templateKey?: string }).templateKey === "security-owner")!;

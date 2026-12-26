@@ -251,7 +251,7 @@ export const ownerReview = guarded(async (context, bag) => {
   const securityReviews = run.steps.some((entry) => entry.uses === "delivery.owner_review" && entry.params?.templateKey === "security-owner" && upstream.has(entry.id));
   const skip = securityReviews ? { sessionId, change, log: selects(step.params?.templateKey, "architect-owner") } : undefined;
   const ownSteps = new Set<string>(OWN_STEP_KEYS.filter((key) => hasOwnReviewStep(run.steps, key)));
-  const matches = ownerMatches(run.projectId, change.files, skip).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey, ownSteps));
+  const matches = ownerMatches(run.projectId, change.files, skip, sessionId).filter((match) => selects(step.params?.templateKey, (match.playbook as { templateKey?: string }).templateKey, ownSteps));
   if (!matches.length) return { status: "skipped", detail: `${step.role}: nothing in the change needs this review.`, silent: true };
   const decisions: OwnerDecisionSummary[] = [];
   // The plan step says the plan's text, which its planner wrote: reviewers get what a person said from the records only.
@@ -310,7 +310,7 @@ export const acceptance = guarded(async (context, bag) => {
     }
   }
   // The same order whichever review finished first.
-  const order = ownerMatches(run.projectId, [...files]).map((match) => match.playbook.id);
+  const order = ownerMatches(run.projectId, [...files], undefined, sessionId).map((match) => match.playbook.id);
   decisions.sort((a, b) => order.indexOf(a.ownerId) - order.indexOf(b.ownerId));
   const review: OwnerGateResult = unreadable
     ? { status: "escalate", decisions: [], summary: "The app could not read what this work changed, so the owners could not review it.", recommendation: "Look at the session's branch yourself." }
