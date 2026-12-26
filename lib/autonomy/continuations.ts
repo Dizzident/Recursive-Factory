@@ -1,4 +1,5 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
+import { settleShownEscalations } from "@/lib/autonomy/carried-escalations";
 import { isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion } from "@/lib/autonomy/decisions";
 import type { Answerer } from "@/lib/autonomy/decisions";
@@ -84,6 +85,7 @@ export async function runDecisionContinuation(
       }
       if (option.id === "accept") {
         // Before the transition, which queues the integration that reads it.
+        settleShownEscalations(action.sessionId, action.escalations);
         const branchUnmoved = markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id });
         // The key finished-work gave the question of the session's latest turn.
@@ -94,8 +96,9 @@ export async function runDecisionContinuation(
       if (option.id === "keep_going") {
         // Sent back: what was approved no longer stands.
         patchSession(action.sessionId, { reviewRecord: undefined });
-        return tellAgent(item, `accept:${action.sessionId}`, action.sessionId, text, "Your note was sent to the agent.");
+        return tellAgent(item, `accept:${action.sessionId}`, action.sessionId, text, "Your note was sent to the agent.", () => settleShownEscalations(action.sessionId, action.escalations));
       }
+      settleShownEscalations(action.sessionId, action.escalations);
       return stopSession(action.sessionId);
     }
     case "integration_review": {
@@ -217,7 +220,7 @@ export async function runDecisionContinuation(
  * Sends an answer to the agent. When it does not arrive nothing sends it later, and the turn it is about is never looked
  * at again, so the question is opened once more, while the session still waits after that same turn.
  */
-async function tellAgent(item: AttentionItem, key: string, sessionId: string, text: string | undefined, sent: string): Promise<string> {
+async function tellAgent(item: AttentionItem, key: string, sessionId: string, text: string | undefined, sent: string, onSent?: () => void): Promise<string> {
   const askAgain = (): boolean => {
     const session = getSessionById(sessionId);
     const base = `${key}:${session?.agentTurn?.endedAt}`;
@@ -232,7 +235,10 @@ async function tellAgent(item: AttentionItem, key: string, sessionId: string, te
     askAgain();
     throw error;
   }
-  if (started.ok) return sent;
+  if (started.ok) {
+    onSent?.();
+    return sent;
+  }
   return `Could not reach the agent: ${started.reason}${askAgain() ? " The question is open again; your text was not kept in it." : ""}`;
 }
 

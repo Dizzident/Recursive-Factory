@@ -565,6 +565,8 @@ export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
 export const testRerunsKey = (projectId: string) => `test_reruns:${projectId}`;
 /** Holds the end time of the session's last turn whose finished-work check timed out. */
 export const checkTimeoutKey = (sessionId: string) => `check_timeout:${sessionId}`;
+/** The owners' last counted reviews of a session's finished work (lib/playbooks/review-reuse.ts); deleted with the project. */
+export const ownerReviewsKey = (sessionId: string) => `owner_reviews:${sessionId}`;
 /** The Team Manager's record of one project (lib/team-manager/store.ts). */
 export const teamManagerStateKey = (projectId: string) => `team_manager_state:${projectId}`;
 
@@ -3313,6 +3315,7 @@ export async function deleteProjectWithOptions(input: {
       for (const session of sessions) {
         deleteRecord(TYPE_SESSION, session.id);
         deleteMetadata(checkTimeoutKey(session.id));
+        deleteMetadata(ownerReviewsKey(session.id));
       }
 
       if (parentRepository) {
@@ -6322,7 +6325,7 @@ export function clearRoleSettingsFailures(projectId: string, role: ModelRole, mo
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

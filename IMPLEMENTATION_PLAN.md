@@ -1322,3 +1322,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-1006: the cost summary says that runs with no recorded model are no baseline, and which models still have open tasks
 - [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
 - [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started
+
+## Owner send-backs, unchanged work and held merges: items B1 to B3 of the review of 2026-12-26 (operator)
+
+- [x] B1: owners' requests go back before another owner's question for a person, which is stored, travels with the work and is asked later; unfinished work goes back under every policy; work without commits offers "Already done" (`lib/autonomy/carried-escalations.ts`, `lib/autonomy/finished-work.ts`, `lib/integration.ts`; `tests/carried-escalations.test.ts`)
+- [x] B2: a host update pauses only conversations with a turn running; an owner is not asked again about exactly the same work; an acceptance given while an unchanged turn is checked stands, and nothing is decided on a turn the session has left behind (`lib/agent-host/host.ts`, `lib/playbooks/review-reuse.ts`; `tests/review-reuse.test.ts`, `tests/agent-host-app.test.ts`)
+- [x] B3: the question about a held merge lists every request, however long the owners' summaries are (`lib/integration-review.ts`; `tests/integration-review.test.ts`)
+- [ ] B1 to B3, person: accept or reject the change before it is combined. It touches protected files, and B1 replaces part of it-600 (`docs/security/change-log.md`, 2026-12-26, operator)

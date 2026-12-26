@@ -42,6 +42,22 @@ export function hostBackoffSnapshot(): { failures: number; nextAttemptAt: number
   return { ...state() };
 }
 
+/** Longer than a drain and the replacement of the host take; a forgotten drain must not leave finished work unseen. */
+const MAX_DRAIN_MS = 30 * 60_000;
+const globalDrain = globalThis as typeof globalThis & { __rfHostDrainingSince?: number };
+
+/** What the host last said about itself (each reconcile pass). While it is replaced nothing is said, and it still counts. */
+export function noteHostDraining(draining: boolean, now: number = Date.now()): void {
+  globalDrain.__rfHostDrainingSince = draining ? (globalDrain.__rfHostDrainingSince ?? now) : undefined;
+}
+
+/** True while the agent host is being updated and takes no message, for at most half an hour. */
+export function isHostDraining(now: number = Date.now()): boolean {
+  const since = globalDrain.__rfHostDrainingSince;
+  return since !== undefined && now - since < MAX_DRAIN_MS;
+}
+
 export function resetHostBackoffForTests(): void {
+  globalDrain.__rfHostDrainingSince = undefined;
   globalState.__rfHostBackoff = { failures: 0, nextAttemptAt: 0 };
 }

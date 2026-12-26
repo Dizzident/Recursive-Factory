@@ -643,13 +643,16 @@ describe("requests of several owners in a workflow run", () => {
   it.each([
     ["escalates", escalation],
     ["is unavailable", undefined]
-  ])("asks a person, and sends nothing back, when one owner step asks for changes and another %s", async (_case, architect) => {
+  ])("sends the work back once, with both, when one owner step asks for changes and another %s", async (_case, architect) => {
     installOwners();
     const session = executingSession();
     const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect, security: () => changes("Use the helper.") }), ["lib/mock-db.ts"]));
-    expect(result).toMatchObject({ action: "asked" });
-    expect(startAgent).not.toHaveBeenCalled();
-    expect(listThread(deliveryRunsFor(session.id)[0].id).filter((message) => message.kind === "handback")).toEqual([]);
+    expect(result).toMatchObject({ action: "owner_changes_requested" });
+    expect(startAgent).toHaveBeenCalledTimes(1);
+    // The thread is what the next round's reviewers are shown.
+    const [sent, ...more] = listThread(deliveryRunsFor(session.id)[0].id).filter((message) => message.kind === "handback");
+    expect(more).toEqual([]);
+    expect(sent.reasons).toEqual(["Security: Use the helper.", expect.stringMatching(/^Architect (asked for a person: ESCALATION-TEXT|could not review it: ).*\[For a person, who is asked when your work returns\./)]);
   });
 
   it("asks a person about a marked reversal: the owner step escalates and nothing is sent back", async () => {

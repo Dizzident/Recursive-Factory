@@ -1,13 +1,14 @@
 /** Change delivery steps: adapters over the dispatcher, finished-work, owner-review and integration services. */
 import { askForPlanApproval, gatePlanWithoutReview, planBatch, planIsOversized, planSentBackTasksAlone, splitOversizedPlan, replanAfterOwnerReview, reviewBatchPlan, startApprovedBatch, startOrQueueSession } from "@/lib/autonomy/dispatcher";
 import type { PlanReviewPhase } from "@/lib/autonomy/dispatcher";
-import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, isReviewable } from "@/lib/autonomy/finished-work";
+import { checkFinishedTurn, concludeFinishedTurn, defaultCheckoutRunner, hasMovedOn, isReviewable } from "@/lib/autonomy/finished-work";
 import { integrationEnabled } from "@/lib/integration";
 import { getAttentionItem, getSessionById, listPlaybooks } from "@/lib/mock-db";
 import { CLOSED_SENTENCES } from "@/lib/session-status";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
-import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, reviewChangeAsOwner, withIntegrationRequests } from "@/lib/playbooks/owner-review";
+import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, withIntegrationRequests } from "@/lib/playbooks/owner-review";
+import { reviewUnlessUnchanged } from "@/lib/playbooks/review-reuse";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
 import { claimPlanning, releasePlanningClaims } from "@/lib/workflows/planning-claims";
 import { getRun, updateRun } from "@/lib/workflows/store";
@@ -166,6 +167,12 @@ export const checks = guarded(async (context, bag) => {
   if (!checked.proceed) {
     const result = checked.result;
     bag.turnResult = result;
+    if (result.action === "skipped") {
+      const ended = getSessionById(sessionId);
+      bag.turn = undefined;
+      if (ended?.status === "executing") return { status: "waiting", detail: "The session went on; its next turn is checked." };
+      return ended?.status === "completed" ? { status: "skipped", detail: "The work was already accepted.", data } : { status: "done", outcome: "failed", summary: endedSummary(ended, "The work was stopped."), data };
+    }
     if (result.action === "integration_update_requested") {
       bag.turn = undefined;
       return { status: "done", outcome: "request_changes", summary: "The branch does not contain the integration branch yet.", reasons: ["Merge rf/integration into the branch."], data };
@@ -230,6 +237,8 @@ export const ownerReview = guarded(async (context, bag) => {
   if (!bag.turn) {
     return session?.status === "completed" ? { status: "skipped", detail: "The work was already accepted." } : waiting(context);
   }
+  // A person's answer to an earlier question, or a new message, came while the work was checked.
+  if (hasMovedOn(sessionId, bag.turn)) return { status: "skipped", detail: "The session went on or ended meanwhile.", silent: true };
   if (!bag.inspection || !isReviewable(bag.inspection)) return { status: "skipped", detail: "The work did not pass its checks, so there is nothing to review yet.", silent: true };
   if (!hasOwners(run.projectId)) return { status: "skipped", skip: "unavailable", detail: "This project has no owner playbooks.", silent: true };
   const runner = deps.finishedWork?.runner ?? defaultCheckoutRunner;
@@ -247,9 +256,11 @@ export const ownerReview = guarded(async (context, bag) => {
   const decisions: OwnerDecisionSummary[] = [];
   // The plan step says the plan's text, which its planner wrote: reviewers get what a person said from the records only.
   const notes = context.thread(run.steps.filter((entry) => entry.uses === "delivery.plan").map((entry) => entry.id));
-  const previous = withIntegrationRequests(session!, previousRound(run.steps, listThread(run.id)));
+  const thread = listThread(run.id);
+  const previous = withIntegrationRequests(session!, previousRound(run.steps, thread));
+  const sentBack = thread.filter((message) => message.kind === "handback").map((message) => [message.summary, ...(message.reasons ?? [])].join("\n"));
   for (const match of matches) {
-    decisions.push(await reviewChangeAsOwner(sessionId, match, change, deps.owner, notes, previous, { coverUnseen: true }));
+    decisions.push(await reviewUnlessUnchanged(sessionId, match, change, deps.owner, notes, previous, sentBack));
   }
   const combined = combineOwnerDecisions(decisions);
   return {
@@ -317,6 +328,11 @@ export const acceptance = guarded(async (context, bag) => {
   if (result.action === "unfinished_handed_back") {
     bag.turn = undefined;
     return { status: "done", outcome: "request_changes", summary: "The work was not finished; it went back to the agent.", reasons: result.reasons };
+  }
+  if (result.action === "skipped") {
+    const ended = getSessionById(sessionId);
+    if (ended?.status === "executing") return { status: "waiting", detail: "The session went on; its next turn is checked." };
+    return ended?.status === "completed" ? { status: "done", outcome: "pass", summary: "The work was accepted." } : { status: "done", outcome: "failed", summary: endedSummary(ended, "The work was stopped.") };
   }
   return { status: "waiting", awaitingPerson: true, ref: result.action === "asked" ? { decisionId: result.decisionId } : undefined, detail: "Waiting for you to decide about the finished work." };
 });

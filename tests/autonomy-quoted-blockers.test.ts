@@ -4,6 +4,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import { asksForPerson, classifyAgentMessage, concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { detectHardStops } from "@/lib/autonomy/policy";
+import { recordAgentTurn } from "@/lib/mock-db";
 import { getSessionById, listAttentionItems } from "./autonomy-db";
 import { executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 
@@ -127,7 +128,8 @@ describe("what happens to finished work whose last message quotes a blocker phra
       decisions: [{ ownerId: "quality", ownerName: "Quality Manager", decision: "request_changes", summary: "Add a test", reviewsEverything: true }],
       files: []
     } as unknown as Parameters<typeof concludeFinishedTurn>[3];
-    const turn = { endedAt: new Date().toISOString(), lastText: inMiddleParagraph(line) };
+    const turn = { endedAt: new Date(Date.now() + 5000).toISOString(), lastText: inMiddleParagraph(line) };
+    recordAgentTurn(session.id, { state: "idle", subtype: "success", ...turn });
     const result = await concludeFinishedTurn(session.id, turn, passed, review, { runner: fakeRunner().runner, startAgent: startAgent as never });
     expect(result.action).toBe("asked");
     expect(openRules()).toEqual(["hard_stop:agent_requested"]);

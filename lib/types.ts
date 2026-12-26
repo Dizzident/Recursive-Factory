@@ -188,6 +188,8 @@ export interface Session {
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
   reviewRecord?: SessionReviewRecord;
+  /** Owners' questions for a person that went back to the agent with other owners' requests, until a person is asked. */
+  carriedEscalations?: CarriedEscalation[];
   /** The last `npm ci` the app ran in the session's worktree. */
   dependencyInstall?: { outcome: "installed" | "failed"; durationMs: number; at: string };
   context?: SessionContext;
@@ -238,6 +240,23 @@ export interface SessionReviewRecord extends JudgedChange {
   ownerIds: string[];
   /** A person answered "accept" on the finished-work decision while the branch was still at `commit`. */
   personAccepted: boolean;
+}
+
+/**
+ * An owner asked for a person, or could not review, while another owner's request sent the work back
+ * (lib/autonomy/carried-escalations.ts). Written by the server only.
+ */
+export interface CarriedEscalation {
+  id: string;
+  ownerId: string;
+  ownerName: string;
+  /** `unavailable`: the review did not run or did not count; settled when that owner reviews a later round. */
+  kind: "escalate" | "unavailable";
+  /** Redacted: what the owner said, with its recommendation. */
+  text: string;
+  /** The commit that review was about, when it could be told. */
+  commit?: string;
+  at: string;
 }
 
 export interface IntegrationState {
@@ -1128,7 +1147,8 @@ export type DecisionAction =
    * possibly. An acceptance of it may carry forward (lib/autonomy/acceptance-carry.ts).
    */
   /** `securityReview`: the Security owner's reviews of `reviewedCommit`, for the change-log record when a person accepts. */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[] }
+  /** `escalations`: the ids of the carried escalations this question shows; only an answer to it settles those. */
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[] }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
   | { type: "integration_review"; sessionId: string; tree: string }
   | { type: "agent_question"; sessionId: string }

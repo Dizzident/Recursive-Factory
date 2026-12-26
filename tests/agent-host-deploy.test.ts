@@ -106,7 +106,7 @@ describe("deploy scripts", () => {
     expect(ready).toBeGreaterThan(recreate);
     expect(resume).toBeGreaterThan(ready);
     expect(script).toContain("set -euo pipefail");
-    expect(script).toMatch(/fail "the drain did not pause every conversation/);
+    expect(script).toMatch(/fail "the drain did not pause every running conversation/);
     expect(script).not.toMatch(/force-recreate app/);
   });
 

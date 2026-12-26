@@ -2,6 +2,7 @@ import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { carryEscalations, linesForAgent } from "@/lib/autonomy/carried-escalations";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
 import { checkTimeoutMessage, defaultCheckoutRunner, summarizeCheckOutput } from "@/lib/autonomy/finished-work";
@@ -905,8 +906,12 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
     if (review.verdict === "changes") {
       restore();
-      const detail = review.reasons.map((reason) => `- ${reason}`).join("\n");
-      return handBack(session, "changes_requested", detail, deps, path, review.reasons[0], review.reasons);
+      const forPerson = linesForAgent(carryEscalations(session.id, review.escalated));
+      // As work that is held: a person accepts it when it returns, and its merge is reviewed again whatever was approved.
+      if (forPerson.length) setState(session, { status: "merging", personMustAccept: true });
+      const requests = [...review.reasons, ...forPerson];
+      const detail = requests.map((request) => `- ${request}`).join("\n");
+      return handBack(session, "changes_requested", detail, deps, path, requests[0], requests);
     }
     if (review.verdict === "hold") {
       restore();

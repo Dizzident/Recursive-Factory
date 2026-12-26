@@ -87,6 +87,8 @@ export interface ChangeSet {
   instructions?: Record<string, InstructionVersion>;
   /** The commit that was read, its tree and the commit the diff was measured from; absent when one could not be told. */
   judged?: JudgedChange;
+  /** The commit the base branch was at when the change was measured from it. */
+  baseTip?: string;
   /** Set when a person accepted an earlier commit of the session and it could be compared with this one. */
   sinceAcceptance?: Extract<Comparison, { ok: true }>;
 }
@@ -245,7 +247,8 @@ export async function readSessionChange(sessionId: string, runner: GitRunner, mo
     if (!read) return undefined;
     if (!judged) return read;
     const sinceAcceptance = await sinceAcceptanceOf(sessionId, judged.commit, runner, mode);
-    return { ...read, judged, ...(sinceAcceptance ? { sinceAcceptance } : {}) };
+    const baseTip = await objectId(range.git, ["rev-parse", "--verify", `${base}^{commit}`]);
+    return { ...read, judged, ...(baseTip ? { baseTip } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}) };
   }
   return undefined;
 }
@@ -593,7 +596,7 @@ function takesBack(action: DecisionAction, dedupeKey: string, optionId: string):
 }
 
 /** Whether a decision can concern this session, by itself or through its tasks. What cannot be told counts as concerning it. */
-function concernsSession(action: DecisionAction, session: Session): boolean {
+export function concernsSession(action: DecisionAction, session: Session): boolean {
   const tasks = new Set(session.dispatchedTaskIds ?? []);
   switch (action.type) {
     case "dispatch_tasks":
