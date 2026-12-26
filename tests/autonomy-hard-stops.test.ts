@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { asksForPerson, classifyAgentMessage } from "@/lib/autonomy/finished-work";
+import { setAsideSentences } from "@/lib/autonomy/hard-stops";
 import { assessPlanRisk, detectHardStops } from "@/lib/autonomy/policy";
 
 /** Plan texts recorded from this project. */
@@ -138,6 +139,30 @@ describe("negated and protective mentions", () => {
 
   it("applies the same reading to the risky-plan areas", () => {
     expect(risk("Add a data migration and check permissions.")).toEqual(["it touches sign-in and authorization", "it touches data migrations"]);
+  });
+});
+
+describe("one very long sentence full of mentions", () => {
+  // Judging every mention by its whole sentence took most of a minute on these.
+  it.each([
+    ["mentions without anything done", "a password page, "],
+    ["mentions far from a negation", "never emit x x x x x x x x password x x x x x x x x "]
+  ])("is read in bounded time and counts as a hit: %s", (_name, unit) => {
+    const text = unit.repeat(Math.ceil(600_000 / unit.length));
+    const started = performance.now();
+    expect(detectHardStops(text)).toEqual(["credentials"]);
+    expect(performance.now() - started).toBeLessThan(5_000);
+  });
+
+  it("is still judged by what it says while it is within the bound, and handed to the second check beyond it", () => {
+    const short = "tests redact the password, ".repeat(50);
+    expect(detectHardStops(short)).toEqual([]);
+    const search = () => /password/i;
+    const long = "tests redact the password, ".repeat(20_000);
+    const started = performance.now();
+    expect(setAsideSentences("Tests redact the password.", search())).toEqual([]);
+    expect(setAsideSentences(long, search())).toEqual([0]);
+    expect(performance.now() - started).toBeLessThan(5_000);
   });
 });
 
