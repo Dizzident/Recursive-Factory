@@ -301,11 +301,17 @@ function newInItsRecord(tokens: readonly Token[], at: number): boolean {
   return true;
 }
 
+const FREEZE = tokenize("Object.freeze(");
+
 function onlyStricter(place: Place, old: readonly Token[], now: readonly Token[]): boolean {
   if (place.record) return onlyOneMoreField(old, now);
   if (place.stricter === "grows") {
     const plain = (tokens: readonly Token[]) => plainText(tokens.map((token) => (token.kind === "regex" ? { ...token, text: token.text.replace(/\\(['"`,:;<>=!@#%&~ ])/g, "$1") } : token)));
-    const start = (tokens: readonly Token[]) => tokens.findIndex(({ text }) => text === "=") + 1;
+    // The list itself, also in `Object.freeze([…])`, which then belongs to what stands around it.
+    const start = (tokens: readonly Token[]) => {
+      const at = tokens.findIndex(({ text }) => text === "=") + 1;
+      return plainText(tokens.slice(at, at + 4)) === plainText(FREEZE) ? at + 4 : at;
+    };
     const entries = (tokens: readonly Token[]) => splitList(tokens.slice(start(tokens))).map(plain);
     // What stands around the list stays as it was: `[…] && []` is empty, whatever is in the first one.
     const around = (tokens: readonly Token[]) => (tokens[start(tokens)]?.text === "[" ? plainText([...tokens.slice(0, start(tokens)), ...tokens.slice(closingOf(tokens, start(tokens)))]) : undefined);

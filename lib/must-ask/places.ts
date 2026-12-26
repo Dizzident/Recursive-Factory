@@ -81,6 +81,10 @@ export const PLACES: readonly Place[] = [
   { path: "lib/project-user-runtime.ts", name: "stripAppSecrets", item: "credentials", about: "how the app's own keys are kept from the agents" },
   { path: "lib/project-user-runtime.ts", name: "withProjectEnv", item: "credentials", about: "which settings and logins the agents receive" },
   { path: "lib/project-user-runtime.ts", name: "SYSTEM_COMMAND_ENV", item: "credentials", about: "which settings the system commands receive that the app runs for a project" },
+  // The functions that start a process as another user, with what it is given.
+  ...["runSystem", "runAsProjectUser", "runAsProjectUserAsync", "applyProjectOwnership"].map(
+    (name): Place => ({ path: "lib/project-user-runtime.ts", name, item: "credentials", about: "as which user, and with which settings and logins, the app runs commands for a project" })
+  ),
   { path: "lib/security/secrets.ts", name: "encryptSecret", item: "credentials", about: "how stored keys are encrypted" },
   { path: "lib/logging/redaction-patterns.ts", name: "SECRET_KEY_PATTERNS", item: "credentials", about: "which passwords, keys and tokens are blanked out in logs", stricter: "grows" },
   // These replace one after the other: a new one could take the part of a key away that a later one knows it by.
@@ -88,7 +92,7 @@ export const PLACES: readonly Place[] = [
   { path: "lib/logging/redaction-patterns.ts", name: "redactTokenShapes", item: "credentials", about: "how passwords, keys and tokens are blanked out in logs" },
 
   // The one process that talks to GitHub: it asks lib/must-ask/push-guard.ts first.
-  { path: "lib/project-user-runtime.ts", name: "runAsGitNetworkUser", item: "history", about: "the check that keeps the app from overwriting what is on GitHub" },
+  { path: "lib/project-user-runtime.ts", name: "runAsGitNetworkUser", item: "history", about: "how the app runs git with its key for GitHub, and the check that keeps it from overwriting what is there" },
 
   // Who decides what.
   { path: "lib/autonomy/decisions.ts", name: "canAnswerDecision", item: "rules", about: "who may answer the app's questions", stricter: "refuses" },

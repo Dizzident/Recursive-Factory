@@ -413,7 +413,7 @@ export const OWNER_TIGHTENING_STOPS: ReadonlySet<HardStopCategory> = new Set<Har
  * that, so `tightens` does not clear a stop for such a plan (`mentions_only` still may). Every one of these files is also
  * a protected file (`diffHardStopPaths`): a change to it asks a person, and a plan that lists it is never cleared.
  */
-export const GATE_CODE_FILES: readonly string[] = [
+export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "lib/autonomy/hard-stops.ts",
   "lib/autonomy/policy-intent.ts",
   "lib/autonomy/dispatcher.ts",
@@ -434,7 +434,7 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/policy.ts",
   "lib/integration.ts",
   "lib/workflows/steps/delivery.ts"
-];
+]);
 
 export function changesGateCode(paths: readonly string[]): boolean {
   const normalized = paths.map((path) => path.trim().replace(/^\.?\/+/, ""));

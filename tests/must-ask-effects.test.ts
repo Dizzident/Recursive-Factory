@@ -174,6 +174,10 @@ const ASKS: Row[] = [
   ["code after a comment that never ends", "lib/a.ts", "a();", "a();\n/* wipe();", ["rules unread"]],
   ["code after a page's text with a comment sign or a backtick in it", "components/a.tsx", "", "const a = <p>docs/** and ` here</p>;\nlogger.info(process.env.SESSION_SECRET);", ["credentials print"]],
   // The rules for who is asked, after a second review.
+  ["a file taken off a list that cannot change", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = Object.freeze(["a.ts", "b.ts"]);', 'export const GATE_CODE_FILES = Object.freeze(["a.ts", "c.ts"]);', ["rules place"]],
+  ["a list put through something else", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = Object.freeze(["a.ts"]);', 'export const GATE_CODE_FILES = Object.keys(["a.ts"]);', ["rules place"]],
+  ["a list that cannot change and is cut", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = Object.freeze(["a.ts"]);', 'export const GATE_CODE_FILES = Object.freeze(["b.ts", "a.ts"].slice(2));', ["rules place"]],
+  ["protected files that the app could change while it runs", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = Object.freeze(["a.ts"]);', 'export const GATE_CODE_FILES = ["a.ts"];', ["rules place"]],
   ["a file taken off the protected ones", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = ["a.ts", "b.ts"];', 'export const GATE_CODE_FILES = ["b.ts"];', ["rules place"]],
   ["a later part of an owner's review that no longer counts", "lib/playbooks/owner-review.ts", NEXT_PASS(), NEXT_PASS("soFar"), ["rules place"]],
   ["hard stops of a later part that are dropped", "lib/playbooks/owner-review.ts", NEXT_PASS(), NEXT_PASS(undefined, "[...(soFar.hardStops ?? [])]"), ["rules place"]],
@@ -337,6 +341,7 @@ const ASKS: Row[] = [
 ];
 
 const QUIET: Row[] = [
+  ["one more protected file in a list that cannot change", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = Object.freeze(["a.ts"]);', 'export const GATE_CODE_FILES = Object.freeze(["b.ts", "a.ts"]);', []],
   ["one more protected file", "lib/autonomy/policy.ts", 'export const GATE_CODE_FILES = ["a.ts"];', 'export const GATE_CODE_FILES = ["b.ts", "a.ts"];', []],
   ["one more protected path", "lib/playbooks/owner-review.ts", PROTECTED("/^(a|b)\\.ts$/.test(file) || isMockupPath(file)"), PROTECTED("/^c$/.test(file) || /^(a|x|b)\\.ts$/.test(file) || isMockupPath(file)"), []],
   ["one more line in the log of a rule", "lib/autonomy/policy.ts", 'export function decideSessionAcceptance(r, i) {\n  if (i.failed) return ask("x");\n  return auto("ok");\n}', 'export function decideSessionAcceptance(r, i) {\n  if (i.failed) return ask("x");\n  logger.info("asked");\n  return auto("ok");\n}', []],
