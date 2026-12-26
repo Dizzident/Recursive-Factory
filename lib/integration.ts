@@ -990,7 +990,9 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   }
   // What a later carried acceptance may compare against: rf/integration only where this merge left it.
   if (mode !== "mock" && !broughtInBy) writeMetadataValue(integrationHeadKey(projectId), mergedCommit!);
-  setState(session, { status: "merged", mergedCommit: broughtInBy ?? mergedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
+  // Where nothing was combined, the tip is some other session's merge or commit, and is not put on record as this one's.
+  const combined = mode === "mock" || mergedCommit !== before;
+  setState(session, { status: "merged", mergedCommit: broughtInBy ?? (combined ? mergedCommit : undefined), message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
   const previous = getProjectIntegrationState(projectId);
   const mergedSessionIds = previous.mergedSessionIds.includes(session.id) ? previous.mergedSessionIds : [...previous.mergedSessionIds, session.id];
   saveProjectIntegrationState(projectId, {

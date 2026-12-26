@@ -1356,7 +1356,8 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] An owner's approval recorded without this version's review method does not spare that owner at the merge (`lib/integration-review.ts`, `lib/autonomy/finished-work.ts`; `tests/integration-review.test.ts`)
 - [x] Held work whose branch is in `rf/integration` already and that a person accepted ends as merged, with the commit that brought it in, and is not asked about again (`lib/integration-review.ts`, `lib/integration.ts`; `tests/integration-review.test.ts`)
 - [x] The files that set a call's environment and login, and which finished reviews count after a restart, are protected (`lib/autonomy/policy.ts`, gap 98; `tests/weakening-flag-clearance.test.ts`)
-- [ ] The four items above from the second review of the joined builds, person: accept or reject them (`docs/security/change-log.md`, 2026-12-26, operator)
+- [x] What an independent review of the first two of these got past is closed: a request of the agent whose turn went on, stands above a closing question, in the cut part of a long message or in a question a person did not see; and work called merged of which an earlier part is missing (`tests/carried-escalations.test.ts`, `tests/integration-review.test.ts`)
+- [ ] The five items above from the second review of the joined builds, person: accept or reject them (`docs/security/change-log.md`, 2026-12-26, operator)
 - [ ] B1 to B3, person: accept or reject the change before it is combined. It touches protected files, and B1 replaces part of it-600 (`docs/security/change-log.md`, 2026-12-26, operator)
 ## The delegate's trial, proposals only (operator, 2026-12-26)
 

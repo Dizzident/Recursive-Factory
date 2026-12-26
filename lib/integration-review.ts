@@ -358,7 +358,8 @@ function listChange(git: MergeReviewInput["git"], from: string, to: string): Cha
  * The commit on rf/integration's own line that brought in the held work whose branch is at `head`. Having the commit is not
  * enough to call the work merged: a merge can drop what it merges (`git merge -s ours`), a later commit can take it out
  * again, and a branch can be reset to a commit that was there anyway. So it must be a merge that no other session is
- * recorded with, and every file the work changed must differ from what was there before that merge, or have been the same.
+ * recorded with, and every file the work changed must differ from what was there before that merge, or have been the same,
+ * and in both cases differ now from what the work started from.
  * Merging rf/integration into a branch that is in it already only moves the branch there; then the work is the last commit
  * the app asked about that is not on that line itself. The caller has refused grafts and shallow history already (`findMergeOverrides`).
  */
@@ -378,11 +379,13 @@ function whatBroughtIn({ session, before, git }: MergeReviewInput, head: string)
   const from = lines(["rev-parse", "--verify", `${merge}^1`])[0] ?? "";
   const bases = lines(["merge-base", "--all", from, commit]);
   const paths = (a: string, b: string) => listChange(git, a, b)?.map((entry) => entry.path);
+  // Work of which a part was in already is not compared from its start, so it is not called merged.
+  if (bases.length === 1 && !line.includes(bases[0])) return { why: `a part of the work was in it before the merge ${merge.slice(0, 12)}` };
   const work = bases.length === 1 ? paths(bases[0], commit) : undefined;
   const missing = paths(from, commit);
-  const [brought, kept] = [paths(from, merge), paths(from, before)];
-  if (!work || !missing || !brought || !kept) return { why: `what the merge ${merge.slice(0, 12)} brought in could not be read, or it was nothing` };
-  const left = work.filter((path) => missing.includes(path) && !(brought.includes(path) && kept.includes(path)));
+  const [brought, kept, still] = [paths(from, merge), paths(from, before), paths(bases[0], before)];
+  if (!work || !missing || !brought || !kept || !still) return { why: `what the merge ${merge.slice(0, 12)} brought in could not be read, or it was nothing` };
+  const left = work.filter((path) => !still.includes(path) || (missing.includes(path) && !(brought.includes(path) && kept.includes(path))));
   if (left.length) return { why: `these files are as they were before the merge ${merge.slice(0, 12)}: ${left.slice(0, MAX_NAMED_FILES).join(", ")}${left.length > MAX_NAMED_FILES ? `, and ${left.length - MAX_NAMED_FILES} more` : ""}` };
   return { broughtInBy: merge };
 }

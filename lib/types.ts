@@ -343,7 +343,9 @@ export interface AgentTurnState {
   endedAt?: string;
   /** "success" or the CLI's error subtype of the last result. */
   subtype?: string;
-  /** The agent's final message of its last turn (truncated). */
+  /** The turn ended by itself while the session was executing, so its work is looked at. Absent on older turns. */
+  finished?: true;
+  /** The agent's final message of its last turn (truncated; a request for a person in the part cut off is kept before it). */
   lastText?: string;
   /** The end of the same message, redacted before it was cut. What reviewers are shown; absent on older turns. */
   replyText?: string;

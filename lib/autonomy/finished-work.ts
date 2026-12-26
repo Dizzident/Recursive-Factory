@@ -3,7 +3,7 @@ import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verif
 import type { Comparison } from "@/lib/autonomy/acceptance-carry";
 import { isHostDraining } from "@/lib/agent-host/backoff";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { carriedEscalations, carryAgentRequest, carryEscalations, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryAgentRequest, carryEscalations, carryOpenRequests, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
 import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
@@ -454,6 +454,7 @@ export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proce
 export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, deps: FinishedWorkDeps = {}): Promise<TurnCheck> {
   const { session, projectId, title, link, log } = turnContext(sessionId, turn);
   const messageKind = classifyAgentMessage(turn.lastText);
+  carryOpenRequests(sessionId, turn.endedAt);
   // What was approved for an earlier turn holds for one commit only. While the agent just reports again on that very
   // commit it stays, so a person who answers the earlier question meanwhile is not asked again, unless this check finds
   // something that question did not show (`moveOn`). Until it ends, the merge asks the owners. Work resumed after its
@@ -464,6 +465,8 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
   }
   if (messageKind !== "done") {
     const excerpt = redactText((turn.lastText ?? "").trim()).slice(-1200);
+    // A request for a person above a closing question counts too.
+    const stuck = messageKind === "blocker" || agentRequestedPerson(turn);
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `agent_question:${sessionId}:${turn.endedAt}`,
@@ -477,9 +480,9 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         { id: "answer", label: "Answer the agent", description: "Send your answer and let the agent continue.", needsText: true },
         { id: "stop", label: "Stop this work", description: "Mark the session as failed. Nothing is published." }
       ],
-      ruleId: messageKind === "blocker" ? "hard_stop:agent_requested" : "agent_question",
+      ruleId: stuck ? "hard_stop:agent_requested" : "agent_question",
       link,
-      action: { type: "agent_question", sessionId, ...(messageKind === "blocker" ? { request: redactText((turn.lastText ?? "").trim()) } : {}) }
+      action: { type: "agent_question", sessionId, ...(stuck ? { request: redactText((turn.lastText ?? "").trim()) } : {}) }
     });
     log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };

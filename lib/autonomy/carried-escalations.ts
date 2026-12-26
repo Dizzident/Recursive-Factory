@@ -7,7 +7,7 @@
  * its question showed and nothing else, so the rest is kept here and the review of the merge holds the work for it.
  *
  * The agent's own request for a person is kept here too when somebody else than a person answered it, or when the work goes
- * on without an answer: it stays until a person answers a question that shows it.
+ * on without an answer, a question about it that is still open included: it stays until a person answers a question that shows it.
  *
  * An entry leaves the session in two ways only: a person answered a question that showed it, or, for a review that could
  * not run and for a request, that owner reviewed a later round. An escalation is not settled by a later approval of the
@@ -17,8 +17,9 @@ import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { answererKind, questionNeedsPerson, wasCarriedOut } from "@/lib/autonomy/who-accepted";
+import { detectHardStops } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
-import { createAttentionItem, getSessionById, listAttentionItems, patchAcceptQuestion, patchSession, withdrawDecisionItem } from "@/lib/mock-db";
+import { createAttentionItem, findDecisionByKey, getSessionById, listAttentionItems, patchAcceptQuestion, patchSession, withdrawDecisionItem } from "@/lib/mock-db";
 import { everyReason } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { redactText } from "@/lib/playbooks/text";
@@ -147,6 +148,12 @@ export function settleOtherQuestions(answered: AttentionItem, sessionId: string)
       const point = pointOfQuestion(item, action);
       if (point.commit && !answers(shown, point)) carryPoints(sessionId, [point]);
     }
+    if (answered.decision?.answer?.optionId === "accept" && answererKind(answered.decision.answer) === "person" && agentAsked(item, action)) {
+      // The person accepted a question that did not show what the agent asked for here.
+      const point = pointOfQuestion(item, action);
+      const same = done.some((other) => answererKind(other.item.decision!.answer) === "person" && other.action.reviewedCommit === reviewedCommit && other.action.otherReason === action.otherReason);
+      if (!same && !answers(shown, point)) carryPoints(sessionId, [point]);
+    }
     const why = done.some((other) => (!questionNeedsPerson(item.decision) || answererKind(other.item.decision!.answer) === "person") && other.action.reviewedCommit === reviewedCommit && other.action.otherReason === action.otherReason);
     const waits = shownBy(action).some((point) => carriedEscalations(sessionId).some((entry) => samePoint(entry, point)));
     if (sameCommit && reviewedCommit && item.createdAt <= answered.createdAt && action.points && !waits && (why || !action.otherReason)) closeAnswered(item, answered, reviewedCommit);
@@ -256,8 +263,14 @@ export function settleShown(answered: AttentionItem, accepted = false): boolean 
   const shown = settledBy({ item: answered, action });
   const entries = carriedEscalations(sessionId);
   const left = entries.filter((entry) => (entry.needsPerson && !person) || (!action.escalations?.includes(entry.id) && !answers(shown, entry)));
+  if (person) {
+    // Also what was kept from this very question while nobody had answered it.
+    const own = pointOfQuestion(answered, action);
+    const rest = left.filter((entry) => !samePoint(entry, own));
+    if (rest.length < entries.length) patchSession(sessionId, { carriedEscalations: rest.length ? rest : undefined });
+    return false;
+  }
   if (left.length < entries.length) patchSession(sessionId, { carriedEscalations: left.length ? left : undefined });
-  if (person) return false;
   const open = shownBy(action).filter((point) => point.needsPerson);
   if (agentAsked(answered, action) || (accepted && (isHardStop(answered) || (!open.length && questionNeedsPerson(answered.decision))))) open.push(pointOfQuestion(answered, action));
   carryPoints(sessionId, open);
@@ -273,6 +286,35 @@ const agentRequest = (words: string): ReviewPoint => ({ ownerId: "agent", ownerN
 /** The agent asked for a person, and what comes next is not a question under that rule. */
 export function carryAgentRequest(sessionId: string, words: string): void {
   carryPoints(sessionId, [agentRequest(words)]);
+}
+
+/** Whether a question was asked about the turn that ended at `endedAt`, open or answered: it shows what the agent said in it. */
+const askedAboutTurn = (sessionId: string, endedAt: string): boolean => {
+  const projectId = getSessionById(sessionId)?.projectId;
+  return Boolean(projectId) && [`accept:${sessionId}:${endedAt}`, `agent_question:${sessionId}:${endedAt}`].some((key) => findDecisionByKey(projectId!, key));
+};
+
+/**
+ * The session goes on (`noteAgentWorking`) or ends (`transitionSession`) after a turn whose work nobody has concluded:
+ * a request for a person in it is kept, unless a question shows it. What was said before the work started is not one.
+ */
+export function carryRequestOfTurn(sessionId: string): void {
+  const turn = getSessionById(sessionId)?.agentTurn;
+  if (!turn?.finished || !turn.endedAt || !detectHardStops(turn.lastText ?? "").includes("agent_requested") || askedAboutTurn(sessionId, turn.endedAt)) return;
+  carryAgentRequest(sessionId, turn.lastText!);
+}
+
+/** A later turn is judged while the agent's request of an earlier one is still an open question: the later one must show it too. */
+export function carryOpenRequests(sessionId: string, endedAt: string): void {
+  const projectId = getSessionById(sessionId)?.projectId;
+  if (!projectId) return;
+  const points = listAttentionItems({ projectIds: [projectId] }).flatMap((item): ReviewPoint[] => {
+    const action = item.decision?.action;
+    if (item.status !== "open" || !action || item.decision!.dedupeKey.endsWith(`:${endedAt}`)) return [];
+    if (action.type === "accept_work" && action.sessionId === sessionId && agentAsked(item, action)) return [pointOfQuestion(item, action)];
+    return action.type === "agent_question" && action.sessionId === sessionId && item.decision!.ruleId === AGENT_ASKED_RULE ? [agentRequest(action.request ?? item.detail)] : [];
+  });
+  carryPoints(sessionId, points);
 }
 
 /** A question of the agent alone was answered or its work stopped. Its request for a person is settled by a person's answer only. */
@@ -292,7 +334,7 @@ const isHardStop = (item: AttentionItem) => item.decision!.ruleId.startsWith("ha
 function pointOfQuestion(item: AttentionItem, action: AcceptAction): ReviewPoint {
   const weakened = [...new Set([...(action.weakenings ?? []), ...(action.securityReview ?? []).flatMap((review) => review.weakened)])];
   const why = [action.otherReason ?? item.detail.slice(0, 1000), weakened.length && `It weakens a security policy, or may: ${weakened.join(", ")}.`].filter(Boolean).join(" ");
-  return { ownerId: "app", ownerName: "The app", kind: "escalate", text: redactText(`${why} The answer so far was not a person's.`), needsPerson: true, ...(action.reviewedCommit ? { commit: action.reviewedCommit } : {}) };
+  return { ownerId: "app", ownerName: "The app", kind: "escalate", text: redactText(`${why} No person has answered this.`), needsPerson: true, ...(action.reviewedCommit ? { commit: action.reviewedCommit } : {}) };
 }
 
 /** What a question about the work says about the entries that still wait; "" without any. */

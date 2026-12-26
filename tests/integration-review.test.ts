@@ -762,6 +762,91 @@ describe("whose acceptance counts at the merge", () => {
         });
       });
 
+      describe("what an independent review got past", () => {
+        const commitOnBranch = (files: Record<string, string>) => {
+          git(shared(), "checkout", "-q", "rf/session-a");
+          for (const [f, c] of Object.entries(files)) write(shared(), f, c);
+          git(shared(), "add", "-A");
+          git(shared(), "commit", "-q", "-m", "more");
+          git(shared(), "checkout", "-q", defaultBranch());
+          return git(shared(), "rev-parse", "rf/session-a");
+        };
+        const acceptTip = async (by = "u-admin") => {
+          const { id } = executingSession();
+          patchSession(id, { branchName: "rf/session-a", ...HELD, reviewRecord: recordFor("rf/session-a") });
+          const item = answered(id, git(shared(), "rev-parse", "rf/session-a"), by);
+          await runDecisionContinuation(item, item.decision!.options[0], undefined, { id: by, role: "admin" }, { gitMode: "real" });
+          return id;
+        };
+        it("is held when a part of the work was merged and reverted before", async () => {
+          setupRepo();
+          branchWith("rf/session-a", OWN);
+          byHand();
+          onTop(() => void git(shared(), "revert", "--no-edit", "-m", "1", "HEAD"));
+          commitOnBranch({ "lib/auth/small.ts": "export {};\n" });
+          byHand();
+          const id = await acceptTip();
+          const r = await attempt();
+          expect(r.result).toBe("held");
+        });
+        it("is held when another session's merge dropped a part of the work", async () => {
+          setupRepo();
+          branchWith("rf/session-a", OWN);
+          branchWith("rf/session-b", { "other.txt": "b\n" });
+          git(shared(), "checkout", "-q", "rf/session-b");
+          git(shared(), "merge", "-q", "--no-edit", "-s", "ours", "rf/session-a");
+          git(shared(), "checkout", "-q", defaultBranch());
+          const b = queue("rf/session-b");
+          const fake = owners(APPROVE);
+          const out = await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+          commitOnBranch({ "lib/auth/small.ts": "export {};\n" });
+          git(integrationPath(), "merge", "-q", "--no-edit", "--no-ff", "rf/session-a");
+          const id = await acceptTip();
+          const r = await attempt();
+          expect(r.result).toBe("held");
+        });
+        it("is held when a file was there before the merge and was taken out later", async () => {
+          const { id } = await accepted("u-admin", OWN, {}, HELD);
+          git(shared(), "branch", "rf/integration", defaultBranch());
+          onTop(() => {
+            git(shared(), "checkout", "-q", "rf/session-a", "--", PROTECTED);
+            git(shared(), "commit", "-q", "-m", "the protected file first");
+          });
+          byHand();
+          onTop(() => {
+            git(shared(), "checkout", "-q", defaultBranch(), "--", PROTECTED);
+            git(shared(), "commit", "-q", "-m", "out again");
+          });
+          const r = await attempt();
+          expect(r.result).toBe("held");
+        });
+        it("does not record a merge of another session as the one of a session that combined nothing", async () => {
+          const { id } = await accepted("u-admin", OWN, {}, HELD);
+          branchWith("rf/session-b", { "other.txt": "b\n" });
+          git(shared(), "branch", "rf/integration", defaultBranch());
+          onTop(() => void git(shared(), "merge", "-q", "--no-ff", "--no-edit", "rf/session-b"));
+          const made = byHand();
+          const b = queue("rf/session-b");
+          patchSession(b, { integrationState: { ...state(b), queuedAt: "2020-01-01T00:00:00.000Z" } });
+          const fake = owners(ESCALATE);
+          const out = await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } });
+          expect(state(id).status).toBe("merged");
+        });
+        it("is held while another question shows a request of the agent the person did not see", async () => {
+          setupRepo();
+          branchWith("rf/session-a", OWN);
+          byHand();
+          const { id } = executingSession();
+          const tipA = git(shared(), "rev-parse", "rf/session-a");
+          patchSession(id, { branchName: "rf/session-a", ...HELD, reviewRecord: recordFor("rf/session-a") });
+          const first = answered(id, tipA);
+          const second = requestDecision({ projectId: PROJECT, dedupeKey: `accept:${id}:second`, title: "S", question: "?", context: "", options: [], ruleId: "hard_stop:agent_requested", action: { type: "accept_work", sessionId: id, reviewedCommit: tipA, points: [], otherReason: "I need your decision on X", agentAsked: true } }).item;
+          await runDecisionContinuation(first, first.decision!.options[0], undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
+          const r = await attempt();
+          expect(r.result).toBe("held");
+        });
+      });
+
       it("is not called merged by the merge of another session", async () => {
         const { id } = await accepted("u-admin", OWN, {}, HELD);
         const made = byHand();

@@ -1,4 +1,6 @@
+import { carryRequestOfTurn } from "@/lib/autonomy/carried-escalations";
 import { clearFailures, clearSpendAllowance, withdrawResumeSpendQuestion } from "@/lib/autonomy/guards";
+import { detectHardStops } from "@/lib/autonomy/policy";
 import { getLogger } from "@/lib/logging/logger";
 import { getSessionById, recordAgentTurn } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
@@ -12,12 +14,26 @@ function isTestRuntime(): boolean {
   return process.env.NODE_ENV === "test" || Boolean(process.env.VITEST);
 }
 
+/**
+ * What is kept of the agent's last message: its end, and before it any line of the part cut off that asks for a person.
+ * The first line says that something was cut, so such a request is read as part of a report, as it was written.
+ */
+function keepEnd(text: string): string {
+  const end = text.slice(-MAX_TEXT);
+  const asks = (part: string) => detectHardStops(part).includes("agent_requested");
+  if (text.length <= MAX_TEXT || asks(end) || !asks(text)) return end;
+  // Redacted before it is cut, as `replyText` is.
+  const request = redactText(text).split("\n").map((line) => line.slice(0, 1000)).find(asks) ?? "The agent says that it needs a human decision; the words are in its full message.";
+  return `[The start of this message was cut.]\n\n${request}\n\n${end}`;
+}
+
 /** The agent started (or resumed) working: the session is not finished. Cheap: writes only on a change of state. */
 export function noteAgentWorking(sessionId: string): void {
   const session = getSessionById(sessionId);
   if (!session || session.agentTurn?.state === "working") {
     return;
   }
+  carryRequestOfTurn(sessionId);
   recordAgentTurn(sessionId, { state: "working" });
 }
 
@@ -31,7 +47,8 @@ export function noteAgentTurnEnded(sessionId: string, result: { subtype: string;
     state: "idle",
     endedAt: new Date().toISOString(),
     subtype: result.subtype,
-    lastText: result.text?.slice(-MAX_TEXT),
+    lastText: result.text && keepEnd(result.text),
+    ...(session.status === "executing" && result.subtype === "success" ? { finished: true as const } : {}),
     // Redacted from the whole message: a cut through a secret leaves a fragment the patterns no longer recognise.
     ...(result.text ? { replyText: redactText(result.text.trim()).slice(-MAX_REPLY_TEXT) } : {})
   });
