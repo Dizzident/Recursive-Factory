@@ -25,6 +25,7 @@ import { additionsOnlyFile, isMergeableText, resolveAdditionsOnly } from "@/lib/
 import { numberCollisionDetail, numberCollisions } from "@/lib/integration-numbers";
 import { cleanFileList, handBackBranch, NO_HANDBACK_INFO, refreshHandBack } from "@/lib/integration-handback";
 import { cleanRepositoryText } from "@/lib/plan-drift";
+import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { hasPackageScript } from "@/lib/package-scripts";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
@@ -915,8 +916,9 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       return handBack(session, "changes_requested", detail, deps, path, requests[0], [...review.requests, ...forPerson]);
     }
     if (review.verdict === "hold") {
+      const guarded = protectedInMerge(git, before, mergedCommit);
       restore();
-      return holdForPerson(session, tree, review);
+      return holdForPerson(session, tree, review, guarded);
     }
     // The checks run on the merge commit, whatever the review left checked out.
     if (!git(["checkout", "--quiet", "--force", "--detach", mergedCommit]).ok) {
@@ -965,8 +967,9 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   // before had been relied on above. Nothing is awaited between this and the move of the branch.
   const unanswered = tree ? holdForUnanswered(session) : undefined;
   if (tree && unanswered) {
+    const guarded = protectedInMerge(git, before, mergedCommit!);
     restore();
-    return holdForPerson(session, tree, unanswered);
+    return holdForPerson(session, tree, unanswered, guarded);
   }
   if (mode !== "mock") {
     // Moves the branch only if it is still where the merge started, and only to the commit that was reviewed and tested.
@@ -1007,24 +1010,53 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   return { sessionId: session.id, result: "merged" };
 }
 
+/** The protected files the merge changes; undefined when the list could not be read. Only words of the question hang on it. */
+function protectedInMerge(git: (args: string[]) => ReturnType<typeof runGit>, before: string, merged: string): string[] | undefined {
+  const listed = git(["diff", "--name-only", "--no-renames", "--no-relative", "--ignore-submodules=none", "-z", before, merged]);
+  return listed.ok ? diffHardStopPaths(listed.value.stdout.split("\0").filter(Boolean)) : undefined;
+}
+
+/**
+ * What the two answers lead to. Held work with a protected file is never combined by the app, whoever accepts it later
+ * (`personMustAccept`, lib/integration-review.ts), so the question must not say that accepting it would.
+ */
+function whatFollows(guarded: string[] | undefined): { text: string; sendBack: string; keepOut: string } {
+  const byHand = `a person has to have its branch merged into ${INTEGRATION_BRANCH} by hand`;
+  const keepOut = "Do not combine this work. Its branch stays as it is.";
+  if (guarded?.length) {
+    const { files, omitted } = cleanFileList(guarded);
+    return {
+      text: `This work changes protected files (${files.join(", ")}${omitted ? `, and ${omitted} more` : ""}). Now that it was held, the app never combines it while it changes one, also not after a person accepts it: ${byHand}. "Keep it out" leaves the branch as it is for that. "Send it back" asks the agent to fix the points above and merge ${INTEGRATION_BRANCH}; what comes back can be combined by the app only if it no longer changes a protected file.`,
+      sendBack: `The agent fixes the points and merges the integration branch. The app combines the result only if it no longer changes a protected file.`,
+      keepOut: `${keepOut} It can still be merged by hand.`
+    };
+  }
+  return {
+    text: `Sending it back asks the agent to fix this and merge ${INTEGRATION_BRANCH}; you then decide about the finished work again. Accepting it does not combine it by itself: the merge is reviewed again. ${guarded ? "If it changes a protected file by then" : "The app could not tell whether it changes a protected file. If it does"}, the app does not combine it, and ${byHand}. Keeping it out combines nothing.`,
+    sendBack: "The agent fixes the points and merges the integration branch.",
+    keepOut
+  };
+}
+
 /** The work waits for a person, out of the queue, so it is neither reviewed again nor in the way of other sessions. */
-function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>): IntegrationOutcome {
+function holdForPerson(session: Session, tree: string, review: Extract<MergeReview, { verdict: "hold" }>, guarded: string[] | undefined): IntegrationOutcome {
   const projectId = session.projectId;
   // Marked when it is held, not when a person answers: a session resumed without an answer is held work too.
   setState(session, { status: "awaiting_review", heldTree: tree, message: review.summary.split("\n")[0].slice(0, 300), reviewRequests: review.concerns, personMustAccept: true, ...NO_HANDBACK_INFO });
   refreshBranchState(projectId);
   // The same result can be held again, after "Keep it out" and a retry: an answered question is not an open one.
   const key = `integration_review:${session.id}:${tree}`;
+  const follows = whatFollows(guarded);
   for (let round = 0; ; round += 1) {
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: round ? `${key}:${round}` : key,
       title: `Work from ${session.id} is waiting to be combined`,
       question: `The accepted work of ${session.id} was not combined into ${INTEGRATION_BRANCH}: the review of the merged result needs you. What should happen?`,
-      context: `${review.summary}\n\nSending it back asks the agent to fix this and merge ${INTEGRATION_BRANCH}; you then decide about the finished work again. Accepting it does not combine it by itself: the merge is reviewed again, and one that changes protected files is held every time. Keeping it out combines nothing.`,
+      context: `${review.summary}\n\n${follows.text}`,
       options: [
-        { id: "send_back", label: "Send it back", description: "The agent fixes the points and merges the integration branch." },
-        { id: "keep_out", label: "Keep it out", description: "Do not combine this work." }
+        { id: "send_back", label: "Send it back", description: follows.sendBack },
+        { id: "keep_out", label: "Keep it out", description: follows.keepOut }
       ],
       ruleId: "owner_review",
       link: `/projects/${projectId}/sessions/${session.id}`,

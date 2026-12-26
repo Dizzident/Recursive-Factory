@@ -116,8 +116,8 @@ export function unshownNote(text: string, review: OwnerGateResult): string {
 
 /**
  * A person answered one of several open questions about this work: what only another one about the same commit, or a
- * newer one, shows is kept for a person, once per question. An older question about another commit is superseded by the
- * reviews since. An older question about the same commit is closed when nothing in it is still open.
+ * newer one, shows is kept for a person, once per question. An older question about another commit was
+ * taken over when the newer one was asked (`takeOverEarlier`), or stays open. An older question about the same commit is closed when nothing in it is still open.
  */
 export function settleOtherQuestions(answered: AttentionItem, sessionId: string): void {
   const questions = acceptQuestions(sessionId);
@@ -136,6 +136,53 @@ export function settleOtherQuestions(answered: AttentionItem, sessionId: string)
     const why = done.some((other) => other.action.reviewedCommit === reviewedCommit && other.action.otherReason === action.otherReason);
     const waits = shownBy(action).some((point) => carriedEscalations(sessionId).some((entry) => samePoint(entry, point)));
     if (sameCommit && reviewedCommit && item.createdAt <= answered.createdAt && action.points && !waits && (why || !action.otherReason)) closeAnswered(item, answered, reviewedCommit);
+  }
+}
+
+/** Open questions about another commit of this work than `commit`. One that does not say its commit or what it showed is left alone. */
+function openAboutOtherCommit(sessionId: string, commit: string | undefined): ReturnType<typeof acceptQuestions> {
+  if (!commit) return [];
+  return acceptQuestions(sessionId).filter(({ item, action }) => item.status === "open" && action.points && action.reviewedCommit && action.reviewedCommit !== commit);
+}
+
+/**
+ * A question about a newer commit is about to be asked: what older open ones about other commits show, and nobody
+ * answered, is kept on the session, so that the new one shows it as waiting. Not what the new one says anyway in the
+ * same words, nor a request or a missing review of an owner that has now reviewed.
+ */
+export function takeOverEarlier(sessionId: string, commit: string | undefined, points: readonly ReviewPoint[], decisions: readonly OwnerDecisionSummary[]): void {
+  const answered = answeredQuestions(acceptQuestions(sessionId)).flatMap(({ action }) => shownBy(action));
+  for (const { item, action } of openAboutOtherCommit(sessionId, commit)) {
+    if (action.pointsKept) continue;
+    const own = action.points!.map((point) => aboutCommit(point, action.reviewedCommit));
+    carryPoints(sessionId, own.filter((point) => !answers(answered, point) && !points.some((other) => samePoint(other, point))));
+    patchAcceptQuestion(item.id, { pointsKept: true });
+  }
+  settleMissingReviews(sessionId, decisions);
+}
+
+/**
+ * The newer question was asked: an older open one about another commit is closed once the newer one shows everything in it
+ * that nobody answered, any other reason it was asked for included. Otherwise it stays.
+ */
+export function closeTakenOver(newer: AttentionItem, sessionId: string): void {
+  const action = newer.decision?.action;
+  if (newer.status !== "open" || action?.type !== "accept_work" || !action.reviewedCommit) return;
+  const shown = shownBy(action);
+  const waiting = carriedEscalations(sessionId);
+  for (const { item, action: older } of openAboutOtherCommit(sessionId, action.reviewedCommit)) {
+    if (item.id === newer.id || item.createdAt > newer.createdAt || !older.pointsKept) continue;
+    if (older.otherReason && older.otherReason !== action.otherReason) continue;
+    if (shownBy(older).some((point) => waiting.some((entry) => samePoint(entry, point)) && !shown.some((other) => samePoint(other, point)))) continue;
+    withdrawDecisionItem(item.id);
+    recordAutopilotEvent({
+      projectId: item.projectId,
+      ruleId: item.decision!.ruleId,
+      kind: "recorded",
+      summary: `Closed an older question: ${item.title}`,
+      outcome: `A newer question about commit ${action.reviewedCommit.slice(0, 12)} shows everything the older one, about commit ${older.reviewedCommit!.slice(0, 12)}, left unanswered.`,
+      refs: { decisionId: item.id, newerDecisionId: newer.id }
+    });
   }
 }
 

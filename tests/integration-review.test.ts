@@ -376,6 +376,51 @@ describe("the review of a merge, with real git", () => {
     expect(await run({ runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "merged" }]);
   });
 
+  describe("what the question about held work promises", () => {
+    const heldQuestion = async (files: Record<string, string>, prepare: (id: string) => void = () => undefined) => {
+      setupRepo();
+      branchWith("rf/session-a", files);
+      const id = queue("rf/session-a");
+      prepare(id);
+      expect(await run({ runner: checks().runner, owner: { oneShot: owners(ESCALATE).oneShot } })).toMatchObject([{ result: "held" }]);
+      const [item] = openReviews();
+      return { text: item.detail, options: item.decision!.options.map((option) => option.description) };
+    };
+    const NEVER = "the app never combines it while it changes one, also not after a person accepts it";
+    const ways: Array<[string, (id: string) => void]> = [
+      ["its owners were asked", () => undefined],
+      ["nobody answered what its owners asked", (id) => void carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS" }])],
+      ["a person kept it out before", (id) => void patchSession(id, { integrationState: { ...state(id), personMustAccept: true, reacceptanceRequired: true } })]
+    ];
+
+    it.each(ways)("says that a protected file has to be merged by hand, after %s", async (_name, prepare) => {
+      const { text, options } = await heldQuestion({ [PROTECTED]: "export const t = 2;\n" }, prepare);
+      expect(text).toContain(NEVER);
+      expect(text).toContain(`(${PROTECTED})`);
+      expect(text).toContain("merged into rf/integration by hand");
+      expect(text).not.toMatch(/accept it when it is finished|you then decide about the finished work again/);
+      expect(options[0]).toContain("only if it no longer changes a protected file");
+      expect(options[1]).toContain("merged by hand");
+    });
+
+    it.each(ways)("names the way back for other work, after %s", async (_name, prepare) => {
+      const { text } = await heldQuestion({ [AUTH]: "export const a = 2;\n" }, prepare);
+      expect(text).not.toContain(NEVER);
+      expect(text).toContain("you then decide about the finished work again");
+      expect(text).toContain("If it changes a protected file by then, the app does not combine it");
+    });
+
+    it("says so when the concern came up during the merge", async () => {
+      setupRepo();
+      branchWith("rf/session-a", { [PROTECTED]: "export const t = 2;\n" });
+      const id = queue("rf/session-a", { ownersApproved: true, personAccepted: true });
+      const { runner } = checks();
+      const during: typeof runner = async (input) => (carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "LATE" }]), runner(input));
+      expect(await run({ runner: during, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "held" }]);
+      expect(openReviews()[0].detail).toContain(NEVER);
+    });
+  });
+
   it("asks again when the tree changed after a person accepted it and it touches a protected file", async () => {
     setupRepo();
     branchWith("rf/session-a", { [PROTECTED]: "export const t = 2;\n" });
