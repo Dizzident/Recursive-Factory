@@ -4323,7 +4323,7 @@ export function transitionSessionStatus(
 
 /**
  * Records why a session that has just failed ended. Writes only when the session is failed, the app did not close it and
- * no reason is recorded yet. Not part of `patchSession`, so no general patch can set it.
+ * no reason is recorded yet. It is not one of the fields `patchSession` accepts by type.
  */
 export function recordSessionEnd(sessionId: string, endReason: NonNullable<Session["endReason"]>): void {
   const session = getSessionById(sessionId);
