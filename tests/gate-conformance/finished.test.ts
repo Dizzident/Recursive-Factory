@@ -60,6 +60,9 @@ async function beyond(sessionId: string, owners: FakeOwners, gitFails?: string):
     const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "record_only");
     return { outcome: "waits before main", rule: question?.decision!.ruleId, text: [...verdict.reasons, question?.detail ?? ""].join("\n") };
   }
+  // Handed back to the agent at the merge, nobody asked (a notice such as the day's list of settled loosenings asks
+  // nothing): a change to what only the app writes (decision 0060).
+  if (state?.status === "changes_requested" && !listAttentionItems({ status: "open" }).some((item) => item.projectId === PROJECT && item.decision)) return { outcome: "sent back" };
   if (state?.status === "awaiting_review" && state.mustAskHeld) {
     // Held for the owner's yes: asked in the day's one question, and the merge waits for it.
     await raiseMainDoorQuestions(new Date(), { mode: "real" });

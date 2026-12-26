@@ -12,7 +12,7 @@ export function installOwners() {
   return listPlaybooks({ projectIds: [PROJECT] });
 }
 
-export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[]; findings?: Array<Record<string, unknown>>; question?: unknown };
+export type Verdict = { decision: "approve" | "request_changes" | "escalate"; summary: string; reasons?: string[]; findings?: Array<Record<string, unknown>>; question?: unknown; unnamedLoosenings?: unknown[] };
 /** What an owner adds to `escalate` when its question is one the operator may answer. */
 export const ORDINARY = { kind: "ordinary", loosenings: [], hardStops: [] };
 
@@ -27,7 +27,8 @@ export function ownerVerdicts(map: { architect?: () => Verdict; security?: () =>
   };
 }
 
-export const approve = (summary = "Fine."): Verdict => ({ decision: "approve", summary });
+/** Security also compares the named loosenings with the diff (decision 0060): an approval here found none unnamed. */
+export const approve = (summary = "Fine."): Verdict => ({ decision: "approve", summary, unnamedLoosenings: [] });
 export const changes = (...reasons: string[]): Verdict => ({ decision: "request_changes", summary: "Not yet.", reasons });
 
 const review = (id: string, templateKey: string, needs: string[]): StepDefinition => ({ id, name: `${id} review`, role: id, kind: "owner", uses: "release_review", params: { templateKey }, needs });

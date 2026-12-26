@@ -4,9 +4,11 @@ Owner: Architect. One short record per significant decision. These first records
 
 ## Format
 
-File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it; a part of one may be changed by a dated paragraph in the record itself ("Changed on") that says who accepted it, as in 0032, 0046 and 0053. A number that no file here has is taken by work that is not combined yet: 0057, 0059 to 0062 on 2026-12-26.
+File `NNNN-short-name.md` for the records numbered before 2026-12-26; a new record is `<session id>-<n>-short-name.md` (for example `s-1610-1-cache-design.md`), so two sessions never take the same name (decision 0060). Each has: title, **Status** (`accepted`, `superseded by NNNN`, `proposed`), **Date**, **Context**, **Decision**, **Consequences**. A decision is changed by a new record that supersedes it. A part of one may be changed by a dated paragraph in the record itself ("Changed on") that says who accepted it, as in 0032, 0046 and 0053. A number that no file here has is taken by work that is not combined yet: 0057, 0061 and 0062 on 2026-12-26.
 
 ## Index
+
+[`index.md`](index.md), which the app writes at each merge, lists every record. The table below, with a one-line summary of each, was kept by hand until 2026-12-26 and is no longer added to.
 
 | Record | Decision |
 |---|---|
@@ -68,6 +70,8 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0056-change-log-words.md` | At finished work and merge review, Security's verdict can clear a change-log line that says weaken or loosen; plans still ask |
 | `0057-must-ask-by-effect.md` | The owner's must-ask list is checked by what a change does: refused where the effect happens (pushes, spending limits, upgrades, deploys), else read from the changed code; only a person's yes to that very effect counts, but all owners together may settle a change that only makes one of six approval rules stricter; the operator may accept held work once |
 | `0058-delegate-trial.md` | Proposed and built, off by default, not accepted as a whole: an AI proposes answers to routine questions to measure agreement; it cannot answer; a words check holds back only some must-ask questions, so how it treats them is measured |
+| `0059-notices-by-condition.md` | A notice belongs to a condition: the app closes what its own tests show is over, a playbook's finding never rewords a notice, joins only its own and is shown there, one playbook has at most 10 notices besides critical and high ones and one that lists the rest, and what only the user can do is one list of the app's own notices; no person has accepted it |
+| `0060-app-writes-its-records.md` | The app writes one change-log entry per merge from its records; `docs/security/change-log.md` is frozen; an agent's change to a file only the app writes is refused |
 | `0062-must-ask-at-the-door-to-main.md` | Proposed: finished work is not asked about must-ask matters; what takes effect before any deploy holds the merge, the rest waits before `main` (`mayGoToMain`), all of it asked in one question a day; deploys build only `main` as GitHub has it; a person's yes counts for that very effect wherever it comes up; a rejected effect is undone on `rf/integration` by a commit the app makes |
 | `0063-isolated-one-shot-calls.md` | The app's own Claude calls load nothing from the project and run on its login only when the app recorded it; a changed or missing login refuses the call. Proposed and built, accepted by nobody |
 | `0064-limits-on-queued-work.md` | "Hold new tasks", at most a quarter of the starts for work on the factory itself, and five smaller owner tasks a day; none of them is a safety check. Proposed and built; only the five tasks were accepted |

@@ -1,0 +1,67 @@
+# Decision records
+
+> Written by the app at each merge (decision 0060); a change to this file is refused. One line for each record in this folder; README.md explains the format.
+> A record is `NNNN-slug.md` for those numbered before 2026-12-26 and `<session id>-<n>-slug.md` for a new one, so two sessions never take the same name.
+
+- [0001-sqlite-generic-records](0001-sqlite-generic-records.md): SQLite with one generic records table
+- [0002-project-unix-users](0002-project-unix-users.md): A Unix user per project
+- [0003-worktrees-and-integration-branch](0003-worktrees-and-integration-branch.md): A worktree per session, one integration branch
+- [0004-agent-host-process](0004-agent-host-process.md): Agent conversations live in a separate process
+- [0005-owner-review-by-area](0005-owner-review-by-area.md): Owners review by area
+- [0006-event-driven-dispatch](0006-event-driven-dispatch.md): Event-driven dispatch with a fallback timer
+- [0007-auto-permission-mode](0007-auto-permission-mode.md): Auto permission mode with denied tools
+- [0008-no-github-credentials-for-agents](0008-no-github-credentials-for-agents.md): Agents hold no GitHub credentials
+- [0009-playbook-workflows](0009-playbook-workflows.md): Playbook workflows
+- [0010-authenticated-git-as-separate-user](0010-authenticated-git-as-separate-user.md): Git that carries a GitHub key runs as its own user
+- [0011-owners-clear-plan-stops](0011-owners-clear-plan-stops.md): Owners may clear some hard stops on a plan
+- [0012-owners-clear-stricter-changes](0012-owners-clear-stricter-changes.md): Owners may clear stricter-only changes, and plans are redone before a person is asked
+- [0013-reflect-once-on-a-cheaper-model](0013-reflect-once-on-a-cheaper-model.md): Reflect once, on a cheaper model
+- [0014-second-check-of-set-aside-stops](0014-second-check-of-set-aside-stops.md): A second check of set-aside hard stops, which can only add them
+- [0015-send-back-completion-conditions](0015-send-back-completion-conditions.md): Completion conditions for sent-back work
+- [0016-cheaper-owner-review-rounds](0016-cheaper-owner-review-rounds.md): Narrower repeat and version-bump reviews, wider Security coverage
+- [0017-paged-lists-in-sqlite](0017-paged-lists-in-sqlite.md): Lists are filtered and paged in SQLite
+- [0018-ci-watch](0018-ci-watch.md): The app watches CI and queues fixes
+- [0019-held-back-protected-files](0019-held-back-protected-files.md): The app holds back \`.github\` and CODEOWNERS changes instead of asking GitHub for the workflow scope
+- [0020-owner-builder-instructions](0020-owner-builder-instructions.md): Owners own the instructions to planners and builders
+- [0021-ux-designer-owner](0021-ux-designer-owner.md): A UX Designer owner keeps the look and feel
+- [0022-project-file-work-as-project-user](0022-project-file-work-as-project-user.md): File work in project folders runs as the project's user
+- [0023-closed-protective-forms](0023-closed-protective-forms.md): Only closed protective forms set a hard-stop mention aside
+- [0024-npm-audit-as-project-user](0024-npm-audit-as-project-user.md): The dependency audit runs as the project's user
+- [0025-owners-joint-review](0025-owners-joint-review.md): Owners review the application together and rank the queue
+- [0026-disk-maintenance](0026-disk-maintenance.md): Free disk by deleting rebuildable folders, and alert before a volume is full
+- [0027-published-port-on-loopback](0027-published-port-on-loopback.md): Publish the app's port on loopback by default
+- [0028-durable-project-cleanup](0028-durable-project-cleanup.md): A deleted project's server artifacts are removed by a recorded, retryable cleanup
+- [0029-live-refresh-change-counters](0029-live-refresh-change-counters.md): Open pages poll change counters and refetch when they move
+- [0030-quality-manager-owner](0030-quality-manager-owner.md): A Quality Manager owner tries to break the work
+- [0031-tool-permission-decisions](0031-tool-permission-decisions.md): A tool permission nobody sees becomes a decision for the conversation's owner
+- [0032-review-at-integration](0032-review-at-integration.md): Review of the merged change at integration
+- [0033-attention-repeats](0033-attention-repeats.md): Repeats in the attention inbox fold on an identical title and keep the earlier text
+- [0034-developer-profile](0034-developer-profile.md): Developer profile
+- [0035-host-updater-report-only](0035-host-updater-report-only.md): The host updater only reports
+- [0036-team-manager](0036-team-manager.md): A Team Manager unsticks work through a closed list of operations
+- [0037-serialise-numbered-documents](0037-serialise-numbered-documents.md): Sessions that change a numbered register or an instruction file run one at a time
+- [0038-security-verdict-on-weakenings](0038-security-verdict-on-weakenings.md): Security's verdict, not the word match, sends a weakening to a person
+- [0039-acceptance-carries-forward](0039-acceptance-carries-forward.md): A person's acceptance carries forward to a later commit, only under conditions
+- [0040-waiting-plans-give-way-on-yes](0040-waiting-plans-give-way-on-yes.md): A waiting plan gives way only on a person's yes, and oversized batches are split
+- [0041-named-weakening-asks-a-person](0041-named-weakening-asks-a-person.md): A plan that names a weakening goes to a person
+- [0042-agents-removed](0042-agents-removed.md): Agents are removed
+- [0043-design-first](0043-design-first.md): Design first for large changes
+- [0044-decision-rules-first-slice](0044-decision-rules-first-slice.md): Decision rules: a first slice that answers nothing
+- [0045-what-owner-reviewers-read](0045-what-owner-reviewers-read.md): What owner reviewers read
+- [0046-marked-reversals-and-commit-match](0046-marked-reversals-and-commit-match.md): Marked reversals go to a person, and owners must have seen the checked commit
+- [0047-review-screenshots-not-built](0047-review-screenshots-not-built.md): Review screenshots are not built yet; four weakenings are accepted for later tasks
+- [0048-finished-review-reuse-shadow-mode](0048-finished-review-reuse-shadow-mode.md): Reusing the finished-work review at a merge: shadow mode only
+- [0049-release-manager](0049-release-manager.md): A Release Manager does the operator's routine release work
+- [0050-numbered-documents-three-at-once](0050-numbered-documents-three-at-once.md): Up to three sessions at once may change the threat model or the decision records
+- [0051-decide-by-risk-level](0051-decide-by-risk-level.md): Decide by risk level
+- [0052-disk-alert-per-filesystem](0052-disk-alert-per-filesystem.md): The app's disk alert keeps one keyed item per filesystem
+- [0053-account-kinds](0053-account-kinds.md): Accounts have a kind, and the operator has its own
+- [0054-private-temp-folders](0054-private-temp-folders.md): Each agent conversation gets a private temp folder that is removed after its session ends
+- [0055-session-end-reason](0055-session-end-reason.md): Why a failed session ended is stored apart from \`closedReason\`
+- [0056-change-log-words](0056-change-log-words.md): Security's verdict can clear a change-log line that says weaken or loosen
+- [0058-delegate-trial](0058-delegate-trial.md): The delegate runs as a trial that only proposes
+- [0059-notices-by-condition](0059-notices-by-condition.md): A notice belongs to a condition, and the app closes what it can test
+- [0060-app-writes-its-records](0060-app-writes-its-records.md): The app writes its own records; agents no longer do
+- [0063-isolated-one-shot-calls](0063-isolated-one-shot-calls.md): The app's own Claude calls load nothing from the project and run on a login the app recorded
+- [0064-limits-on-queued-work](0064-limits-on-queued-work.md): Limits on which queued work starts and how much the owners add
+- [0065-reuse-of-unchanged-reviews](0065-reuse-of-unchanged-reviews.md): An owner is not asked again about exactly the same finished work

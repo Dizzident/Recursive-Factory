@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import { DEFAULT_DISALLOWED_TOOLS, resolveDisallowedTools } from "@/lib/claude/claude-session";
-import { BUILDER_RULE_CHANGE_LOG } from "@/lib/playbooks/change-log-rule";
 
 const HEADING = "## Working in a Recursive Factory session";
 
@@ -58,48 +57,13 @@ describe("AGENTS.md session rules", () => {
     );
   });
 
-  it("asks for a security change-log line in the same commit as a change Security reviews", () => {
+  it("asks for no change-log line, and for the loosenings in the plan and the final report instead", () => {
     const section = sessionSection();
-    for (const rule of [
-      "A change that adds or alters a dependency in `package.json`, or otherwise changes something Security reviews (sign-in, secrets, sandbox, git, logging, containers, host scripts), adds one line at the top of the list in `docs/security/change-log.md` in the same commit.",
-      "The exact format is `- YYYY-MM-DD, <session id>: what changed; why it is acceptable`, with the session id taken from the branch `rf/session-<id>`.",
-      "A line for a change that weakens a check also says that it is a weakening (`docs/security/policy.md` §7), and who accepted it and when (for example, a person at plan approval, with the date).",
-      "If no person has accepted it yet, the line says so; never record an approval that did not happen.",
-      'Any count or "all X do Y" claim in the line names how it was measured (the command or function, and the commits compared) or lists the items.',
-      "A line that records a new or changed rule in a `builder-instructions.md` file also says that it is prompt text only and changes no code, access or gate, names what the rule asks for that the app does not check, and says that it takes effect for planners and builders only once the instruction gate accepts it.",
-    ]) {
-      expect(section).toContain(rule);
-    }
-  });
-
-  it("asks a change-log line to name the commit its evidence came from, without excusing later evidence", () => {
-    const section = sessionSection();
-    expect(section).toContain(
-      "When a change-log line cites test or diff evidence, it names the one commit it was taken from, after a merge of `rf/integration`.",
-    );
-    // Not accepted by a person (it-886): saying later moves need no new evidence, or forbidding a step that repeats it.
-    const noNewEvidence = /later (move|merge)[^.]*\b(not|no|never)\b[^.]*\bevidence\b/i;
-    const noRepeatStep = /\b(not|no|never)\b[^.]*\bstep\b[^.]*\brepeats?\b[^.]*\bevidence\b/i;
-    expect("A later move of `rf/integration` does not require new evidence or an edit to the line.").toMatch(noNewEvidence);
-    expect("Plans must not add a step that repeats the evidence after each further merge.").toMatch(noRepeatStep);
-    expect(section).not.toMatch(noNewEvidence);
-    expect(section).not.toMatch(noRepeatStep);
-  });
-
-  it("asks a change-log file list to name the session's own commits, not the integration base", () => {
-    const section = sessionSection();
-    for (const rule of [
-      "A list of changed files is the exception: it does not cite the `rf/integration` base commit.",
-      "Measure it from the session's own non-merge commits (`git show --stat <commit>`)",
-      "and from what the session changed by hand in its merge commits (`git show --remerge-diff --stat <merge>`), naming each such commit.",
-      "The commit that adds the line cannot contain its own hash, so write 'the commit that adds this line' and measure it before committing with `git diff --cached --stat`.",
-    ]) {
-      expect(section).toContain(rule);
-    }
-  });
-
-  it("counts a Security builder instruction as a change Security reviews, in the words the planner and consult use", () => {
-    expect(sessionSection()).toContain(BUILDER_RULE_CHANGE_LOG);
+    expect(section).toContain("- Write no change-log line. The app writes its own change log (`docs/records/change-log.md`, decision 0060) after each merge, from its records");
+    expect(section).toContain("Name every loosening in your plan (`loosenings`) and under `Loosenings:` in your final report, and list what you built under `Built:`");
+    // The rule it replaces is gone, so no session writes into the frozen log and has its merge refused.
+    expect(section).not.toContain("adds one line at the top of the list in `docs/security/change-log.md`");
+    expect(section).not.toContain("the same commit adds a line to `docs/security/change-log.md`");
   });
 
   it("asks to reuse mock-db helpers without dropping their secret handling", () => {
@@ -212,9 +176,9 @@ describe("AGENTS.md session rules", () => {
     for (const rule of [
       "When app code that runs as root reads a path an agent can write (such as a session worktree or the shared checkout), assume the agent can change it between the check and the use.",
       "Before finishing, verify against the code each absolute security claim your change adds or affects",
-      "code comments, `docs/security/change-log.md` and owner documents",
+      "code comments, your final report and owner documents",
       "including under such a change.",
-      "State any remaining race or exception where the claim is made, and record it under Known gaps in `docs/security/threat-model.md`.",
+      "State any remaining race or exception where the claim is made, and record it as a known gap (`docs/security/known-gaps/`).",
     ]) {
       expect(section).toContain(rule);
     }
@@ -242,22 +206,20 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
-  it("keeps plan edits to the session's own task", () => {
+  it("keeps plan edits to the session's own task and leaves the status part to the app", () => {
     expect(sessionSection()).toContain(
-      "In `IMPLEMENTATION_PLAN.md`, tick or edit only the checkbox lines of your own task. Never tick, reword, reorder or reformat another task's lines; record new work as new lines.",
+      "In `IMPLEMENTATION_PLAN.md`, never edit the status part between the app's markers, hide it or add another status heading: the app writes it from its task records at each merge, and refuses a branch that changes it. Change only your own task's lines and record new work as new lines;",
     );
+    expect(sessionSection()).not.toContain("The file is union-merged");
   });
 
-  it("asks to append Known gaps without renumbering them", () => {
+  it("asks for a known gap or a decision as a file of its own, and leaves the indexes to the app", () => {
     const section = sessionSection();
-    for (const rule of [
-      "Before adding a Known gap to `docs/security/threat-model.md`, run `git merge rf/integration` (if that branch exists).",
-      "Add the gap as a new last item with the next free number.",
-      "Never renumber or reorder existing gaps, which are cited by number; edit an existing gap only when your task changes that risk.",
-      "If a later merge conflicts there, keep both sides' gaps, give your own new gap the next number and update your references to it.",
-    ]) {
-      expect(section).toContain(rule);
-    }
+    expect(section).toContain("A known gap is a file of its own in `docs/security/known-gaps/`: add a new one as `<your session id>-<n>.md`");
+    expect(section).toContain("a new decision record is `docs/decisions/<your session id>-<n>-<short-name>.md`. The app writes both indexes; never edit them.");
+    expect(section).toContain("Edit an existing gap only when your task changes that risk.");
+    expect(section).not.toContain("with the next free number");
+    expect(section).not.toContain("Add the gap as a new last item");
   });
 
   it("asks to merge rf/integration before the first change to the dispatcher", () => {
@@ -339,10 +301,13 @@ describe("AGENTS.md session rules", () => {
     }
   });
 
-  it("asks for file:line on every unchanged, kept or not-built claim", () => {
-    expect(sessionSection()).toContain(
-      "Every claim that something is unchanged, kept or not built, in a change-log line, a document or a report, cites `file:line` on the final commit.",
-    );
+  it("asks for line citations in reports and about security, without re-taking them later (decision 0060)", () => {
+    const section = sessionSection();
+    expect(section).toContain("Every claim that something is unchanged, kept or not built, in your report or in a document or code comment about security, cites `file:line` on your final commit");
+    expect(section).toContain("You need not re-take such numbers later when another change moves the lines.");
+    // The owner let the re-taking go on 2026-12-25.
+    expect(section).not.toContain("for line citations of that file");
+    expect(section).not.toContain("Re-take the numbers of each moved citation");
   });
 
   it("asks planners to split off person-only steps without clearing any hard stop", () => {
@@ -386,19 +351,6 @@ describe("AGENTS.md session rules", () => {
       expect(rules).toContain("Bash(node *smoke-reviewer-schemas.mjs*)");
       expect(rules).toContain("Bash(node *isolation-smoke.js*)");
       expect(rules).toContain("Bash(bash *smoke-in-container.sh*)");
-    }
-  });
-
-  it("asks to re-take line citations to a file whose lines the change moved", () => {
-    const section = sessionSection();
-    for (const rule of [
-      "When your change adds or removes lines in a file, then after the final merge of `rf/integration` and before the final commit, search the tracked files (`docs/`, `IMPLEMENTATION_PLAN.md` and code comments included) for line citations of that file.",
-      "Search by the bare file name, which also matches the full path; check that each hit means your file, since names repeat across folders, and read the ranges (`:N-M`) and short `:N` references that follow it.",
-      "Re-take the numbers of each moved citation in a current rule, description or code comment, including decision records and Known gaps that describe today's code, changing the numbers only.",
-      "Leave earlier dated change-log lines as they are, although their numbers go stale and nothing checks them; the line your own change adds is not one of them.",
-      "In `IMPLEMENTATION_PLAN.md`, change only your own task's lines and report other stale citations.",
-    ]) {
-      expect(section).toContain(rule);
     }
   });
 });

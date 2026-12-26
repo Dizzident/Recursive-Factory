@@ -30,11 +30,13 @@ const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs
 
 const ownerId = (templateKey: string) => listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === templateKey)!.id;
 
-function queueTask(input: PlanScenario["task"] & { title?: string } = {}): ImprovementTask {
+/** The task, or undefined when the app would not file it (a document only the app writes, decision 0060). */
+function queueTask(input: PlanScenario["task"] & { title?: string } = {}): ImprovementTask | undefined {
   const { title = "Tidy a helper", document, priority = 80, ownerApproved, proposal = "Tidy it", replansSoFar, markedToAsk } = input;
   const task = document
-    ? createDocumentationTask({ projectId: PROJECT, ownerPlaybookId: ownerId("security-owner"), runId: "r-1", title: "Update a document", proposedChange: "Update it.", docChange: { files: [document], reason: "stale" } })!
+    ? createDocumentationTask({ projectId: PROJECT, ownerPlaybookId: ownerId("security-owner"), runId: "r-1", title: "Update a document", proposedChange: "Update it.", docChange: { files: [document], reason: "stale" } })
     : createImprovementTaskFromPlaybook({ projectId: PROJECT, runId: "r-1", title, detail: "It is untidy.", recommendation: proposal, priority, ...(ownerApproved ? { ownerPlaybookId: ownerId("architect-owner") } : {}) })!;
+  if (!task) return undefined;
   if (replansSoFar) patchImprovementTask(task.id, { ownerReplans: replansSoFar });
   if (markedToAsk) patchImprovementTask(task.id, { askBeforeStart: { reason: markedToAsk, categories: [] } });
   return task;
@@ -99,8 +101,9 @@ async function decide(scenario: PlanScenario): Promise<{ observed: Observed; own
   if (scenario.spend && !during) spent();
   // Two tasks about one file are planned together.
   const related = ["Tidy lib/a.ts", "Also tidy lib/a.ts"].map((proposal, index) => () => queueTask({ proposal, title: `Tidy helper ${index}` }));
-  const task = scenario.splitInto ? related.map((queue) => queue())[0] : queueTask(scenario.task);
+  const task = scenario.splitInto ? related.map((queue) => queue())[0]! : queueTask(scenario.task);
   const planRunner = planner(scenario);
+  if (!task) return { observed: { outcome: "refused" }, owners, planned: 0 };
   const dispatch = () => dispatchProject(PROJECT, { planRunner, startAgent, owner: { oneShot: owners.oneShot, repoRoot: "/nonexistent" }, ...(scenario.secondCheck ? { judgeRunner: secondCheck(scenario.secondCheck) } : {}) });
   await dispatch();
   if (scenario.splitInto) {

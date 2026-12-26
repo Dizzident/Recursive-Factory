@@ -193,6 +193,8 @@ export interface Session {
   reviewRecord?: SessionReviewRecord;
   /** The question about finished work whose "accept" completed the session; null when none did. Absent on sessions completed by older code. */
   completedByDecisionId?: string | null;
+  /** The `Built:` and `Loosenings:` lists of the latest final report that had them (lib/records/loosenings.ts; redacted). */
+  reportedLoosenings?: { turnEndedAt: string; built?: string[]; loosenings: string[] };
   /** Owners' questions for a person that went back to the agent with other owners' requests, until a person is asked. */
   carriedEscalations?: CarriedEscalation[];
   /** The last `npm ci` the app ran in the session's worktree. */
@@ -867,12 +869,14 @@ export type AttentionSeverity = "info" | "warning" | "critical";
 
 export interface PlaybookFinding {
   severity: AttentionSeverity;
-  /** An owner rated it high, or gave no rating that can be read; `severity` then says "warning". */
+  /** The report rated it "high", which `severity` cannot say (an owner's then says "warning"), or an owner gave no rating that can be read (`severity` then says "info"). */
   high?: true;
   title: string;
   detail: string;
   recommendation: string;
   kind: PlaybookFindingKind;
+  /** The notice the report says this is the same condition as. A claim: `lib/notices/findings.ts` decides. */
+  sameNotice?: string;
 }
 
 export const GRADE_CRITERIA = ["groundedness", "actionability", "signalToNoise", "completeness", "costEfficiency"] as const;
@@ -1002,7 +1006,7 @@ export type OwnerVerdict = (
   /** `moreReasons`: the reasons past the number that is sent back; a person is shown them too. */
   | { decision: "request_changes"; summary: string; reasons: string[]; moreReasons?: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** Verdicts on changed approval rules, when the material lists some. */ placeVerdicts?: PlaceVerdict[]; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string; /** What it said its question to a person is, read strictly (`parseQuestion`, lib/playbooks/owner-run.ts). */ question?: OwnerQuestion };
+) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's comparison of the diff with the loosenings the session named: those it found unnamed (absent: not given). */ unnamedLoosenings?: Array<{ what: string; exploitable: "yes" | "no" | "unsure" }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** Verdicts on changed approval rules, when the material lists some. */ placeVerdicts?: PlaceVerdict[]; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string; /** What it said its question to a person is, read strictly (`parseQuestion`, lib/playbooks/owner-run.ts). */ question?: OwnerQuestion };
 
 /**
  * `ordinary`: the owner itself called its question ordinary and listed no hard stop, and no words of it name one.
@@ -1348,27 +1352,50 @@ export interface AttentionItem {
   membersOnly?: boolean;
   /** Only a person's account may acknowledge or dismiss it (`resolveAttentionItem`, lib/mock-db.ts). */
   personOnly?: boolean;
-  status: "open" | "acknowledged" | "dismissed" | "answered";
+  /** "cleared": the app closed it because its own test shows that the condition is over (`closed.reason`). */
+  status: "open" | "acknowledged" | "dismissed" | "answered" | "cleared";
   acknowledgedByUserId?: string;
+  /** Who closed it last, when and why; absent on items closed before this was recorded. */
+  closed?: { at: string; /** "app", or the user's id. */ by: string; reason: string };
+  /** What happened to the notice, oldest first, the last 20. Kept when it is closed. */
+  events?: NoticeEvent[];
+  /** The app's test found the condition over at this time; the notice closes when a later test agrees. */
+  clearSince?: string;
+  /** The condition ended after a person had closed the notice, so its return opens it again at once. */
+  clearedAt?: string;
   /** A notice the app raises for a playbook (digest, run that did not finish); ordinary findings never fold into it. */
   appNotice?: boolean;
-  /** Names the condition on one of the app's own alerts (`disk/data`), so a repeat updates it. Never on a playbook's item. */
+  /** Names the condition on one of the app's own alerts (`disk/data`, `claude/login`), so a repeat updates it. Never on a playbook's item. */
   key?: string;
   /** The shown text was redacted when it was stored, so it is not redacted again on its way into `history`. */
   textRedacted?: boolean;
-  /** Runs that raised this item, counting from 1; absent means once. */
+  /** Runs that raised this item, counting from 1; on a keyed alert, hours in which the app saw it. Absent means once. */
   seenCount?: number;
   lastSeenAt?: string;
   /** The last runs that raised it, so one run is counted once. */
   seenRunIds?: string[];
-  /** When a repeat last changed the shown text. */
+  /** The report rated it high, which `severity` cannot say: it is never listed only in a rollup. */
+  high?: boolean;
+  /** The app's notice that lists this one, which stays open (`lib/notices/rollup.ts`). */
+  rollupId?: string;
+  /** On the disk alert: the app's own cleanup freed nothing in its last pass, so only a person can. */
+  needsPerson?: boolean;
+  /** When a repeat last changed the shown text, or was added to the later reports. */
   textUpdatedAt?: string;
   /** Wordings the item has had, the shown one included. */
   versionCount?: number;
-  /** Earlier wordings, oldest first, redacted and capped; dropped when the item is acknowledged, dismissed or answered. */
+  /** Earlier wordings, and later reports that never replaced the shown text (`joined`), oldest first, redacted and capped; dropped when a person closes an item without a `key`. */
   history?: AttentionVersion[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface NoticeEvent {
+  at: string;
+  what: "closed" | "reopened" | "raised";
+  /** "app", a user's id or the id of the playbook whose report raised the severity. */
+  by: string;
+  note: string;
 }
 
 /** A wording an open item had before a repeat replaced it. */
@@ -1379,8 +1406,10 @@ export interface AttentionVersion {
   severity: AttentionSeverity;
   link?: string;
   sourceRunId?: string;
-  /** When this wording became the item's text. */
+  /** When this wording became the item's text, or when it was reported. */
   date: string;
+  /** A later report of the same condition by the same playbook: it was never the item's text. */
+  joined?: boolean;
 }
 
 /** One Claude spend event; the costs collector aggregates these by day and source. */

@@ -1,6 +1,7 @@
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
-import { listImprovementTasks, updateImprovementTaskStatus, listSessionsForProject, saveInterventionPolicy, getInterventionPolicy, createSession, recordAgentTurn, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
-import type { PolicyOverrides, PolicyPreset } from "@/lib/types";
+import { createDocumentationTask, getImprovementTask, listImprovementTasks, updateImprovementTaskStatus, listSessionsForProject, saveInterventionPolicy, getInterventionPolicy, createSession, recordAgentTurn, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
+import type { ImprovementTask, PolicyOverrides, PolicyPreset } from "@/lib/types";
+import { getDb } from "@/lib/db/connection";
 
 export const PROJECT = "p-recursive-core";
 
@@ -99,4 +100,15 @@ export function clearQueuedTasks() {
   for (const task of listImprovementTasks("queued")) {
     updateImprovementTaskStatus(task.id, "rejected");
   }
+}
+
+/**
+ * A documentation task as an older version filed it, before a change to a file only the app writes was turned into a
+ * note at filing (decision 0060): such tasks can still be queued when the new version starts.
+ */
+export function legacyDocumentationTask(input: Parameters<typeof createDocumentationTask>[0]): ImprovementTask {
+  const placeholder = { ...input, docChange: { ...input.docChange, files: input.docChange.files.map((file, index) => ({ ...file, path: `docs/legacy-placeholder-${index}.md` })) } };
+  const task = createDocumentationTask(placeholder)!;
+  getDb().prepare("UPDATE records SET json = ? WHERE type = 'improvement_task' AND id = ?").run(JSON.stringify({ ...task, docChange: input.docChange }), task.id);
+  return getImprovementTask(task.id)!;
 }

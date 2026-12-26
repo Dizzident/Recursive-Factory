@@ -470,7 +470,15 @@ export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "scripts/smoke-guards.mjs",
   "scripts/smoke-in-container.sh",
   "scripts/smoke-container-entry.sh",
-  "scripts/check-agent-host-network.sh"
+  "scripts/check-agent-host-network.sh",
+  // The app's records (decision 0060): what refuses an agent's change to them, what the entry quotes, and the loosening lists.
+  "lib/records/app-written.ts",
+  "lib/records/format.ts",
+  "lib/records/entry.ts",
+  "lib/records/write.ts",
+  "lib/records/indexes.ts",
+  "lib/records/plan-status.ts",
+  "lib/records/loosenings.ts"
 ]);
 
 export function changesGateCode(paths: readonly string[]): boolean {

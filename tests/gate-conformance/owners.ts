@@ -66,7 +66,10 @@ export function fakeOwners(owners: Owners = EVERYONE_APPROVES, during?: () => vo
     const verdict = (who: keyof typeof next) => () => {
       const answer = next[who]();
       failed = answer === "fails";
-      return (typeof answer === "string" ? SPOKEN[answer as keyof typeof SPOKEN] : answer) as unknown as Verdict;
+      const said = (typeof answer === "string" ? SPOKEN[answer as keyof typeof SPOKEN] : answer) as Record<string, unknown>;
+      // Security compares the diff with the loosenings the session named (decision 0060) and, unless a scenario says
+      // otherwise, finds none that it did not name.
+      return (who === "security" && typeof said === "object" && !("unnamedLoosenings" in said) ? { ...said, unnamedLoosenings: [] } : said) as unknown as Verdict;
     };
     let failed = false;
     const answered = await ownerVerdicts({ architect: verdict("architect"), security: verdict("security"), ux: verdict("ux"), quality: verdict("quality") }, reviews)(input);

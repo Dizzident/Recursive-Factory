@@ -37,6 +37,7 @@ const MAX_LOG_LINES_PER_FINDING = 6;
 const MAX_LOG_LINES_SCANNED = 200_000;
 const LOG_WINDOW_MS = 24 * 60 * 60_000;
 const MAX_PROMPT_SECTION = 6000;
+const MAX_NOTICES = 30;
 
 export const SUGGESTABLE = ["resume", "retry_plan", "nudge", "requeue"] as const;
 
@@ -56,6 +57,8 @@ export interface Advice {
   priorities: Array<{ taskId: string; priority: number; reason: string }>;
   policy: Array<{ findingId: string; area: "security" | "architecture"; title: string; detail: string }>;
   fixes: Array<{ findingId: string; title: string; detail: string; recommendation: string }>;
+  /** Open notices that look like another one. Shown as a hint; no notice is changed. */
+  notices?: Array<{ noticeId: string; sameAs: string }>;
 }
 
 const str = { type: "string" };
@@ -69,7 +72,8 @@ export const ADVICE_SCHEMA: Record<string, unknown> = {
     duplicates: items({ taskIds: { type: "array", items: str }, reason: str }),
     priorities: items({ taskId: str, priority: { type: "integer", minimum: 0, maximum: 80 }, reason: str }),
     policy: items({ findingId: str, area: { type: "string", enum: ["security", "architecture"] }, title: str, detail: str }),
-    fixes: items({ findingId: str, title: str, detail: str, recommendation: str })
+    fixes: items({ findingId: str, title: str, detail: str, recommendation: str }),
+    notices: { type: "array", items: { type: "object", properties: { noticeId: str, sameAs: str }, required: ["noticeId", "sameAs"] } }
   },
   required: ["causes", "suggestions", "duplicates", "priorities", "policy", "fixes"]
 };
@@ -180,8 +184,23 @@ export async function buildPromptParts(input: { project: Project; playbook: Play
 const text = (value: unknown, max: number) => (typeof value === "string" ? oneLine(redactText(value), max) : "");
 const list = (value: unknown): Array<Record<string, unknown>> => (Array.isArray(value) ? value.filter((entry) => entry && typeof entry === "object").slice(0, 20) : []);
 
+/** Only open notices the prompt listed, each once. A notice others point at points nowhere itself, so there are no chains. */
+function sortedNotices(value: unknown, noticeIds: readonly string[]): NonNullable<Advice["notices"]> {
+  const known = new Set(noticeIds);
+  const links = new Map<string, string>();
+  const targets = new Set<string>();
+  for (const entry of Array.isArray(value) ? value.filter((item) => item && typeof item === "object").slice(0, MAX_NOTICES) : []) {
+    const { noticeId, sameAs } = entry as Record<string, unknown>;
+    if (typeof noticeId !== "string" || typeof sameAs !== "string" || noticeId === sameAs || !known.has(noticeId) || !known.has(sameAs)) continue;
+    if (links.has(noticeId) || targets.has(noticeId) || links.has(sameAs)) continue;
+    targets.add(sameAs);
+    links.set(noticeId, sameAs);
+  }
+  return [...links].map(([noticeId, sameAs]) => ({ noticeId, sameAs }));
+}
+
 /** Keeps only what names a finding or an open task the app itself put in the prompt. */
-export function parseAdvice(raw: string, projectId: string, findings: readonly Finding[]): Advice | undefined {
+export function parseAdvice(raw: string, projectId: string, findings: readonly Finding[], noticeIds: readonly string[] = []): Advice | undefined {
   let parsed: Record<string, unknown>;
   try {
     parsed = JSON.parse(raw.trim()) as Record<string, unknown>;
@@ -192,7 +211,9 @@ export function parseAdvice(raw: string, projectId: string, findings: readonly F
   const known = new Set(findings.slice(0, MAX_INVESTIGATED).map((finding) => finding.id));
   const open = new Set(listOpenImprovementTasksForProject(projectId).map((task) => task.id));
   const forFinding = (value: unknown) => list(value).filter((entry) => known.has(String(entry.findingId)));
+  const notices = sortedNotices(parsed.notices, noticeIds);
   return {
+    ...(notices.length ? { notices } : {}),
     causes: forFinding(parsed.causes).flatMap((entry) => {
       const cause = text(entry.cause, 300);
       return cause ? [{ findingId: String(entry.findingId), cause }] : [];

@@ -1,13 +1,13 @@
 /** The high and critical findings an owners' review ended without a task for: in its result and in the daily digest. */
 import { mustBeFiled, readLevel } from "@/lib/playbooks/filing-cap";
-import { oneLine, redactText, truncateAtSentence } from "@/lib/playbooks/text";
+import { inQuotes, oneLine, redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { Playbook } from "@/lib/types";
 import type { Resolved } from "@/lib/workflows/owners-review/apply";
 import { ownersReviewRuns, prioritiseData } from "@/lib/workflows/owners-review/data";
 import type { DroppedFinding, ReviewItem } from "@/lib/workflows/owners-review/data";
 
 /** What the review's own result says. */
-export const droppedText = (dropped: readonly DroppedFinding[]): string[] => (dropped.length ? ["High or critical findings that got no task:", ...dropped.map(droppedLine)] : []);
+export const droppedText = (dropped: readonly DroppedFinding[]): string[] => (dropped.length ? ["High or critical findings that got no task:", ...dropped.map((entry) => droppedLine(entry))] : []);
 
 /** The same for a review that ended before anything was ranked: no owner dropped them, the review did not get to them. */
 export function unrankedFindings(items: readonly ReviewItem[], owners: readonly Playbook[], why: string, personInfluenced: boolean): DroppedFinding[] {
@@ -41,14 +41,17 @@ export function droppedFindings(entries: readonly Resolved[], owners: readonly P
   });
 }
 
-export const droppedLine = (entry: DroppedFinding) =>
-  `- [${entry.level}] ${entry.title ? `"${entry.title}"` : `${entry.ref} (text held back)`} from ${entry.owner}. ${entry.by}${entry.why ? `. Why: ${entry.why}` : ""}`;
+export const droppedLine = (entry: DroppedFinding, quoted: (title: string) => string = (title) => `"${title}"`) =>
+  `- [${entry.level}] ${entry.title ? quoted(entry.title) : `${entry.ref} (text held back)`} from ${entry.owner}. ${entry.by}${entry.why ? `. Why: ${entry.why}` : ""}`;
+
+/** In the digest these lines are the app's own (`withAgentText`): an agent's title is quoted so that it cannot look like the end of its quote. */
+const digestTitle = (title: string) => inQuotes(title, 180);
 
 export function droppedDigestLines(projectId: string, now: Date = new Date()): string[] {
   const since = new Date(now.getTime() - SINCE_MS).toISOString();
   const lines = ownersReviewRuns(projectId)
     .filter((run) => run.updatedAt >= since)
-    .flatMap((run) => (prioritiseData(run).outcome?.dropped ?? []).map((entry) => `${droppedLine(entry)} (run ${run.id})`));
+    .flatMap((run) => (prioritiseData(run).outcome?.dropped ?? []).map((entry) => `${droppedLine(entry, digestTitle)} (run ${run.id})`));
   if (!lines.length) return [];
   const more = lines.length - MAX_LINES;
   return ["High or critical findings the owners' review dropped (last two days):", ...lines.slice(0, MAX_LINES), ...(more > 0 ? [`- …and ${more} more, in the owners' chat`] : [])];

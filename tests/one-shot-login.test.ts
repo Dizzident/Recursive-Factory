@@ -7,7 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resolveProjectClaudeOAuthTokenPath, writeProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { LOGIN_VARIABLES } from "@/lib/claude/one-shot-isolation";
-import { forgetProjectLogin, LOGIN_MISSING, loginNotUsed, projectLoginKey, recordProjectLogin, resolveOneShotLogin } from "@/lib/claude/one-shot-login";
+import { forgetProjectLogin, LOGIN_MISSING, loginNotUsed, projectLoginKey, recordProjectLogin, resolveOneShotLogin, STORED_LOGIN_KEY } from "@/lib/claude/one-shot-login";
+import { runNoticeChecks } from "@/lib/notices/checks";
+import { userActionOf } from "@/lib/notices/user-list";
 import { createAttentionItem, getAttentionItem, listAttentionItems, readMetadataValue, resolveAttentionItem, writeMetadataValue } from "@/lib/mock-db";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { makePassableTempDir } from "./temp";
@@ -169,9 +171,18 @@ describe("the login of a one-shot call", () => {
     it("is a person's to put away, and one alert of the app's also under another title", () => {
       store(PLANTED);
       resolve();
-      expect(only()).toMatchObject({ personOnly: true, key: "claude/login" });
+      expect(only()).toMatchObject({ personOnly: true, key: STORED_LOGIN_KEY });
       expect(resolveAttentionItem(only().id, "dismissed", "u-operator")).toBeUndefined();
       expect(only().status).toBe("open");
+    });
+
+    it("is not closed by the notices' check that a Claude call of the project worked, and is on the user's list", async () => {
+      store(PLANTED);
+      resolve();
+      const run = { id: "pr-worked" } as never;
+      await runNoticeChecks({ claudeAnswered: () => run, secrets: () => [], hostHealth: async () => ({ ok: true }) as never });
+      expect(only().status).toBe("open");
+      expect(userActionOf(only())).toContain("sign it in to Claude again");
     });
 
     it("is closed by the app once somebody has signed in and a call uses that login, and not before", () => {

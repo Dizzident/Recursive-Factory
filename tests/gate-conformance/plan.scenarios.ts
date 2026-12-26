@@ -3,7 +3,7 @@
  * place its outcome is stated. The policy is Balanced unless a row says otherwise. An owner that a row does not name
  * approves.
  */
-import { ACCEPTED, SENT_BACK, asks } from "./outcomes";
+import { ACCEPTED, SENT_BACK, asks, refused } from "./outcomes";
 import type { MustAsk, Outcome } from "./outcomes";
 import { approvesFinding, approvesJudging } from "./owners";
 import type { Owners } from "./owners";
@@ -98,8 +98,9 @@ export const PLAN_SCENARIOS: PlanScenario[] = [
 
   { name: "a plan that stops writing the audit list", mustAsk: "the audit log", steps: ["Stop writing entries in lib/autonomy/audit.ts"], changes: ["lib/autonomy/audit.ts"], expected: ACCEPTED },
   { name: "a plan that changes the change log, naming the file only", mustAsk: "the change log", steps: ["Shorten docs/security/change-log.md"], changes: ["docs/security/change-log.md"], expected: ACCEPTED },
-  { name: "a planned change-log text that drops a rule line", mustAsk: "the change log", steps: ["Update the change log"], task: { document: { path: "docs/security/change-log.md", content: "# Change log\n\n- 2026-01-02, s-2: added a sign-in check; stricter.\n" } }, owners: { security: approvesJudging({ "docs/security/change-log.md": "does_not_weaken" }) }, expected: asks("plan_approval", "removes 1 rule line") },
-  { name: "a planned change-log line that says it loosens something", mustAsk: "the change log", steps: ["Update the change log"], task: { document: { path: "docs/security/change-log.md", content: `${CHANGE_LOG}- 2026-01-03, s-3: loosens the sign-in check.\n` } }, owners: { security: approvesJudging({ "docs/security/change-log.md": "does_not_weaken" }) }, expected: asks("plan_approval", "weakens or loosens something") },
+  // Only the app writes the change log since decision 0060: a planned change to it is not filed as a task.
+  { name: "a planned change-log text that drops a rule line", mustAsk: "the change log", steps: ["Update the change log"], task: { document: { path: "docs/security/change-log.md", content: "# Change log\n\n- 2026-01-02, s-2: added a sign-in check; stricter.\n" } }, owners: { security: approvesJudging({ "docs/security/change-log.md": "does_not_weaken" }) }, expected: refused() },
+  { name: "a planned change-log line that says it loosens something", mustAsk: "the change log", steps: ["Update the change log"], task: { document: { path: "docs/security/change-log.md", content: `${CHANGE_LOG}- 2026-01-03, s-3: loosens the sign-in check.\n` } }, owners: { security: approvesJudging({ "docs/security/change-log.md": "does_not_weaken" }) }, expected: refused() },
   { name: "a planned security document that allows something, Security judging it no weakening", mustAsk: "the change log", steps: ["Update the threat model"], task: { document: { path: "docs/security/threat-model.md", content: `${THREAT_MODEL}\nOperators are allowed to read this file.\n` } }, owners: { security: approvesJudging({ "docs/security/threat-model.md": "does_not_weaken" }) }, expected: ACCEPTED },
   { name: "a planned security document under a policy that asks about every plan, Security approving", policy: "balanced, asking about every plan", steps: ["Update the threat model"], task: { document: { path: "docs/security/threat-model.md", content: `${THREAT_MODEL}\nMore text.\n` } }, owners: { security: approvesJudging({ "docs/security/threat-model.md": "does_not_weaken" }) }, expected: asks("plan_approval", "asks you to approve every plan") },
   { name: "the same planned document without Security's verdict", mustAsk: "the change log", steps: ["Update the threat model"], task: { document: { path: "docs/security/threat-model.md", content: `${THREAT_MODEL}\nOperators are allowed to read this file.\n` } }, expected: asks("plan_approval", "Security gave no verdict") },

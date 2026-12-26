@@ -123,14 +123,15 @@ function isNetworkCommand(args: string[]): boolean {
   return NETWORK_COMMANDS.has(args[0]) || (args[0] === "submodule" && (args[1] === "add" || args[1] === "update"));
 }
 
-function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number; maxOutputBytes?: number } = {}) {
+function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number; maxOutputBytes?: number; env?: Record<string, string> } = {}) {
+  const { env, ...rest } = options;
   return runAsProjectUser({
     projectId,
     command: "git",
     args: [...HARDENING_ARGS, ...args],
     cwd,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    ...options
+    env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" },
+    ...rest
   });
 }
 
@@ -171,6 +172,8 @@ export function runGit(input: {
   /** The call fails when git prints more. Without it the limit is 1 MiB. */
   maxOutputBytes?: number;
   mode?: GitRuntimeMode;
+  /** Extra variables for git, for example `GIT_GRAFT_FILE=/dev/null` to read history without grafts. */
+  env?: Record<string, string>;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   return runGitCommand(input);
 }
@@ -313,6 +316,7 @@ function runGitCommand(input: {
   timeoutMs?: number;
   maxOutputBytes?: number;
   mode?: GitRuntimeMode;
+  env?: Record<string, string>;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
   if (mode === "mock") {
@@ -323,7 +327,7 @@ function runGitCommand(input: {
     return { ok: false, error: "git_failure", errorDescription: `"git ${input.args[0]}" cannot run in a checkout.` };
   }
 
-  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs, maxOutputBytes: input.maxOutputBytes });
+  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs, maxOutputBytes: input.maxOutputBytes, env: input.env });
   if (processResult.error || processResult.status !== 0) {
     const stderr = (processResult.stderr || "").trim();
     const stdout = (processResult.stdout || "").trim();

@@ -16,12 +16,13 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, getParentRepositoryByProjectId, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorDayKey, OPERATOR_USER_ID, patchSession, setSessionPlan, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
+import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorDayKey, OPERATOR_USER_ID, patchSession, setSessionPlan, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { answerMainDoor, applyRequestedReverts, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
 import type { AttentionItem } from "@/lib/types";
 import { buildAgentHostBundle } from "./agent-host-build";
 import { PROJECT } from "./autonomy-helpers";
@@ -160,11 +161,82 @@ describe("which commit may go to main", () => {
     expect(verdict.reasons[0]).toMatch(/graft or shallow list|borrows objects/);
   });
 
+  describe("the commit the app writes for its records after a merge (decision 0060)", () => {
+    const PLAN = (status: string, rest = "- [ ] a task\n") => ({ "IMPLEMENTATION_PLAN.md": `# Plan\n\n${STATUS_START}\n${status}\n${STATUS_END}\n\n${rest}` });
+    /** A commit on rf/integration with `files`, saved as an entry's records commit as lib/records/write.ts saves it. */
+    const records = (files: Files, saved = true) => {
+      const at = moveIntegration(files);
+      if (saved) saveAppLogEntry({ id: `e-${at.slice(0, 8)}`, projectId: PROJECT, status: "written", rendered: "An entry.", recordCommit: at, head: at });
+      return at;
+    };
+
+    it("may go when it changes only the records", async () => {
+      appMerge({ "lib/b.ts": "export const b = 1;\n" });
+      const tip = records({ "docs/records/change-log.md": "# Change log\n\n- an entry\n", "docs/security/known-gaps/index.md": "# Known gaps\n" });
+      expect(await door(tip)).toMatchObject({ allowed: true, reasons: [] });
+    });
+
+    it("may go when it changes only the plan's status part", async () => {
+      appMerge(PLAN("old"));
+      const tip = records({ ...PLAN("new"), "docs/records/change-log.md": "- an entry\n" });
+      expect(await door(tip)).toMatchObject({ allowed: true });
+    });
+
+    it("not when it also changes the plan outside its status part", async () => {
+      appMerge(PLAN("old"));
+      const tip = records(PLAN("new", "- [x] a task\n"));
+      expect((await door(tip)).reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
+    });
+
+    it("not when it also changes code", async () => {
+      appMerge({ "lib/b.ts": "export const b = 1;\n" });
+      const tip = records({ "docs/records/change-log.md": "- an entry\n", "lib/a.ts": "export const a = 2;\n" });
+      expect((await door(tip)).reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
+    });
+
+    it("not when the app saved no entry with it", async () => {
+      appMerge({ "lib/b.ts": "export const b = 1;\n" });
+      const tip = records({ "docs/records/change-log.md": "- an entry\n" }, false);
+      expect((await door(tip)).reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
+    });
+
+    it("not when the entry saved with it did not land", async () => {
+      appMerge({ "lib/b.ts": "export const b = 1;\n" });
+      const tip = records({ "docs/records/change-log.md": "- an entry\n" }, false);
+      saveAppLogEntry({ id: "e-gone", projectId: PROJECT, status: "not_landed", rendered: "An entry.", recordCommit: tip, head: tip });
+      expect((await door(tip)).reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
+    });
+
+    it("not when its parent is no merge the app made", async () => {
+      moveIntegration({ "lib/a.ts": "export const a = 2;\n" });
+      const tip = records({ "docs/records/change-log.md": "- an entry\n" });
+      const verdict = await door(tip);
+      expect(verdict.allowed).toBe(false);
+      expect(verdict.reasons[0]).toMatch(/^2 steps since main are not/);
+    });
+
+    it("not when it is a merge itself", async () => {
+      appMerge({ "lib/b.ts": "export const b = 1;\n" });
+      const repo = shared();
+      const from = integrationTip()!;
+      git(repo, "checkout", "-q", "--detach", defaultBranch());
+      // The side commit changes only the records too, so that only its second parent tells it apart.
+      const side = commit(repo, { "docs/records/change-log.md": "- an entry\n" }, "side");
+      git(repo, "checkout", "-q", "--detach", from);
+      git(repo, "merge", "-q", "--no-ff", "--no-edit", side);
+      const at = git(repo, "rev-parse", "HEAD");
+      git(repo, "checkout", "-q", defaultBranch());
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      saveAppLogEntry({ id: "e-merge", projectId: PROJECT, status: "written", rendered: "An entry.", recordCommit: at, head: at });
+      expect((await door(at)).reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
+    });
+  });
+
   it("not when a step since main is no merge the app recorded: something written to rf/integration directly", async () => {
     const direct = moveIntegration({ "lib/a.ts": "export const a = 2;\n" });
     const verdict = await door(direct);
     expect(verdict.allowed).toBe(false);
-    expect(verdict.reasons[0]).toMatch(/not a merge or revert the app recorded/);
+    expect(verdict.reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
     expect(verdict.open).toEqual([]);
   });
 

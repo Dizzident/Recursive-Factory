@@ -55,12 +55,24 @@ export const VERDICT_SCHEMA = {
           file: { type: "string", description: "The file's path as listed." },
           verdict: { type: "string", enum: ["weakens", "does_not_weaken", "cannot_judge"] },
           reason: { type: "string", description: "Why, quoting the lines." },
-          changeLog: { type: "string", enum: ["none_or_not_built", "accepted", "new_loosening", "cannot_tell"], description: "Only for the security change log, when the material asks: what its lines that say weaken or loosen are." },
+          changeLog: { type: "string", enum: ["none_or_not_built", "accepted", "new_loosening", "cannot_tell"], description: "Only for the security change log or the declared loosenings, when the material asks: what its lines that say weaken or loosen, or the named loosenings, are." },
           acceptedDecision: { type: "string", description: "With `accepted`: the id of the listed decision that accepted the loosening." },
           exploit: { type: "string", enum: ["exploitable", "not_exploitable", "cannot_tell"], description: "With `weakens`, or a change-log `new_loosening`: whether anyone could use the loosening to do harm." },
           exploitReason: { type: "string", description: "With `not_exploitable`: why, in your own words, naming what is loosened." }
         },
         required: ["file", "verdict", "reason"]
+      }
+    },
+    unnamedLoosenings: {
+      type: "array",
+      description: "Security, when the material asks: every loosening the diff makes that neither the plan nor the final report names; an empty list when there is none.",
+      items: {
+        type: "object",
+        properties: {
+          what: { type: "string", description: "The loosening and where it is, quoting the lines." },
+          exploitable: { type: "string", enum: ["yes", "no", "unsure"], description: "Whether someone could use it to do harm." }
+        },
+        required: ["what", "exploitable"]
       }
     },
     sinceAcceptance: {

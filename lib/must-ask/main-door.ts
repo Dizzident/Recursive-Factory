@@ -31,6 +31,7 @@ import {
   getSystemSettings,
   listAllProjects,
   listAttentionItems,
+  listAppLogEntries,
   listAutopilotAudit,
   listSessionsForProject,
   mainDoorDayKey,
@@ -39,6 +40,8 @@ import {
   writeMetadataValue
 } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
+import { isWrittenByApp, PLAN_FILE, statusBlock } from "@/lib/records/app-written";
+import { withStatus } from "@/lib/records/plan-status";
 import type { AttentionItem, DecisionAction } from "@/lib/types";
 
 import { mustAskEffects } from "./effects";
@@ -205,12 +208,41 @@ function madeByApp(projectId: string): Set<string> {
 }
 
 /**
+ * The commits on `steps` the app wrote on top of its merges for its own records (decision 0060, lib/records/write.ts):
+ * saved with one of its entries, with one parent, which is a merge the app made, and changing nothing but what the app
+ * writes there (the records folder, the generated indexes, and the plan's status part, the rest of the plan unchanged).
+ * Anything that cannot be read is not one.
+ */
+function recordCommits(projectId: string, git: Git, steps: readonly string[], made: ReadonlySet<string>): Set<string> {
+  const saved = new Set(listAppLogEntries(projectId).flatMap((entry) => (entry.recordCommit && (entry.status === "written" || entry.status === "pending") ? [entry.recordCommit] : [])));
+  return new Set(steps.filter((step) => saved.has(step) && onlyRecords(git, step, made)));
+}
+
+function onlyRecords(git: Git, step: string, made: ReadonlySet<string>): boolean {
+  const parents = git.text(["rev-list", "--parents", "--max-count=1", step])?.trim().split(" ");
+  if (!parents || parents.length !== 2 || parents[0] !== step || !made.has(parents[1]!)) return false;
+  const listed = git.text(["diff", "--name-only", "--no-renames", "--no-ext-diff", `${step}^1`, step]);
+  if (listed === undefined) return false;
+  const paths = listed.split("\n").filter(Boolean);
+  return paths.every((path) => isWrittenByApp(path) || (path === PLAN_FILE && samePlanBesideStatus(git, step)));
+}
+
+/** Whether the plan at `step` differs from its parent's in the app's status part only. */
+function samePlanBesideStatus(git: Git, step: string): boolean {
+  const [before, after] = [git.text(["show", `${step}^1:${PLAN_FILE}`]), git.text(["show", `${step}:${PLAN_FILE}`])];
+  if (before === undefined || after === undefined) return false;
+  const old = statusBlock(before);
+  if (old === null || old === "malformed") return false;
+  return withStatus(after, old) === before;
+}
+
+/**
  * Whether `main` may be moved to `commit`, for the updates builder (B11), and why not. `main` is the commit main is at on
  * GitHub, as the caller read it from GitHub itself: the shared checkout's `origin/<default>` is a ref the project's agents
  * can write, and a later one there would take steps out of what is judged. All of these must hold: the commit is a full
  * id that exists, on rf/integration, with `main` on its first-parent line within MAX_STEPS (so the move is a fast-forward
  * and never forced); the checkout has no grafts, shallow list or alternate object store, which could hide or forge steps;
- * every step on that line is a merge the app made or a revert it made; and the change from `main` to it does nothing on
+ * every step on that line is a merge the app made, a revert it made or the commit it wrote for its own records after a merge (`recordCommits`); and the change from `main` to it does nothing on
  * the must-ask list that no person allowed. Anything that cannot be read or judged means no. It does not look at the
  * checks or GitHub's CI: the caller does.
  */
@@ -232,8 +264,9 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const steps = firstParentSteps(git, main, commit);
     if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
     const made = madeByApp(projectId);
-    const strange = steps.filter((step) => !made.has(step));
-    const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge or revert the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
+    const records = recordCommits(projectId, git, steps.filter((step) => !made.has(step)), made);
+    const strange = steps.filter((step) => !made.has(step) && !records.has(step));
+    const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge, revert or records commit the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
     const open = await openEffects(projectId, git, main, commit);
     if (!open) {
       // Only a person's yes to exactly this range, unread, lets it pass.

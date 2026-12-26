@@ -17,16 +17,17 @@ vi.mock("@/lib/claude/background-runtime", async (importOriginal) => ({
 }));
 
 import * as decisions from "@/lib/autonomy/decisions";
+import * as mockDb from "@/lib/mock-db";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { dispatchApprovedTasks, dispatchProject } from "@/lib/autonomy/dispatcher";
 import {
   answerDecisionItem,
-  createDocumentationTask,
   findDecisionByKey,
   getAttentionItem,
   getImprovementTask,
   installOwnerTemplatesForProject,
+  listAppLogNotes,
   listAttentionItems,
   listAutopilotAudit,
   listImprovementTasks,
@@ -39,10 +40,9 @@ import {
 import { changeLogLineFor, closeRecordedSecurityTasks, recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
-import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
+import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, legacyDocumentationTask, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
-const answerDecision: typeof decisions.answerDecision = (input) => decisions.answerDecision(input);
 const requestDecision: typeof decisions.requestDecision = (draft) => decisions.requestDecision(draft);
 const LOG = "docs/security/change-log.md";
 const ADMIN = { id: "u-admin", role: "admin" as const };
@@ -93,8 +93,9 @@ function approval(): OwnerDecisionSummary {
   return { ownerId: security().id, ownerName: "Security", decision: "approve", summary: "Fine.", files: ["Dockerfile"] };
 }
 
+/** A record task as an older version filed it: today an owner's task for the frozen log becomes a note (decision 0060). */
 function recordTask(sessionId: string, title = `Record security change from ${sessionId} in the security change log`) {
-  return createDocumentationTask({
+  return legacyDocumentationTask({
     projectId: PROJECT,
     ownerPlaybookId: security().id,
     runId: sessionId,
@@ -102,7 +103,7 @@ function recordTask(sessionId: string, title = `Record security change from ${se
     proposedChange: "Add one line.",
     docChange: { files: [{ path: LOG, unifiedDiff: "(append)" }], reason: "Accepted security change" },
     labels: ["security"]
-  })!.id;
+  }).id;
 }
 
 const get = (id: string) => getImprovementTask(id)!;
@@ -149,226 +150,114 @@ describe("finding a session's line", () => {
   });
 });
 
-describe("when the record task would be created", () => {
+// Older versions queued record tasks for an agent to write a line in the change log, now frozen. The app now notes the
+// facts for its own change log (decision 0060), and closes such a task unrun, keeping its text.
+const notes = (sessionId: string) => listAppLogNotes(PROJECT).filter((note) => note.sessionId === sessionId);
+const closedNotice = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).find((item) => item.title === "Record tasks closed: the app writes its own change log now");
+
+describe("when the record task would have been created", () => {
   const record = (sessionId: string) => recordSecurityChanges(sessionId, [approval()], { gitMode: "real" });
 
-  it("creates none when the integration branch has the line, and records why", () => {
-    const { id } = executingSession();
-    initRepository();
-    commitLog(logWith(entry(id)));
-    expect(record(id)).toEqual([]);
-    expect(newRecordTasks(id)).toEqual([]);
-    expect(listAutopilotAudit(PROJECT).find((event) => event.summary === `No task to record the security change of ${id}`)?.outcome).toContain(entry(id));
-  });
-
   it.each([
-    ["the id only mentioned in another entry", (id: string) => commitLog(logWith(`- 2026-12-23, s-other: follows ${id}: more.`))],
-    ["a line only in the worktree", (id: string) => (commitLog(logWith()), writeLog(logWith(entry(id))))],
-    ["a line only on another branch", (id: string) => (commitLog(logWith()), git("checkout", "-q", "-b", "other"), commitLog(logWith(entry(id))))],
-    ["no change log", () => git("commit", "-q", "--allow-empty", "-m", "x")],
-    ["no integration branch", (id: string) => (commitLog(logWith(entry(id))), git("branch", "-m", "main"))]
-  ])("creates the task with %s", (_name, prepare) => {
+    ["the integration branch has the line", (id: string) => commitLog(logWith(entry(id)))],
+    ["no change log", () => git("commit", "-q", "--allow-empty", "-m", "x")]
+  ])("creates no task and notes the review when %s", (_name, prepare) => {
     const { id } = executingSession();
     initRepository();
     prepare(id);
     giveToProjectUser();
-    expect(record(id)).toHaveLength(1);
+    expect(record(id)).toEqual([]);
+    expect(newRecordTasks(id)).toEqual([]);
+    expect(notes(id)).toHaveLength(1);
   });
 
-  it("creates the task when there is no checkout", () => {
+  it("notes it when there is no checkout", () => {
     const { id } = executingSession();
-    expect(record(id)).toHaveLength(1);
+    expect(record(id)).toEqual([]);
+    expect(notes(id)).toHaveLength(1);
   });
 });
 
 describe("before a queued record task is dispatched", () => {
   beforeEach(() => initRepository());
 
-  it("closes it with a note and starts nothing", async () => {
+  it("closes it unrun, keeps its text for the entry, records why, and starts nothing", async () => {
     const id = recordTask("s-12");
-    commitLog(logWith(entry("s-12")));
     expect(await dispatchProject(PROJECT, deps)).toMatchObject({ status: "idle", code: "nothing_queued" });
     expect(get(id).status).toBe("rejected");
     expect(events(id)).toHaveLength(1);
-    expect(events(id)[0].outcome).toContain(entry("s-12"));
+    expect(events(id)[0].outcome).toContain("decision 0060");
+    expect(notes("s-12").map((note) => note.text)).toEqual([expect.stringContaining("Add one line.")]);
     expect(startAgent).not.toHaveBeenCalled();
+    expect(closedNotice()).toBeUndefined();
   });
 
   it.each([
+    ["the session's line is in the log", logWith(entry("s-12"))],
     ["another session's line, s-128 for s-12", logWith(entry("s-128"))],
-    ["only a mention", logWith("- 2026-12-23, s-99: follows s-12: more.")]
-  ])("keeps it with %s", (_name, content) => {
+    ["no line", logWith()]
+  ])("closes it whatever the log holds: %s", (_name, content) => {
     const id = recordTask("s-12");
     commitLog(content);
     expect(closeRecordedSecurityTasks(PROJECT, "real")).toEqual({ held: [], decisionIds: [] });
-    expect(get(id).status).toBe("queued");
+    expect(get(id).status).toBe("rejected");
   });
 
-  it("keeps it when the log cannot be read", () => {
+  it("closes it when there is no log to read", () => {
     const id = recordTask("s-12");
     closeRecordedSecurityTasks(PROJECT, "real");
-    expect(get(id).status).toBe("queued");
-    expect(question(id)).toBeUndefined();
-  });
-
-  // The limit threat-model gap 45 states: `runAsProjectUser` sets no `maxBuffer`, so Node's 1 MiB default applies.
-  it.each([
-    ["reads a log of exactly 1,048,576 bytes and closes the task", 0, "rejected"],
-    ["keeps the task when the log is one byte longer", 1, "queued"]
-  ])("%s", (_name, extra, status) => {
-    const id = recordTask("s-12");
-    const start = logWith(entry("s-12"));
-    commitLog(start + "x".repeat(1_048_576 - Buffer.byteLength(start) + extra));
-    closeRecordedSecurityTasks(PROJECT, "real");
-    expect(get(id).status).toBe(status);
+    expect(get(id).status).toBe("rejected");
     expect(question(id)).toBeUndefined();
   });
 
   it("leaves a task with another title alone", () => {
     const id = recordTask("s-12", "Record the security changes of s-12 and s-13");
-    commitLog(logWith(entry("s-12")));
     closeRecordedSecurityTasks(PROJECT, "real");
     expect(get(id).status).toBe("queued");
-    expect(question(id)).toBeUndefined();
+    expect(notes("s-12")).toEqual([]);
   });
 
-  it("asks once about a task a person requeued, and runs it when they say so", async () => {
+  it.each([
+    ["was requeued by a person", (id: string) => (updateImprovementTaskStatus(id, "rejected"), void updateImprovementTaskStatus(id, "queued"))],
+    ["carries a note or a flag of the owners' review", (id: string) => void patchImprovementTask(id, { ownerNotes: ["Owners' review: raised from 50 to 60."] })],
+    ["was allowed over budget", (id: string) => void patchImprovementTask(id, { spendApprovedAt: new Date().toISOString() })],
+    ["was carried by a session before", (id: string) => void patchSession(executingSession().id, { dispatchedTaskIds: [id] })],
+    [
+      "was named in a question a person answered",
+      (id: string) => {
+        const { item } = requestDecision({
+          projectId: PROJECT,
+          dedupeKey: `dispatch:${id}`,
+          title: "Start?",
+          question: "Start?",
+          context: "c",
+          options: [{ id: "approve", label: "Yes", description: "d" }],
+          ruleId: "task_dispatch",
+          action: { type: "dispatch_tasks", taskIds: [id] }
+        });
+        answerDecisionItem(item.id, { optionId: "approve", answeredByUserId: ADMIN.id, answeredAt: new Date().toISOString() });
+      }
+    ]
+  ])("closes it and tells a person when the task %s", (_name, touch) => {
     const id = recordTask("s-12");
-    updateImprovementTaskStatus(id, "rejected");
-    updateImprovementTaskStatus(id, "queued");
-    commitLog(logWith(entry("s-12")));
-    await dispatchProject(PROJECT, deps);
-    await dispatchProject(PROJECT, deps);
-    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
-    expect(events(id)).toEqual([]);
-    expect(question(id)?.status).toBe("open");
-    expect(startAgent).not.toHaveBeenCalled();
-
-    // The answered question continues to dispatch, where the fake Claude above stops it: what counts is that it got there.
-    await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "approve" });
-    expect(get(id).status).toBe("queued");
-    expect(get(id).dispatchState).toBeUndefined();
-    expect(runClaudeOneShot).toHaveBeenCalled();
-    expect(closeRecordedSecurityTasks(PROJECT, "real", [id])).toEqual({ held: [], decisionIds: [] });
+    touch(id);
+    closeRecordedSecurityTasks(PROJECT, "real");
+    expect(get(id).status).toBe("rejected");
+    expect(closedNotice()?.detail).toContain(id);
+    expect(notes("s-12")).toHaveLength(1);
   });
 
-  it("asks instead of closing or starting on an approved dispatch", async () => {
-    const id = recordTask("s-12");
-    commitLog(logWith(entry("s-12")));
-    const result = await dispatchApprovedTasks([id], deps);
-    expect(result).toMatchObject({ status: "asked", code: "decision_pending", decisionIds: [question(id)!.id] });
-    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
-    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
-    expect(startAgent).not.toHaveBeenCalled();
-
-    // Still not closed by a later pass, and a rejection leaves it declined.
-    await dispatchProject(PROJECT, deps);
-    expect(get(id).status).toBe("queued");
-    await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "reject" });
-    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "declined" });
-  });
-
-  it("holds an approved record task and asks while the log cannot be read, and runs it when the person says so", async () => {
-    // A checkout with no integration branch commit, so there is no change log to read.
-    const id = recordTask("s-12");
-    const result = await dispatchApprovedTasks([id], deps);
-    expect(result).toMatchObject({ status: "asked", code: "decision_pending", decisionIds: [question(id)!.id] });
-    expect(question(id)!.detail).toContain("could not check");
-    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
-    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
-    expect(runClaudeOneShot).not.toHaveBeenCalled();
-    expect(startAgent).not.toHaveBeenCalled();
-
-    await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "approve" });
-    expect(get(id).dispatchState).toBeUndefined();
-    expect(runClaudeOneShot).toHaveBeenCalled();
-  });
-
-  it("holds a touched record task on automatic dispatch while the log cannot be read, and asks", async () => {
-    const id = recordTask("s-12");
-    updateImprovementTaskStatus(id, "rejected");
-    updateImprovementTaskStatus(id, "queued");
-    await dispatchProject(PROJECT, deps);
-    await dispatchProject(PROJECT, deps);
-    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
-    expect(question(id)?.status).toBe("open");
-    expect(question(id)!.detail).toContain("could not check");
-    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
-    expect(runClaudeOneShot).not.toHaveBeenCalled();
-    expect(startAgent).not.toHaveBeenCalled();
-  });
-
-  it("runs an untouched record task on automatic dispatch as before while the log cannot be read", async () => {
-    const id = recordTask("s-12");
-    // Planning with real git needs a default branch; there is still no integration branch commit.
+  it("closes it on an approved dispatch, tells a person, and starts the other tasks", async () => {
+    const logged = recordTask("s-12");
+    const other = recordTask("s-13", "Record the security changes of s-13 and s-14");
+    // Planning with real git reads the default branch.
     git("commit", "-q", "--allow-empty", "-m", "x");
-    git("branch", "-m", "main");
-    giveToProjectUser();
-    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ status: "dispatched", taskIds: [id] });
-    expect(question(id)).toBeUndefined();
-  });
-
-  it.each([
-    ["an approved dispatch", (id: string) => dispatchApprovedTasks([id], deps)],
-    ["an automatic pass over a touched task", (id: string) => (patchImprovementTask(id, { triageKept: true }), dispatchProject(PROJECT, deps))]
-  ])("asks, and starts nothing, when the check throws on %s", async (_name, dispatch) => {
-    const id = recordTask("s-12");
-    commitLog(logWith(entry("s-12")));
-    const failing = vi.spyOn(decisions, "requestDecisionAgain").mockImplementationOnce(() => {
-      throw new Error("database is locked");
-    });
-    await dispatch(id);
-    failing.mockRestore();
-    expect(question(id)?.status).toBe("open");
-    expect(question(id)!.detail).toContain("could not check");
-    expect(get(id)).toMatchObject({ status: "queued", dispatchState: "blocked" });
-    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
-  });
-
-  it.each([
-    ["an approved dispatch", (id: string) => dispatchApprovedTasks([id], deps)],
-    ["an automatic pass over a touched task", (id: string) => (patchImprovementTask(id, { triageKept: true }), dispatchProject(PROJECT, deps))]
-  ])("raises an attention item when it cannot even ask, on %s", async (_name, dispatch) => {
-    const id = recordTask("s-12");
-    commitLog(logWith(entry("s-12")));
-    const failing = vi.spyOn(decisions, "requestDecisionAgain").mockImplementation(() => {
-      throw new Error("database is locked");
-    });
-    await dispatch(id);
-    failing.mockRestore();
-    expect(get(id).status).toBe("queued");
-    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).find((item) => item.title === "Record tasks held: the change log check failed")?.detail).toContain(id);
-    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
-    expect(startAgent).not.toHaveBeenCalled();
-  });
-
-  it("says why nothing started when a person had said not to run it", async () => {
-    const id = recordTask("s-12");
-    commitLog(logWith(entry("s-12")));
-    await dispatchApprovedTasks([id], deps);
-    await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "reject" });
-    expect(await dispatchApprovedTasks([id], deps)).toMatchObject({ status: "waiting", reason: expect.stringContaining("already has its line") });
-    expect(startAgent).not.toHaveBeenCalled();
-  });
-
-  it("asks again about a task put back in the queue after a no, and runs it on the later yes", async () => {
-    const id = recordTask("s-12");
-    commitLog(logWith(entry("s-12")));
-    await dispatchApprovedTasks([id], deps);
-    await answerDecision({ itemId: question(id)!.id, user: ADMIN, optionId: "reject" });
-    // While it stands declined, the answer stands too.
-    await dispatchApprovedTasks([id], deps);
-    expect(findDecisionByKey(PROJECT, `recorded_change:${id}:1`)).toBeUndefined();
-    patchImprovementTask(id, { dispatchState: undefined });
-    await dispatchApprovedTasks([id], deps);
-    const second = findDecisionByKey(PROJECT, `recorded_change:${id}:1`)!;
-    expect(second.status).toBe("open");
-    expect(get(id).dispatchState).toBe("blocked");
-    answerDecisionItem(second.id, { optionId: "approve", answeredByUserId: ADMIN.id, answeredAt: new Date().toISOString() });
     git("branch", "main");
     giveToProjectUser();
-    expect(await dispatchApprovedTasks([id], deps)).toMatchObject({ status: "dispatched", taskIds: [id] });
-    expect(findDecisionByKey(PROJECT, `recorded_change:${id}:2`)).toBeUndefined();
+    expect(await dispatchApprovedTasks([logged, other], deps)).toMatchObject({ status: "dispatched", taskIds: [other] });
+    expect(get(logged).status).toBe("rejected");
+    expect(get(logged).dispatchSessionId).toBeUndefined();
+    expect(closedNotice()?.detail).toContain(logged);
   });
 
   it("withdraws the unanswered questions about a task it closes", () => {
@@ -387,58 +276,29 @@ describe("before a queued record task is dispatched", () => {
       }).item.id;
     const only = ask("one", [id]);
     const shared = ask("two", [id, other]);
-    commitLog(logWith(entry("s-12")));
     closeRecordedSecurityTasks(PROJECT, "real");
     expect(get(id).status).toBe("rejected");
     expect(getAttentionItem(only)?.status).toBe("dismissed");
     expect(getAttentionItem(shared)?.status).toBe("open");
   });
 
-  it("starts the other tasks of an approved dispatch", async () => {
-    const logged = recordTask("s-12");
-    const other = recordTask("s-13");
-    commitLog(logWith(entry("s-12")));
-    // Planning with real git reads the default branch.
-    git("branch", "main");
-    giveToProjectUser();
-    expect(await dispatchApprovedTasks([logged, other], deps)).toMatchObject({ status: "dispatched", taskIds: [other] });
-    expect(get(logged).dispatchSessionId).toBeUndefined();
-  });
-
   it.each([
-    ["carries a note or a flag of the owners' review", (id: string) => void patchImprovementTask(id, { ownerNotes: ["Owners' review: raised from 50 to 60."] })],
-    ["was allowed over budget", (id: string) => void patchImprovementTask(id, { spendApprovedAt: new Date().toISOString() })],
-    [
-      "was carried by a session before",
-      (id: string) => void patchSession(executingSession().id, { dispatchedTaskIds: [id] })
-    ],
-    [
-      "was named in a question a person answered",
-      (id: string) => {
-        const { item } = requestDecision({
-          projectId: PROJECT,
-          dedupeKey: `dispatch:${id}`,
-          title: "Start?",
-          question: "Start?",
-          context: "c",
-          options: [{ id: "approve", label: "Yes", description: "d" }],
-          ruleId: "task_dispatch",
-          action: { type: "dispatch_tasks", taskIds: [id] }
-        });
-        answerDecisionItem(item.id, { optionId: "approve", answeredByUserId: ADMIN.id, answeredAt: new Date().toISOString() });
-      }
-    ]
-  ])("asks, and does not close, when the task %s", (_name, touch) => {
+    ["an approved dispatch", (id: string) => dispatchApprovedTasks([id], deps)],
+    ["an automatic pass", (id: string) => dispatchProject(PROJECT, deps)]
+  ])("holds it, starts nothing and raises an attention item when closing throws, on %s", async (_name, dispatch) => {
     const id = recordTask("s-12");
-    touch(id);
-    commitLog(logWith(entry("s-12")));
-    closeRecordedSecurityTasks(PROJECT, "real");
+    const failing = vi.spyOn(mockDb, "updateImprovementTaskStatus").mockImplementation(() => {
+      throw new Error("database is locked");
+    });
+    await dispatch(id);
+    failing.mockRestore();
     expect(get(id).status).toBe("queued");
-    expect(question(id)?.status).toBe("open");
-    expect(events(id)).toEqual([]);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).find((item) => item.title === "Record tasks held: the app could not close them")?.detail).toContain(id);
+    expect(listSessionsForProject(PROJECT).some((session) => session.dispatchedTaskIds?.includes(id))).toBe(false);
+    expect(startAgent).not.toHaveBeenCalled();
   });
 
-  it("finds the line through the finished-work path too: accepted work whose line is committed gets no task", async () => {
+  it("notes accepted work through the finished-work path too, and makes no task", async () => {
     security();
     const session = executingSession();
     commitLog(logWith(entry(session.id)));
@@ -448,11 +308,12 @@ describe("before a queued record task is dispatched", () => {
       gitMode: "real",
       owner: {
         change: async () => ({ files: ["Dockerfile"], diffs: { Dockerfile: "+RUN echo hi" }, judged: JUDGED }),
-        oneShot: async () => ({ ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine." }), costUsd: 0 }),
+        oneShot: async () => ({ ok: true as const, text: JSON.stringify({ decision: "approve", summary: "Fine.", unnamedLoosenings: [] }), costUsd: 0 }),
         repoRoot: "/nonexistent"
       }
     });
     expect(result.action).toBe("accepted");
     expect(newRecordTasks(session.id)).toEqual([]);
+    expect(notes(session.id)).toHaveLength(1);
   });
 });

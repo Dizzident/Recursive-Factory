@@ -21,6 +21,7 @@ import { describeMustAsk, mustAskRule, openMustAsk, takesEffectWhenPushed } from
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { reportLoosenings } from "@/lib/records/loosenings";
 import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, isSessionWords, ownersToSettle, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
@@ -501,6 +502,10 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
   }
+
+  // The lists Security compares with the diff (decision 0060). A later report without them leaves the last ones standing.
+  const reported = reportLoosenings(turn.lastText, turn.endedAt ?? "");
+  if (reported) patchSession(sessionId, { reportedLoosenings: reported });
 
   const policy = loadPolicy(projectId);
 

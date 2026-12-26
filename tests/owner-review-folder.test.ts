@@ -96,7 +96,7 @@ function setup(options: { idle?: boolean } = {}) {
 type Setup = ReturnType<typeof setup>;
 type Verdict = Record<string, unknown>;
 
-const APPROVE: Verdict = { decision: "approve", summary: "Fine." };
+const APPROVE: Verdict = { decision: "approve", summary: "Fine.", unnamedLoosenings: [] };
 const CHANGES: Verdict = { decision: "request_changes", summary: "No.", reasons: ["Add the missing check."] };
 
 function reviewer(verdict: Verdict = APPROVE, during?: () => void) {

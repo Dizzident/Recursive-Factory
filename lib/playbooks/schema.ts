@@ -1,3 +1,4 @@
+import { REPORT_LIMITS } from "@/lib/notices/same-condition";
 import { DOC_CHANGE_SCHEMA, parseDocChange } from "@/lib/playbooks/doc-change";
 import { FINDING_LEVEL_DESCRIPTION, FINDING_LEVELS, readLevel } from "@/lib/playbooks/filing-cap";
 import { parseProposalChange } from "@/lib/playbooks/proposals";
@@ -19,7 +20,8 @@ export const PLAYBOOK_REPORT_SCHEMA = {
           title: { type: "string" },
           detail: { type: "string" },
           recommendation: { type: "string" },
-          kind: { type: "string", enum: ["attention", "improvement", "info"] }
+          kind: { type: "string", enum: ["attention", "improvement", "info"] },
+          sameNotice: { type: "string", description: "Only when the prompt lists notices: the id of the one about exactly the same condition. Leave out when unsure." }
         },
         required: ["severity", "title", "detail", "recommendation", "kind"]
       }
@@ -157,6 +159,7 @@ function parseTriage(raw: unknown): ReportedTriageItem[] | undefined {
 const MAX_FINDINGS = 25;
 const SEVERITIES = ["info", "warning", "critical"];
 const KINDS = ["attention", "improvement", "info"];
+const NOTICE_ID = /^at-[0-9a-f]{12}$/;
 const HEALTH = ["ok", "degraded", "failing"];
 
 function text(value: unknown, max: number): string {
@@ -169,7 +172,9 @@ function text(value: unknown, max: number): string {
  * only the severity, such as a task's priority, treats it as more than it did then.
  */
 function severityOf(value: unknown, fromOwner: boolean): Pick<PlaybookFinding, "severity" | "high"> {
-  if (SEVERITIES.includes(String(value))) return { severity: value as PlaybookFinding["severity"] };
+  // A known severity in any letter case is that severity, for every playbook (item B12).
+  const known = String(value).trim().toLowerCase();
+  if (SEVERITIES.includes(known)) return { severity: known as PlaybookFinding["severity"] };
   const level = fromOwner ? readLevel(value) : "info";
   if (level !== "high") return { severity: level };
   return { severity: typeof value === "string" && value.trim().toLowerCase() === "high" ? "warning" : "info", high: true };
@@ -206,16 +211,21 @@ export function parsePlaybookReport(raw: string, owner?: Pick<Playbook, "ownedPa
       continue;
     }
     const item = entry as Record<string, unknown>;
-    const title = text(item.title, 200);
+    const title = text(item.title, REPORT_LIMITS.title);
     if (!title) {
       continue;
     }
+    const severity = String(item.severity).trim().toLowerCase();
     findings.push({
       ...severityOf(item.severity, Boolean(owner?.owner)),
+      // Any playbook that says "high" has its notice stand on its own (lib/notices/rollup.ts). For a playbook that is not an
+      // owner this changes no filing and no priority: its severity stays "info", and only owners' runs are capped by level.
       title,
-      detail: text(item.detail, 4000),
-      recommendation: text(item.recommendation, 4000),
-      kind: KINDS.includes(String(item.kind)) ? (item.kind as PlaybookFinding["kind"]) : "info"
+      detail: text(item.detail, REPORT_LIMITS.detail),
+      recommendation: text(item.recommendation, REPORT_LIMITS.recommendation),
+      kind: KINDS.includes(String(item.kind)) ? (item.kind as PlaybookFinding["kind"]) : "info",
+      ...(severity === "high" ? { high: true as const } : {}),
+      ...(NOTICE_ID.test(text(item.sameNotice, 40)) ? { sameNotice: text(item.sameNotice, 40) } : {})
     });
   }
   const report: PlaybookReport = { summary, health: obj.health as PlaybookReport["health"], findings };

@@ -34,7 +34,12 @@ export const projectLoginKey = (projectId: string) => `claude_login:${projectId}
 const noticeKey = (projectId: string) => `claude_login_notice:${projectId}`;
 /** In place of a reason: somebody signed in, and no call has run on that login yet. */
 const SIGNED_IN = "signed_in";
-const ALERT_KEY = "claude/login";
+/**
+ * Not the notices' `claude/login` (lib/notices/checks.ts), which the app closes once a Claude call of the project worked:
+ * this one stays for a person until somebody has signed in. The user's list still gives it the advice for `claude/login`.
+ */
+export const STORED_LOGIN_KEY = "claude/login/stored";
+const ALERT_KEY = STORED_LOGIN_KEY;
 
 /** Bound to the project, so a token saved for one project is not accepted in the home of another. */
 const fingerprint = (projectId: string, token: string) => keyedFingerprint("project-claude-login", `${projectId}\0${token}`);

@@ -8,7 +8,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 import { answerDecision, canAnswerDecision } from "@/lib/autonomy/decisions";
 import { buildSessionBrief, dispatchApprovedTasks, dispatchProject, getWaitingBatches, launchBatch, groupTasks, planSentBackTasksAlone } from "@/lib/autonomy/dispatcher";
 import { waitsForEarlierSlice } from "@/lib/autonomy/slice-order";
-import { createDesignSlices, designSummary, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
+import { createDesignSlices, designSummary, isDesignFirst, isDesignRecordPath, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
 import {
   createImprovementTaskFromPlaybook,
   getImprovementTask,
@@ -506,6 +506,13 @@ describe("createDesignSlices", () => {
 
     expect(createDesignSlices(PROJECT, { read })).toEqual([]);
     expect(read.calls).toHaveLength(1);
+  });
+
+  it("reads a design from a numbered record or one named by its session, directly in docs/decisions", () => {
+    expect(["docs/decisions/0043-release-manager.md", "docs/decisions/s-1610-1-release-manager.md", "docs/decisions/op-20261226-2-x.md"].filter(isDesignRecordPath)).toHaveLength(3);
+    for (const path of ["docs/decisions/index.md", "docs/decisions/README.md", "docs/decisions/sub/0043-x.md", "docs/decisions/s-1610-x.md", "docs/decisions/0043-X.md", "x/docs/decisions/0043-x.md"]) {
+      expect(isDesignRecordPath(path), path).toBe(false);
+    }
   });
 
   it("does not create a slice twice when the task was not marked after a crash", () => {
