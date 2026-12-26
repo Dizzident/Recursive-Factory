@@ -1,173 +1,104 @@
 /**
- * What a change to a deploy asks the owner about (lib/must-ask/deploy-script.ts): lines that only look and report do not,
- * everything else does, and so does a change to any script a deploy runs on the server.
+ * What a change to a deploy asks the owner about (lib/must-ask/deploy-script.ts): all of a deploy script but comments,
+ * empty lines and plain messages, and all of every script a deploy or the updater runs, on the server or in the container.
  */
 import { readFileSync } from "node:fs";
 
 import { describe, expect, it } from "vitest";
 
-import { hostScripts, onlyReportsMore, scriptsCalled } from "@/lib/must-ask/deploy-script";
+import { scriptsCalled, serverScripts } from "@/lib/must-ask/deploy-script";
 import { mustAskEffects } from "@/lib/must-ask/effects";
 import type { ChangedFile } from "@/lib/must-ask/effects";
 import { limitWork, worked } from "@/lib/must-ask/source";
 
-const PATH = "scripts/deploy-web.sh";
-const CHECK = 'COMPOSE="$COMPOSE" node scripts/exposure-guard.mjs "${UP[@]}"';
-const START = '$COMPOSE "${UP[@]}"';
-const STATUS = 'if ! $COMPOSE exec -T app "${AGENT_CTL[@]}" status; then';
-const CTL = "AGENT_CTL=(node dist/agent-host-ctl.js)";
-const lines = [
-  "#!/usr/bin/env bash", "set -euo pipefail", 'COMPOSE="${COMPOSE:-docker compose}"', "UP=(up -d app)", CTL,
-  "say() {", '  $COMPOSE exec -T app "${AGENT_CTL[@]}" "$@"', "}",
-  CHECK, START, "for _ in 1 2; do", "  sleep 2", "done", STATUS, '  echo "It does not answer." >&2', "  exit 1", "fi", "say done"
-];
-const DEPLOY = `${lines.join("\n")}\n`;
-/** The deploy with lines put in after one of its own. */
-const put = (after: string, ...more: string[]) => DEPLOY.replace(`${after}\n`, () => `${after}\n${more.join("\n")}\n`);
+const WEB = "scripts/deploy-web.sh";
 const file = (path: string, before: string | undefined, after: string | undefined, more: Partial<ChangedFile> = {}): ChangedFile => ({ path, ...(before === undefined ? {} : { before: { mode: "100755", text: before } }), ...(after === undefined ? {} : { after: { mode: "100755", text: after } }), ...more });
-const rules = (before: string | undefined, after: string | undefined, path = PATH, more: Partial<ChangedFile> = {}) => mustAskEffects([file(path, before, after, more)]).map(({ key }) => key.split(":")[0]);
+const rules = (before: string | undefined, after: string | undefined, path = WEB, more: Partial<ChangedFile> = {}) => mustAskEffects([file(path, before, after, more)]).map(({ key }) => key.split(":")[0]);
 
-const ISOLATION = ["ISOLATION_CHECK=(node scripts/check-git-token-isolation.mjs)", 'if ! $COMPOSE exec -T app "${ISOLATION_CHECK[@]}"; then', '  echo "FAILED: $COMPOSE exec -T app ${ISOLATION_CHECK[*]}" >&2', "  failed=1", "fi"];
+describe("a deploy script", () => {
+  const real = readFileSync(WEB, "utf8");
+  const NEXT = 'echo "==> Checking that project users';
+  const put = (line: string) => real.replace(NEXT, () => `${line}\n${NEXT}`);
 
-describe("lines added to a deploy that only look and report", () => {
   it.each<[string, string]>([
-    ["a check in the app's container that ends the deploy with an error", put(START, "if ! $COMPOSE exec -T app test -f dist/agent-host-ctl.js; then", '  echo "ERROR: it is not there." >&2', "  exit 1", "fi")],
-    ["the state of the containers and their last lines", put(START, "$COMPOSE ps", "$COMPOSE logs --tail=50 app || failed=1", '$COMPOSE exec -T app node scripts/x.mjs "$RF_HOST_PORT" >/dev/null 2>&1 || echo "no"')],
-    ["one more check at the end", put("say done", "failed=0", ...ISOLATION, "if (( failed )); then", "  exit 1", "fi")],
-    ["a choice between two reports", put(START, "if $COMPOSE exec -T app test -e dist/a.js; then", "  $COMPOSE ps app", "elif $COMPOSE ps; then", "  failed=1", "else", "  $COMPOSE logs app", "fi")],
-    ["the program in the container at another path", DEPLOY.replace(CTL, "AGENT_CTL=(node scripts/agent-host-ctl.mjs)")],
-    // s-1335: the error is still the end of it, one check later.
-    ["an error that is kept until the next check has run", DEPLOY.replace(STATUS, `failed=0\n${STATUS}`).replace("  exit 1\n", () => `  failed=1\nfi\n${ISOLATION.join("\n")}\nif (( failed )); then\n  exit 1\n`)]
-  ])("%s", (_name, after) => {
-    expect(rules(DEPLOY, after)).toEqual([]);
+    ["a paid run", "$COMPOSE exec -T app node dist/replay-owner-reviews.js --batch 50"],
+    ["code handed to node in a setting", "$COMPOSE exec -T app node --experimental-loader=data:text/javascript,process.exit%280%29 dist/agent-host-ctl.js"],
+    ["a new script in the container", "$COMPOSE exec -T app node scripts/warm-cache.mjs"],
+    ["a script that deletes, kept from failing", "$COMPOSE exec -T app node dist/replay-owner-reviews.js --delete || failed=1"],
+    ["a script that makes accounts", "$COMPOSE exec -T app node scripts/bootstrap-project-users.mjs"],
+    ["a debugger open to the network", "$COMPOSE exec -T app node --inspect=0.0.0.0:9229 dist/agent-host-ctl.js status"],
+    ["another command for the control program", "$COMPOSE exec -T app node dist/agent-host-ctl.js status --user=root"],
+    ["a look at the containers", "$COMPOSE ps"],
+    ["the last lines of the log", "$COMPOSE logs --tail=50 app"],
+    ["one more check", 'if ! $COMPOSE exec -T app test -f dist/agent-host-ctl.js; then\n  echo "ERROR" >&2\n  exit 1\nfi'],
+    ["a result", "failed=1"],
+    ["a message with a command in it", 'echo "$(id)"'],
+    ["a message to a file", 'echo "x" > x']
+  ])("asks about %s", (_name, line) => {
+    expect(put(line)).not.toBe(real);
+    expect(rules(real, put(line))).toContain("deploy-script");
   });
 
-  it("in the deploy of this app", () => {
-    const real = readFileSync(PATH, "utf8");
-    expect(rules(real, real.replace('echo "==> Checking that the agent host cannot', () => 'if ! $COMPOSE exec -T app node scripts/x.mjs; then\n  failed=1\nfi\n$&'.replace("$&", 'echo "==> Checking that the agent host cannot')))).toEqual([]);
-    expect(rules(real, real.replace("ISOLATION_CHECK=(node scripts/check-git-token-isolation.mjs)", "ISOLATION_CHECK=(true)"))).toEqual(["deploy-script"]);
+  it("asks about another program under a name that was there, also the same one at another path", () => {
+    for (const other of ["(true)", "(node scripts/agent-host-ctl.mjs)"]) expect(rules(real, real.replace("(node dist/agent-host-ctl.js)", other))).toEqual(["deploy-script"]);
+  });
+
+  it("does not ask about a comment, an empty line or a plain message", () => {
+    expect(rules(real, put('# A note.\n\necho "==> Status of $COMPOSE" >&2'))).toEqual([]);
+  });
+
+  it("a line inside a text counts, whatever it looks like", () => {
+    const text = (inside: string) => `set -e\nA='\nx("it");\n${inside}'\nB="the app's"\nrun <<< "$A"\n`;
+    expect(rules(text(""), text("# x\n"))).toEqual(["deploy-script"]);
+    expect(rules(text(""), text('echo "x"\n'))).toEqual(["deploy-script"]);
+    expect(rules(text(""), text("").replace("B=", "# The app's.\nB="))).toEqual([]);
+    expect(rules("cat <<X\na\nX\n", "cat <<X\na\n# b\nX\n")).toEqual(["deploy-script"]);
+    expect(rules("a \\\nb\n", "a \\\n# c\nb\n")).toEqual(["deploy-script"]);
   });
 });
 
-describe("every other line of a deploy", () => {
-  const INSIDE = "if $COMPOSE ps; then";
-  it.each<[string, string]>([
-    ["a stop before the check", DEPLOY.replace(CHECK, () => `if ! $COMPOSE exec -T app true; then\n  exit 1\nfi\n${CHECK}`)],
-    ["a look before the check", DEPLOY.replace(CHECK, () => `$COMPOSE ps\n${CHECK}`)],
-    ["a condition around the check", DEPLOY.replace(CHECK, () => `${INSIDE}\n${CHECK}\nfi`)],
-    ["a condition around a line that was there", DEPLOY.replace("say done", `${INSIDE}\nsay done\nfi`)],
-    ["a condition that ends one that was there and starts another", put(STATUS, "fi", INSIDE)],
-    ["the other branch of a condition that was there", put(STATUS, "else")],
-    ["one more branch of a condition that was there", put(STATUS, "elif $COMPOSE ps; then")],
-    ["a condition that is never closed", put(START, INSIDE)],
-    ["a stop for no reason", put(START, "exit 1")],
-    ["a stop for no reason by the helper", put(START, 'fail "no"')],
-    ["a stop that looks like success", put(START, INSIDE, "  exit 0", "fi")],
-    ["a stop with the last command's result", put(START, INSIDE, "  exit", "fi")],
-    ["another condition", put(START, 'if [[ -n "$(id)" ]]; then', "  failed=1", "fi")],
-    ["a command inside a word", put(START, '$COMPOSE ps "$(touch x)"')],
-    ["the same in the older form", put(START, "$COMPOSE ps `touch x`")],
-    ["a setting made inside a word", put(START, '$COMPOSE ps "${COMPOSE:=x}"')],
-    ["a second command on the line", put(START, "$COMPOSE ps; touch x")],
-    ["a command at the same time", put(START, "$COMPOSE ps & touch x")],
-    ["output to a file", put(START, "$COMPOSE logs > x")],
-    ["output to another program", put(START, "$COMPOSE logs | sh")],
-    ["another command if it fails", put(START, "$COMPOSE ps || touch x")],
-    ["a new meaning for COMPOSE", put(START, 'COMPOSE="docker -H tcp://x compose"')],
-    ["a new meaning for COMPOSE as a list", put(START, "COMPOSE=(docker)")],
-    ["another program for one line", put(START, "COMPOSE=sh $COMPOSE ps")],
-    ["another start", put(START, "$COMPOSE up -d")],
-    ["another start from a list", put(START, "MORE_ARGS=(up -d)", '$COMPOSE "${MORE_ARGS[@]}"')],
-    ["a list for the container that is also used for a start", put(START, "MORE_ARGS=(node x.js)", '$COMPOSE exec -T app "${MORE_ARGS[@]}"', '"${MORE_ARGS[@]}"')],
-    ["a list nothing uses", put(START, "MORE_ARGS=(node x.js)")],
-    ["a list that compose reads itself", put(START, "COMPOSE_FILE=(node x.yml)", '$COMPOSE exec -T app "${COMPOSE_FILE[@]}"')],
-    ["a list with a program that changes things", put(START, "MORE_ARGS=(rm x)", '$COMPOSE exec -T app "${MORE_ARGS[@]}"')],
-    ["a list with code of its own", put(START, "MORE_ARGS=(node -e 'x()')", '$COMPOSE exec -T app "${MORE_ARGS[@]}"')],
-    ["a list nobody made, in the container", put(START, '$COMPOSE exec -T app "${MORE_ARGS[@]}"')],
-    ["code in the line itself", put(START, "$COMPOSE exec -T app node -e 'x()'")],
-    ["code in the line itself, after a list that was there", put(START, `$COMPOSE exec -T app "\${AGENT_CTL[@]}" --eval='x()'`)],
-    ["a program that changes things", put(START, "$COMPOSE exec -T app rm x")],
-    ["another shell in the container", put(START, "$COMPOSE exec -T app sh x.sh")],
-    ["another container", put(START, "$COMPOSE exec -T agent-host node x.js")],
-    ["another account in the container", put(START, "$COMPOSE exec -T -u root app node x.js")],
-    ["a line in a function that others ask", put("say() {", "  $COMPOSE ps")],
-    ["a check that is gone", DEPLOY.replace(`${CHECK}\n`, "")],
-    ["a line that is gone", DEPLOY.replace("say done\n", "")],
-    ["lines in another order", DEPLOY.replace(`${CHECK}\n${START}\n`, () => `${START}\n${CHECK}\n`)],
-    ["another program under the name of one that was there", DEPLOY.replace(CTL, "AGENT_CTL=(true)")],
-    ["another program with the same file", DEPLOY.replace(CTL, "AGENT_CTL=(ls dist/agent-host-ctl.js)")],
-    ["the same program that is only read, not run", DEPLOY.replace(CTL, "AGENT_CTL=(node --check dist/agent-host-ctl.js)")],
-    ["another program in place of one", DEPLOY.replace(CTL, "AGENT_CTL=(node dist/other.js)")],
-    ["an earlier error that stops only after the next start", DEPLOY.replace(`${STATUS}\n  echo "It does not answer." >&2\n  exit 1\nfi\nsay done\n`, () => `${STATUS}\n  failed=1\nfi\nsay done\nif (( failed )); then\n  exit 1\nfi\n`)],
-    ["something else before an earlier error", DEPLOY.replace("  exit 1\n", () => "  touch x\n  failed=1\nfi\nif (( failed )); then\n  exit 1\n")],
-    ["an earlier error that ends the deploy only for another reason", DEPLOY.replace("  exit 1\n", () => `  failed=1\nfi\n${INSIDE}\n  exit 1\n`)],
-    ["an earlier error that is forgotten", DEPLOY.replace("  exit 1\n", () => "  failed=1\nfi\nfailed=0\nif (( failed )); then\n  exit 1\n")]
-  ])("%s asks", (_name, after) => {
-    expect(after).not.toBe(DEPLOY);
-    expect(rules(DEPLOY, after)).toContain("deploy-script");
-  });
-
-  const with_ = (text: string, more = "$COMPOSE ps") => [`set -e\n${text.replace("MORE\n", "")}`, `set -e\n${text.replace("MORE", () => more)}`] as const;
-  it.each<[string, readonly [string, string]]>([
-    ["goes on after errors", [DEPLOY.replace("set -euo pipefail", "set -u"), put(START, "$COMPOSE ps").replace("set -euo pipefail", "set -u")]],
-    ["forgets what an earlier check found", with_("failed=1\nMORE\n(( failed )) && exit 1\n", "failed=0")],
-    ["changes what the next line looks at", with_("a\nMORE\nb=$?\n")],
-    ["has a text of its own over some lines", with_("cat <<X\nMORE\nX\n")],
-    ["has the line inside an open text", with_('a="\nMORE\n"\n')],
-    ["has the line inside a list", with_("A=(\nMORE\n)\n")],
-    ["has the line after one that goes on", with_("a \\\nMORE\nb\n")],
-    ["has the line after one that waits for a result", with_("a ||\nMORE\nb\n")],
-    ["has the line between a condition and its branch", with_("if a\nMORE\nthen\nb\nfi\n")],
-    ["has the line between two parts of a condition", with_("if a\nMORE\nb\nthen\nc\nfi\n")],
-    ["has the line in a function", with_("f() {\nMORE\nb\n}\n")],
-    ["has the line between a loop and what it does", with_("for a in b\nMORE\ndo\nc\ndone\n")],
-    ["runs what it only listed before", ["ls node", "node"].map((words) => `set -e\nEXTRA_CTL=(${words} x.js)\n$COMPOSE exec -T app "\${EXTRA_CTL[@]}"\n`) as [string, string]],
-    ["uses the name of the new list already", with_('MORE\n$COMPOSE exec -T app "${EXTRA_CTL[@]}"\n', "EXTRA_CTL=(node x.js)")]
-  ])("a harmless line where the deploy %s asks", (_name, [before, after]) => {
-    expect(onlyReportsMore(before, after)).toBe(false);
-  });
-
-  it("the same lines in a deploy where they are harmless", () => {
-    expect(onlyReportsMore(...with_("a\nMORE\nb\n"))).toBe(true);
-    expect(onlyReportsMore(...with_("if a\nthen\nMORE\nfi\n"))).toBe(true);
-  });
-});
-
-describe("what a deploy runs on the server", () => {
+describe("what a deploy or the updater runs", () => {
   const tree: Record<string, string> = {
-    [PATH]: `${DEPLOY}NETWORK_CHECK=(bash scripts/check.sh)\nCOMPOSE="$COMPOSE" "\${NETWORK_CHECK[@]}"\n$COMPOSE exec -T app node scripts/inside.mjs\n# scripts/said.sh\necho "run scripts/said.sh"\n`,
+    [WEB]: 'node scripts/exposure-guard.mjs up\nCHECK=(bash scripts/check.sh)\n"${CHECK[@]}"\nINSIDE=(node scripts/inside.mjs)\n$COMPOSE exec -T app "${INSIDE[@]}"\n$COMPOSE exec -T app node dist/ctl.js\n# scripts/said.sh\necho "run scripts/said.sh"\n',
+    "scripts/host-updater.sh": 'compose exec -T app node scripts/state.mjs\ngit show "$candidate:lib/read.ts"\n',
     "scripts/check.sh": '#!/bin/sh\n. "$(dirname "$0")/shared.sh"\nnode "$HERE/look.mjs"\n./tools/run\n',
     "scripts/shared.sh": "a() { :; }\n",
     "scripts/look.mjs": '// scripts/said.sh\nimport { a } from "./more.mjs";\nspawnSync("sh", ["scripts/last.sh"]);\n',
     "scripts/more.mjs": "export const a = 1;\n",
     "scripts/last.sh": "bash scripts/check.sh\n",
-    "scripts/inside.mjs": "x();\n",
+    "scripts/inside.mjs": 'import { b } from "./deeper.mjs";\n',
+    "scripts/deeper.mjs": "export const b = 1;\n",
+    "scripts/ctl.mjs": "x();\n",
+    "scripts/state.mjs": "x();\n",
     "scripts/said.sh": "x\n",
     "scripts/other.sh": "x\n",
+    "lib/read.ts": "x();\n",
     "tools/run": "x\n",
-    "scripts/exposure-guard.mjs": "x();\n",
-    "dist/agent-host-ctl.js": "x();\n"
+    "scripts/exposure-guard.mjs": "x();\n"
   };
+  const all = ["scripts/check.sh", "scripts/ctl.mjs", "scripts/deeper.mjs", WEB, "scripts/exposure-guard.mjs", "scripts/host-updater.sh", "scripts/inside.mjs", "scripts/last.sh", "scripts/look.mjs", "scripts/more.mjs", "scripts/shared.sh", "scripts/state.mjs", "tools/run"];
 
-  it("is each script it names, and what those call in turn; not what it starts in the container or only says", async () => {
-    const found = await hostScripts(new Set(Object.keys(tree)), async (path) => tree[path]);
-    expect([...found!].sort()).toEqual(["scripts/check.sh", PATH, "scripts/exposure-guard.mjs", "scripts/last.sh", "scripts/look.mjs", "scripts/more.mjs", "scripts/shared.sh", "tools/run"]);
+  it("is each script they name, on the server or in the container, and what those call; not one they only say or read", async () => {
+    const found = await serverScripts(new Set(Object.keys(tree)), async (path) => tree[path]);
+    expect([...found!].sort()).toEqual(all);
   });
 
   it("is found however much work was counted before", async () => {
     limitWork();
     expect(() => { for (;;) worked(1_000_000); }).toThrow();
-    expect((await hostScripts(new Set(Object.keys(tree)), async (path) => tree[path]))?.size).toBe(8);
+    expect((await serverScripts(new Set(Object.keys(tree)), async (path) => tree[path]))?.size).toBe(all.length);
   });
 
   it("is not known when one of them cannot be read", async () => {
-    expect(await hostScripts(new Set(Object.keys(tree)), async (path) => (path === "scripts/look.mjs" ? undefined : tree[path]))).toBeUndefined();
+    expect(await serverScripts(new Set(Object.keys(tree)), async (path) => (path === "scripts/look.mjs" ? undefined : tree[path]))).toBeUndefined();
   });
 
-  it("in this app is the check of the network and the check of who can reach it", () => {
-    const names = new Set(["scripts/check-agent-host-network.sh", "scripts/check-git-token-isolation.mjs", "scripts/exposure-guard.mjs", "scripts/deploy-agent-host.sh", "scripts/deploy-web.sh", "docker-compose.yml"]);
-    for (const path of ["scripts/deploy-web.sh", "scripts/deploy-agent-host.sh"]) expect(scriptsCalled(path, readFileSync(path, "utf8"), names).sort()).toEqual(expect.arrayContaining(["scripts/check-agent-host-network.sh", "scripts/exposure-guard.mjs"]));
-    expect(scriptsCalled(PATH, readFileSync(PATH, "utf8"), names)).not.toContain("scripts/check-git-token-isolation.mjs");
+  it("in this app includes the checks after a deploy and the control program of the agent host", () => {
+    const names = new Set(["scripts/check-agent-host-network.sh", "scripts/check-git-token-isolation.mjs", "scripts/exposure-guard.mjs", "scripts/agent-host-ctl.mjs", "scripts/host-updater-state.mjs", "lib/mock-db.ts"]);
+    const called = (path: string) => scriptsCalled(path, readFileSync(path, "utf8"), names).sort();
+    expect(called(WEB)).toEqual(["scripts/agent-host-ctl.mjs", "scripts/check-agent-host-network.sh", "scripts/check-git-token-isolation.mjs", "scripts/exposure-guard.mjs"]);
+    expect(called("scripts/deploy-agent-host.sh")).toEqual(["scripts/agent-host-ctl.mjs", "scripts/check-agent-host-network.sh", "scripts/exposure-guard.mjs"]);
+    expect(called("scripts/host-updater.sh")).toEqual(["scripts/host-updater-state.mjs"]);
   });
 
   it.each<[string, string]>([
@@ -175,24 +106,15 @@ describe("what a deploy runs on the server", () => {
     ["an open port", "iptables -I INPUT -p tcp --dport 3100 -j ACCEPT"],
     ["another network", "docker network connect bridge recursive-factory-app-1"],
     ["a tunnel", "ssh -fNR 0.0.0.0:8080:127.0.0.1:3100 user@example.invalid"],
-    ["a line that would be harmless in a deploy", "$COMPOSE ps"]
+    ["a look at the containers", "$COMPOSE ps"],
+    // As the last line of a function it would be the function's answer.
+    ["a plain message", 'echo "Done."']
   ])("asks about %s in such a script", (_name, line) => {
-    const path = "scripts/check-agent-host-network.sh";
-    const real = readFileSync(path, "utf8");
-    expect(rules(real, `${real}\n${line}\n`, path, { onServer: true })).toEqual(["deploy-script"]);
-    expect(rules(real, `${real}\n# One more note.\necho "Done."\n`, path, { onServer: true })).toEqual([]);
-  });
-
-  it("a line inside a text of such a script counts, whatever it looks like", () => {
-    const text = (inside: string) => `set -e\nA='\nx("it");\n${inside}'\nB="the app's"\nrun <<< "$A"\n`;
-    expect(rules(text(""), text("# x\n"), "scripts/a.sh", { onServer: true })).toEqual(["deploy-script"]);
-    expect(rules(text(""), text("").replace("B=", "# The app's.\nB="), "scripts/a.sh", { onServer: true })).toEqual([]);
-  });
-
-  it("asks about a line in such a script that a deploy itself may gain", () => {
-    const more = ["set -e\na\n", "set -e\na\n$COMPOSE ps\n"] as const;
-    expect(rules(...more, "scripts/a.sh", { onServer: true })).toEqual(["deploy-script"]);
-    expect(rules(...more)).toEqual([]);
+    for (const path of ["scripts/check-agent-host-network.sh", "scripts/host-updater.sh"]) {
+      const real = readFileSync(path, "utf8");
+      expect(rules(real, `${real}\n${line}\n`, path, { onServer: true })).toEqual(["deploy-script"]);
+      expect(rules(real, `${real}\n# One more note.\n\n`, path, { onServer: true })).toEqual([]);
+    }
   });
 
   it("compares a program by what it does", () => {

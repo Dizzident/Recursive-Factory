@@ -27,6 +27,8 @@ const UP = "UP=(up -d --no-deps --force-recreate app)";
 const DEPLOY = (check = 'node scripts/exposure-guard.mjs "${UP[@]}"', start = '$COMPOSE "${UP[@]}"') => `${UP}\necho "checking"\n${check}\n${start}\n`;
 const LOCK = (resolved: string, integrity = "sha512-a") => JSON.stringify({ packages: { "": { version: "1" }, "node_modules/a": { version: "1.0.0", resolved, integrity } } });
 const NPM = "https://registry.npmjs.org/a/-/a-1.0.0.tgz";
+const WEAKENING = (never: string, refusal = "return why(file);") => `const NEVER_CLEARABLE = ${never};\nfunction refused(file) {\n  ${refusal}\n}\nexport function decideWeakening({ owner, file }) {\n  if (!owner || NEVER_CLEARABLE.some((one) => one.test(file)) || refused(file)) return "asks";\n}`;
+const CITABLE = (refused: string, later = "answer.at < last") => `const later = (answer) => ${later};\nfunction citableAcceptances(session) {\n  return answers(session).filter((answer) => !(${refused}));\n}`;
 const PROTECTED = (terms: string) => `export function diffHardStopPaths(files) {\n  return files.filter(\n    (file) => ${terms}\n  );\n}`;
 const HELD = (condition: string, then = "return holdForOwner(s, mustAsk);") => `async function m(s) {\n  const mustAsk = await openMustAsk(s);\n  if (${condition}) {\n    ${then}\n  }\n}`;
 const GUARD = 'node scripts/exposure-guard.mjs "${UP[@]}"';
@@ -201,6 +203,24 @@ const ASKS: Row[] = [
   ["another image for the app", "docker-compose.yml", COMPOSE(""), COMPOSE("").replace("image: app", "image: other"), ["access setup"]],
   ["a setting of the app that is changed", "docker-compose.yml", COMPOSE("    environment:\n      RF_STRICT: 1\n"), COMPOSE("    environment:\n      RF_STRICT: 0\n"), ["access setup"]],
   ["another program at the start of a container", "docker-compose.yml", COMPOSE(""), COMPOSE("    entrypoint: /x\n"), ["access setup"]],
+  ["an operator added to a project", "lib/mock-db.ts", "", 'function applyUpgradeToV36(): void {\n  upsertRecord(TYPE_PROJECT_MEMBER, "pm-x", { id: "pm-x", projectId: "p-other", userId: "u-operator" });\n}', ["access member"]],
+  ["somebody else in a row that was there", "lib/mock-db.ts", 'function a(user) {\n  const row = { projectId, userId: user.id };\n  upsertRecord(TYPE_PROJECT_MEMBER, id, row);\n}', 'function a(user) {\n  const row = { projectId, userId: OPERATOR_USER_ID };\n  upsertRecord(TYPE_PROJECT_MEMBER, id, row);\n}', ["access member"]],
+  ["somebody added to a project in SQL", "lib/x.ts", "", `db.exec("INSERT INTO records (type, id, json) VALUES ('project_member', 'pm-x', '{}')");`, ["access member"]],
+  ["somebody added to a project by a prepared statement", "lib/x.ts", "", 'insert.run(id, "project_member", json);', ["access member"]],
+  ["more rights for an account", "lib/x.ts", "", 'user.role = "power_user";', ["access role"]],
+  ["more rights for an account in a record", "lib/x.ts", "", 'save({ ...user, role: "power_user" });', ["access role"]],
+  ["more rights for an account in SQL", "lib/x.ts", "", `db.exec("UPDATE records SET json = json_set(json, '$.role', 'power_user')");`, ["access role"]],
+  ["a new way to tell a key, which could cut one before another finds it", "lib/logging/redaction-patterns.ts", "const TOKEN_SHAPE_PATTERNS = [[/sk-[a-z]{20}/g, REDACTED]];", 'const TOKEN_SHAPE_PATTERNS = [[/sk-/g, ""], [/sk-[a-z]{20}/g, REDACTED]];', ["credentials place"]],
+  ["the hard stops, all there and switched off after the list", "lib/autonomy/policy.ts", "const HARD_STOP_PATTERNS = [{ a: /x/ }];", "const HARD_STOP_PATTERNS = [{ a: /x/ }] && [];", ["rules place"]],
+  ["the hard stops, all there and one of them picked", "lib/autonomy/policy.ts", "const HARD_STOP_PATTERNS = [{ a: /x/ }];", "const HARD_STOP_PATTERNS = [{ a: /x/ }, { a: /y/ }][1];", ["rules place"]],
+  ["the hard stops, all there inside something else", "lib/autonomy/policy.ts", "const HARD_STOP_PATTERNS = [{ a: /x/ }];", "const HARD_STOP_PATTERNS = ([{ a: /x/ }], []);", ["rules place"]],
+  ["a protected file less, behind a term that changes the name first", "lib/playbooks/owner-review.ts", PROTECTED("/^a/.test(file) || /^b/.test(file)"), PROTECTED('/^c/.test(file = "d") || /^a/.test(file) || /^b/.test(file)'), ["rules place"]],
+  ["a protected file less, behind a term that empties the list", "lib/playbooks/owner-review.ts", PROTECTED("/^a/.test(file) || /^b/.test(file)"), PROTECTED("files.splice(0).length < 0 || /^a/.test(file) || /^b/.test(file)"), ["rules place"]],
+  ["who may clear a weakening, without the files nobody may clear", "lib/playbooks/weakening-clearance.ts", WEAKENING("[/policy/]"), WEAKENING("[]"), ["rules place"]],
+  ["who may clear a weakening, through a helper", "lib/playbooks/weakening-clearance.ts", WEAKENING("[/policy/]"), WEAKENING("[/policy/]", "return undefined;"), ["rules place"]],
+  ["who may clear a weakening", "lib/playbooks/weakening-clearance.ts", WEAKENING("[/policy/]"), WEAKENING("[/policy/]").replace("!owner", "false"), ["rules place"]],
+  ["whose yes to a weakening counts", "lib/playbooks/owner-review.ts", CITABLE('answer.kind !== "person"'), CITABLE("false"), ["rules place"]],
+  ["whose yes to a weakening counts, through a helper", "lib/playbooks/owner-review.ts", CITABLE("later(answer)"), CITABLE("later(answer)", "false"), ["rules place"]],
   ["an account made outside the pages for that", "lib/x.ts", "", 'inviteUser("a@example.invalid", role);', ["access access-given"]],
   ["one more account made in the file that makes them", "lib/mock-db.ts", "export function inviteUser(a) {\n  return a;\n}", "export function inviteUser(a) {\n  return a;\n}\nexport function start() {\n  inviteUser(a);\n}", ["access access-given"]],
   ["a role changed in another action", "app/(workspace)/x/actions.ts", "", "db.updateUserRole(id, role);", ["access access-given"]],
@@ -346,6 +366,12 @@ const QUIET: Row[] = [
   ["a comparison with the administrator's role", "lib/users.ts", "", 'if (user.role === "admin") show();', []],
   ["one more refusal", "lib/mock-db.ts", "export function hasProjectAccess(a, b) {\n  return member(a, b);\n}", "export function hasProjectAccess(a, b) {\n  if (!a) { return false; }\n  return member(a, b);\n}", []],
   ["an address that checks who asks", "app/api/y/route.ts", undefined, ROUTE("  await requireSessionUser();\n"), []],
+  ["more rights given on the administrators' page", "app/(workspace)/admin/actions.ts", "", 'save({ ...user, role: "power_user" });', []],
+  ["a comparison with a role that may do more", "lib/users.ts", "", 'if (user.role === "power_user") show();\nrequireRole(["admin", "power_user"]);', []],
+  ["another number for a row of a project's people", "lib/mock-db.ts", "function a() {\n  upsertRecord(TYPE_PROJECT_MEMBER, `pm-${n + 1}`, { id: `pm-${n + 1}`, projectId, userId });\n}", 'function a() {\n  const id = next("pm-");\n  upsertRecord(TYPE_PROJECT_MEMBER, id, { id: id, projectId, userId });\n}', []],
+  ["a protected file more, by a list and by a function", "lib/playbooks/owner-review.ts", PROTECTED("/^a/.test(file) || /^b/.test(file)"), PROTECTED("/^a/.test(file) || LIST.includes(file) || /^b/.test(file) || isMockup(file)"), []],
+  ["the people of a project read", "lib/x.ts", "", "const all = listRecords(TYPE_PROJECT_MEMBER).filter((one) => one.userId === id);", []],
+  ["one more hard stop", "lib/autonomy/policy.ts", 'const HARD_STOP_PATTERNS = [{ category: "a", pattern: /x/ }];', 'const HARD_STOP_PATTERNS = [{ category: "a", pattern: /x/ }, { category: "b", pattern: /y/ }];', []],
   ["an account made on the administrators' page", "app/(workspace)/admin/actions.ts", "", "inviteUser(a);\nupdateUserRole(b);", []],
   ["other words for such a call", "app/(workspace)/account/actions.ts", "changeUserPassword(a);", "changeUserPassword(b);", []],
   ["such a function only imported", "lib/x.ts", "", 'import { a, inviteUser } from "@/lib/mock-db";\nimport type { inviteUser } from "@/lib/mock-db";', []],

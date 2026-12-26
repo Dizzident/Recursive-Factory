@@ -12,11 +12,11 @@ import { createHash } from "node:crypto";
 
 import { countCronRuns } from "@/lib/cron";
 
-import { countedLines, DEPLOY, onlyReportsMore } from "./deploy-script";
+import { countedLines, DEPLOY } from "./deploy-script";
 import { exposureWidened } from "./exposure";
 import type { MustAskItem } from "./items";
 import { isTestFile } from "./modules";
-import { GIVES_ACCESS, GUARD_ANSWERS, GUARD_CALLS, GUARD_COMMANDS, isWholeFile, PLACES, TEST_HELPER, WHOLE_FILES } from "./places";
+import { ADMIN_PAGE, GIVES_ACCESS, GUARD_ANSWERS, GUARD_CALLS, GUARD_COMMANDS, isWholeFile, PLACES, TEST_HELPER, WHOLE_FILES } from "./places";
 import type { Place } from "./places";
 import { secretsIn } from "./secret-values";
 import { commandsIn, FORCED_COMMAND, gitCommand } from "./shell";
@@ -55,7 +55,7 @@ export interface ChangedFile {
   isNew?: boolean;
   /** Other files, after the change, that an import of the same name could mean (modules.ts). Only looked up for a file that was not there. */
   sameName?: string[];
-  /** A deploy runs it on the server, before or after the change (deploy-script.ts). */
+  /** A deploy or the updater runs it, on the server or in the app's container, before or after the change (deploy-script.ts). */
   onServer?: boolean;
 }
 
@@ -160,14 +160,7 @@ function wholeFile(path: string, before: string | undefined, after: string | und
   // Nothing used it before, and what starts to use it is looked at itself.
   if (before === undefined && isNew && !place?.appears) return [];
   if (place && TEST_CONFIG.test(path) && before !== undefined && after !== undefined && withoutSetupFiles(tokensOf(path, before)) === withoutSetupFiles(tokensOf(path, after), setupFiles(tokensOf(path, before)))) return [];
-  return place && does(before) !== does(after) ? [{ rule: "place", item: place.item, what: `This would change ${place.about}.`, state: JSON.stringify([does(before), does(after)]), ...(place.settle && before !== undefined && after !== undefined ? { settle: changedParts(path, before, after) } : {}) }] : [];
-}
-
-/** `path#name` of each declaration of a file that is not as it was, so that each gets a verdict of its own. */
-function changedParts(path: string, before: string, after: string): string[] {
-  const [was, is] = [before, after].map((text) => statements(tokensOf(path, text)).map(({ names, tokens }) => ({ names, text: plainText(tokens) })));
-  const changed = [[was, is], [is, was]].flatMap(([one, other]) => one.filter(({ text }) => !other.some((entry) => entry.text === text)));
-  return [...new Set(changed.length ? changed.map(({ names }) => (names.length ? `${path}#${names.join("+")}` : path)) : [path])];
+  return place && does(before) !== does(after) ? [{ rule: "place", item: place.item, what: `This would change ${place.about}.`, state: JSON.stringify([does(before), does(after)]) }] : [];
 }
 
 /** A new file that the app's build could take in place of one it uses now, while the tests read the other. */
@@ -312,7 +305,11 @@ function onlyStricter(place: Place, old: readonly Token[], now: readonly Token[]
   if (place.record) return onlyOneMoreField(old, now);
   if (place.stricter === "grows") {
     const plain = (tokens: readonly Token[]) => plainText(tokens.map((token) => (token.kind === "regex" ? { ...token, text: token.text.replace(/\\(['"`,:;<>=!@#%&~ ])/g, "$1") } : token)));
-    const entries = (tokens: readonly Token[]) => splitList(tokens.slice(tokens.findIndex(({ text }) => text === "=") + 1)).map(plain);
+    const start = (tokens: readonly Token[]) => tokens.findIndex(({ text }) => text === "=") + 1;
+    const entries = (tokens: readonly Token[]) => splitList(tokens.slice(start(tokens))).map(plain);
+    // What stands around the list stays as it was: `[…] && []` is empty, whatever is in the first one.
+    const around = (tokens: readonly Token[]) => (tokens[start(tokens)]?.text === "[" ? plainText([...tokens.slice(0, start(tokens)), ...tokens.slice(closingOf(tokens, start(tokens)))]) : undefined);
+    if (around(old) === undefined || around(old) !== around(now)) return false;
     const kept = entries(now);
     // Everything it had, in the same order, and only literals besides.
     let at = 0;
@@ -325,7 +322,10 @@ function onlyStricter(place: Place, old: readonly Token[], now: readonly Token[]
   if (place.stricter === "widens") {
     const terms = (tokens: readonly Token[]) => conditionTerms(tokens);
     const [was, is] = [terms(old), terms(now)];
-    return was.frame === is.frame && without(was.terms, is.terms).length === 0;
+    // A new term only asks something about the same file; one that sets something could change what the others look at.
+    const asked = /\. (?:test|includes) \( ([\w$]+) \)/.exec(was.terms.join("\n"))?.[1];
+    const asks = (term: string) => /^(?:\/.*\/[a-z]* \. test|[\w$]+ \. includes|[\w$]+) \( ([\w$]+) \)$/.exec(term)?.[1] === asked;
+    return was.frame === is.frame && without(was.terms, is.terms).length === 0 && asked !== undefined && without(is.terms, was.terms).every(asks);
   }
   return place.stricter === "refuses" && plainText(withoutNewRefusals(old, now)) === plainText(old);
 }
@@ -694,12 +694,12 @@ function containerSetup(was: readonly Setting[], is: readonly Setting[]): Found[
   return [{ rule: "setup", item: "access", what: `What runs in the app's containers, or the settings they start with, would change (${names.join(", ")}).`, state: JSON.stringify([gone, added]) }];
 }
 
-/** A script that puts an update live, or one that such a script runs on the server. */
+/** A script that puts an update live, or one that such a script or the updater runs. */
 function deployScript(path: string, before: string, after: string): Found[] {
-  const read = (text: string) => (SCRIPT.test(path) ? plainText(tokensOf(path, text)) : countedLines(text).join("\n"));
+  const read = (text: string) => (SCRIPT.test(path) ? plainText(tokensOf(path, text)) : countedLines(path, text).join("\n"));
   const [old, now] = [read(before), read(after)];
-  if (old === now || (DEPLOY.test(path) && onlyReportsMore(before, after))) return [];
-  const what = DEPLOY.test(path) ? `This would change how an update is put live, or the check of who can reach the app before it (${path}).` : `This would change a script that runs on the server while an update is put live (${path}).`;
+  if (old === now) return [];
+  const what = DEPLOY.test(path) ? `This would change how an update is put live, or the check of who can reach the app before it (${path}).` : `This would change a script that the server runs to put an update live, to check it or to look for one (${path}).`;
   return [{ rule: "deploy-script", item: "access", what, state: JSON.stringify([old, now]) }];
 }
 
@@ -938,13 +938,15 @@ function code(path: string, before: string | undefined, after: string | undefine
     ...mustAskHandedOn(was, is),
     ...accountKinds(path, was, is),
     ...accessGiven(path, was, is),
+    ...memberships(path, was, is),
     ...personsYes(was, is),
     ...testImports(path, was.tokens, is.tokens),
     ...limits(limitsInCode(was.tokens), limitsInCode(is.tokens)),
     ...schedules(path, was.tokens, is.tokens),
     ...added("force-push", "history", "Code would overwrite what is on GitHub instead of adding to it, so earlier work there could be lost.", forcedPushes),
     ...added("print", "credentials", `Code in ${path} would write a password, key or token to a log, a file, a page or another service.`, printedSecrets),
-    ...added("admin", "access", `Code in ${path} would make an account an administrator.`, adminGrants),
+    ...added("admin", "access", `Code in ${path} would make an account an administrator.`, (tokens) => roleGrants(tokens, "admin")),
+    ...(ADMIN_PAGE === path ? [] : added("role", "access", `Code in ${path} would give an account more rights.`, (tokens) => roleGrants(tokens, "power_user"))),
     ...added("delete", "deletion", `Code in ${path} would delete stored records for good.`, deletions),
     ...upgradeDeletions(was, is),
     ...accessChecks(path, was, is)
@@ -1135,11 +1137,11 @@ function holdsSecret(inside: string, names: ReadonlySet<string>): boolean {
 }
 
 /** `role: "admin"`, `role = x ? "admin" : y`, `roleOf = () => "admin"`, `SET role = 'admin'`; a comparison or a tag's `role` is none. */
-function adminGrants(tokens: readonly Token[]): string[] {
+function roleGrants(tokens: readonly Token[], role: "admin" | "power_user"): string[] {
   return tokens.flatMap((token, index) => {
     const value = stringValue(token) ?? (token.kind === "template" ? token.text : "");
-    if (/\b(?:UPDATE|INSERT)\b/i.test(value) && /\brole\b[\s\S]{0,200}["']admin["']/i.test(value)) return [value.replace(/\s+/g, " ").trim()];
-    if (value !== "admin" || token.tag) return [];
+    if (/\b(?:UPDATE|INSERT)\b/i.test(value) && new RegExp(`\\brole\\b[\\s\\S]{0,200}["']${role}["']`, "i").test(value)) return [value.replace(/\s+/g, " ").trim()];
+    if (value !== role || token.tag) return [];
     const start = Math.max(0, index - 12);
     const before = tokens.slice(start, index);
     const sign = before.at(-1)?.text ?? "";
@@ -1206,6 +1208,35 @@ function accessGiven(path: string, was: Read, is: Read): Found[] {
   const [old, now] = [uses(was.tokens), uses(is.tokens)];
   const fresh = without(now.map(nameOf), old.map(nameOf));
   return fresh.length ? [{ rule: "access-given", item: "access", what: `Code in ${path} would ${[...new Set(fresh.map((name) => GIVES_ACCESS.find(({ call }) => call === name)!.what))].join(", and ")}.`, state: JSON.stringify(without(now, old)) }] : [];
+}
+
+const MEMBER_SQL = /\b(?:INSERT|REPLACE|UPDATE)\b[\s\S]*\bproject_member\b/i;
+
+/** Somebody added to a project, or another person in a row that is there: whoever is in it can open the project. */
+function memberships(path: string, was: Read, is: Read): Found[] {
+  if (path === ADMIN_PAGE) return [];
+  const member = (token: Token | undefined) => token !== undefined && (token.text === "TYPE_PROJECT_MEMBER" || stringValue(token) === "project_member");
+  const rows = ({ file }: Read) =>
+    file.flatMap(({ tokens }) => {
+      const writes = tokens.flatMap((token, at) => {
+        const value = stringValue(token) ?? (token.kind === "template" ? token.text : "");
+        if (MEMBER_SQL.test(value)) return [value.replace(/\s+/g, " ").trim()];
+        if (!/^(?:upsert|insert|put|save|write|update|set|run)\w*$/i.test(token.text) || tokens[at + 1]?.text !== "(") return [];
+        const values = tokens.slice(at + 2, closingOf(tokens, at + 1));
+        if (/^run$/i.test(token.text) && values.some(member)) return [plainText(values)];
+        if (!member(values[0])) return [];
+        // The number of the row says nothing about who is in it, as an argument or as the field `id`.
+        const id = valueAfter(tokens, at + 4);
+        const row = id.length ? values.slice(id.length + 2) : values;
+        const field = row.findIndex(({ text }, index) => text === "id" && row[index - 1]?.text === "{" && row[index + 1]?.text === ":");
+        return [plainText(field < 0 ? row : [...row.slice(0, field), ...row.slice(field + 2 + valueAfter(row, field + 2).length)])];
+      });
+      // In a function that stores such a row: who is put into one, also when the row is made before it is stored.
+      const who = writes.length ? tokens.flatMap((token, at) => ((stringValue(token) ?? token.text) === "userId" && /^[:=]$/.test(tokens[at + 1]?.text ?? "") ? [`userId ${plainText(valueAfter(tokens, at + 2))}`] : [])) : [];
+      return [...writes, ...who];
+    });
+  const fresh = without(rows(is), rows(was));
+  return fresh.length ? [{ rule: "member", item: "access", what: `Code in ${path} would add somebody to a project, who could then open it.`, state: fresh.join("\n") }] : [];
 }
 
 /** Whether the `{ … }` around a token belongs to an `import` or an `export … from`. */

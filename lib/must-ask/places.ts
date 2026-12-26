@@ -14,7 +14,8 @@ export interface Place {
   about: string;
   /**
    * A change that can only make it stricter does not ask. `refuses`: a new `if (…) { return false; }` in a function that
-   * answers false for no. `grows`: a list that keeps all it had. `widens`: a condition that gets one more `|| …`.
+   * answers false for no. `grows`: a list that keeps all it had, where
+   * each entry is looked at by itself, so that a new one takes nothing from the others. `widens`: a condition that gets one more `|| …`.
    */
   stricter?: "refuses" | "grows" | "widens";
   /** What it writes to the log does not decide anything there, so a change of that does not ask. Any other text does. */
@@ -25,7 +26,8 @@ export interface Place {
   record?: boolean;
   /**
    * The owners may settle a change that only makes it stricter or changes no decision (settle.ts). Never where it is decided
-   * whose yes counts, or on money, credentials, access, deletion, history or the record, redaction included.
+   * whose yes counts, on money, credentials, access, deletion, history or the record, or by a list of words
+   * (`HARD_STOP_PATTERNS`, `hard-stops.ts`, redaction): there a loosening can be split over several harmless-looking changes.
    */
   settle?: boolean;
 }
@@ -80,7 +82,8 @@ export const PLACES: readonly Place[] = [
   { path: "lib/project-user-runtime.ts", name: "withProjectEnv", item: "credentials", about: "which settings and logins the agents receive" },
   { path: "lib/security/secrets.ts", name: "encryptSecret", item: "credentials", about: "how stored keys are encrypted" },
   { path: "lib/logging/redaction-patterns.ts", name: "SECRET_KEY_PATTERNS", item: "credentials", about: "which passwords, keys and tokens are blanked out in logs", stricter: "grows" },
-  { path: "lib/logging/redaction-patterns.ts", name: "TOKEN_SHAPE_PATTERNS", item: "credentials", about: "which passwords, keys and tokens are blanked out in logs", stricter: "grows" },
+  // These replace one after the other: a new one could take the part of a key away that a later one knows it by.
+  { path: "lib/logging/redaction-patterns.ts", name: "TOKEN_SHAPE_PATTERNS", item: "credentials", about: "which passwords, keys and tokens are blanked out in logs" },
   { path: "lib/logging/redaction-patterns.ts", name: "redactTokenShapes", item: "credentials", about: "how passwords, keys and tokens are blanked out in logs" },
 
   // The one process that talks to GitHub: it asks lib/must-ask/push-guard.ts first.
@@ -99,12 +102,14 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy.ts", name: "clearStopsByOwners", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/playbooks/owner-review.ts", name: "combineOwnerDecisions", item: "rules", about: "when the owners' answers count as a yes", logs: true },
   { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true },
-  { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows", settle: true },
+  { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows" },
   { path: "lib/autonomy/policy.ts", name: "decidePlanApproval", item: "rules", about: "which plans the app starts without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "decideSessionAcceptance", item: "rules", about: "which finished work the app accepts without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "decideMergeOrDeploy", item: "rules", about: "what the app may combine or put live without asking", logs: true, settle: true },
   { path: "lib/autonomy/policy.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files", stricter: "grows", settle: true },
   { path: "lib/playbooks/owner-review.ts", name: "diffHardStopPaths", item: "rules", about: "the list of protected files", stricter: "widens", settle: true },
+  { path: "lib/playbooks/weakening-clearance.ts", name: "decideWeakening", item: "rules", about: "when a change that weakens the security rules needs a person", uses: true },
+  { path: "lib/playbooks/owner-review.ts", name: "citableAcceptances", item: "rules", about: "which answers count as a person's yes to weakening the security rules", uses: true },
   { path: "lib/autonomy/continuations.ts", name: "markAccepted", item: "rules", about: "whose yes combines work without another look", uses: true },
   { path: "lib/integration-review.ts", name: "isApprovedResult", item: "rules", about: "when combined work needs no other look" },
   { path: "lib/integration-review.ts", name: "reviewMergedChange", item: "rules", about: "when combined work is held for a person", logs: true },
@@ -128,8 +133,6 @@ export interface WholeFile {
   about: string;
   /** It takes effect by being there, with nothing in the code that names it: creating one asks as well. */
   appears?: boolean;
-  /** As for a place: the owners may settle a change to it, one verdict for each declaration that changes. */
-  settle?: boolean;
 }
 
 /** Files that are such a place as a whole. A new one does not ask by itself (`isNew`, `effects.ts`): what calls it does. */
@@ -141,7 +144,7 @@ export const WHOLE_FILES: readonly WholeFile[] = [
   { path: /^lib\/must-ask\/(?!upgrade-losses\.json$)/, item: "rules", about: "the checks that make the app ask you" },
   { path: /^scripts\/exposure-(?:guard|answer)\.mjs$/, item: "rules", about: "the check of who can reach the app before an update goes live" },
   { path: /^next\.config\.[^/]+$/, item: "rules", about: "how the app is put together from its files", appears: true },
-  { path: /^lib\/autonomy\/hard-stops\.ts$/, item: "rules", about: "what always needs a person", settle: true },
+  { path: /^lib\/autonomy\/hard-stops\.ts$/, item: "rules", about: "what always needs a person" },
   { path: /^tests\/(?:gate-conformance\/|must-ask-[^/]*$|exposure-guard\.test\.ts$)/, item: "rules", about: "the tests that show when the app asks you" },
   { path: /^(?:vite|vitest)\.(?:config|workspace)\.[^/]+$/, item: "rules", about: "how the tests are run", appears: true },
   // It can put another shell in place of the one the checks run in.
@@ -189,11 +192,14 @@ export const GUARD_CALLS: ReadonlyArray<{ call: string; item: MustAskItem; what:
   { call: "backUpBeforeUpgrade", item: "deletion", what: "The app would stop making a backup before it converts its data." },
   { call: "guardUpgradeStep", item: "deletion", what: "The app would stop checking whether a data conversion deletes records." }
 ];
+/** The page where administrators add people and change what they may do. */
+export const ADMIN_PAGE = "app/(workspace)/admin/actions.ts";
+
 /** What makes a person's account, raises its rights or signs somebody in, and the files whose pages are for that. */
 export const GIVES_ACCESS: ReadonlyArray<{ call: string; from: readonly string[]; what: string }> = [
-  { call: "inviteUser", from: ["app/(workspace)/admin/actions.ts"], what: "make a person's account or change its role" },
-  { call: "updateUserRole", from: ["app/(workspace)/admin/actions.ts"], what: "make a person's account or change its role" },
-  { call: "changeUserPassword", from: ["app/(workspace)/admin/actions.ts"], what: "change the password of an account" },
+  { call: "inviteUser", from: [ADMIN_PAGE], what: "make a person's account or change its role" },
+  { call: "updateUserRole", from: [ADMIN_PAGE], what: "make a person's account or change its role" },
+  { call: "changeUserPassword", from: [ADMIN_PAGE], what: "change the password of an account" },
   { call: "signSessionPayload", from: [], what: "sign somebody in" },
   { call: "createAuthorizationCode", from: [], what: "let another program sign in as somebody" }
 ];
