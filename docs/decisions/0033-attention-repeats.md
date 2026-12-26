@@ -15,3 +15,5 @@
 - Left out: the open-items list in prompts and the `updates` id (Security asked for the fail-closed option only, and each is a new way for one run to choose which item it overwrites), and topic keys (the operator forbade loose matching).
 
 **Consequences**: Reworded titles, such as "93% full" then "94% full" in a title, still add separate items. Older wording can fall out of the history (threat-model gap 55). Run quality signals credit a folded item to its newest run and do not use `seenRunIds`.
+
+**Later**: `0052-disk-alert-per-filesystem.md` gives the app's disk alert a key, so that one app alert is updated in place with history. The rule for playbook findings above is unchanged, and playbook key matching is still not built.

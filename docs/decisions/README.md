@@ -60,4 +60,5 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0048-finished-review-reuse-shadow-mode.md` | A merge review logs whether the finished-work review could have been reused; the owners are still asked and nothing is skipped |
 | `0050-numbered-documents-three-at-once.md` | Up to three sessions at once may change the threat model or the decision records; instruction files still take one at a time |
 | `0051-decide-by-risk-level.md` | Proposed: trivial, moderate and serious levels with an app floor that Security can only raise; an intent document a person accepts; nothing is built or accepted yet |
-| `0052-session-end-reason.md` | Proposed: why a failed session ended is stored apart from `closedReason`, so a rejected or stopped session is worded neutrally, stays restartable and still counts as a failure |
+| `0052-disk-alert-per-filesystem.md` | The app's disk alert keeps one keyed item per filesystem and a closed item quiets only what it names; playbook key matching is not built |
+| `0053-session-end-reason.md` | Proposed: why a failed session ended is stored apart from `closedReason`, so a rejected or stopped session is worded neutrally, stays restartable and still counts as a failure |
