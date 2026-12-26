@@ -5,7 +5,7 @@
 
 ## Context
 
-A line of `docs/security/change-log.md` saying "weaken" or "loosen" asked a person whatever Security said, also when the line said nothing was loosened. The source reflection of task it-947 reports that 33 of 66 finished-work questions on 2026-12-25 were raised only for this (not reproduced). The project owner, a person, accepted this loosening by approving the plan of session s-1561 on 2026-12-25 at 15:58 UTC; the approval conditions say the owner had accepted it in chat at about 11:55 UTC.
+A line of `docs/security/change-log.md` saying "weaken" or "loosen" asked a person whatever Security said, also when the line said nothing was loosened. The source reflection of task it-947 reports that 33 of 66 finished-work questions on 2026-12-25 were raised only for this (not reproduced). The project owner, a person, accepted this loosening in chat on 2026-12-25 at 11:48 UTC. The approval of the plan of session s-1561 at 15:58 UTC the same day was given by the operator, an AI, using the owner's account, and is not a person's acceptance.
 
 ## Decision
 
