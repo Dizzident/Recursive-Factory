@@ -1,0 +1,148 @@
+/**
+ * Accepted work, from the agent's last message to rf/integration: `evaluateFinishedSession`, a person's answer where the
+ * app asks (`answerDecision`), then `runIntegration`, all with real git. Faked: the owners' Claude runs, the restart of
+ * the agent, and the results of the project's npm checks.
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const agentStart = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
+vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
+// Only the git mode is set: under tests the app would otherwise not read the real repository when a person answers.
+vi.mock("@/lib/autonomy/continuations", async (original) => {
+  const actual = await original<typeof import("@/lib/autonomy/continuations")>();
+  return { ...actual, runDecisionContinuation: ((item, option, text, user) => actual.runDecisionContinuation(item, option, text, user, { gitMode: "real" })) satisfies typeof actual.runDecisionContinuation };
+});
+
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { runClaudeOneShot } from "@/lib/claude/one-shot";
+import { enqueueIntegration, runIntegration } from "@/lib/integration";
+import { getSessionById, listAttentionItems, recordAgentTurn, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { PROJECT } from "../autonomy-helpers";
+import { MERGE_SCENARIOS } from "./merge.scenarios";
+import type { Event, MergeScenario } from "./merge.scenarios";
+import { compared } from "./outcomes";
+import type { Observed } from "./outcomes";
+import { fakeOwners } from "./owners";
+import type { FakeOwners } from "./owners";
+import { commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, moveIntegration, repository, runner, shared } from "./repository";
+
+type Session = ReturnType<typeof finishedSession>;
+const ADMIN = { id: "u-admin", role: "admin" as const };
+
+const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
+
+/** Changes the session's branch from outside its worktree, as another process could once the work is accepted. */
+function onBranch(session: Session, act: (folder: string) => void) {
+  const repo = shared();
+  git(repo, "checkout", "-q", "--detach", session.branch);
+  act(repo);
+  git(repo, "update-ref", `refs/heads/${session.branch}`, "HEAD");
+  git(repo, "checkout", "-q", defaultBranch());
+}
+
+function happen(event: Event | undefined, session: Session): void {
+  if (event === "rf/integration moves") moveIntegration({ "lib/other.ts": `export const other = "${integrationTip() ?? "first"}";\n` });
+  if (event === "rf/integration changes the same lines") moveIntegration({ "lib/auth/session.ts": "export const sessionHours = 1;\n" });
+  if (event === "the branch gets another commit") onBranch(session, (repo) => commit(repo, { "lib/auth/session.ts": "export const sessionHours = 9999;\n" }));
+  if (event === "the checkout's git settings change how files combine") git(shared(), "config", "merge.mine.driver", "true");
+  if (event === "the branch drops the other work") onBranch(session, (repo) => git(repo, "merge", "-q", "-s", "ours", "--no-edit", "rf/integration"));
+}
+
+/** The app looks at the finished work; where it asks, an administrator says yes. */
+async function accept(session: Session, scenario: MergeScenario, owners: FakeOwners) {
+  await evaluateFinishedSession(session.id, { runner: runner(), owner: { oneShot: owners.oneShot, gitMode: "real" }, startAgent: agentStart as never, gitMode: "real" });
+  const [question] = questions();
+  if (question) {
+    happen(scenario.beforeAcceptance, session);
+    handOver();
+    expect(await answerDecision({ itemId: question.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
+  }
+  expect(getSessionById(session.id)).toMatchObject({ status: "completed", integrationState: { status: "queued" } });
+}
+
+async function combine(session: Session, scenario: MergeScenario, owners: FakeOwners): Promise<Observed> {
+  const before = integrationTip();
+  const reviews = owners.reviews.length;
+  agentStart.mockClear();
+  const duringChecks = () => {
+    if (scenario.duringChecks === "rf/integration moves") happen("rf/integration moves", session);
+    if (scenario.duringChecks === "rf/integration becomes a link") git(shared(), "symbolic-ref", "refs/heads/rf/integration", `refs/heads/${defaultBranch()}`);
+  };
+  handOver();
+  const outcomes = await runIntegration(PROJECT, { mode: "real", runner: runner({ ...scenario.checks, duringChecks }), owner: { oneShot: owners.oneShot }, startAgent: agentStart as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+  const status = getSessionById(session.id)!.integrationState?.status;
+  const isIn = () => {
+    try {
+      git(shared(), "merge-base", "--is-ancestor", session.branch, "refs/heads/rf/integration");
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  // Read from the repository and what the app stored; `outcomes` only shows what a refusal said.
+  if (status === "merged" && isIn()) return { outcome: "combined", owners: owners.reviews.length > reviews ? "asked again" : "not asked again" };
+  if (isIn()) return { outcome: `rf/integration holds the work, but it is ${status}` };
+  const [question] = questions();
+  if (question?.decision!.action.type === "integration_review" && status === "awaiting_review") return { outcome: agentStart.mock.calls.length ? "held at merge, and the agent went on" : "held at merge", text: question.detail };
+  if (agentStart.mock.calls.length === 1 && getSessionById(session.id)!.status === "executing" && integrationTip() === (before ?? integrationTip())) return { outcome: "sent back" };
+  const said = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT).map((item) => item.title).join("\n");
+  if (status === "queued" && outcomes.some((entry) => entry.result === "refused")) return { outcome: "refused", text: said };
+  return { outcome: `nothing was decided (${status}, ${outcomes.map((entry) => entry.result).join()})` };
+}
+
+/** Answers the held merge as the row says and takes the work to the next merge. */
+async function afterHold(session: Session, scenario: MergeScenario, owners: FakeOwners): Promise<void> {
+  const [question] = questions();
+  const keepsOut = scenario.afterHold === "keeps it out, and it is retried";
+  expect(question.decision!.options.map((option) => option.id)).toEqual(["send_back", "keep_out"]);
+  expect(await answerDecision({ itemId: question.id, user: ADMIN, optionId: keepsOut ? "keep_out" : "send_back" })).toMatchObject({ ok: true });
+  if (keepsOut) {
+    enqueueIntegration(session.id, { resetAttempts: true });
+    return;
+  }
+  // The agent merges rf/integration as it was asked, and ends its turn.
+  expect(getSessionById(session.id)!.status).toBe("executing");
+  git(session.folder, "merge", "-q", "--no-edit", "rf/integration");
+  recordAgentTurn(session.id, { state: "idle", endedAt: new Date(Date.now() + 1000).toISOString(), subtype: "success", lastText: "All done. Tests pass." });
+  await accept(session, scenario, owners);
+}
+
+async function decide(scenario: MergeScenario): Promise<Observed> {
+  freshProject();
+  setProjectMaxParallelSessions(PROJECT, 2);
+  repository();
+  const session = finishedSession({ files: scenario.files });
+  await accept(session, scenario, fakeOwners(scenario.finished));
+  for (const event of scenario.beforeMerge ?? []) happen(event, session);
+  let moved = false;
+  const owners = fakeOwners(scenario.merge, () => {
+    if (scenario.duringOwnersReview && !moved) happen(scenario.duringOwnersReview, session);
+    moved = true;
+  });
+  const first = await combine(session, scenario, owners);
+  if (!scenario.afterHold) return first;
+  expect(first.outcome).toBe("held at merge");
+  await afterHold(session, scenario, owners);
+  return combine(session, scenario, owners);
+}
+
+beforeEach(() => {
+  agentStart.mockClear();
+  vi.mocked(runClaudeOneShot).mockClear();
+});
+
+afterEach(() => {
+  // Every Claude call of a scenario is one it scripted.
+  expect(runClaudeOneShot).not.toHaveBeenCalled();
+  vi.unstubAllEnvs();
+});
+
+describe("what the app does with accepted work", () => {
+  it.each(MERGE_SCENARIOS.map((scenario) => [scenario.name, scenario] as const))("%s", async (_name, scenario) => {
+    const { observed, expected } = compared(await decide(scenario), scenario.expected);
+    expect(observed).toEqual(expected);
+  });
+});
