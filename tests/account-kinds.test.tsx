@@ -42,6 +42,7 @@ import {
   connectGithubForUser,
   connectGithubForUserOrg,
   createImprovementTaskFromPlaybook,
+  createPlaybook,
   createPlaybookProposal,
   createSession,
   CURRENT_DATA_SCHEMA_VERSION,
@@ -53,6 +54,7 @@ import {
   getGithubAuthorization,
   getImprovementTask,
   getParentRepositoryByProjectId,
+  getPlaybook,
   getSessionById,
   getUserById,
   hasProjectAccess,
@@ -69,14 +71,19 @@ import {
   setDecisionOutcome,
   setSessionPlan,
   transitionSessionStatus,
-  updateUserRole
+  updateUserRole,
+  updatePlaybook
 } from "@/lib/mock-db";
 import { createAuthorizationCode, exchangeAuthorizationCode, getUserFromAccessToken, introspectAccessToken, refreshAccessToken } from "@/lib/oauth";
+import { SECURITY_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { approveProposal } from "@/lib/playbooks/proposals";
-import type { AttentionItem, DecisionAction, PlaybookChange, PlaybookTrigger, User } from "@/lib/types";
+import { approveProposalAndSchedule, createPlaybookAndSchedule } from "@/lib/playbooks/service";
+import type { PlaybookInput } from "@/lib/playbooks/validation";
+import { restorePlaybookVersion } from "@/lib/playbooks/versions";
+import type { AttentionItem, DecisionAction, Playbook, PlaybookChange, PlaybookTrigger, User } from "@/lib/types";
 import { ask } from "@/lib/workflows/steps/generic";
 
-import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
+import { makeFactoryProject, makePlaybook, playbookInput } from "./playbooks-helpers";
 
 const FACTORY = "p-recursive-factory";
 const OTHER_PROJECT = "p-recursive-core";
@@ -529,11 +536,15 @@ describe("spending is for people only", () => {
     ["schedule", schedule({ kind: "cron", cron: "0 * * * *" })],
     ["model", { field: "model", value: "claude-opus-5-6" } as PlaybookChange],
     ["effort", { field: "effort", value: "high" } as PlaybookChange]
-  ])("refuses a raise the operator applies without a question, but not a person's (%s)", (_what, change) => {
+  ])("refuses a raise the operator or the app applies, but not a person's (%s)", (_what, change) => {
     const { id } = proposal(change);
-    expect(approveProposal(id, OPERATOR)).toEqual({ ok: false, error: "Only a person can make a playbook cost more." });
+    const refused = { ok: false, error: "Only a person can make a playbook cost more." };
+    expect(approveProposal(id, OPERATOR, "answered")).toEqual(refused);
+    // The autopilot acts under a person's account; a caller that does not say who decided counts as automatic.
+    expect(approveProposal(id, "u-admin", "automatic")).toEqual(refused);
+    expect(approveProposalAndSchedule(id, "u-admin")).toEqual(refused);
     expect(listPlaybookProposals({ projectId: FACTORY, status: "pending" }).map((entry) => entry.id)).toEqual([id]);
-    expect(approveProposal(id, "u-admin")).toMatchObject({ ok: true });
+    expect(approveProposal(id, "u-admin", "answered")).toMatchObject({ ok: true });
   });
 
   it("refuses a policy change from an account that is not a person's, whatever its role", () => {
@@ -542,6 +553,95 @@ describe("spending is for people only", () => {
     expect(canAnswerDecision(delegate, item)).toBe(true);
     store(delegate.id, { kind: "delegate" });
     expect(canAnswerDecision(delegate, item)).toBe(false);
+  });
+});
+
+describe.each(["operator", "delegate"] as const)("a playbook saved by the %s", (kind) => {
+  beforeEach(withFactory);
+
+  const REFUSED = { ok: false, errors: ["Only a person can make a playbook cost more."] };
+  const author = () => {
+    if (kind === "operator") return OPERATOR;
+    const { id } = inviteUser("delegate@t.invalid", "admin");
+    store(id, { kind });
+    return id;
+  };
+  const standard = { maxBudgetUsd: 0.5, maxTurns: 10, timeoutMinutes: 10 };
+  const daily: PlaybookTrigger = { kind: "cron", cron: "0 3 * * *" };
+  const hourly: PlaybookTrigger = { kind: "cron", cron: "0 * * * *" };
+  const input = (overrides: Partial<PlaybookInput> = {}) => playbookInput({ projectId: FACTORY, name: "New one", enabled: false, budget: standard, ...overrides });
+  const saved = (overrides: Partial<PlaybookInput> = {}) => makePlaybook(input({ name: "Saved one", ...overrides }));
+  const save = (playbook: Playbook, overrides: Partial<PlaybookInput>, by = author()) => {
+    const { projectId: _projectId, ...fields } = { ...playbook, ...overrides };
+    void _projectId;
+    return updatePlaybook(playbook.id, fields, { author: by });
+  };
+  const owner = { owner: true, ownedPaths: ["docs/new-owner/**"] };
+
+  const DEARER: Array<[string, Partial<PlaybookInput>]> = [
+    ["a budget", { budget: { ...standard, maxBudgetUsd: 0.51 } }],
+    ["a turn limit", { budget: { ...standard, maxTurns: 11 } }],
+    ["a time limit", { budget: { ...standard, timeoutMinutes: 11 } }],
+    ["a schedule", { trigger: daily }]
+  ];
+
+  it.each([...DEARER, ["a budget, as an owner", { ...owner, budget: { ...standard, maxBudgetUsd: 1.5 } }]] as typeof DEARER)("cannot be created with %s above the default", (_what, patch) => {
+    expect(createPlaybook(input(patch), { author: author() })).toEqual(REFUSED);
+    expect(createPlaybookAndSchedule(input(patch), { author: author() })).toEqual(REFUSED);
+    expect(createPlaybook(input(patch), { author: "u-admin" })).toMatchObject({ ok: true });
+  });
+
+  it("can be created with the defaults, as an owner too, and cannot choose a model or effort", () => {
+    expect(createPlaybook(input(), { author: author() })).toMatchObject({ ok: true });
+    expect(createPlaybook(input({ name: "An owner", ...owner }), { author: OPERATOR })).toMatchObject({ ok: true });
+    for (const patch of [{ model: "claude-opus-5-6" }, { effort: "low" as const }]) {
+      expect(createPlaybook(input(patch), { author: OPERATOR })).toEqual({ ok: false, errors: ["Only a person can change a model or effort."] });
+    }
+  });
+
+  it("is measured by its template when it has one", () => {
+    const { templateKey, model: _model, effort: _effort, ...fields } = SECURITY_TEMPLATE;
+    void [_model, _effort];
+    const other = { ...fields, projectId: FACTORY, enabled: false, ownedPaths: ["docs/other-owner/**"], reviewPaths: [], supervises: undefined };
+    const by = author();
+    expect(createPlaybook({ ...other, budget: { ...fields.budget, maxTurns: fields.budget.maxTurns + 1 } }, { author: by, templateKey })).toEqual(REFUSED);
+    expect(createPlaybook(other, { author: by })).toEqual(REFUSED);
+    expect(createPlaybook(other, { author: by, templateKey })).toMatchObject({ ok: true });
+  });
+
+  it.each(DEARER)("cannot be changed to %s above what it has", (_what, patch) => {
+    const playbook = saved();
+    expect(save(playbook, patch)).toEqual(REFUSED);
+    expect(getPlaybook(playbook.id)).toEqual(playbook);
+    expect(save(playbook, patch, "u-admin")).toMatchObject({ ok: true });
+  });
+
+  it("cannot get a more frequent schedule or have its schedule switched on, but can get cheaper", () => {
+    const playbook = saved({ trigger: daily });
+    const by = author();
+    expect(save(playbook, { trigger: hourly }, by)).toEqual(REFUSED);
+    expect(save(playbook, { enabled: true }, by)).toEqual(REFUSED);
+    expect(save(playbook, { trigger: { kind: "manual" }, enabled: true, budget: { maxBudgetUsd: 0.4, maxTurns: 5, timeoutMinutes: 5 } }, by)).toMatchObject({ ok: true });
+  });
+
+  it("cannot join the owners' review with limits a person raised for something else", () => {
+    const raised = saved({ budget: { ...standard, maxBudgetUsd: 5 } });
+    const by = author();
+    expect(save(raised, { description: "Other words." }, by)).toMatchObject({ ok: true });
+    expect(save(raised, owner, by)).toEqual(REFUSED);
+    expect(save(raised, { owner: true, reviewPaths: ["app/new/**"] }, by)).toEqual(REFUSED);
+    expect(save(raised, { ...owner, budget: standard }, by)).toMatchObject({ ok: true });
+    // An owner of review paths only is not in the owners' review yet.
+    const watching = saved({ name: "Watching", owner: true, reviewPaths: ["app/watched/**"], budget: { ...standard, maxBudgetUsd: 5 } });
+    expect(save(watching, { ownedPaths: ["docs/watched/**"] }, by)).toEqual(REFUSED);
+  });
+
+  it("does not get an older version's higher limits or schedule back", () => {
+    const playbook = saved({ trigger: hourly, budget: { ...standard, maxBudgetUsd: 2 } });
+    expect(save(playbook, { trigger: daily, budget: standard }, "u-admin")).toMatchObject({ ok: true });
+    expect(restorePlaybookVersion(playbook.id, 1, author())).toEqual(REFUSED);
+    expect(getPlaybook(playbook.id)).toMatchObject({ trigger: daily, budget: standard });
+    expect(restorePlaybookVersion(playbook.id, 1, "u-admin")).toMatchObject({ ok: true });
   });
 });
 

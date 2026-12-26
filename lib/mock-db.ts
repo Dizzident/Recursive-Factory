@@ -27,10 +27,10 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
 import { redactText } from "@/lib/playbooks/text";
 import { DEFAULT_ROLE_MODEL, modelChoiceErrors } from "@/lib/claude/models";
-import { normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
+import { NEW_PLAYBOOK_COSTS, normalizeCollectors, validatePlaybookInput } from "@/lib/playbooks/validation";
 import type { PlaybookInput } from "@/lib/playbooks/validation";
 import { changedConfigFields, sameConfig, snapshotPlaybook } from "@/lib/playbooks/snapshot";
-import { presetRules } from "@/lib/autonomy/policy";
+import { presetRules, proposalRaisesSpend } from "@/lib/autonomy/policy";
 import { decodeCursor, encodeCursor, likePattern, nextDay, pageSize } from "@/lib/list-query";
 import type { Cursor, ListFilters, Page, PageRequest } from "@/lib/list-query";
 import type { ListScope } from "@/lib/list-scope";
@@ -4701,6 +4701,7 @@ function writeImprovementTaskStatus(task: ImprovementTask, status: ImprovementTa
     status,
     // Any status a person or the app sets ends a pending "already fixed?" question.
     suspectedFixedByTaskId: undefined,
+    startApproval: undefined,
     // Back to the queue means "do this after all": triage must not merge or flag it again.
     ...(status === "queued" && task.status !== "queued" ? { mergedIntoTaskId: undefined, closedAsFixedByTaskId: undefined, triageKept: true } : {}),
     updatedAt: new Date().toISOString()
@@ -4968,11 +4969,30 @@ export function getPlaybook(playbookId: string): Playbook | undefined {
   return getRecord<Playbook>(TYPE_PLAYBOOK, playbookId);
 }
 
+type PlaybookCosts = Pick<Playbook, "budget" | "trigger" | "enabled">;
+
+/** What the playbook costs when nobody chose anything: its template's settings, or those a new playbook starts with. */
+function defaultPlaybookCosts(templateKey: string | undefined): PlaybookCosts {
+  return [...PLAYBOOK_TEMPLATES, ...OWNER_TEMPLATES].find((template) => template.templateKey === templateKey) ?? NEW_PLAYBOOK_COSTS;
+}
+
+const currentCosts = ({ budget, trigger }: PlaybookCosts) => ({ budgetMaxUsd: budget.maxBudgetUsd, maxTurns: budget.maxTurns, timeoutMinutes: budget.timeoutMinutes, trigger });
+
+/** A larger budget, or more turns or time. */
+const raisesLimits = (after: PlaybookCosts, before: PlaybookCosts) => proposalRaisesSpend({ field: "budget", value: after.budget }, currentCosts(before));
+
+/** Larger limits, a schedule that runs more often, or a schedule that is switched on. */
+function raisesPlaybookCost(after: PlaybookCosts, before: PlaybookCosts): boolean {
+  return raisesLimits(after, before) || proposalRaisesSpend({ field: "schedule", value: after.trigger }, currentCosts(before)) || (after.enabled && !before.enabled && after.trigger.kind === "cron");
+}
+
 export function createPlaybook(input: PlaybookInput, options?: { id?: string; templateKey?: string; author?: string }): PlaybookValidation {
   const normalized = normalizePlaybookInput(input);
   const id = options?.id ?? `pb-${randomBytes(6).toString("hex")}`;
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, id)];
   if ((normalized.model || normalized.effort) && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
+  // An owner's limits are what the owners' review may spend on it, so this holds for an owner as for any playbook.
+  if (!errors.length && options?.author && isNonPersonAccount(options.author) && raisesPlaybookCost(normalized, defaultPlaybookCosts(options.templateKey))) errors.push(ONLY_PERSON_RAISES_COST);
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -5006,6 +5026,12 @@ export function updatePlaybook(
   const errors = [...validatePlaybookInput(normalized), ...validatePlaybookReferences(normalized, playbookId)];
   const modelChanged = (normalized.model || undefined) !== (existing.model || undefined) || (normalized.effort || undefined) !== (existing.effort || undefined);
   if (modelChanged && options?.author && isNonPersonAccount(options.author)) errors.push(ONLY_PERSON_SETS_MODEL);
+  if (!errors.length && options?.author && isNonPersonAccount(options.author)) {
+    // An owner reviews changes, and with documents of its own it takes part in the owners' review: its limits are spent
+    // there too, so limits a person raised for something else do not count.
+    const joins = (normalized.owner === true && !existing.owner) || (Boolean(normalized.ownedPaths?.length) && !existing.ownedPaths?.length);
+    if (raisesPlaybookCost(normalized, existing) || (joins && raisesLimits(normalized, defaultPlaybookCosts(existing.templateKey)))) errors.push(ONLY_PERSON_RAISES_COST);
+  }
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -6232,6 +6258,7 @@ export function setProjectMaxParallelSessions(projectId: string, value: number):
   return updated;
 }
 
+export const ONLY_PERSON_RAISES_COST = "Only a person can make a playbook cost more.";
 export const ONLY_PERSON_SETS_MODEL = "Only a person can change a model or effort.";
 
 /** A person's account that can still act. An unknown id is refused, like the operator's and a delegate's account. */
@@ -6260,18 +6287,42 @@ export function setRoleModel(projectId: string, role: ModelRole, choice: ModelCh
 }
 
 /** The app's own note that Claude refused the role's model. False when the setting is another model by now, or is already marked. */
-export function setRoleModelRefused(projectId: string, role: ModelRole, model: string | undefined): boolean {
+export function setRoleModelRefused(projectId: string, role: ModelRole, model: string | undefined, bySettings = false): boolean {
   const project = getProjectById(projectId);
   const setting = project?.roleModels?.[role];
   if (!project || setting?.model !== model || setting?.refusedAt) return false;
   const timestamp = new Date().toISOString();
-  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: { ...setting, refusedAt: timestamp } }, updatedAt: timestamp } satisfies Project);
+  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: { ...setting, refusedAt: timestamp, ...(bySettings ? { refusedBySettings: true } : {}) } }, updatedAt: timestamp } satisfies Project);
   return true;
+}
+
+/**
+ * Counts a run of the role that a settings file kept from using its model, `ref` once however often it is told, and
+ * returns how many failed so in a row. 0 when the setting is another model by now, or the role is held already.
+ */
+export function countRoleSettingsFailure(projectId: string, role: ModelRole, model: string | undefined, ref: string): number {
+  const project = getProjectById(projectId);
+  const setting = project?.roleModels?.[role];
+  if (!project || setting?.model !== model || setting?.refusedAt) return 0;
+  const refs = [...new Set([...(setting?.settingsFailures?.refs ?? []), ref])];
+  const timestamp = new Date().toISOString();
+  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: { ...setting, settingsFailures: { refs, lastAt: timestamp } } }, updatedAt: timestamp } satisfies Project);
+  return refs.length;
+}
+
+/** A run that started after the last such failure used the model: the count starts again. A hold stays until a person saves. */
+export function clearRoleSettingsFailures(projectId: string, role: ModelRole, model: string | undefined, startedAt: string | undefined): void {
+  const project = getProjectById(projectId);
+  const setting = project?.roleModels?.[role];
+  if (!project || !setting?.settingsFailures || setting.model !== model || !startedAt || startedAt < setting.settingsFailures.lastAt) return;
+  const { settingsFailures: _cleared, ...rest } = setting;
+  void _cleared;
+  upsertRecord(TYPE_PROJECT, projectId, { ...project, roleModels: { ...project.roleModels, [role]: rest }, updatedAt: new Date().toISOString() } satisfies Project);
 }
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -6305,7 +6356,7 @@ export function mergeAskBeforeStart(current: ImprovementTask["askBeforeStart"], 
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "startApproval" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {

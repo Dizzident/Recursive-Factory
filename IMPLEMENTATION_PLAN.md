@@ -1225,6 +1225,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-950: fail-closed form only: no builder rule was changed and the new rule was not added (shortening not accepted by any person); added a format test for the Architect's instruction file
 
+## Application update it-890 (s-1520)
+
+- [x] it-890: design only, `docs/decisions/0049-release-manager.md` (proposed) with seven slices; nothing is built and no loosening is accepted by any person
 ## it-968: decide from text before it is cut or replaced (s-1588, 2026-12-25)
 
 - [x] it-968: `AGENTS.md:95` asks that decisions from text use the full new input and stored values before any cut or replacement (written only; `tests/agents-instructions.test.ts:169-177`)
@@ -1238,6 +1241,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-960: added a regression test that the app's disk alert keeps one open item at 85, 95 and 96 percent (`tests/maintenance.test.ts`); the disk-alert prompt rule was not built, so playbooks can still raise duplicate disk items
 
+## it-947: Security's verdict can clear a change-log word line (s-1561, 2026-12-25)
+
+- [x] it-947: at finished work and merge review, a change-log line saying weaken or loosen is cleared when Security approves and says it loosens nothing, names an unbuilt loosening or cites a person's accepted decision the app lists; plans still ask (`tests/change-log-clearance.test.ts`, `tests/integration-review.test.ts`; decision 0056)
+- [ ] it-947: a person runs `npm run smoke:reviewer-schemas` for the two new optional verdict fields (paid call; not run by the session)
 ## it-925: rejected and stopped sessions are not "Failed" (s-1569, 2026-12-26)
 
 - [x] it-925: a plan a person rejected reads "Rejected" and a Stop from a question reads "Stopped" (badge, banner, Status filter), naming nobody; failure counts unchanged (`tests/session-end-reason.test.tsx`).
@@ -1258,6 +1265,14 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] `/playbooks/models` shows every role with its model and effort and sets the planner's and builder's; only a person can change them, a refused model holds the role with a clear message, and each run records what it used (`tests/role-models.test.tsx`)
 - [x] Past Security reviews can be replayed on another model (`scripts/replay-owner-reviews.mjs`)
 - [ ] The agent host is updated in the same release, or sessions wait for it.
+- [x] Follow-up: a crash or a settings file never holds the planner or builder, an automatic call cannot apply a costlier model or effort, a host that is too old starts no backoff, plans have 50 turns and a $5 cap, and a session that has cost $40 raises one notice (`tests/role-models.test.tsx`, `tests/session-plan.test.ts`)
+- [x] Follow-up: a plan stopped at its $5 cap is split or asked about instead of retried, and two settings-file failures in a row hold the role (`tests/plan-timeout.test.ts`, `tests/role-models.test.tsx`)
+- [x] Follow-up: a plan stopped at its 50 turns is treated like one stopped at its $5 cap, and a block that comes back after its question was answered is asked about again (`tests/plan-timeout.test.ts`, `tests/decision-asked-again.test.ts`)
+- [x] Follow-up: approving a start no longer clears the count of failures, and an approved start covers the parts of a split batch and lasts through a pause (`tests/decision-asked-again.test.ts`)
+- [x] Follow-up: only a person's approved start is carried, until the task or the policy changes, and hard stops are looked for in the notes too (`tests/decision-asked-again.test.ts`)
+- [x] Follow-up: the owners' review uses each owner's own limit, begins only when it fits the budgets, and starts by itself once a day at most (`tests/workflows-owners-review.test.ts`)
+- [x] Follow-up: the operator and delegates cannot create, edit or restore a playbook so that it costs more (`tests/account-kinds.test.tsx`)
+- [ ] A person decides whether the owners' review keeps its run budget of $12 now that the owners' limits are higher
 ## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
 
 - [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place

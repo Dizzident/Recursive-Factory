@@ -69,7 +69,8 @@ that code reaches the host only after the bundle is rebuilt and the host is rede
 
 `HostInfo.features` lists what a host can do beyond the first version without a new protocol number. `model`: it passes
 `options.model` and `options.effort` to the CLI. The app asks for it before each start; without it, a session that has a
-model or effort set is not started and waits, as if the host were unreachable. Update the host to end the wait.
+model or effort set is not started and waits (`HostOutdated`, `lib/agent-host/client.ts`): no failure is counted, and other work on the host
+goes on. Update the host to end the wait.
 
 ```
 request   { "v":1, "id":"…", "op":"send", "runtimeSessionId":"…", "text":"…" }

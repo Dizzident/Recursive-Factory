@@ -65,6 +65,10 @@ export interface RoleModelSetting extends ModelChoice {
   updatedByUserId?: string;
   /** Claude refused this model: the role starts nothing until a person saves the setting again. */
   refusedAt?: string;
+  /** The hold is for repeated failures that point at a settings file, not at the account. */
+  refusedBySettings?: true;
+  /** Runs in a row that such a file kept from using the model: which ones, and when the last failed. */
+  settingsFailures?: { refs: string[]; lastAt: string };
 }
 
 /** What a run was started with. */
@@ -143,7 +147,7 @@ export interface Session {
   /** What the current plan was written with. Absent on plans from before this was recorded. */
   planModel?: ModelUse;
   /** What the agent's latest process was started with: a running process keeps it when the setting changes. */
-  agentModel?: ModelUse;
+  agentModel?: ModelUse & { /** When that process started. */ startedAt?: string };
   /** What the agent is doing, kept across restarts so the autopilot can tell finished work from interrupted work. */
   agentTurn?: AgentTurnState;
   /** Set when the autopilot started this session from queued improvement tasks. */
@@ -170,6 +174,8 @@ export interface Session {
   waitReason?: string;
   /** When an approved session was first queued to start; cleared once it starts. */
   waitingSince?: string;
+  /** When a person was told that it has cost a lot; told once a session. */
+  costNoticeAt?: string;
   /**
    * The app closed this plan before it started (status "failed"): it made way for more urgent work after a person said
    * so, or it was too large and was split. Never restarted, and not counted as a failure.
@@ -202,6 +208,8 @@ export interface PlanJob {
   error?: string;
   /** The failure was a missing Claude login. */
   authUnavailable?: boolean;
+  /** The plan reached its spending cap or turn limit: only a person proposes it again. */
+  stoppedAtCap?: boolean;
 }
 
 export interface PriorWorkReference {
@@ -497,7 +505,7 @@ export interface ImprovementTask {
   planTimeoutHoldUntil?: string;
   /** A plan for this task must ask a person, because the larger plan it was split from had to. */
   askPlanApproval?: AskPlanApproval;
-  /** Never batched with other tasks: it was split out of a plan that changed too many areas. */
+  /** Never batched with other tasks: it was split out of a plan that changed too many areas or cost too much. */
   planAlone?: boolean;
   /**
    * Design first (lib/autonomy/design-first.ts): the session writes a design record with slices instead of code; when
@@ -511,9 +519,15 @@ export interface ImprovementTask {
   /** When a waiting plan for this task made way for more urgent work. */
   gaveWayAt?: string;
   /** Why the task is waiting in the queue again; cleared when it is planned. */
-  requeuedAfter?: "gave_way" | "split";
+  requeuedAfter?: "gave_way" | "split" | "plan_cap";
   /** A person allowed going over the budget once for this task; cleared when a session is created for it. */
   spendApprovedAt?: string;
+  /**
+   * A question about starting this task was approved. `text` identifies what the task asked for then, `by` the kind of
+   * account that answered and `policy` the project's policy at the answer; `unused` until a plan is started on it, and
+   * again when that plan is split into its tasks (lib/autonomy/start-approval.ts).
+   */
+  startApproval?: { text: string; by?: ActorKind; policy?: string; unused?: true };
   /** What the owners still asked for when a plan for this task ran out of revisions; the next plan's brief carries it. */
   ownerNotes?: string[];
   /** How many plans for this task the owners sent back after their revisions ran out; at the limit a person is asked. */
@@ -896,7 +910,7 @@ export type OwnerVerdict = (
   /** `reversal`: the parser found the words that mark a request reversing an earlier one (lib/playbooks/owner-run.ts). */
   | { decision: "request_changes"; summary: string; reasons: string[]; instructionProposal?: InstructionProposalInput; reversal?: boolean }
   | { decision: "escalate"; summary: string; recommendation: string }
-) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
+) & { hardStops?: HardStopFinding[]; /** Security's verdicts on changed security documents. */ weakeningVerdicts?: Array<{ file: string; verdict: "weakens" | "does_not_weaken" | "cannot_judge"; reason: string; changeLog?: "none_or_not_built" | "accepted" | "new_loosening" | "cannot_tell"; acceptedDecision?: string }>; /** Security's answer on what changed since a person accepted an earlier commit. */ sinceAcceptance?: { verdict: "no_new_weakening" | "new_weakening" | "cannot_judge"; reason: string }; /** A cross-area concern for the owners' chat; never changes the verdict. */ ownersChat?: string };
 
 export interface OwnerRunRecord {
   kind: "consult" | "review" | "plan_review" | "joint_review" | "joint_reply" | "joint_chair";
@@ -1167,6 +1181,8 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
+  /** For a question about starting tasks: identifies what each asked for then (lib/autonomy/start-approval.ts). */
+  taskTexts?: Record<string, string>;
   /** Why it stopped, where one `ruleId` covers several cases. No code writes it: missing means unknown. */
   reasonCodes?: string[];
   /** Whether every owner approved. No code writes it: missing means unknown, never yes. */

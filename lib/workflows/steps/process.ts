@@ -1,5 +1,5 @@
 /** Steps of the release, incident, feedback, feature and process-improvement workflows. They only call services. */
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { answeredSentence } from "@/lib/autonomy/labels";
 import { routePendingProposals } from "@/lib/autonomy/proposals";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
@@ -76,7 +76,7 @@ export const releaseOutcome: StepHandler = ({ run, step, state }) => {
   if (check?.status !== "done") return { status: "done", outcome: "failed", summary: "The release stopped before the deployment was checked." };
   if (check.outcome === "pass") return { status: "done", outcome: "pass", summary: "Released; the post-deploy check passed." };
   if (!state.ref?.decisionId) {
-    const { item } = requestDecision({
+    const { item } = requestDecisionAgain({
       projectId: run.projectId,
       dedupeKey: `workflow:${run.id}:${step.id}:rollback`,
       title: `Roll back the release: ${run.title}`,
@@ -154,7 +154,7 @@ export const clarify: StepHandler = ({ run, step, state }) => {
   }
   const design = run.states[step.needs[0]];
   if (design.data?.confidence !== "low") return { status: "skipped", skip: "not_needed", detail: "The design was clear enough." };
-  const { item } = requestDecision({
+  const { item } = requestDecisionAgain({
     projectId: run.projectId,
     dedupeKey: `workflow:${run.id}:${step.id}:${state.rounds}`,
     title: `Clarify the feature: ${run.title}`,

@@ -1,5 +1,5 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { requestDecision } from "@/lib/autonomy/decisions";
+import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { decideProposalApply, decideTaskDispatch, proposalRaisesSpend } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, listAutopilotProjectIds, loadPolicy } from "@/lib/autonomy/policy-store";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -37,7 +37,7 @@ export function routeProposal(proposal: PlaybookProposal): ProposalOutcome {
   if (gate.outcome === "auto") {
     const actor = autopilotActorUserId(proposal.projectId);
     if (actor) {
-      const result = approveProposalAndSchedule(proposal.id, actor);
+      const result = approveProposalAndSchedule(proposal.id, actor, "automatic");
       recordAutopilotEvent({
         projectId: proposal.projectId,
         ruleId: gate.ruleId,
@@ -49,7 +49,8 @@ export function routeProposal(proposal: PlaybookProposal): ProposalOutcome {
       return result.ok ? "applied" : "skipped";
     }
   }
-  requestDecision({
+  // Still pending after an approval means the change could not be applied then.
+  requestDecisionAgain({
     projectId: proposal.projectId,
     dedupeKey: `proposal:${proposal.id}`,
     title: `Playbook improvement: ${playbook.name}`,
@@ -62,7 +63,7 @@ export function routeProposal(proposal: PlaybookProposal): ProposalOutcome {
     ruleId: gate.ruleId,
     link: `/playbooks/${playbook.id}`,
     action: { type: "apply_proposal", proposalId: proposal.id }
-  });
+  }, { mayBeInProgress: true });
   return "asked";
 }
 

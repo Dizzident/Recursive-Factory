@@ -1,6 +1,6 @@
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
 import type { ResolveClaudeAuthResult } from "@/lib/claude/auth-resolver";
-import { HostUnreachable, ProtocolMismatch, HostRequestError } from "@/lib/agent-host/client";
+import { HostOutdated, HostUnreachable, ProtocolMismatch, HostRequestError } from "@/lib/agent-host/client";
 import type { HostClient } from "@/lib/agent-host/client";
 import { HostSessionLink, credentialEnvOnly } from "@/lib/agent-host/session-link";
 import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
@@ -32,7 +32,7 @@ export const BACKGROUND_TAB_ID = "autopilot";
 
 export type BackgroundStart =
   | { ok: true; runtimeSessionId: string; alreadyRunning: boolean }
-  | { ok: false; reason: string; authUnavailable?: boolean; hostUnreachable?: boolean; modelRefused?: boolean };
+  | { ok: false; reason: string; authUnavailable?: boolean; hostUnreachable?: boolean; /** The host answers but has to be updated first; nothing was attempted. */ hostOutdated?: boolean; modelRefused?: boolean };
 
 export interface BackgroundRuntimeDeps {
   resolveAuth?: typeof resolveClaudeRuntimeAuth;
@@ -143,6 +143,10 @@ export async function startAgentInBackground(
       noteHostUnreachable();
       logger.warn("background start refused: agent host unavailable", { ...context, reason: error.message });
       return { ok: false, reason: error.message, hostUnreachable: true };
+    }
+    if (error instanceof HostOutdated) {
+      logger.warn("background start refused: agent host too old", { ...context, reason: error.message });
+      return { ok: false, reason: error.message, hostOutdated: true };
     }
     if (error instanceof ModelRefusedError) {
       logger.warn("background start refused: the builder's model was refused before", { ...context });

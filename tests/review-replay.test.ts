@@ -3,7 +3,7 @@
  * No Claude call is made.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
@@ -394,6 +394,25 @@ describe("the bundled script", () => {
     expect(result.leftovers).toEqual([]);
     expect(start(claude, "--report").stdout).toContain("Verdicts: 1 of 1 the same.");
     expect(claude.calls()).toHaveLength(1);
+  }, 60_000);
+
+  it("runs once at a time: the lock is taken in one step and goes with its process", () => {
+    const claude = fakeClaude(HELP);
+    const replays = join(dirname(paths.liveDb), "replays");
+    mkdirSync(replays, { recursive: true });
+    const holder = new Database(join(replays, "security-opus-high.lock"));
+    holder.exec("BEGIN EXCLUSIVE");
+    for (const option of ["--check", "--delete", "--report"]) {
+      const second = start(claude, option);
+      expect([second.status, second.stderr], option).toEqual([1, "This replay is already running.\n"]);
+      expect(second.leftovers).toEqual([]);
+    }
+    expect(existsSync(join(replays, "security-opus-high"))).toBe(false);
+    // Closed without a commit, as when the process dies: nothing stale is left.
+    holder.close();
+    expect(start(claude, "--check")).toMatchObject({ status: 0, stderr: "" });
+    expect(start(claude, "--delete")).toMatchObject({ status: 0 });
+    expect(existsSync(join(replays, "security-opus-high"))).toBe(false);
   }, 60_000);
 
   it("starts no review when the CLI does not list a flag it needs", () => {

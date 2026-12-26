@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { answerMayBeInProgress, latestQuestion } from "@/lib/autonomy/decision-keys";
 import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildRecommendation } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
@@ -29,7 +30,8 @@ const logger = getLogger("autonomy.decisions");
 /**
  * Decision requests are the only way the app asks the user for something. Each one is an attention item of kind
  * "decision" with a plain-language question, what happened, why the app could not decide, what each option does, the
- * policy rule that required it and a link. The same question (dedupe key) is never asked twice.
+ * policy rule that required it and a link. The same question (dedupe key) is never asked twice; a block that can come
+ * back after an answer is asked about with `requestDecisionAgain`.
  */
 export interface DecisionDraft {
   projectId: string;
@@ -43,6 +45,8 @@ export interface DecisionDraft {
   link?: string;
   severity?: AttentionItem["severity"];
   action: DecisionAction;
+  /** For a question about starting tasks: what each asked for (`textsOf`, lib/autonomy/start-approval.ts). */
+  taskTexts?: Record<string, string>;
   /** Shown to, and answered by, project members only, administrators included. */
   membersOnly?: boolean;
   /** What the advice shown with the question rests on; without it, no answer is suggested. */
@@ -87,7 +91,8 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
       ruleId: draft.ruleId,
       dedupeKey: draft.dedupeKey,
       batchId: batchIdFor(draft.projectId, delivery),
-      action: draft.action
+      action: draft.action,
+      ...(draft.taskTexts ? { taskTexts: draft.taskTexts } : {})
     }
   });
   recordAutopilotEvent({
@@ -100,6 +105,50 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
   });
   logger.info("decision requested", { projectId: draft.projectId, decisionId: item.id, ruleId: draft.ruleId, dedupeKey: draft.dedupeKey });
   return { item, created: true };
+}
+
+/**
+ * For a block that can come back after its question was answered: an open question is reused, an answered or withdrawn
+ * one belongs to an earlier block and a new one is asked. Call it only when the block is there now, so a pass that
+ * repeats itself finds the open question. `mayBeInProgress`: the caller cannot tell a new block from an answer that is
+ * still being carried out, so a question answered a moment ago is returned as it is.
+ */
+export function requestDecisionAgain(draft: DecisionDraft, options: { mayBeInProgress?: boolean } = {}): { item: AttentionItem; created: boolean } {
+  const { latest, nextKey } = latestQuestion(draft.projectId, draft.dedupeKey);
+  if (latest && (latest.status === "open" || (options.mayBeInProgress && answerMayBeInProgress(latest)))) {
+    return { item: latest, created: false };
+  }
+  return requestDecision({ ...draft, dedupeKey: nextKey });
+}
+
+/**
+ * An answer could not be carried out and nothing else tries it again: the same question is open once more, with the same
+ * text and action. `base` is its plain key.
+ */
+export function reopenQuestion(item: AttentionItem, base: string): AttentionItem {
+  const { nextKey } = latestQuestion(item.projectId, base);
+  const { answer: _answer, ...decision } = item.decision!;
+  void _answer;
+  const again = createDecisionItem({
+    projectId: item.projectId,
+    title: item.title,
+    detail: item.detail,
+    recommendation: item.recommendation,
+    severity: item.severity,
+    link: item.link,
+    membersOnly: item.membersOnly,
+    decision: { ...decision, dedupeKey: nextKey }
+  });
+  recordAutopilotEvent({
+    projectId: item.projectId,
+    ruleId: decision.ruleId,
+    kind: "decision_requested",
+    summary: item.title,
+    outcome: "asked the user again: the last answer could not be carried out",
+    refs: { decisionId: again.id }
+  });
+  logger.info("decision asked again", { projectId: item.projectId, decisionId: again.id, earlierDecisionId: item.id, ruleId: decision.ruleId });
+  return again;
 }
 
 /** Withdraws the open decision with this key (for example the agent resumed and the question went away). */

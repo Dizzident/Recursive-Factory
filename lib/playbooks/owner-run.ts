@@ -28,7 +28,7 @@ import { DOC_CHANGE_SCHEMA, describeDocChange, parseDocChange } from "@/lib/play
 import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { describeOpenProposals, recordInstructionCorrection } from "@/lib/playbooks/instruction-proposals";
-import { isJointKind, JOINT_BUDGET_USD, JOINT_ROLES, jointSchema, jointSummary, parseJoint } from "@/lib/playbooks/joint-review";
+import { isJointKind, JOINT_ROLES, jointBudgetUsd, jointSchema, jointSummary, parseJoint } from "@/lib/playbooks/joint-review";
 import type { JointOutput } from "@/lib/playbooks/joint-review";
 import { postOwnersChat } from "@/lib/owners-chat";
 import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
@@ -167,11 +167,31 @@ function parseWeakeningVerdicts(value: unknown): WeakeningVerdict[] | undefined 
     const known = item.verdict === "weakens" || item.verdict === "does_not_weaken" || item.verdict === "cannot_judge";
     const verdict: WeakeningVerdict["verdict"] = known && (hasReason || item.verdict === "weakens") ? (item.verdict as WeakeningVerdict["verdict"]) : "cannot_judge";
     const reason = hasReason ? prose(item.reason, 600) : "No usable reason was given.";
+    const entryWords = parseChangeLogAnswer(item);
     const earlier = found.get(file);
-    if (!earlier) found.set(file, { file: redactText(file).slice(0, 300), verdict, reason });
-    else if (earlier.verdict !== verdict) found.set(file, { ...earlier, verdict: "cannot_judge", reason: "Its entries about this file disagree." });
+    if (!earlier) {
+      found.set(file, { file: redactText(file).slice(0, 300), verdict, reason, ...entryWords });
+      continue;
+    }
+    const merged: WeakeningVerdict = earlier.verdict === verdict ? { ...earlier } : { ...earlier, verdict: "cannot_judge", reason: "Its entries about this file disagree." };
+    if (earlier.changeLog !== entryWords.changeLog || earlier.acceptedDecision !== entryWords.acceptedDecision) {
+      merged.changeLog = "cannot_tell";
+      delete merged.acceptedDecision;
+    }
+    found.set(file, merged);
   }
   return [...found.values()];
+}
+
+/** What an entry says about the change log's "weaken"/"loosen" lines; anything unclear is `cannot_tell`. */
+function parseChangeLogAnswer(item: Record<string, unknown>): Pick<WeakeningVerdict, "changeLog" | "acceptedDecision"> {
+  const { changeLog, acceptedDecision } = item;
+  // A decision given as anything but text must not read as "no decision".
+  if (acceptedDecision !== undefined && acceptedDecision !== null && typeof acceptedDecision !== "string") return { changeLog: "cannot_tell" };
+  const id = str(acceptedDecision, 100);
+  if (changeLog === undefined || changeLog === null) return id ? { changeLog: "cannot_tell" } : {};
+  const known = changeLog === "none_or_not_built" || changeLog === "accepted" || changeLog === "new_loosening" || changeLog === "cannot_tell";
+  return { changeLog: known ? (changeLog as WeakeningVerdict["changeLog"]) : "cannot_tell", ...(id ? { acceptedDecision: id } : {}) };
 }
 
 /** Security's answer on what changed since a person's acceptance; anything unclear is `cannot_judge`. */
@@ -461,7 +481,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       systemPrompt: buildOwnerSystemPrompt(baseInstructions(playbook), playbook, record.kind),
       jsonSchema: isJointKind(record.kind) ? jointSchema(record.kind) : record.kind === "consult" ? CONSULT_SCHEMA : needsEvidence ? QUALITY_VERDICT_SCHEMA : VERDICT_SCHEMA,
       maxTurns: playbook.budget.maxTurns,
-      maxBudgetUsd: isJointKind(record.kind) ? JOINT_BUDGET_USD[record.kind] : playbook.budget.maxBudgetUsd,
+      maxBudgetUsd: isJointKind(record.kind) ? jointBudgetUsd(record.kind, playbook) : playbook.budget.maxBudgetUsd,
       timeoutMs: playbook.budget.timeoutMinutes * 60_000,
       model: playbook.model,
       effort: playbook.effort,

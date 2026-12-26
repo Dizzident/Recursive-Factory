@@ -8,7 +8,7 @@
 **Context.** it-715 asks for screenshots of the main pages, rendered from the code under review, for the UX Designer's and the owners' reviews, with nothing weakened. That cannot be shown to hold from the repository:
 
 - `docker-compose.yml` and the `Dockerfile` hold no `security_opt`, seccomp or capability entry. Whether Docker's default seccomp profile blocks Chromium's sandbox is unverified; a person can check on the server.
-- A one-shot review sends its prompt to Claude as text on stdin (`lib/claude/one-shot.ts:425`).
+- A one-shot review sends its prompt to Claude as text on stdin (`lib/claude/one-shot.ts:443`).
 - The seed data and invited users have fixed passwords (`lib/mock-db.ts:1063`, `:1075`, `:1087`, `:4513`).
 - A hard stop or a weakening is a person's decision (`../security/policy.md` §1 and §7).
 

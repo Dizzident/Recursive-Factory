@@ -58,9 +58,11 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0046-marked-reversals-and-commit-match.md` | A request marked as reversing an earlier one goes to a person; finished work is accepted on its own only when every reviewing owner saw the checked commit; nothing is merged or narrowed |
 | `0047-review-screenshots-not-built.md` | Review screenshots are not built yet: only a switch fixed to off; four weakenings are accepted for later tasks, which each need a person's approval |
 | `0048-finished-review-reuse-shadow-mode.md` | A merge review logs whether the finished-work review could have been reused; the owners are still asked and nothing is skipped |
+| `0049-release-manager.md` | Proposed, not built: an opt-in Release Manager owner does routine release work by code; each loosening is fixed off, accepted by nobody |
 | `0050-numbered-documents-three-at-once.md` | Up to three sessions at once may change the threat model or the decision records; instruction files still take one at a time |
 | `0051-decide-by-risk-level.md` | Proposed: trivial, moderate and serious levels with an app floor that Security can only raise; an intent document a person accepts; nothing is built or accepted yet |
 | `0052-disk-alert-per-filesystem.md` | The app's disk alert keeps one keyed item per filesystem and a closed item quiets only what it names; playbook key matching is not built |
 | `0053-account-kinds.md` | Accounts are a person's, the operator's or a delegate's; the operator cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and its accepted work is pushed with an administrator's connection |
 | `0054-private-temp-folders.md` | Each agent conversation gets a private temp folder in the agent host, removed after its session ends; two weakenings accepted by a person on 2026-12-25 |
 | `0055-session-end-reason.md` | Why a failed session ended is stored apart from `closedReason`, so a rejected or stopped session is worded neutrally and stays restartable; the project's success rate counts it as a failure, the sessions playbook does not count a rejected plan as one |
+| `0056-change-log-words.md` | At finished work and merge review, Security's verdict can clear a change-log line that says weaken or loosen; plans still ask |

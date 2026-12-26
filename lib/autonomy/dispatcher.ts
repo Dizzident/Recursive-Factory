@@ -1,10 +1,13 @@
 import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { AUTOPILOT_ACTOR, recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { createDesignSlices, designBriefLines, isDesignFirst, sliceBriefLines } from "@/lib/autonomy/design-first";
-import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { answerMayBeInProgress } from "@/lib/autonomy/decision-keys";
+import { requestDecision, requestDecisionAgain, withdrawDecision } from "@/lib/autonomy/decisions";
 import { namesWeakening } from "@/lib/autonomy/hard-stops";
 import { assessedRisk } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
+import { approvalOf, approvalOfPart, changedSinceAsked, startIsApproved, textsOf } from "@/lib/autonomy/start-approval";
+import type { StartAnswer } from "@/lib/autonomy/start-approval";
 import { findPriorWork } from "@/lib/autonomy/prior-work";
 import { triageQueue } from "@/lib/autonomy/queue-triage";
 import { createIntentJudge, describeIntentFinding } from "@/lib/autonomy/policy-intent";
@@ -42,8 +45,8 @@ import { mayAttemptHostWork } from "@/lib/agent-host/backoff";
 import { releaseHostConversations } from "@/lib/agent-host/release";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { runInPlanLane } from "@/lib/claude/background-jobs";
-import { generateSessionPlan } from "@/lib/claude/session-plan";
-import type { OneShotRunner, SessionPlanResult } from "@/lib/claude/session-plan";
+import { describePlanCap, generateSessionPlan, PLAN_MAX_BUDGET_USD } from "@/lib/claude/session-plan";
+import type { OneShotRunner, PlanCap, SessionPlanResult } from "@/lib/claude/session-plan";
 import { runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { preparePlanCheckout } from "@/lib/plan-checkout";
@@ -340,7 +343,7 @@ export async function startOrQueueSession(sessionId: string, deps: DispatchDeps 
     if (!result.ok) {
       patchSession(sessionId, { autoStart: true, waitReason: result.reason, waitingSince });
       noteUsageLimit(result.reason);
-      noteStartFailure(sessionId);
+      if (!result.hostOutdated) noteStartFailure(sessionId); // a host that is too old is no failure of this session
       logger.warn("could not start an approved session", { projectId: session.projectId, sessionId, reason: result.reason });
       return "failed";
     }
@@ -472,6 +475,7 @@ function askBatchSpend(projectId: string, tasks: ImprovementTask[], spend: GateO
     ],
     ruleId: spend.ruleId,
     action: { type: "dispatch_tasks", taskIds: ids },
+    taskTexts: textsOf(tasks),
     basis: { reason: spend.reason }
   });
   return { status: "asked", decisionIds: [item.id], code: "spend_limit" };
@@ -502,7 +506,12 @@ export async function launchBatch(
       return askBatchSpend(projectId, tasks, spend);
     }
   }
-  for (const task of tasks) if (task.askBeforeStart) incrementAutopilotCounter(askedStartKey(task.id));
+  for (const task of tasks) {
+    if (task.askBeforeStart) incrementAutopilotCounter(askedStartKey(task.id));
+    // Used by this start; one left from an earlier start is not this one's.
+    const approval = getImprovementTask(task.id)?.startApproval;
+    if (approval) patchImprovementTask(task.id, { startApproval: approval.unused ? { ...approval, unused: undefined } : undefined });
+  }
   return launchDelivery(projectId, tasks, deps, hooks);
 }
 
@@ -518,6 +527,8 @@ export interface PlanFacts {
   advice?: AdviceBasis;
   /** Set by the owner review when a reviewer marked a reversal: the plan is not split and planned again by itself. */
   reversal?: boolean;
+  /** A revision reached the planner's spending cap or turn limit: sent back, its tasks are planned one by one. */
+  revisionStoppedAtCap?: boolean;
 }
 
 export interface PlanningOwners extends PlanConsult {
@@ -632,7 +643,7 @@ function makePlan(
     .then((planned) => planned ?? failed("These tasks are already being planned."));
 }
 
-export type PlanBatchResult = { ok: false; result: DispatchResult & { status: "failed" } } | { ok: true; session: Session; facts: PlanFacts };
+export type PlanBatchResult = { ok: false; result: DispatchResult; reason: string } | { ok: true; session: Session; facts: PlanFacts };
 
 /** One audit entry per task that looks done, so a person can check it. Nothing else changes. */
 function recordPriorWork(projectId: string, sessionId: string, priorWork: readonly PriorWorkReference[]): void {
@@ -649,6 +660,53 @@ function recordPriorWork(projectId: string, sessionId: string, priorWork: readon
   }
 }
 
+/**
+ * A plan reached the planner's spending cap or turn limit. The same plan again would likely cost as much and stop again,
+ * so it is never retried as it is and nothing counts as a failure: several tasks go back to be planned one by one, and
+ * for one task a person is asked at once. A going-over-budget answer was for this plan, so it is used up.
+ */
+function afterPlanCap(projectId: string, taskIds: string[], { cap, costUsd }: PlanCap): DispatchResult {
+  const limit = describePlanCap(cap);
+  const cost = costUsd === undefined ? "Its cost was not reported" : `It cost $${costUsd.toFixed(2)}`;
+  // Declined, merged or taken elsewhere while the plan was written: left as it is.
+  const tasks = taskIds.map((id) => getImprovementTask(id)).filter((task): task is ImprovementTask => task?.status === "queued" && !task.dispatchSessionId && task.dispatchState !== "declined");
+  if (taskIds.length > 1) {
+    for (const task of tasks) {
+      patchImprovementTask(task.id, { planAlone: true, spendApprovedAt: undefined, requeuedAfter: "plan_cap", startApproval: approvalOfPart(task) });
+      incrementAutopilotCounter(requeuedKey(task.id));
+    }
+    const ids = tasks.map((task) => task.id).join(",");
+    recordAutopilotEvent({
+      projectId,
+      ruleId: "task_dispatch",
+      kind: "automatic",
+      summary: `Split ${taskIds.join(", ")}: one plan for all of them reached its ${limit}`,
+      outcome: `${cost}, and there is no plan. ${ids ? `${ids} will be planned one by one.` : "None of the tasks is still waiting."}`,
+      refs: { taskIds: taskIds.join(",") }
+    });
+    return { status: "waiting", reason: "One plan for all of these tasks reached its limit, so they are planned one by one.", code: "held" };
+  }
+  const [task] = tasks;
+  if (!task) return { status: "idle", reason: "the tasks are no longer queued" };
+  const { item } = requestDecisionAgain({
+    projectId,
+    dedupeKey: `plan-cap:${task.id}`,
+    title: `Its plan reached the limit of one plan: ${task.description.slice(0, 80)}`,
+    question: `The planner was stopped at its ${limit} for one plan, so there is no plan. Plan it again?`,
+    context: `Task ${task.id}: ${task.description}\n\n${cost}. Another plan can cost up to about $${PLAN_MAX_BUDGET_USD} more and may stop at the same point. It is likelier to finish when the task asks for less, or when the planner has a cheaper model or less effort (Playbooks, Models and Effort).`,
+    options: [
+      { id: "approve", label: "Plan it again", description: `Spend up to about $${PLAN_MAX_BUDGET_USD} on another plan for this task.` },
+      { id: "reject", label: "Drop the task", description: "Do not work on this task." }
+    ],
+    ruleId: "escalation",
+    action: { type: "dispatch_tasks", taskIds: [task.id] },
+    taskTexts: textsOf([task]),
+    basis: { reason: "A plan for this task reached the limit of one plan, and the app does not pay for the same plan again on its own." }
+  });
+  patchImprovementTask(task.id, { dispatchState: "blocked", spendApprovedAt: undefined });
+  return { status: "asked", decisionIds: [item.id], code: "decision_pending" };
+}
+
 /** Phase 1: write the plan and create the session that carries it. */
 export async function planBatch(projectId: string, tasks: ImprovementTask[], deps: DispatchDeps = {}, hooks: { onSessionCreated?: () => void } = {}): Promise<PlanBatchResult> {
   const taskIds = tasks.map((task) => task.id);
@@ -656,6 +714,9 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
   const allowedOverBudget = tasks.every((task) => task.spendApprovedAt);
   const brief = buildSessionBrief(tasks);
   const { result: planResult, owners, priorWork } = await makePlan(projectId, tasks, brief, deps);
+  if (!planResult.ok && planResult.stoppedAtCap) {
+    return { ok: false, result: afterPlanCap(projectId, taskIds, planResult.stoppedAtCap), reason: planResult.reason };
+  }
   if (!planResult.ok) {
     const limit = noteUsageLimit(planResult.reason);
     // Neither a used-up subscription nor a refused model is the task's fault: it waits, and nothing counts against its
@@ -674,7 +735,7 @@ export async function planBatch(projectId: string, tasks: ImprovementTask[], dep
       outcome: planResult.reason,
       refs: { taskIds: taskIds.join(",") }
     });
-    return { ok: false, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : planResult.modelRefused ? "model_refused" : "failures", until: limit?.until.toISOString() } };
+    return { ok: false, reason: planResult.reason, result: { status: "failed", reason: planResult.reason, taskIds, code: limit ? "usage_limit" : planResult.modelRefused ? "model_refused" : "failures", until: limit?.until.toISOString() } };
   }
 
   const session: Session = createSession({ projectId, userId: actor, initialPrompt: brief });
@@ -947,6 +1008,7 @@ export async function reviewBatchPlan(projectId: string, sessionId: string, init
     });
     if (!revised.ok) {
       logger.warn("could not revise a plan after owner review", context);
+      if (revised.stoppedAtCap) facts = { ...facts, revisionStoppedAtCap: true };
       break;
     }
     // A person may have acted, or a manual plan job may be writing this session's plan, while this revision was made.
@@ -1218,12 +1280,14 @@ export function splitOversizedPlan(sessionId: string, review: Pick<PlanReviewPha
   const ids = tasks.map((task) => task.id);
   const asked = partsAsk(review.gate);
   // Written while the tasks are still in the session: if closing fails, the question is already with them.
+  const approvals = new Map<string, ImprovementTask["startApproval"]>();
   for (const task of tasks) {
-    patchImprovementTask(task.id, { planAlone: true, ...(asked ? carriedQuestion(sessionId, ids, review) : {}) });
+    const part = patchImprovementTask(task.id, { planAlone: true, ...(asked ? carriedQuestion(sessionId, ids, review) : {}) });
+    approvals.set(task.id, approvalOfPart(task, part));
   }
   const requeue = () => {
     for (const task of tasks) {
-      patchImprovementTask(task.id, { status: "queued", dispatchSessionId: undefined, holdUntil: undefined, holdReason: undefined, requeuedAfter: "split" });
+      patchImprovementTask(task.id, { status: "queued", dispatchSessionId: undefined, holdUntil: undefined, holdReason: undefined, requeuedAfter: "split", startApproval: approvals.get(task.id) });
       incrementAutopilotCounter(requeuedKey(task.id));
     }
   };
@@ -1268,8 +1332,9 @@ function withdrawGiveWayQuestion(session: Pick<Session, "id" | "projectId">): vo
   incrementAutopilotCounter(giveWayCountKey(session.id));
 }
 
-/** Whether a queued task starts without asking: not held, not failing, and the dispatch gate says so. */
+/** Whether a queued task starts without asking: its start was approved, or the dispatch gate says so. */
 function startGate(policy: ReturnType<typeof loadPolicy>, task: ImprovementTask): GateOutcome {
+  if (startIsApproved(task)) return { outcome: "auto", ruleId: "task_dispatch", reason: "Starting it was approved." };
   return askFirstGate([task]) ?? decideTaskDispatch(policy.rules, { type: task.type, priority: taskPriority(task), ownerApproved: task.ownerApproved }, { hardStops: task.ownerApproved ? detectHardStops(`${task.description}\n${task.proposedChange}`) : undefined });
 }
 
@@ -1491,6 +1556,27 @@ function taskIdsBeingPlanned(projectId: string): Set<string> {
   return new Set([...batchesBeingPlanned].filter((batch) => batch.projectId === projectId).flatMap((batch) => batch.taskIds));
 }
 
+/**
+ * A blocked task whose question was answered "go ahead" some time ago or withdrawn, with none open since: the start got
+ * lost (the app stopped in between), or the task was blocked again without a question. It goes back to the queue, where
+ * it is planned, or asked about again when it still fails too often. The caller holds the lock.
+ */
+function releaseAnsweredBlocks(projectId: string): void {
+  const blocked = listImprovementTasks("queued").filter((task) => task.dispatchState === "blocked" && !task.dispatchSessionId && improvementTaskProjectId(task) === projectId);
+  if (!blocked.length) return;
+  const questions = listAttentionItems({ projectIds: [projectId] }).filter((item) => item.kind === "decision" && item.decision?.action.type === "dispatch_tasks");
+  for (const task of blocked) {
+    const about = questions.filter((item) => item.decision!.action.type === "dispatch_tasks" && item.decision!.action.taskIds.includes(task.id));
+    if (about.some((item) => item.status === "open" || answerMayBeInProgress(item))) continue;
+    // "Not now" on a budget question is no answer about the block. A withdrawn question got none.
+    const asked = about.filter((item) => item.decision!.ruleId !== "spend");
+    const last = asked.flatMap((item) => item.decision!.answer ?? []).sort((a, b) => a.answeredAt.localeCompare(b.answeredAt)).at(-1);
+    if (!asked.length || (last && last.optionId !== "approve")) continue;
+    patchImprovementTask(task.id, { dispatchState: undefined });
+    logger.warn("a blocked task had no open question; it goes back to the queue", { projectId, taskId: task.id });
+  }
+}
+
 /** Clears planning marks that no live batch owns (the app restarted while they were planned). The caller holds the lock. */
 function clearStalePlanningMarks(projectId: string): void {
   const live = taskIdsBeingPlanned(projectId);
@@ -1671,6 +1757,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     recordWaitingBatches(projectId, []);
     return { status: "waiting", reason: "new work is paused for this project", code: "paused" };
   }
+  releaseAnsweredBlocks(projectId);
   try {
     // Merged designs become slice tasks before the queue is read, so a slice can be planned in this pass.
     createDesignSlices(projectId, { mode: deps.gitMode });
@@ -1719,8 +1806,9 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   const asked: ImprovementTask[] = [];
   for (const task of queued) {
     if ((task.dispatchAttempts ?? 0) >= max || failureCount("task", task.id) >= max) {
-      patchImprovementTask(task.id, { dispatchState: "blocked" });
-      const { item } = requestDecision({
+      // Every earlier question about it was answered or withdrawn, or the task would not be here: it is blocked anew. It is
+      // marked after asking, so it cannot be blocked without a question.
+      const { item } = requestDecisionAgain({
         projectId,
         dedupeKey: `escalate:task:${task.id}`,
         title: `Work keeps failing: ${task.description.slice(0, 80)}`,
@@ -1732,8 +1820,10 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
         ],
         ruleId: "escalation",
         action: { type: "dispatch_tasks", taskIds: [task.id] },
+        taskTexts: textsOf([task]),
         basis: { reason: "Work on this improvement failed too often for the app to try again on its own." }
       });
+      patchImprovementTask(task.id, { dispatchState: "blocked" });
       decisionIds.push(item.id);
       continue;
     }
@@ -1881,7 +1971,11 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
     const requeues = batch.tasks.reduce((total, task) => total + getAutopilotCounter(requeuedKey(task.id)), 0);
     // After "Not now" on a budget question the earlier "Start the work" answer is used up: the count makes a new question.
     const budgetHolds = ids.reduce((total, id) => total + failureCount("spend_hold", id), 0);
-    const { item } = requestDecision({
+    // Its "Start the work" may have been answered already: the budget question starts it.
+    const spendQuestion = findOpenSpendQuestion(projectId, (action) => action.type === "dispatch_tasks" && action.taskIds.some((id) => ids.includes(id)));
+    // Still waiting here some time after "Start the work" means that start ended without a session (a failed plan, a
+    // pause, a restart), so the answer is used up.
+    const item = spendQuestion ?? requestDecisionAgain({
       projectId,
       // A task a person kept or requeued may have dropped out of the earlier answer: ask once more.
       dedupeKey: `dispatch:${ids.join(",")}${batch.tasks.some((task) => task.triageKept) ? ":kept" : ""}${budgetHolds ? `:budget${budgetHolds}` : ""}${attempts ? `:again${attempts}` : ""}${requeues ? `:requeued${requeues}` : ""}`,
@@ -1896,8 +1990,9 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
       ],
       ruleId: gate.ruleId,
       action: { type: "dispatch_tasks", taskIds: ids },
+      taskTexts: textsOf(batch.tasks),
       basis: { reason: gate.reason }
-    });
+    }, { mayBeInProgress: true }).item;
     decisionIds.push(item.id);
   }
   if (decisionIds.length) {
@@ -2043,9 +2138,25 @@ export function releaseRejectedSession(sessionId: string, actorUserId: string, n
 
 /**
  * Continues a dispatch a person approved: the task_dispatch gate is skipped, the plan gate still applies, and the budget is
- * checked unless going over it was allowed.
+ * checked unless going over it was allowed. `tryAgain`: the answer was to "Work keeps failing"; only that one clears the
+ * count of failures, so approving a repeated start cannot keep work from reaching the limit. A task that changed since
+ * the question was raised is not started on the answer: it goes back to the gates of a pass.
  */
-export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDeps = {}): Promise<DispatchResult> {
+export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDeps = {}, approval: StartAnswer & { tryAgain?: boolean } = {}): Promise<DispatchResult> {
+  const unblock = (task: ImprovementTask) => {
+    if (changedSinceAsked(task, approval)) {
+      if (task.dispatchState === "blocked") patchImprovementTask(task.id, { dispatchState: undefined });
+      return;
+    }
+    patchImprovementTask(task.id, {
+      dispatchState: undefined,
+      holdUntil: undefined,
+      holdReason: undefined,
+      startApproval: approvalOf(task, approval),
+      ...(approval.tryAgain ? { dispatchAttempts: 0 } : {})
+    });
+    if (approval.tryAgain) clearFailures("task", task.id);
+  };
   const first = taskIds.map((id) => getImprovementTask(id)).find((task) => task?.status === "queued");
   const projectId = first ? improvementTaskProjectId(first) : undefined;
   if (!projectId) {
@@ -2053,6 +2164,14 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
   }
   // New work is paused: the tasks stay queued, and the dispatcher takes them up when the pause ends.
   if (isDispatchPaused(projectId)) {
+    // A pass looks at no blocked task, so the answer unblocks it now. Any other hold stays. The approval waits with the
+    // tasks until the pause ends.
+    for (const id of taskIds) {
+      const task = getImprovementTask(id);
+      if (task?.status !== "queued" || task.dispatchSessionId || task.dispatchState === "declined" || task.dispatchState === "planning") continue;
+      if (task.dispatchState === "blocked") unblock(task);
+      else patchImprovementTask(id, { startApproval: approvalOf(task, approval) });
+    }
     return { status: "waiting", reason: "new work is paused for this project; the tasks stay queued", code: "paused" };
   }
   // The tasks are chosen and marked under the lock; the planning, which takes minutes, runs after it is let go.
@@ -2077,11 +2196,11 @@ export async function dispatchApprovedTasks(taskIds: string[], deps: DispatchDep
       }
       return { status: "idle", reason: "the tasks are no longer queued" } satisfies DispatchResult;
     }
-    for (const task of tasks) {
-      patchImprovementTask(task.id, { dispatchState: undefined, dispatchAttempts: 0, holdUntil: undefined, holdReason: undefined });
-      clearFailures("task", task.id);
+    for (const task of tasks) unblock(task);
+    const fresh = tasks.filter((task) => !changedSinceAsked(task, approval)).map((task) => getImprovementTask(task.id)!);
+    if (!fresh.length) {
+      return { status: "waiting", reason: "the work changed after the question was asked, so the answer was not used", code: "held" } satisfies DispatchResult;
     }
-    const fresh = tasks.map((task) => getImprovementTask(task.id)!);
     // Planned without the lock, approved work takes a planning slot like a pass's batch (planOutsideLock), so a pass
     // meanwhile cannot plan past the session limit. A person's approval may still go over it: the slot is counted, not
     // required.
@@ -2108,7 +2227,7 @@ export function holdTasksForBudget(projectId: string, taskIds: string[], now: Da
     monthly ? Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1) : Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)
   ).toISOString();
   for (const id of taskIds) {
-    patchImprovementTask(id, { holdUntil: until, holdReason: "spend" });
+    patchImprovementTask(id, { holdUntil: until, holdReason: "spend", startApproval: undefined });
     recordFailure("spend_hold", id);
   }
   return until;
@@ -2116,6 +2235,6 @@ export function holdTasksForBudget(projectId: string, taskIds: string[], now: Da
 
 export function declineTasks(taskIds: string[]): void {
   for (const id of taskIds) {
-    patchImprovementTask(id, { dispatchState: "declined" });
+    patchImprovementTask(id, { dispatchState: "declined", startApproval: undefined });
   }
 }

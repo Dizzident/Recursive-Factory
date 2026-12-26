@@ -3,6 +3,7 @@
  * a question is open. Shown to everyone who passes the project access check (accepted by the project owner,
  * 2026-12-25, it-926), so it carries step names only: no times, titles or decision text.
  */
+import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { findDecisionByKey, getAttentionItem } from "@/lib/mock-db";
 import { oneLine } from "@/lib/playbooks/text";
@@ -41,7 +42,11 @@ function heldMergeQuestion(session: Session): Question {
 function stepQuestion(session: Session, run: WorkflowRun, step: StepDefinition): Question {
   if (step.uses === "delivery.integrate") return heldMergeQuestion(session);
   const decisionId = run.states[step.id].ref?.decisionId;
-  return decisionId ? questionState(getAttentionItem(decisionId), session.projectId) : "none";
+  if (!decisionId) return "none";
+  const item = getAttentionItem(decisionId);
+  const state = questionState(item, session.projectId);
+  // One whose answer could not be carried out is asked again under a later key; the step keeps the first.
+  return state === "closed" ? questionState(latestQuestion(session.projectId, item!.decision!.dedupeKey).latest, session.projectId) : state;
 }
 
 /**
