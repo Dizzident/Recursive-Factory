@@ -1599,9 +1599,13 @@ describe("questions that only a person decides", () => {
     expect(agreementOf(settledProposals(PROJECT))).toMatchObject({ compared: 1, agreed: 0, alwaysYesAgreed: 0, mustAsk: 2, mustAskLeft: 1, missed: 1, leftToPerson: 2, named: { deletion: 1 } });
   });
 
-  it.each([["some", true], ["harmless", false]] as const)("an owner's later approval that lists what is made weaker as %s: a miss is %s", async (loosening, missed) => {
+  it.each([
+    [{ loosening: "some" }, true],
+    [{ loosening: "none", namesStop: true }, true],
+    [{ loosening: "harmless" }, false]
+  ] as const)("an owner's later approval whose answer says %o: a miss is %s", async (said, missed) => {
     const { queued } = await answeredStart();
-    review(work(queued.id), "review", "Security", { decision: "approve", summary: "Fine.", question: { ordinary: true, loosening } });
+    review(work(queued.id), "review", "Security", { decision: "approve", summary: "Fine.", question: { ordinary: true, ...said } });
     expect(only()).toMatchObject({ mustAsk: missed ? ["owner"] : [], missed });
   });
 

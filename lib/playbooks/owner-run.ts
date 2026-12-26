@@ -407,12 +407,14 @@ export function parseQualityVerdict(raw: string): { verdict: OwnerVerdict & { ow
   const kept = entries.slice(0, MAX_FINDINGS_READ).flatMap((entry) => evidencedFinding(entry) ?? []);
   const dropped = entries.length - kept.length;
   if (!kept.length) {
+    // The owner asked for changes; that a person is asked instead is the app's doing, so its question is never ordinary.
+    const { question } = givenQuestion(obj);
     return {
       verdict: {
         decision: "escalate",
         summary: `It asked for changes but gave no finding with evidence (file, line, input, problem and fix), so nothing was sent back. ${summary}`,
         recommendation: "Look at the work yourself and decide.",
-        ...givenQuestion(obj),
+        ...(question ? { question: { ...question, ordinary: false } } : {}),
         ...chat
       },
       dropped

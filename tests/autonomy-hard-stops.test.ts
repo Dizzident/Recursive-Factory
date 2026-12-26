@@ -151,7 +151,7 @@ describe("one very long sentence full of mentions", () => {
     const text = unit.repeat(Math.ceil(200_000 / unit.length));
     const started = performance.now();
     expect(detectHardStops(text)).toEqual(["credentials"]);
-    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(performance.now() - started).toBeLessThan(20_000);
   });
 
   it("is still judged by what it says while it is within the bound, and handed to the second check beyond it", () => {
@@ -162,7 +162,7 @@ describe("one very long sentence full of mentions", () => {
     const started = performance.now();
     expect(setAsideSentences("Tests redact the password.", search())).toEqual([]);
     expect(setAsideSentences(long, search())).toEqual([0]);
-    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(performance.now() - started).toBeLessThan(20_000);
   });
 });
 

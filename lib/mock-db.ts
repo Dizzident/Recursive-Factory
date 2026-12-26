@@ -5544,7 +5544,8 @@ const MAX_ATTENTION_KEY_CHARS = 64;
  * A playbook's refresh shows the newest text and keeps the replaced one in `history`; the app's own keyless alerts (no
  * `sourcePlaybookId`) are overwritten as before. `createdAt` stays and severity never drops.
  *
- * `key` and `adoptItemId` are for the disk alert (`lib/maintenance/disk-alert.ts`) and are ignored on a playbook's call
+ * `key` is for the disk alert (`lib/maintenance/disk-alert.ts`) and the notice about a stored Claude login
+ * (`lib/claude/one-shot-login.ts`), `adoptItemId` for the disk alert. Both are ignored on a playbook's call
  * or an app notice. A keyed call never folds by title alone: it folds into the open app alert with the same key, or
  * into the keyless `adoptItemId` item with the same title, and keeps the replaced wording in `history`. A keyless call
  * never folds into a keyed item.

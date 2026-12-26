@@ -85,7 +85,8 @@ const MAX_REDACTION_PASSES = 20;
 /**
  * Removes secrets from free text before it is placed in a prompt. Defence in depth: logs are already redacted by key.
  * What a pass leaves can hold a match of its own ("Authorization: [REDACTED] password: ..."), so it is read again until
- * nothing changes: redacting the result once more then changes nothing.
+ * nothing changes, at most MAX_REDACTION_PASSES times: redacting the result once more then changes nothing (no text is
+ * known that needs more).
  */
 export function redactText(text: string): string {
   let result = text;
