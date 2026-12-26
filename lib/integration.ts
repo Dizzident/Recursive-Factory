@@ -78,6 +78,19 @@ const TRUE_HISTORY_CONFIG = onCommandLine([
   "maintenance.auto=false",
   "gc.auto=0"
 ]);
+
+/**
+ * The git the app's record writer reads and writes with (lib/records/write.ts): the integration checkout's git without
+ * replace refs, commit-graph or grafts (`GIT_GRAFT_FILE=/dev/null`), so which entries landed and what came in by hand are
+ * read from the commits themselves. A shallow file has no such switch; the merge looks for one again before writing.
+ */
+export function recordsGit(projectId: string, cwd: string, mode?: GitRuntimeMode): (args: string[], input?: string) => string | undefined {
+  return (args, input) => {
+    const result = runGit({ projectId, cwd, args: [...TRUE_HISTORY_CONFIG, ...args], input, mode, env: { GIT_GRAFT_FILE: "/dev/null" } });
+    return result.ok ? result.value.stdout : undefined;
+  };
+}
+
 /**
  * The merge's settings that decide how files combine, given on the command line so that config an agent can write does
  * not. What a command-line value cannot replace (drivers, merge options) is refused first (`findMergeOverrides`).
@@ -1001,8 +1014,10 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
   }
   // The branch as merged is the merge's second parent (`--no-ff`); the branch ref itself can have moved during the checks.
-  const branchTip = mode === "mock" ? undefined : readGit(["rev-parse", "--verify", `${mergedCommit}^2^{commit}`])?.trim();
-  const records = mode === "mock" ? undefined : startRecords({ projectId, git: readGit, before, mergeCommit: mergedCommit!, session, facts: { kind: "app", mergeCommit: mergedCommit, before, branchTip, checks: checked, keptBoth, changed: changedFiles(readGit, before, mergedCommit!) } });
+  // History as the commits have it: an agent can write a grafts file at any time, also after the look above.
+  const historyGit = recordsGit(projectId, path, mode);
+  const branchTip = mode === "mock" ? undefined : historyGit(["rev-parse", "--verify", `${mergedCommit}^2^{commit}`])?.trim();
+  const records = mode === "mock" ? undefined : startRecords({ projectId, git: historyGit, before, mergeCommit: mergedCommit!, session, facts: { kind: "app", mergeCommit: mergedCommit, before, branchTip, checks: checked, keptBoth, changed: changedFiles(historyGit, before, mergedCommit!) } });
   const newHead = records?.target ?? mergedCommit;
   if (mode !== "mock") {
     // Moves the branch only if it is still where the merge started, and only to the commit that was reviewed and tested

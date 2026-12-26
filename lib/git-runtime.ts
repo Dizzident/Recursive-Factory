@@ -121,14 +121,15 @@ function isNetworkCommand(args: string[]): boolean {
   return NETWORK_COMMANDS.has(args[0]) || (args[0] === "submodule" && (args[1] === "add" || args[1] === "update"));
 }
 
-function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number } = {}) {
+function spawnCheckoutGit(projectId: string, cwd: string, args: string[], options: { input?: string; stdoutFd?: number; timeoutMs?: number; env?: Record<string, string> } = {}) {
+  const { env, ...rest } = options;
   return runAsProjectUser({
     projectId,
     command: "git",
     args: [...HARDENING_ARGS, ...args],
     cwd,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    ...options
+    env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" },
+    ...rest
   });
 }
 
@@ -167,6 +168,8 @@ export function runGit(input: {
   /** Kills git after this long, and the call fails. Without it there is no limit. */
   timeoutMs?: number;
   mode?: GitRuntimeMode;
+  /** Extra variables for git, for example `GIT_GRAFT_FILE=/dev/null` to read history without grafts. */
+  env?: Record<string, string>;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   return runGitCommand(input);
 }
@@ -268,6 +271,7 @@ function runGitCommand(input: {
   input?: string;
   timeoutMs?: number;
   mode?: GitRuntimeMode;
+  env?: Record<string, string>;
 }): RuntimeResult<{ stdout: string; stderr: string }> | RuntimeFailure {
   const mode = resolveMode(input.mode);
   if (mode === "mock") {
@@ -278,7 +282,7 @@ function runGitCommand(input: {
     return { ok: false, error: "git_failure", errorDescription: `"git ${input.args[0]}" cannot run in a checkout.` };
   }
 
-  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs });
+  const processResult = spawnCheckoutGit(input.projectId, input.cwd, input.args, { input: input.input, timeoutMs: input.timeoutMs, env: input.env });
   if (processResult.error || processResult.status !== 0) {
     const stderr = (processResult.stderr || "").trim();
     const stdout = (processResult.stdout || "").trim();

@@ -132,13 +132,19 @@ export function commitFiles(git: RecordGit, parent: string, files: readonly Gene
 const subjectOf = (git: RecordGit, commit: string) => redactText(git(["--no-replace-objects", "log", "-1", "--format=%s", commit])?.trim() ?? "").slice(0, MAX_SUBJECT);
 
 /** The session whose merge a commit is, by the app's records or by the branch the commit merged. */
-function sessionOfMerge(git: RecordGit, projectId: string, commit: string, second: string | undefined): Session | undefined {
+function sessionOfMerge(git: RecordGit, projectId: string, commit: string, second: string | undefined): { session: Session; byBranch: boolean } | undefined {
   const sessions = listSessionsForProject(projectId);
   const recorded = sessions.find((session) => session.integrationState?.mergedCommit === commit);
-  if (recorded || !second) return recorded;
+  if (recorded) return { session: recorded, byBranch: false };
+  if (!second) return undefined;
   const branches = git(["for-each-ref", "--format=%(refname)", "--points-at", second, "refs/heads/rf/"])?.split("\n").map((line) => line.trim()) ?? [];
-  return sessions.find((session) => branches.includes(`refs/heads/${session.branchName ?? `rf/session-${session.id}`}`));
+  const found = sessions.filter((session) => branches.includes(`refs/heads/${session.branchName ?? `rf/session-${session.id}`}`));
+  // An agent can point its own branch at any commit: with more than one candidate none is named.
+  return found.length === 1 ? { session: found[0], byBranch: true } : undefined;
 }
+
+/** Said of a hand merge whose session was found only by a branch, which an agent can move. */
+const BY_BRANCH = "only by its branch pointing at the merged commit; an agent can move its branch, so this does not prove whose work it is";
 
 /**
  * Entries for what reached rf/integration since the app's last entry other than through its own merges: a merge by hand,
@@ -167,9 +173,11 @@ function outsideEntries(git: RecordGit, projectId: string, before: string, basel
   const direct: string[] = [];
   for (const [commit, , second] of commits.slice(0, MAX_OUTSIDE_COMMITS)) {
     if (!SHA.test(commit ?? "")) continue;
-    const session = second ? sessionOfMerge(git, projectId, commit, second) : undefined;
-    if (session) {
-      make(session.id, session.id, sessionFields(session, { kind: "outside", mergeCommit: commit, branchTip: second }, []), commit);
+    const found = second ? sessionOfMerge(git, projectId, commit, second) : undefined;
+    if (found) {
+      const { session } = found;
+      const fields = sessionFields(session, { kind: "outside", mergeCommit: commit, branchTip: second }, []);
+      make(session.id, session.id, found.byBranch ? [...fields, { label: "Session found", value: { plain: BY_BRANCH } }] : fields, commit);
     } else direct.push(`${commit} ${second ? "(a merge)" : "(a commit)"}: ${subjectOf(git, commit)}`);
   }
   if (direct.length || commits.length > MAX_OUTSIDE_COMMITS) {

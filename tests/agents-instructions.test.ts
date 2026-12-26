@@ -208,7 +208,7 @@ describe("AGENTS.md session rules", () => {
 
   it("keeps plan edits to the session's own task and leaves the status part to the app", () => {
     expect(sessionSection()).toContain(
-      "In `IMPLEMENTATION_PLAN.md`, never edit the status part between the app's markers: the app writes it from its task records at each merge, and refuses a branch that changes it. Change only your own task's lines and record new work as new lines;",
+      "In `IMPLEMENTATION_PLAN.md`, never edit the status part between the app's markers, hide it or add another status heading: the app writes it from its task records at each merge, and refuses a branch that changes it. Change only your own task's lines and record new work as new lines;",
     );
     expect(sessionSection()).not.toContain("The file is union-merged");
   });

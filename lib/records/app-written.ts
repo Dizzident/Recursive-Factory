@@ -95,6 +95,31 @@ function appPart(text: string | undefined): string | null {
   return `malformed:${content.slice(first, last)}`;
 }
 
+const FENCE = /^ {0,3}(`{3,}|~{3,})/;
+const STATUS_HEADING = /^ {0,3}#{1,6}\s.*status/i;
+
+/**
+ * Whether the text above the status block leaves it inside a code fence or an HTML comment, where a reader would see it
+ * as code or not at all. Read the way CommonMark opens and closes fences (a closing fence of the same character, at
+ * least as long) and comments.
+ */
+function statusHidden(text: string): boolean {
+  const above = text.slice(0, text.indexOf(STATUS_START));
+  let fence: string | undefined;
+  for (const line of above.split("\n")) {
+    const match = FENCE.exec(line);
+    if (!match) continue;
+    if (fence === undefined) fence = match[1];
+    else if (match[1][0] === fence[0] && match[1].length >= fence.length && /^\s*$/.test(line.trim().slice(match[1].length))) fence = undefined;
+  }
+  return fence !== undefined || above.lastIndexOf("<!--") > above.lastIndexOf("-->");
+}
+
+/** Status headings outside the app's block: a forged one would be read first. */
+function statusHeadingsOutside(text: string, block: string): number {
+  return text.replace(block, "").split("\n").filter((line) => STATUS_HEADING.test(line)).length;
+}
+
 export type AppWrittenCheck = { ok: true } | { ok: false; paths: string[] } | { ok: false; unreadable: string };
 
 /**
@@ -112,6 +137,14 @@ export function appWrittenChanges(git: ReadGit, before: string, merged: string):
   if (blockBefore !== blockAfter) paths.push(`${PLAN_FILE} (the part between the app's status markers)`);
   // The app writes only an ordinary file: another mode would stop it from writing the status again.
   else if (blockBefore !== null && planBefore && planAfter && planBefore.mode !== planAfter.mode) paths.push(`${PLAN_FILE} (its mode)`);
+  // The block itself unchanged, but hidden by what is above it, or a status heading added beside it.
+  if (blockBefore === blockAfter && planAfter && typeof statusBlock(planAfter.text) === "string" && statusBlock(planAfter.text) !== "malformed") {
+    const block = statusBlock(planAfter.text) as string;
+    const hiddenNow = statusHidden(planAfter.text) && !(planBefore && statusHidden(planBefore.text));
+    const forged = statusHeadingsOutside(planAfter.text, block) > (planBefore ? statusHeadingsOutside(planBefore.text, block) : 0);
+    if (hiddenNow) paths.push(`${PLAN_FILE} (a code fence or comment above the app's status part hides it)`);
+    if (forged) paths.push(`${PLAN_FILE} (a status heading added outside the app's status part)`);
+  }
   return paths.length ? { ok: false, paths: [...new Set(paths)] } : { ok: true };
 }
 
@@ -120,6 +153,6 @@ export function appWrittenHandBack(paths: readonly string[]): string {
   return [
     "Your branch changes files that only the app writes, so it was not merged:",
     ...paths.map((path) => `- ${path}`),
-    `Undo those changes: restore each file to its version on rf/integration (\`git checkout rf/integration -- <path>\`, or remove a file you added) and commit, then merge rf/integration again. The app writes ${APP_LOG}, the indexes ${GAPS_INDEX} and ${DECISIONS_INDEX}, and the status part of ${PLAN_FILE} itself, from its records, at each merge. ${FROZEN_CHANGE_LOG} is history and is frozen: name each loosening under \`Loosenings:\` in your final report instead of writing a change-log line.`
+    `Undo those changes: restore each file to its version on rf/integration (\`git checkout rf/integration -- <path>\`, or remove a file you added) and commit, then merge rf/integration again. The app writes ${APP_LOG}, the indexes ${GAPS_INDEX} and ${DECISIONS_INDEX}, and the status part of ${PLAN_FILE} itself (nothing above it may hide it in a code fence or comment, and no other status heading may be added), from its records, at each merge. ${FROZEN_CHANGE_LOG} is history and is frozen: name each loosening under \`Loosenings:\` in your final report instead of writing a change-log line.`
   ].join("\n");
 }

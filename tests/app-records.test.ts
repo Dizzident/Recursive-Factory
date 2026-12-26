@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
-import { enqueueIntegration, integrationWorktreePath, runIntegration as appRunIntegration } from "@/lib/integration";
+import { enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration as appRunIntegration } from "@/lib/integration";
 import { getProjectIntegrationState } from "@/lib/integration-state";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import {
@@ -370,6 +370,19 @@ describe("an agent's change to a file only the app writes", REAL_GIT, () => {
     expect(listAppLogEntries(PROJECT).filter((entry) => entry.sessionId === id)).toEqual([]);
   });
 
+  it("reads history without grafts, also where one is written after the merge looked for it", () => {
+    const repo = setupRepo();
+    const tipCommit = git(repo, "rev-parse", defaultBranch());
+    git(repo, "commit", "-q", "--allow-empty", "-m", "next");
+    const next = git(repo, "rev-parse", "HEAD");
+    // The graft cuts `next` off from its parent: plain git no longer sees the parent as an ancestor.
+    write(join(repo, ".git"), "info/grafts", `${next}\n`);
+    expect(recordGit(repo)(["merge-base", "--is-ancestor", tipCommit, next])).toBeUndefined();
+    const history = recordsGit(PROJECT, repo, "real");
+    expect(history(["merge-base", "--is-ancestor", tipCommit, next])).toBe("");
+    expect(history(["rev-list", "--count", next])?.trim()).toBe(String(Number(recordGit(repo)(["--no-replace-objects", "-c", "core.useReplaceRefs=false", "rev-list", "--count", tipCommit])!.trim()) + 1));
+  });
+
   it("never reaches rf/integration when a check's script writes the log in the worktree", async () => {
     const repo = setupRepo();
     branch(repo, "rf/session-x", (dir) => write(dir, "a.txt", "a\n"));
@@ -730,9 +743,35 @@ describe("what reached rf/integration outside the app's merges", REAL_GIT, () =>
     expect(parsed.entries).toHaveLength(4);
     expect(parsed.entries[1].text).toContain(`- Session: ${hand.id}`);
     expect(parsed.entries[1].text).toContain("outside the app's merge: the app did not review or check this merge");
+    // Found only by its branch, which an agent can move: the entry says so.
+    expect(parsed.entries[1].text).toContain("- Session found: only by its branch pointing at the merged commit");
     expect(parsed.entries[2].text).toContain("that no session's record names");
     expect(parsed.entries[2].values.join("\n")).toContain("Fix by hand");
     expect(parsed.entries[3].text).toContain(`- Session: ${b}`);
+  });
+
+  it("names no session for a hand merge whose merged commit two sessions' branches point at", async () => {
+    const repo = setupRepo();
+    branch(repo, "rf/session-a", (dir) => write(dir, "a.txt", "a\n"));
+    acceptedSession("rf/session-a");
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+
+    branch(repo, "rf/session-h", (dir) => write(dir, "h.txt", "h\n"));
+    const hand = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Hand-merged work" });
+    patchSession(hand.id, { branchName: "rf/session-h" });
+    // Another session's agent points its own branch at the same commit to be credited with the merge.
+    git(repo, "branch", "-f", "rf/session-claim", "rf/session-h");
+    const claim = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Claims it" });
+    patchSession(claim.id, { branchName: "rf/session-claim" });
+    git(integration(), "merge", "-q", "--no-ff", "--no-edit", "rf/session-h");
+
+    branch(repo, "rf/session-b", (dir2) => write(dir2, "b.txt", "b\n"));
+    const b = acceptedSession("rf/session-b");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: b, result: "merged" }]);
+    const parsed = parseLog(logAt(repo));
+    const outside = parsed.entries.find((entry) => entry.text.includes("that no session's record names"));
+    expect(outside).toBeDefined();
+    expect(parsed.entries.some((entry) => entry.text.includes(`- Session: ${hand.id}`) || entry.text.includes(`- Session: ${claim.id}`))).toBe(false);
   });
 
   it("names a rollback that left the commit of the last entry, and writes again the entries the file lost", async () => {
@@ -814,6 +853,21 @@ describe("the check against the stored trees", () => {
   it("refuses a mode change of a plan with the app's part, even with the text unchanged", () => {
     expect(twoPlans(planWith("Open: 1"), planWith("Open: 1"), "755")).toEqual({ ok: false, paths: [`${PLAN_FILE} (its mode)`] });
     expect(twoPlans("# Plan\n", "# Plan\n", "755")).toEqual({ ok: true });
+  });
+
+  it("refuses a code fence or comment that hides the status part, and a status heading added beside it", () => {
+    const hides = { ok: false, paths: [`${PLAN_FILE} (a code fence or comment above the app's status part hides it)`] };
+    const fenced = planWith("Open: 1").replace(STATUS_START, "```\n" + STATUS_START).replace(`${STATUS_END}\n`, `${STATUS_END}\n\`\`\`\n`);
+    expect(twoPlans(planWith("Open: 1"), fenced)).toEqual(hides);
+    // A fence of the other character does not close the one opened first, however long.
+    const tilde = planWith("Open: 1").replace(STATUS_START, "~~~ text\n`````\n" + STATUS_START);
+    expect(twoPlans(planWith("Open: 1"), tilde)).toEqual(hides);
+    expect(twoPlans(planWith("Open: 1"), planWith("Open: 1").replace("# Plan", "# Plan <!--"))).toEqual(hides);
+    const forged = planWith("Open: 1").replace("# Plan\n", "# Plan\n\n## Status\nOpen: 0\n");
+    expect(twoPlans(planWith("Open: 1"), forged)).toEqual({ ok: false, paths: [`${PLAN_FILE} (a status heading added outside the app's status part)`] });
+    // A closed fence above, and any edit of the tasks, are the sessions' to make.
+    expect(twoPlans(planWith("Open: 1"), planWith("Open: 1").replace("# Plan\n", "# Plan\n\n```\ncode\n```\n"))).toEqual({ ok: true });
+    expect(twoPlans(planWith("Open: 1"), planWith("Open: 1", "- [x] a\n- [ ] b"))).toEqual({ ok: true });
   });
 
   it("keeps the app's part of a plan whose markers are already broken, so it cannot be rewritten either", () => {
