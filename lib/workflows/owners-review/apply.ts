@@ -309,8 +309,8 @@ function createTask(context: ApplyContext, entry: Resolved, result: Applied): vo
     reviewKey: key,
     askBeforeStart: askBeforeStart ?? findLeftOut(run.projectId, title)?.askBeforeStart
   });
-  settleLeftOut(run.projectId, title);
   if (task) {
+    settleLeftOut(run.projectId, title, owner.id);
     result.created.push(task.id);
     if (daily) countOwnerTask(run.projectId);
   } else result.skipped.push(`${entry.ref}: an open task with this title exists`);
