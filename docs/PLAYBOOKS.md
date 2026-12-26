@@ -20,7 +20,7 @@ stopped_timeout`), the version number it ran with, turns used, an optional grade
 error, the Claude session id. History is kept and shown on the playbook page.
 
 **AttentionItem** (the inbox): raised by runs for things a human should look at. Severity `info | warning | critical`,
-title, detail, recommendation, link to the run report, status `open | acknowledged | dismissed`. The top navigation shows
+title, detail, recommendation, link to the run report, status `open | acknowledged | dismissed | cleared` (closed by the app, because its own test shows the condition is over). The top navigation shows
 the open count (admins: all projects; others: projects they are a member of) and the dashboard has a "Needs your
 attention" panel with acknowledge / dismiss. In-app only for now.
 
@@ -154,7 +154,9 @@ orphaned by a restart are failed at boot.
 
 - `attention` findings become attention items, de-duplicated by project + title (case-insensitive) while open, across
   all of the project's playbooks: a repeated finding refreshes the open item instead of piling up, and never lowers its
-  severity.
+  severity. The prompt lists the project's notices: a finding may name one as the same condition (`sameNotice`), and
+  joins it only when the app's own checks find no doubt. `userAction` says what only the account's owner can do
+  (`decisions/0059-notices-by-condition.md`).
 - `improvement` findings become queued improvement tasks (the same records the reflection path creates; source session
   `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
   orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.

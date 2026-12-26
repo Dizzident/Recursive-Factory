@@ -278,7 +278,8 @@ describe("running a playbook", () => {
       const playbook = makePlaybook({ name: `limit ${maxTurns}`, promptTemplate: "x", budget: { maxBudgetUsd: 0.4, maxTurns, timeoutMinutes: 3 } });
       startPlaybookRun(playbook.id, { trigger: "schedule" }, {
         oneShot: async (input) => {
-          prompts.push(`${input.systemPrompt}\n${input.prompt}`);
+          // The second run is also shown the notice the first one raised.
+          prompts.push(`${input.systemPrompt}\n${input.prompt.split("\n\n## Notices from earlier reports")[0]}`);
           return okResult();
         }
       });

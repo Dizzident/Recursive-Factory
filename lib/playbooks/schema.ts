@@ -18,7 +18,9 @@ export const PLAYBOOK_REPORT_SCHEMA = {
           title: { type: "string" },
           detail: { type: "string" },
           recommendation: { type: "string" },
-          kind: { type: "string", enum: ["attention", "improvement", "info"] }
+          kind: { type: "string", enum: ["attention", "improvement", "info"] },
+          sameNotice: { type: "string", description: "Only when the prompt lists notices: the id of the one about exactly the same condition. Leave out when unsure." },
+          userAction: { type: "string", description: "Only when nobody but the account's owner can act (for example a real credential to enter or renew): what they must do. Name the setting, never a value." }
         },
         required: ["severity", "title", "detail", "recommendation", "kind"]
       }
@@ -153,6 +155,7 @@ function parseTriage(raw: unknown): ReportedTriageItem[] | undefined {
 const MAX_FINDINGS = 25;
 const SEVERITIES = ["info", "warning", "critical"];
 const KINDS = ["attention", "improvement", "info"];
+const NOTICE_ID = /^at-[0-9a-f]{12}$/;
 const HEALTH = ["ok", "degraded", "failing"];
 
 function text(value: unknown, max: number): string {
@@ -199,7 +202,9 @@ export function parsePlaybookReport(raw: string, owner?: Pick<Playbook, "ownedPa
       title,
       detail: text(item.detail, 4000),
       recommendation: text(item.recommendation, 4000),
-      kind: KINDS.includes(String(item.kind)) ? (item.kind as PlaybookFinding["kind"]) : "info"
+      kind: KINDS.includes(String(item.kind)) ? (item.kind as PlaybookFinding["kind"]) : "info",
+      ...(NOTICE_ID.test(text(item.sameNotice, 40)) ? { sameNotice: text(item.sameNotice, 40) } : {}),
+      ...(text(item.userAction, 500) ? { userAction: text(item.userAction, 500) } : {})
     });
   }
   const report: PlaybookReport = { summary, health: obj.health as PlaybookReport["health"], findings };

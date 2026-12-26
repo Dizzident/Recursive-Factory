@@ -116,4 +116,28 @@ describe("Was and Now in the attention panel", () => {
     expect(page).toContain("Was: one ");
     expect(page).not.toContain(token);
   });
+
+  it("shows other reports and what happened to the notice, and keeps both collapsed", () => {
+    const page = html({
+      reports: [{ title: "Disk is short", detail: "Cannot write", severity: "warning", date: "2026-12-02T10:00:00.000Z" }],
+      events: [
+        { at: "2026-12-02T10:00:00.000Z", what: "closed", by: "app", note: "Below 85% again." },
+        { at: "2026-12-03T10:00:00.000Z", what: "reopened", by: "app", note: "It was closed." }
+      ]
+    });
+    expect(page).toContain("Also reported as (1)");
+    expect(page).toContain("Disk is short");
+    expect(page).toContain("Closed by the app • Below 85% again.");
+    expect(page.indexOf("Opened again")).toBeLessThan(page.indexOf("Closed by the app"));
+    expect(page).not.toContain("<details open");
+  });
+
+  it("marks what only the user can do, and shows the Team Manager's suggestion", () => {
+    const notes = new Map([[item.id, { userAction: "Enter GITHUB_CLIENT_SECRET again.", sameAs: { id: "at-2", title: "Secret unreadable" }, nextStep: "Do it today." }]]);
+    const page = renderToStaticMarkup(<AttentionPanel items={[item]} projectNames={new Map()} notes={notes} />);
+    expect(page).toContain("Only you");
+    expect(page).toContain("What you have to do: Enter GITHUB_CLIENT_SECRET again.");
+    expect(page).toContain("same condition as &quot;Secret unreadable&quot;");
+    expect(html({})).not.toContain("Only you");
+  });
 });

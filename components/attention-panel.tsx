@@ -14,37 +14,83 @@ const SEVERITY_STYLES: Record<AttentionItem["severity"], string> = {
 
 const when = (date: string) => date.slice(0, 16).replace("T", " ");
 
+/** What the page knows about an item beside its record. */
+export interface AttentionNote {
+  /** What only the user can do. */
+  userAction?: string;
+  /** The Team Manager's suggestion: a notice it thinks is the same, and a next step. */
+  sameAs?: { id: string; title: string };
+  nextStep?: string;
+}
+
+const EVENT_LABELS = { closed: "Closed", reopened: "Opened again", raised: "Raised" } as const;
+
+/** The reports other playbook runs made of the same condition, and what happened to the notice. */
+function Trail({ item }: { item: AttentionItem }) {
+  const reports = item.reports ?? [];
+  const events = item.events ?? [];
+  return (
+    <>
+      {reports.length ? (
+        <details className="mt-1">
+          <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">Also reported as ({reports.length})</summary>
+          <Wordings versions={reports} />
+        </details>
+      ) : null}
+      {events.length ? (
+        <details className="mt-1">
+          <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">What happened to it ({events.length})</summary>
+          <ul className="mt-2 space-y-2 border-l border-neutral-900 pl-3">
+            {[...events].reverse().map((event, index) => (
+              <li key={`${event.at}-${index}`}>
+                {when(event.at)} • {EVENT_LABELS[event.what]} by {event.by === "app" ? "the app" : event.by} • {event.note}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
+    </>
+  );
+}
+
+function Wordings({ versions }: { versions: AttentionVersion[] }) {
+  return (
+    <ul className="mt-2 space-y-2 border-l border-neutral-900 pl-3">
+      {[...versions].reverse().map((version, index) => (
+        <li key={`${version.date}-${index}`}>
+          <p className="text-text">
+            {when(version.date)} • {version.severity} • {version.title}
+          </p>
+          <p className="whitespace-pre-line">{version.detail}</p>
+          {version.recommendation ? <p>Next: {version.recommendation}</p> : null}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 /** How often an item was raised, when its text last changed, and the wordings it had before. */
 function Repeats({ item }: { item: AttentionItem }) {
   const seen = item.seenCount ?? 1;
   const history = item.history ?? [];
   const facts = [
-    item.textUpdatedAt ? `Updated ${when(item.textUpdatedAt)} (${item.versionCount ?? history.length + 1} versions)` : "",
+    item.textUpdatedAt && (item.versionCount || history.length) ? `Updated ${when(item.textUpdatedAt)} (${item.versionCount ?? history.length + 1} versions)` : "",
     seen > 1 ? `Seen ${seen} times, last seen ${when(item.lastSeenAt ?? item.updatedAt)}` : ""
   ].filter(Boolean);
-  if (!facts.length) return null;
+  if (!facts.length && !item.reports?.length && !item.events?.length) return null;
   return (
     <div className="mt-2 text-xs text-muted">
-      <p>{facts.join(" • ")}</p>
+      {facts.length ? <p>{facts.join(" • ")}</p> : null}
       {history.length ? (
         <details className="mt-1">
           <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">
             Earlier versions ({history.length}
             {(item.versionCount ?? 1) - 1 > history.length ? ", older ones not kept" : ""})
           </summary>
-          <ul className="mt-2 space-y-2 border-l border-neutral-900 pl-3">
-            {[...history].reverse().map((version, index) => (
-              <li key={`${version.date}-${index}`}>
-                <p className="text-text">
-                  {when(version.date)} • {version.severity} • {version.title}
-                </p>
-                <p className="whitespace-pre-line">{version.detail}</p>
-                {version.recommendation ? <p>Next: {version.recommendation}</p> : null}
-              </li>
-            ))}
-          </ul>
+          <Wordings versions={history} />
         </details>
       ) : null}
+      <Trail item={item} />
     </div>
   );
 }
@@ -76,6 +122,7 @@ export function AttentionPanel({
   returnTo = "/dashboard",
   title = "Needs your attention",
   total,
+  notes,
   children
 }: {
   items: AttentionItem[];
@@ -84,6 +131,7 @@ export function AttentionPanel({
   title?: string;
   /** Open items in all pages, when `items` is one page. Without it `items` is everything and the first 10 are shown. */
   total?: number;
+  notes?: Map<string, AttentionNote>;
   /** Filters above and page links below the items. */
   children?: { filters: ReactNode; pager: ReactNode };
 }) {
@@ -99,17 +147,27 @@ export function AttentionPanel({
         <EmptyState title="All clear" description="No playbook has raised anything for you." />
       ) : (
         <ul className="space-y-3 text-sm">
-          {shown.map((item) => (
+          {shown.map((item) => {
+            const note = notes?.get(item.id);
+            return (
             <li key={item.id} className="border border-neutral-900 bg-black p-3">
               <div className="flex flex-wrap items-center gap-2">
                 <span className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${SEVERITY_STYLES[item.severity]}`}>{item.severity}</span>
+                {note?.userAction ? <span className="border border-warning bg-warning/20 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-warning">Only you</span> : null}
                 <p className="font-semibold text-text">{item.title}</p>
                 <span className="ml-auto text-[10px] uppercase text-muted">
                   {projectNames.get(item.projectId) ?? item.projectId} • {item.createdAt.slice(0, 16).replace("T", " ")}
                 </span>
               </div>
               <Description item={item} />
-              {item.recommendation ? <p className="mt-1 text-xs text-text">Next: {item.recommendation}</p> : null}
+              {note?.userAction ? <p className="mt-1 text-xs text-warning">What you have to do: {note.userAction}</p> : null}
+              {item.recommendation && item.recommendation !== note?.userAction ? <p className="mt-1 text-xs text-text">Next: {item.recommendation}</p> : null}
+              {note?.sameAs || note?.nextStep ? (
+                <p className="mt-1 text-xs text-muted">
+                  Team Manager suggests: {note.sameAs ? `this looks like the same condition as "${note.sameAs.title}". ` : ""}
+                  {note.nextStep}
+                </p>
+              ) : null}
               <Repeats item={item} />
               <div className="mt-3 flex flex-wrap items-center gap-2">
                 <form action={acknowledgeAttentionAction}>
@@ -133,7 +191,8 @@ export function AttentionPanel({
                 ) : null}
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
       {total === undefined && items.length > 10 ? <p className="mt-3 text-xs text-muted">{items.length - 10} more open items.</p> : null}

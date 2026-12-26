@@ -20,3 +20,5 @@
 - Letting an owner's verdict clear the "change-log says weaken or loosen" stop. Not accepted.
 
 **Consequences**: The same problem raised by a playbook under another wording still adds a second item. Volumes on one physical disk that report different device ids (for example btrfs subvolumes) get separate items. Items name volumes, not disks: after a volume's folder moves to another filesystem, an item closed in the last 24 hours can keep the new one quiet at the same or a lower severity (threat-model Known gaps). The app never closes these items, so one can stay open after two filesystems become one, and after a person closes the other it is updated with the same readings. An item keeps its severity when its volumes move apart, so it can show a volume as critical that never was, and closing it keeps that volume quiet up to critical for 24 hours.
+
+**Later**: since `0059-notices-by-condition.md` the app closes a disk item once all its volumes are read below 85% twice, and a return opens the same item again.

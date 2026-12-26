@@ -1,7 +1,8 @@
 /** The "Team Manager" section of the Daily Orchestrator's digest: what was stuck, what was done, what needs a person. */
-import { getImprovementTask, listPlaybooks } from "@/lib/mock-db";
+import { getAttentionItem, getImprovementTask, listPlaybooks } from "@/lib/mock-db";
 import { TEAM_MANAGER_KEYS } from "@/lib/team-manager/gates";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
+import { noticeHints } from "@/lib/notices/user-list";
 import type { Finding } from "@/lib/team-manager/detect";
 import { readState } from "@/lib/team-manager/store";
 import type { PolicyProposalRecord } from "@/lib/team-manager/store";
@@ -44,7 +45,16 @@ export function teamManagerDigestLines(projectId: string, now: Date = new Date()
       ...state.findings.filter((finding) => !handled(finding)).map((finding) => `- ${finding.title}. Recommendation: ${finding.recommendation}`),
       ...open.map((proposal) => `- ${proposal.title} (${proposal.taskId}). Recommendation: the ${proposal.area} owner decides it.`),
       ...state.duplicates.map((note) => `- ${note.taskIds.join(", ")} look like the same work. Recommendation: close all but one (${note.reason || "same text"}).`)
-    ])
+    ]),
+    ...part(
+      "Open notices, as a model sorted them (suggestions; none was changed):",
+      [...noticeHints(projectId)].flatMap(([id, hint]) => {
+        const notice = getAttentionItem(id);
+        // This digest is also read by administrators who are not members.
+        if (!notice || notice.membersOnly) return [];
+        return [`- ${notice.title} (${id})${hint.sameAs ? ` looks like the same condition as ${hint.sameAs.id}` : ""}. ${hint.nextStep ? `Suggested: ${hint.nextStep}` : ""}`.trim()];
+      })
+    )
   ];
   return capText(redactText(lines.map((line) => oneLine(line, 400)).join("\n")), MAX_DIGEST_CHARS, "Team Manager section").split("\n");
 }

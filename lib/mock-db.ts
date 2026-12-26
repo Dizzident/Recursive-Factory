@@ -55,6 +55,7 @@ import type {
   Agent,
   AttentionItem,
   AttentionVersion,
+  NoticeEvent,
   ChangeVersion,
   ClaudeUsageRecord,
   ReflectionRun,
@@ -1005,6 +1006,39 @@ function getSecret(settingKey: string): string | undefined {
     logger.warn("stored secret unreadable with the current APP_ENCRYPTION_KEY; re-enter it", { settingKey, error: serializeError(error) });
     return undefined;
   }
+}
+
+/** A stored value and whether it can be decrypted. Names only: neither the value nor anything about it. */
+export interface StoredSecretState {
+  kind: "setting" | "github";
+  /** The setting's key, or the GitHub organisation. */
+  name: string;
+  /** The account that holds the GitHub connection. */
+  userId?: string;
+  readable: boolean;
+}
+
+/**
+ * Tries to decrypt every stored setting and GitHub token and says which could be read; the decrypted text is dropped at
+ * once. Throws when encryption itself does not work here (for example no key), so that is not taken for a bad record.
+ */
+export function listStoredSecretStates(): StoredSecretState[] {
+  if (decryptSecret(encryptSecret("self-test")) !== "self-test") throw new Error("Encryption does not work.");
+  const readable = (secret: EncryptedSecret) => {
+    try {
+      decryptSecret(secret);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const settings = db().prepare("SELECT setting_key, ciphertext, iv, auth_tag, version FROM secure_settings ORDER BY setting_key").all() as Array<{ setting_key: string; ciphertext: string; iv: string; auth_tag: string; version: number }>;
+  return [
+    ...settings.map((row): StoredSecretState => ({ kind: "setting", name: row.setting_key, readable: readable({ ciphertext: row.ciphertext, iv: row.iv, authTag: row.auth_tag, version: row.version }) })),
+    ...listRecords<StoredGithubAuthorization>(TYPE_GITHUB_AUTH).flatMap((stored): StoredSecretState[] =>
+      stored.accessTokenEncrypted ? [{ kind: "github", name: stored.githubOrg, userId: stored.userId, readable: readable(stored.accessTokenEncrypted) }] : []
+    )
+  ];
 }
 
 function syncParentRepository(project: Project): void {
@@ -5463,10 +5497,28 @@ function earlierVersion(item: AttentionItem): AttentionVersion {
   };
 }
 
-/** A closed item keeps its counts and shown wording, not the earlier ones. */
+/** A closed item keeps its counts and shown wording, not the earlier ones; a keyed one keeps them for its return. */
 function withoutHistory(item: AttentionItem): AttentionItem {
+  if (item.key) return item;
   const { history: _history, seenRunIds: _seenRunIds, ...rest } = item;
   return rest;
+}
+
+const MAX_NOTICE_EVENTS = 20;
+
+/** Adds to what happened to a notice. */
+export function withNoticeEvent(item: AttentionItem, event: NoticeEvent): AttentionItem {
+  return { ...item, events: [...(item.events ?? []), event].slice(-MAX_NOTICE_EVENTS) };
+}
+
+/** A closed notice whose condition came back: open again, with the record of how it was closed. */
+export function reopenedNotice(item: AttentionItem, severity: AttentionItem["severity"], by: string, at: string): AttentionItem {
+  const { closed, acknowledgedByUserId: _closedBy, clearSince: _clearSince, clearedAt: _clearedAt, ...rest } = item;
+  const was = closed ? `It was closed on ${closed.at.slice(0, 16).replace("T", " ")} UTC (${closed.reason})` : `It was ${item.status} on ${item.updatedAt.slice(0, 16).replace("T", " ")} UTC`;
+  return withNoticeEvent(
+    { ...rest, status: "open", severity, textUpdatedAt: at, updatedAt: at },
+    { at, what: "reopened", by, note: `${was} and was ${item.severity} then.` }
+  );
 }
 
 /** A condition key: lowercase words separated by `/`, at most 64 characters, that redaction leaves as it is. */
@@ -5490,6 +5542,9 @@ const MAX_ATTENTION_KEY_CHARS = 64;
  * or an app notice. A keyed call never folds by title alone: it folds into the open app alert with the same key, or
  * into the keyless `adoptItemId` item with the same title, and keeps the replaced wording in `history`. A keyless call
  * never folds into a keyed item.
+ *
+ * A call that would have folded into an item the app itself closed (`cleared`) opens that item again, with what happened
+ * to it; so does a keyed call for the closed `reopenItemId` item with its key. Any other closed item stays closed.
  */
 export function createAttentionItem(input: {
   projectId: string;
@@ -5507,6 +5562,10 @@ export function createAttentionItem(input: {
   key?: string;
   /** A keyless item from before keys existed that a keyed call takes over. */
   adoptItemId?: string;
+  /** The closed item with this call's key that opens again when none is open. */
+  reopenItemId?: string;
+  /** What only the user can do about it, in the app's own words; ignored on a playbook's call. */
+  userAction?: string;
 }): { item: AttentionItem; created: boolean } {
   const timestamp = new Date().toISOString();
   const rawTitle = input.title.trim();
@@ -5526,52 +5585,57 @@ export function createAttentionItem(input: {
     !fromPlaybook && !input.appNotice && input.key && input.key.length <= MAX_ATTENTION_KEY_CHARS && ATTENTION_KEY.test(input.key) && redactText(input.key) === input.key
       ? input.key
       : undefined;
-  const candidates = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter(
-    (item) =>
-      item.status === "open" &&
-      item.kind !== "decision" &&
-      item.projectId === input.projectId &&
-      Boolean(item.membersOnly) === Boolean(input.membersOnly)
+  const inScope = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter(
+    (item) => item.kind !== "decision" && item.projectId === input.projectId && Boolean(item.membersOnly) === Boolean(input.membersOnly)
   );
   const sameTitle = (item: AttentionItem) => item.title.toLowerCase() === title.toLowerCase();
   const ownAlert = (item: AttentionItem) => !item.sourcePlaybookId && !isNotice(item);
-  const duplicate = key
-    ? (candidates.find((item) => ownAlert(item) && item.key === key) ??
-      candidates.find((item) => item.id === input.adoptItemId && ownAlert(item) && !item.key && sameTitle(item)))
-    : candidates.find(
-        (item) =>
-          !item.key &&
-          sameTitle(item) &&
-          Boolean(item.sourcePlaybookId) === fromPlaybook &&
-          (!fromPlaybook || ((Boolean(input.appNotice) || !isNotice(item)) && sameText(item)))
-      );
-  if (duplicate) {
+  const matching = (candidates: AttentionItem[]) =>
+    key
+      ? (candidates.find((item) => ownAlert(item) && item.key === key) ??
+        candidates.find((item) => item.id === input.adoptItemId && ownAlert(item) && !item.key && sameTitle(item)))
+      : candidates.find(
+          (item) =>
+            !item.key &&
+            sameTitle(item) &&
+            Boolean(item.sourcePlaybookId) === fromPlaybook &&
+            (!fromPlaybook || ((Boolean(input.appNotice) || !isNotice(item)) && sameText(item)))
+        );
+  const duplicate = matching(inScope.filter((item) => item.status === "open"));
+  const returning = duplicate
+    ? undefined
+    : ((key ? inScope.find((item) => item.id === input.reopenItemId && ownAlert(item) && item.key === key) : undefined) ??
+      matching(inScope.filter((item) => item.status === "cleared").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))));
+  const earlier = duplicate ?? returning;
+  if (earlier) {
     const severityRank: Record<AttentionItem["severity"], number> = { info: 0, warning: 1, critical: 2 };
-    const severity = severityRank[input.severity] > severityRank[duplicate.severity] ? input.severity : duplicate.severity;
+    const severity = returning || severityRank[input.severity] > severityRank[earlier.severity] ? input.severity : earlier.severity;
+    const { clearSince: _clearSince, ...current } = returning ? reopenedNotice(returning, severity, input.sourcePlaybookId ?? "app", timestamp) : earlier;
     const refreshed: AttentionItem = {
-      ...duplicate,
+      ...current,
       severity,
       detail,
       recommendation,
-      link: input.link ?? duplicate.link,
-      sourceRunId: input.sourceRunId ?? duplicate.sourceRunId,
+      link: input.link ?? earlier.link,
+      sourceRunId: input.sourceRunId ?? earlier.sourceRunId,
+      ...(input.userAction && !fromPlaybook ? { userAction: input.userAction } : {}),
       textRedacted: true,
       updatedAt: timestamp
     };
-    if (fromPlaybook || key) {
+    if (fromPlaybook || key || returning) {
       if (key) refreshed.key = key;
       if (input.appNotice) refreshed.appNotice = true;
-      if (title !== duplicate.title || detail !== duplicate.detail || recommendation !== duplicate.recommendation || severity !== duplicate.severity) {
+      if (title !== earlier.title || detail !== earlier.detail || recommendation !== earlier.recommendation || severity !== earlier.severity) {
         refreshed.title = title;
-        refreshed.history = [...(duplicate.history ?? []), earlierVersion(duplicate)].slice(-MAX_EARLIER_VERSIONS);
-        refreshed.versionCount = (duplicate.versionCount ?? 1) + 1;
+        refreshed.history = [...(earlier.history ?? []), earlierVersion(earlier)].slice(-MAX_EARLIER_VERSIONS);
+        refreshed.versionCount = (earlier.versionCount ?? 1) + 1;
         refreshed.textUpdatedAt = timestamp;
       }
     }
-    if (fromPlaybook) {
-      const seen = duplicate.seenRunIds ?? (duplicate.sourceRunId ? [duplicate.sourceRunId] : []);
+    if (fromPlaybook || returning) {
+      const seen = earlier.seenRunIds ?? (earlier.sourceRunId ? [earlier.sourceRunId] : []);
       if (!input.sourceRunId || !seen.includes(input.sourceRunId)) {
-        refreshed.seenCount = (duplicate.seenCount ?? 1) + 1;
+        refreshed.seenCount = (earlier.seenCount ?? 1) + 1;
         refreshed.lastSeenAt = timestamp;
         if (input.sourceRunId) refreshed.seenRunIds = [...seen, input.sourceRunId].slice(-MAX_SEEN_RUN_IDS);
       }
@@ -5592,6 +5656,7 @@ export function createAttentionItem(input: {
     ...(input.membersOnly ? { membersOnly: true } : {}),
     ...(input.appNotice ? { appNotice: true } : {}),
     ...(key ? { key } : {}),
+    ...(input.userAction && !fromPlaybook ? { userAction: input.userAction } : {}),
     textRedacted: true,
     ...(fromPlaybook && input.sourceRunId ? { seenRunIds: [input.sourceRunId] } : {}),
     status: "open",
@@ -5608,9 +5673,36 @@ export function resolveAttentionItem(itemId: string, status: "acknowledged" | "d
   if (!userId || !item || item.kind === "decision") {
     return undefined;
   }
-  const updated: AttentionItem = { ...withoutHistory(item), status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
+  const at = new Date().toISOString();
+  const reason = `${status} in the app`;
+  const updated: AttentionItem = withNoticeEvent(
+    { ...withoutHistory(item), status, acknowledgedByUserId: userId, closed: { at, by: userId, reason }, updatedAt: at },
+    { at, what: "closed", by: userId, note: reason }
+  );
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
   return updated;
+}
+
+/**
+ * The only way app code changes a stored notice outside `createAttentionItem` and a person's `resolveAttentionItem`
+ * (lib/notices/). It refuses, by throwing, a change to a decision, to what a notice is (project, origin, key, members-only
+ * flag, first date), a lower severity on a notice that is or becomes open, any closed status but "cleared", and a closing with no reason.
+ */
+export function changeNotice(itemId: string, change: (item: AttentionItem) => AttentionItem | undefined): AttentionItem | undefined {
+  const item = getAttentionItem(itemId);
+  if (!item) return undefined;
+  if (item.kind === "decision") throw new Error("A decision is not a notice.");
+  const next = change(item);
+  if (!next) return undefined;
+  const fixed = ["id", "projectId", "kind", "decision", "key", "membersOnly", "sourcePlaybookId", "appNotice", "createdAt"] as const;
+  if (fixed.some((field) => next[field] !== item[field])) throw new Error("A notice keeps what it is.");
+  const rank = { info: 0, warning: 1, critical: 2 } as const;
+  if (next.status === "open" && rank[next.severity] < rank[item.severity]) throw new Error("An open notice's severity is not lowered.");
+  if (next.status !== item.status && next.status !== "open" && !(next.status === "cleared" && item.status === "open" && next.closed?.by === "app" && next.closed.reason.trim())) {
+    throw new Error("The app closes an open notice only as cleared, with a reason.");
+  }
+  upsertRecord(TYPE_ATTENTION_ITEM, itemId, next);
+  return next;
 }
 
 /**
@@ -5620,7 +5712,13 @@ export function resolveAttentionItem(itemId: string, status: "acknowledged" | "d
 export function closeSystemAlert(itemId: string): void {
   const item = getAttentionItem(itemId);
   if (item?.membersOnly && item.kind !== "decision" && item.status === "open") {
-    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...withoutHistory(item), status: "acknowledged", updatedAt: new Date().toISOString() });
+    const at = new Date().toISOString();
+    const reason = "The conversation it names is no longer paused.";
+    upsertRecord(
+      TYPE_ATTENTION_ITEM,
+      itemId,
+      withNoticeEvent({ ...withoutHistory(item), status: "acknowledged", closed: { at, by: "app", reason }, updatedAt: at }, { at, what: "closed", by: "app", note: reason })
+    );
   }
 }
 

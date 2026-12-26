@@ -71,7 +71,7 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 
 ## 4. Stored secrets
 
-- GitHub access tokens and GitHub app settings are encrypted with AES-256-GCM keyed from `APP_ENCRYPTION_KEY` (`lib/security/secrets.ts`); required in production. A development fallback key exists outside production.
+- GitHub access tokens and GitHub app settings are encrypted with AES-256-GCM keyed from `APP_ENCRYPTION_KEY` (`lib/security/secrets.ts`); required in production. A development fallback key exists outside production. Every 10 minutes the app tries to decrypt each stored value (`listStoredSecretStates`, `lib/mock-db.ts`), keeps only whether it could, and raises a notice that names the setting or connection, never a value.
 - `SESSION_SECRET` signs login cookies; required in production (`lib/auth.ts`).
 - User passwords are hashed with scrypt and a per-user salt (`lib/mock-db.ts`). A changed password has at least 12 characters and is not a default.
 - A project's own Claude token is a 0600 file in the project user's home (`lib/claude/oauth-token-store.ts`), readable by that project's agents.

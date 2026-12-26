@@ -21,6 +21,7 @@ import {
   pageInvestigations,
   pageSessions
 } from "@/lib/mock-db";
+import { noticeHints, userActionOf } from "@/lib/notices/user-list";
 import { isSlotReserved, planWaitsForPerson } from "@/lib/parallel/capacity";
 import { sessionStatusLabel, STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
 import { tokensForRuns } from "@/lib/workflows/view/model";
@@ -83,6 +84,8 @@ export default async function DashboardPage({
   };
   const decisions = panel("dec_", "decision", 50);
   const information = panel("att_", "info", 10);
+  const hints = new Map([...new Set(information.page.items.map((item) => item.projectId))].map((projectId) => [projectId, noticeHints(projectId)]));
+  const notes = new Map(information.page.items.map((item) => [item.id, { userAction: userActionOf(item), ...hints.get(item.projectId)?.get(item.id) }]));
   const projectOptions = projects.map((project) => ({ value: project.id, label: project.name }));
   const panelControls = (prefix: "dec_" | "att_", anchor: string, page: { items: unknown[]; nextCursor?: string; prevCursor?: string }) => ({
     filters: (
@@ -164,7 +167,7 @@ export default async function DashboardPage({
         {panelControls("dec_", "#decisions", decisions.page)}
       </DecisionPanel>
 
-      <AttentionPanel items={information.page.items} total={information.total} projectNames={projectNames} title="For your information">
+      <AttentionPanel items={information.page.items} total={information.total} projectNames={projectNames} title="For your information" notes={notes}>
         {panelControls("att_", "#attention", information.page)}
       </AttentionPanel>
 

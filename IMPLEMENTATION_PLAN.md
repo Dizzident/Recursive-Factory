@@ -1322,3 +1322,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] it-1006: the cost summary says that runs with no recorded model are no baseline, and which models still have open tasks
 - [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
 - [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started
+
+## B12: notices belong to a condition (operator, 2026-12-26)
+
+- [x] B12: the app raises, updates and closes notices it can test itself, by key (`lib/notices/checks.ts`, `lib/maintenance/disk-alert.ts`; `docs/decisions/0059-notices-by-condition.md`; `tests/notices.test.ts`)
+- [x] B12: a playbook finding may name the notice it repeats; the app decides and keeps both in doubt (`lib/notices/same-condition.ts`)
+- [x] B12: the Team Manager's existing call sorts open notices as suggestions; the daily digest and the dashboard show what only the user can do (`lib/notices/user-list.ts`)
+- [ ] B12, person: accept or refuse the two weakenings in part named in `docs/security/change-log.md`

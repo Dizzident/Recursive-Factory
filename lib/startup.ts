@@ -7,6 +7,7 @@ import { failInterruptedInvestigations } from "@/lib/claude/investigation";
 import { recoverPendingReflections } from "@/lib/claude/session-reflection";
 import { getDispatchController } from "@/lib/dispatch/controller";
 import { getLogger } from "@/lib/logging/logger";
+import { runNoticeChecks } from "@/lib/notices/checks";
 import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
 import { failOrphanedPlaybookRuns, installOwnerTemplatesForAllProjects, seedPlaybookTemplates } from "@/lib/mock-db";
 import { failInterruptedPlanJobs } from "@/lib/plan-job";
@@ -70,6 +71,17 @@ export function ensureApplicationRuntimeStarted(): void {
     run: async () => {
       void runDiskMaintenance();
       return { status: "success", output: "started in the background" };
+    }
+  });
+  // Raises and closes the notices the app can test itself (stored secrets, the agent host, logins, failed runs). No Claude.
+  registerJob({
+    key: "notice_checks",
+    scheduleKind: "cron",
+    cronExpression: "*/10 * * * *",
+    isEnabled: () => true,
+    run: async () => {
+      const { failed } = await runNoticeChecks();
+      return failed.length ? { status: "failed", error: `could not run: ${failed.join(", ")}` } : { status: "success" };
     }
   });
   // Deletions whose cleanup failed or waited for a background job are finished here and at boot.

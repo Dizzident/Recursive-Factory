@@ -790,6 +790,10 @@ export interface PlaybookFinding {
   detail: string;
   recommendation: string;
   kind: PlaybookFindingKind;
+  /** The notice the report says this is the same condition as. A claim: `lib/notices/findings.ts` decides. */
+  sameNotice?: string;
+  /** What only the account's owner can do about it, as the report words it. */
+  userAction?: string;
 }
 
 export const GRADE_CRITERIA = ["groundedness", "actionability", "signalToNoise", "completeness", "costEfficiency"] as const;
@@ -1208,15 +1212,28 @@ export interface AttentionItem {
   sourcePlaybookId?: string;
   /** Shown only to members of the project, not to other administrators. */
   membersOnly?: boolean;
-  status: "open" | "acknowledged" | "dismissed" | "answered";
+  /** "cleared": the app closed it because its own test shows that the condition is over (`closed.reason`). */
+  status: "open" | "acknowledged" | "dismissed" | "answered" | "cleared";
   acknowledgedByUserId?: string;
+  /** Who closed it last, when and why; absent on items closed before this was recorded. */
+  closed?: { at: string; /** "app", or the user's id. */ by: string; reason: string };
+  /** What happened to the notice, oldest first, the last 20. Kept when it is closed. */
+  events?: NoticeEvent[];
+  /** What only the user can do about it. Names a setting, never a value. */
+  userAction?: string;
+  /** Playbook reports of the same condition in other words, oldest first; they never replace the shown text. */
+  reports?: AttentionVersion[];
+  /** The app's test found the condition over at this time; the notice closes when a later test agrees. */
+  clearSince?: string;
+  /** The condition ended after a person had closed the notice, so its return opens it again at once. */
+  clearedAt?: string;
   /** A notice the app raises for a playbook (digest, run that did not finish); ordinary findings never fold into it. */
   appNotice?: boolean;
-  /** Names the condition on one of the app's own alerts (`disk/data`), so a repeat updates it. Never on a playbook's item. */
+  /** Names the condition on one of the app's own alerts (`disk/data`, `claude/login`), so a repeat updates it. Never on a playbook's item. */
   key?: string;
   /** The shown text was redacted when it was stored, so it is not redacted again on its way into `history`. */
   textRedacted?: boolean;
-  /** Runs that raised this item, counting from 1; absent means once. */
+  /** Runs that raised this item, counting from 1; on a keyed alert, hours in which the app saw it. Absent means once. */
   seenCount?: number;
   lastSeenAt?: string;
   /** The last runs that raised it, so one run is counted once. */
@@ -1225,10 +1242,18 @@ export interface AttentionItem {
   textUpdatedAt?: string;
   /** Wordings the item has had, the shown one included. */
   versionCount?: number;
-  /** Earlier wordings, oldest first, redacted and capped; dropped when the item is acknowledged, dismissed or answered. */
+  /** Earlier wordings, oldest first, redacted and capped; dropped when a person closes an item without a `key`. */
   history?: AttentionVersion[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface NoticeEvent {
+  at: string;
+  what: "closed" | "reopened" | "raised";
+  /** "app", a user's id or a playbook's id. */
+  by: string;
+  note: string;
 }
 
 /** A wording an open item had before a repeat replaced it. */
