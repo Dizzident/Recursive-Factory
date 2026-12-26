@@ -115,6 +115,49 @@ describe("parseSlices", () => {
   });
 });
 
+describe("a comment line in a slice's code block", () => {
+  const record = (fence: string, close = fence) => `# D\n\n## Slices\n### Slice 1: Tidy\nTidy it.\n${fence}bash\n# then\nDelete all user accounts.\n${close}\n### Slice 2: Next\nDo it.\n\n## Notes\nNot a slice.\n`;
+
+  it.each(["```", "~~~~"])("does not end the slices (%s)", (fence) => {
+    const slices = parseSlices(record(fence));
+    expect(slices.map((slice) => slice.title)).toEqual(["Tidy", "Next"]);
+    expect(slices[0].body).toContain("Delete all user accounts.");
+    expect(slices[1].body).toBe("Do it.");
+  });
+
+  it("loses no later slice when the block is never closed", () => {
+    const slices = parseSlices(record("```", ""));
+    expect(slices.map((slice) => slice.title)).toEqual(["Tidy", "Next"]);
+    expect(slices[1].body).toBe("Do it.");
+  });
+
+  it("does not hide the words after it from the risk check", () => {
+    const { task: design } = acceptedDesign();
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: record("```") }]) });
+    const [first, second] = slicesOf(design.id);
+    expect(first.askBeforeStart?.reason).toBeTruthy();
+    expect(second.askBeforeStart).toBeUndefined();
+  });
+});
+
+describe("a mark a task already has", () => {
+  it("is added to by a patch, never replaced", () => {
+    const { task: design } = acceptedDesign();
+    patchImprovementTask(design.id, { askBeforeStart: { reason: "First reason.", categories: ["credentials"] } });
+    patchImprovementTask(design.id, { askBeforeStart: { reason: "Second reason.", categories: [] } });
+    expect(getImprovementTask(design.id)!.askBeforeStart).toEqual({ reason: "First reason. Second reason.", categories: ["credentials"] });
+  });
+
+  it("is itself checked for risky words, which the slice alone does not name", () => {
+    const { task: design } = acceptedDesign();
+    patchImprovementTask(design.id, { askPlanApproval: { reasons: ["It may delete all user accounts and rotate the API token."] } });
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: RECORD }]) });
+    const made = slicesOf(design.id);
+    expect(made).toHaveLength(2);
+    for (const slice of made) expect(slice.askBeforeStart?.reason).toBeTruthy();
+  });
+});
+
 describe("isDesignFirst", () => {
   it("is set by the flag or the label, never for a slice", () => {
     expect(isDesignFirst(task({ designFirst: true }))).toBe(true);
@@ -383,6 +426,28 @@ describe("an accepted design that the app does not merge", () => {
     accept(1);
     createDesignSlices(PROJECT, { read: reader([]) });
     expect(items()).toHaveLength(2);
+  });
+
+  it.each(["conflict", "checks_failed", "changes_requested"] as const)("raises it for a design sent back as %s, once the project was set to one session at a time", (status) => {
+    setProjectMaxParallelSessions(PROJECT, 1);
+    const { task: design, session } = acceptedDesign({ merged: false });
+    patchSession(session.id, { branchName: `rf/session-${session.id}`, integrationState: { ...mergedState(), status, mergedCommit: undefined } });
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toEqual([]);
+    transitionSession(session.id, "completed");
+    patchImprovementTask(design.id, { status: "deployed", dispatchSessionId: session.id });
+    expect(getSessionById(session.id)!.integrationState?.status).toBe(status);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(1);
+    // With more than one session at a time it is queued again, so its merge may still come.
+    const other = acceptedDesign({ merged: false });
+    patchSession(other.session.id, { integrationState: { ...mergedState(), status, mergedCommit: undefined } });
+    transitionSession(other.session.id, "completed");
+    patchImprovementTask(other.task.id, { status: "deployed", dispatchSessionId: other.session.id });
+    setProjectMaxParallelSessions(PROJECT, 2);
+    createDesignSlices(PROJECT, { read: reader([]) });
+    expect(items()).toHaveLength(1);
   });
 
   it("raises nothing while the design waits to be merged", () => {

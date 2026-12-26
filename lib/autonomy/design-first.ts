@@ -4,7 +4,7 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
 import { askForRisk } from "@/lib/playbooks/output";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
-import type { ImprovementTask, Session } from "@/lib/types";
+import type { ImprovementTask, IntegrationState, Session } from "@/lib/types";
 
 /**
  * Design first (docs/decisions/0043-design-first.md). A task marked design first is not built in one go: its session writes a
@@ -81,11 +81,17 @@ export function parseSlices(markdown: string): ParsedSlice[] {
     }
     current = undefined;
   };
+  // The code block the line is in: a `# comment` in one does not end the section, a slice heading always counts.
+  let fence: string | undefined;
   for (const line of lines.slice(start + 1)) {
-    if (/^#{1,2} /.test(line)) break;
+    const mark = /^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if (mark && !fence) fence = mark[1];
+    else if (mark && fence && mark[1][0] === fence[0] && mark[1].length >= fence.length && !mark[2].trim()) fence = undefined;
+    if (!fence && /^#{1,2} /.test(line)) break;
     const heading = /^### Slice \d+\s*[:.\-–—]\s*(.+)$/i.exec(line.trim());
     if (heading) {
       close();
+      fence = undefined;
       current = { title: heading[1].trim(), body: [] };
     } else if (current) {
       current.body.push(line);
@@ -138,9 +144,19 @@ function sliceMarks(design: ImprovementTask, text: string): Pick<ImprovementTask
   return { askBeforeStart: mergeAskBeforeStart(askBeforeStart, askForRisk([text, ...carried].filter(Boolean).join("\n"))), askPlanApproval };
 }
 
+const SENT_BACK = new Set<string | undefined>(["conflict", "checks_failed", "changes_requested"] satisfies Array<IntegrationState["status"]>);
+
 /**
- * An accepted design that was never queued for merging: no merge will come, so its slices would never be made and nobody
- * would know. A person is told once (`designSlices` is set last, and a repeat of the item is folded into the open one).
+ * Whether accepted work may still be merged. Work without a state was never queued. Work that was sent back is queued
+ * again when it is accepted, but not once the project runs one session at a time. Escalated work has its own question.
+ */
+function mergeMayCome(session: Session): boolean {
+  const state = session.integrationState;
+  return state !== undefined && !(SENT_BACK.has(state.status) && getProjectMaxParallelSessions(session.projectId) <= 1);
+}
+
+/**
+ * An accepted design that no merge will come for: its slices would never be made and nobody would know. A person is told once (`designSlices` is set last, and a repeat of the item is folded into the open one).
  * The app does not make the tasks itself: they would be planned against code without the design's record.
  */
 function reportUnmergedDesign(task: ImprovementTask, session: Session): void {
@@ -177,8 +193,7 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
     const session = getSessionById(task.dispatchSessionId!);
     const merged = session?.integrationState?.status === "merged" ? session.integrationState.mergedCommit : undefined;
     if (!merged) {
-      // Queued, waiting or handed back work has a state, and its merge may still come.
-      if (session?.status === "completed" && !session.integrationState) reportUnmergedDesign(task, session);
+      if (session?.status === "completed" && !mergeMayCome(session)) reportUnmergedDesign(task, session);
       continue;
     }
     let files: DesignRecordFile[] | undefined;
