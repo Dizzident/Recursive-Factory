@@ -42,6 +42,7 @@ import type { ChangeSet, OwnerDecisionSummary, OwnerGateDeps } from "@/lib/playb
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
+import { ORDINARY } from "./workflows-helpers";
 
 // As root (CI) the app runs git as the project's user, so the fixtures belong to that user and the test's own git runs
 // as that user too.
@@ -286,6 +287,15 @@ describe("the folder an owner reads for finished work", () => {
     const { decision } = await review(at, reviewer(CHANGES, () => write(at.folder, "extra.ts", "x")));
     expect(decision).toMatchObject({ decision: "unavailable", folderUnverified: true, summary: expect.stringContaining("Add the missing check.") });
     expect(combineOwnerDecisions([decision]).status).toBe("escalate");
+  });
+
+  it("leaves an owner's question to a person when the folder changed while the owner read it", async () => {
+    const own = { decision: "escalate", summary: "Look.", recommendation: "Look.", question: ORDINARY };
+    expect((await review(setup(), reviewer(own))).decision).toMatchObject({ decision: "escalate", ownQuestion: true });
+    const at = setup();
+    const { decision } = await review(at, reviewer(own, () => write(at.folder, "extra.ts", "x")));
+    expect(decision).toMatchObject({ decision: "escalate", folderUnverified: true });
+    expect(decision.ownQuestion).toBeUndefined();
   });
 
   const otherOwners: Array<[string, (at: Setup) => Promise<OwnerDecisionSummary>]> = [
