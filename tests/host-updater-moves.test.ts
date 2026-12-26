@@ -3,7 +3,7 @@
  * a pass (docs/decisions/0061-unattended-updates.md). The updater takes the newest commit of main that is ready (CI
  * passed, never rolled back, nothing a person must accept), not only the tip, and a move does not restart its wait.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -50,7 +50,7 @@ describe("main moved on: the newest ready commit", () => {
   it("takes the earlier commit that passed CI while the tip's CI still runs, then the tip once it passed", () => {
     install();
     const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
-    const tip = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
     ci(...ok(first), { sha: tip, status: "in_progress", conclusion: null });
     expect(pass()).toBe("up_to_date");
     expect(lastUpdate()).toMatchObject({ from: deployedSha, to: first, result: "deployed" });
@@ -65,7 +65,7 @@ describe("main moved on: the newest ready commit", () => {
   it("waits when no earlier commit passed CI either, and names the tip", () => {
     install();
     const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
-    const tip = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
     ci({ sha: first, conclusion: "failure" }, { sha: tip, status: "queued", conclusion: null });
     expect(pass()).toBe("ci_waiting");
     expect(deployedTo()).toEqual([]);
@@ -75,7 +75,7 @@ describe("main moved on: the newest ready commit", () => {
   it("never takes an earlier commit whose CI ran only on a fork or another workflow", () => {
     install();
     const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
-    const tip = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
     ci({ sha: first, repo: "someone/fork" }, { sha: first, path: ".github/workflows/other.yml" }, { sha: tip, conclusion: "failure" });
     expect(pass()).toBe("ci_failed");
     expect(deployedTo()).toEqual([]);
@@ -97,7 +97,7 @@ describe("main moved on: the newest ready commit", () => {
     install();
     commit({ "docker-compose.yml": "services: { app: {} }\n" });
     const linkFirst = gitIn(origin, "rev-parse", "HEAD");
-    const tip = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
     ci(...ok(linkFirst), { sha: tip, status: "in_progress", conclusion: null });
     expect(pass()).toBe("needs_person");
     expect(deployedTo()).toEqual([]);
@@ -107,7 +107,7 @@ describe("main moved on: the newest ready commit", () => {
   it("never takes again an earlier commit that was rolled back", () => {
     install();
     const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
-    const tip = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
     writeFileSync(join(stateDir, "failed"), `${first}\n`);
     ci(...ok(first), { sha: tip, status: "in_progress", conclusion: null });
     expect(pass()).toBe("ci_waiting");
@@ -117,7 +117,7 @@ describe("main moved on: the newest ready commit", () => {
   it("takes an earlier ready commit when the tip was rolled back", () => {
     install();
     const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
-    const tip = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
     writeFileSync(join(stateDir, "failed"), `${tip}\n`);
     ci(...ok(first), ...ok(tip));
     expect(pass()).toBe("up_to_date");
@@ -176,13 +176,78 @@ describe("main moved on: never backwards", () => {
   it("asks GitHub about a commit found in the list of recent runs by itself before taking it", () => {
     install();
     const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
-    const tip = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
     // The list shows only a newer success; the commit's own query also shows an earlier failed attempt.
     ci({ sha: first }, { sha: first, branch: "main", conclusion: "failure" }, { sha: tip, status: "in_progress", conclusion: null });
     listedRuns(...ok(first), { sha: tip, status: "in_progress", conclusion: null });
     expect(pass()).toBe("ci_waiting");
     expect(deployedTo()).toEqual([]);
     expect(curlCalls().some((call) => call.includes(`head_sha=${first}`))).toBe(true);
+  });
+});
+
+describe("main moved on: never what main undid, and few requests", () => {
+  it("never takes an earlier commit whose files a later commit on main changes again, such as one main reverted", () => {
+    install();
+    const bad = commit({ "lib/feature.ts": "export const x = 666;\n" });
+    const revert = commit({ "lib/feature.ts": "export const x = 1;\n" });
+    ci(...ok(bad), { sha: revert, status: "in_progress", conclusion: null });
+    listedRuns(...ok(bad), { sha: revert, status: "in_progress", conclusion: null });
+    expect(pass()).toBe("ci_waiting");
+    expect(deployedTo()).toEqual([]);
+  });
+
+  it("asks GitHub at most twice about single earlier commits in a pass, and first drops those that need a person", () => {
+    install();
+    commit({ "docker-compose.yml": "services: { app: {} }\n" });
+    const shas = [2, 3, 4, 5, 6].map((n) => commit({ [`lib/f${n}.ts`]: `export const x = ${n};\n` }));
+    const tip = shas.at(-1)!;
+    // Every commit after the held one passed, but each holds the compose change: none is asked about by itself.
+    ci(...shas.flatMap((sha) => ok(sha)));
+    listedRuns(...shas.flatMap((sha) => ok(sha)));
+    expect(pass()).toBe("needs_person");
+    expect(curlCalls().filter((call) => call.includes("head_sha="))).toHaveLength(0);
+    expect(tip).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it("never asks about an earlier commit that the list of runs does not show as passed", () => {
+    install();
+    const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
+    ci(...ok(first), { sha: tip, status: "in_progress", conclusion: null });
+    listedRuns({ sha: first, conclusion: "failure" }, { sha: tip, status: "in_progress", conclusion: null });
+    expect(pass()).toBe("ci_waiting");
+    expect(curlCalls().some((call) => call.includes(`head_sha=${first}`))).toBe(false);
+    expect(deployedTo()).toEqual([]);
+  });
+
+  it("asks GitHub at most twice about single earlier commits in a pass", () => {
+    install();
+    const shas = [2, 3, 4, 5].map((n) => commit({ [`lib/f${n}.ts`]: `export const x = ${n};\n` }));
+    const tip = commit({ "lib/tip.ts": "export const t = 1;\n" });
+    // The list shows each as passed; asked by itself, each has a failed attempt too.
+    ci(...shas.flatMap((sha) => [{ sha }, { sha, branch: "main", conclusion: "failure" }]), { sha: tip, status: "in_progress", conclusion: null });
+    listedRuns(...shas.flatMap((sha) => ok(sha)), { sha: tip, status: "in_progress", conclusion: null });
+    expect(pass()).toBe("ci_waiting");
+    expect(curlCalls().filter((call) => call.includes("head_sha=") && !call.includes(tip))).toHaveLength(2);
+    expect(deployedTo()).toEqual([]);
+  });
+
+  it("says GitHub could not be reached, and keeps the request to the app, when the list of runs or a commit's own query fails", () => {
+    install();
+    const first = commit({ "lib/feature.ts": "export const x = 2;\n" });
+    const tip = commit({ "lib/other.ts": "export const y = 3;\n" });
+    ci(...ok(first), { sha: tip, status: "in_progress", conclusion: null });
+    listedRuns(...ok(first), { sha: tip, status: "in_progress", conclusion: null });
+    writeFileSync(at("list-down"), "");
+    expect(pass()).toBe("github_unreachable");
+    unlinkSync(at("list-down"));
+    writeFileSync(at("sha-down"), first);
+    expect(pass()).toBe("github_unreachable");
+    unlinkSync(at("sha-down"));
+    expect(deployedTo()).toEqual([]);
+    expect(pass()).toBe("up_to_date");
+    expect(deployedTo()).toEqual([first]);
   });
 });
 

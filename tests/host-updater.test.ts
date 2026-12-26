@@ -634,8 +634,32 @@ describe("going back after a failed check", () => {
     expect(state.ups!.filter((up) => up.service === "app").at(-1)).toMatchObject({ heldAtStart: true });
     expect(lastUpdate()).toMatchObject({ result: "rollback_failed" });
     expect(logText()).toContain("could not hold new tasks in its database");
+    // Tried twice with the earlier image, then once with the newer one.
+    expect(state.holdRuns).toBe(3);
     // The next pass says that updates stopped, not that someone deployed by hand.
     expect(pass()).toBe("stopped_after_failures");
+  });
+
+  it("never starts an earlier version whose script does not know --hold-all, although it ends with 0", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => (state.oldHoldImage = OLD_APP));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
+    expect(state.containers.app!.image).not.toBe(OLD_APP);
+  });
+
+  it("counts a plan still being written (exit 2) for the newer version, whose projects hold new tasks, but not for the earlier one, and does not ask twice", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => (state.planOpen = true));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
+    expect(state.containers.app!.running).toBe(true);
+    expect(state.ups!.filter((up) => up.service === "app").at(-1)).toMatchObject({ heldAtStart: true });
+    expect(state.holdRuns).toBe(2);
   });
 
   it("starts neither version when no version can hold new tasks, and says that none runs", () => {
@@ -986,9 +1010,43 @@ describe("every way a pass ends leaves a report", () => {
     symlinkSync(at("copy.env"), env);
     expect(run().status).toBe(1);
     expect(docker().backups).toEqual([]);
-    // Without ENV_FILE a link is enough; a copy never is.
+    // ENV_FILE itself must be a file of this account that others cannot write, in such a folder.
+    renameSync(env, at("other-link"));
+    symlinkSync(at("live.env"), env);
+    chmodSync(at("live.env"), 0o620);
+    expect(run().status).toBe(1);
+    chmodSync(at("live.env"), 0o600);
+    renameSync(at("live.env"), at("real.env"));
+    symlinkSync(at("real.env"), at("live.env"));
+    expect(run().status).toBe(1);
+    renameSync(at("real.env"), at("live.env"));
+    // ... nor in a folder that others can write.
+    mkdirSync(at("open"), { mode: 0o777 });
+    chmodSync(at("open"), 0o777);
+    writeFileSync(at("open", "live.env"), "SESSION_SECRET=x\n", { mode: 0o600 });
+    renameSync(env, at("other-link2"));
+    symlinkSync(at("open", "live.env"), env);
+    writeConfig({ ENV_FILE: at("open", "live.env") });
+    expect(run().status).toBe(1);
+    renameSync(env, at("other-link3"));
+    symlinkSync(at("live.env"), env);
+    // Without ENV_FILE there may be no .env at all: not even a link.
     writeConfig({ ENV_FILE: undefined });
+    expect(run().status).toBe(1);
+    renameSync(env, at("unused-link"));
     expect(pass()).toBe("up_to_date");
+  });
+
+  it("starts nothing when the .env link is replaced by a copy during an update, and keeps the earlier app", () => {
+    install();
+    newer();
+    setDocker((state) => (state.copyEnvAfterBackup = true));
+    pass();
+    const state = docker();
+    expect(state.ups ?? []).toEqual([]);
+    expect(state.containers.app!.image).toBe(OLD_APP);
+    expect(state.containers.app!.running).toBe(true);
+    expect(logText()).toContain("is not the checked link to ENV_FILE");
   });
 });
 

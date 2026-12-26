@@ -1398,6 +1398,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Third round: the updater takes the newest ready commit of main that contains the deployed one when the tip is not ready, and a move of main keeps its wait (`scripts/host-updater.sh`; `tests/host-updater-moves.test.ts`)
 - [x] Third round: links read by position, the earlier version never started without its holds, failures reported before a deploy by hand, `hand_deploy_running`, copies counted after a failed rollback (`scripts/host-updater.sh`, `lib/host-updater/status.ts`; `tests/host-updater.test.ts`)
 - [x] Third round: the deploy checkout's `.env` is only a link to the live file (`ENV_FILE`), and a desktop notice says when no version runs (`scripts/host-updater.sh`; `tests/host-updater.test.ts`)
+- [x] Fourth round: the walk never takes a commit whose files main changed again, asks GitHub at most twice a pass and reports `github_unreachable` when GitHub fails during it; holds count only with `HOLD-ALL-OK`; `.env` checked before every container start (`scripts/host-updater.sh`, `scripts/hold-for-rollback.mjs`; `tests/host-updater-moves.test.ts`, `tests/host-updater.test.ts`, `tests/new-task-hold.test.ts`)
 - [ ] Person: decide when to delete the saved copies of failed versions (`failed-*.sqlite`); the updater keeps them and the page shows their size
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)

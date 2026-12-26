@@ -429,6 +429,9 @@ describe("going back to a version without the switch", () => {
       const holdAll = spawnSync(process.execPath, [bundle.holdForRollback, "--hold-all"], { encoding: "utf8", env: process.env, timeout: 60_000 });
       expect(holdAll).toMatchObject({ status: 0, stdout: expect.stringContaining(`${PROJECT}: new tasks are now held.`) });
       expect(areNewTasksHeld(PROJECT)).toBe(true);
+      // The line the host updater waits for before it starts a version; without --hold-all it is never printed.
+      expect(holdAll.stdout).toMatch(/^HOLD-ALL-OK [1-9][0-9]*$/m);
+      expect(run().stdout).not.toContain("HOLD-ALL-OK");
       expect(holdOf(free.id).until).toBe(ROLLBACK_HOLD_UNTIL);
       // The operator's record of a commit the app may move main over (lib/auto-update/main-move.ts), bundled the same way.
       const commit = "c".repeat(40);

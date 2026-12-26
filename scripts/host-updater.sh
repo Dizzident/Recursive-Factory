@@ -173,14 +173,15 @@ fi
 STATUS_DIR="$DATA_DIR/updater-status"
 if [[ -d "$DATA_DIR" && ! -L "$DATA_DIR" && ! -e "$STATUS_DIR" && ! -L "$STATUS_DIR" ]]; then mkdir -m 700 -- "$STATUS_DIR"; fi
 private_to_us "$DATA_DIR" && private_to_us "$STATUS_DIR" || die "DATA_DIR and its updater-status folder must be folders of this user that others cannot write: $DATA_DIR"
-# Compose reads the one .env that exists: in the deploy checkout only a link to ENV_FILE (when set), never a copy, so
-# that no secret lies in two places and a change to the live file counts.
+# Compose reads the one .env that exists: in the deploy checkout only a link to ENV_FILE (when set; private_to_us also
+# refuses an ENV_FILE that is itself a link), never a copy, so that the secrets are read from one file and a change to
+# the live file counts.
 env_link_ok() {
   local env="$DEPLOY_CHECKOUT/.env"
   if [[ -n "$ENV_FILE" ]]; then
-    [[ -L "$env" && "$(readlink -- "$env")" == "$ENV_FILE" && -f "$ENV_FILE" && ! -L "$ENV_FILE" ]] && private_to_us "$ENV_FILE"
+    [[ -L "$env" && "$(readlink -- "$env")" == "$ENV_FILE" && -f "$ENV_FILE" ]] && private_to_us "$ENV_FILE" && private_to_us "$(dirname -- "$ENV_FILE")"
   else
-    [[ -L "$env" || ! -e "$env" ]]
+    [[ ! -e "$env" && ! -L "$env" ]]
   fi
 }
 # The mounted folders are this user's and never links: looked at again before every container starts.
@@ -222,6 +223,11 @@ compose_() {
   # A container that compose creates mounts the host folders: only while they are this user's and not links.
   if [[ "$1" == run || "$1" == up ]] && ! mounts_ok; then
     log "a folder compose mounts is a link or not the updater's own: nothing is started"
+    return 1
+  fi
+  # And compose reads the one live .env through the checked link, never a copy.
+  if [[ "$1" == run || "$1" == up ]] && ! env_link_ok; then
+    log "the deploy checkout's .env is not the checked link to ENV_FILE: nothing is started"
     return 1
   fi
   clean RF_APP_IMAGE="${APP_IMAGE:-$IMAGE_REPO:local}" RF_AGENT_HOST_IMAGE="${HOST_IMAGE:-$IMAGE_REPO:local}" \
@@ -506,12 +512,21 @@ base_for() { # <commit>: sets base, the deployed commit or a person's accepted c
     base="$accepted"
   fi
 }
+# Nothing after <commit> on main changes a file that <commit>'s update brings: never a commit that main reverted or
+# replaced since. Fails when git cannot tell.
+overlap_free() { # <commit> <tip>
+  local brought later
+  brought="$(git_ diff --name-only --no-renames -z "$REC_COMMIT" "$1" | tr '\0' '\n' | LC_ALL=C sort -u)" || return 1
+  later="$(git_ diff --name-only --no-renames -z "$1" "$2" | tr '\0' '\n' | LC_ALL=C sort -u)" || return 1
+  [[ -z "$(LC_ALL=C comm -12 <(printf '%s\n' "$brought") <(printf '%s\n' "$later") | sed '/^$/d' | head -n 1)" ]]
+}
 choose_candidate() { # <tip>
-  local tip="$1" out list c state h
+  local tip="$1" out list c state h tip_base asked=0 unreachable=0
   candidate=""
   held=""
   base_for "$tip"
-  held="$(held_between "$base" "$tip")" || die "git could not list the changed files"
+  tip_base="$base"
+  held="$(held_between "$tip_base" "$tip")" || die "git could not list the changed files"
   if is_failed "$tip"; then
     tip_state=rolled_back
   elif [[ -n "$held" ]]; then
@@ -524,7 +539,10 @@ choose_candidate() { # <tip>
     return 0
   fi
   [[ "$tip_state" != unreachable ]] || return 0
-  out="$(curl_ --proto =https -H "Accept: application/vnd.github+json" "$API_URL/repos/$GITHUB_REPO/actions/runs?event=push&per_page=100" | head -c 2000000)" || return 0
+  if ! out="$(curl_ --proto =https -H "Accept: application/vnd.github+json" "$API_URL/repos/$GITHUB_REPO/actions/runs?event=push&per_page=100" | head -c 2000000)"; then
+    tip_state=unreachable
+    return 0
+  fi
   # --ancestry-path: only commits that contain the deployed one (it can have reached main as a second parent).
   list="$(git_ rev-list --first-parent --ancestry-path --max-count=200 "$REC_COMMIT..$tip")" || die "git could not list the commits of $BRANCH"
   while read -r c; do
@@ -532,17 +550,33 @@ choose_candidate() { # <tip>
     # Never backwards: each one is checked again, whatever the listing gave.
     git_ merge-base --is-ancestor "$REC_COMMIT" "$c" || continue
     is_failed "$c" && continue
-    state="$(python3 -I -S -c "$CI_PY" "$c" "$GITHUB_REPO" "$CI_WORKFLOW" "$BRANCH" <<<"$out" 2>/dev/null)" || state=unreachable
-    [[ "$state" == success ]] || continue
-    # The list of recent runs can miss some of a commit's runs: the one taken is asked about by itself, as the tip is.
-    [[ "$(ci_state "$c")" == success ]] || continue
+    overlap_free "$c" "$tip" || continue
     base_for "$c"
     h="$(held_between "$base" "$c")" || die "git could not list the changed files"
     [[ -z "$h" ]] || continue
+    state="$(python3 -I -S -c "$CI_PY" "$c" "$GITHUB_REPO" "$CI_WORKFLOW" "$BRANCH" <<<"$out" 2>/dev/null)" || state=unreachable
+    if [[ "$state" == unreachable ]]; then
+      unreachable=1
+      continue
+    fi
+    [[ "$state" == success ]] || continue
+    # The list of recent runs can miss some of a commit's runs: the one taken is asked about by itself, as the tip is.
+    # At most two such requests a pass, since GitHub allows 60 an hour without a credential.
+    ((asked < 2)) || break
+    asked=$((asked + 1))
+    state="$(ci_state "$c")"
+    if [[ "$state" == unreachable ]]; then
+      unreachable=1
+      continue
+    fi
+    [[ "$state" == success ]] || continue
     log "the newest commit of $BRANCH, ${tip:0:12}, is not ready ($tip_state): taking ${c:0:12}, the newest one that is"
     candidate="$c"
     return 0
   done <<<"$list"
+  base="$tip_base"
+  # GitHub did not answer about a commit that could have been taken: said as such, and a request to the app stays.
+  if ((unreachable)); then tip_state=unreachable; fi
 }
 # The time the updater began waiting for <candidate>, or for an earlier candidate it contains: main moving on while the
 # updater waits for an idle app does not start the wait again. Sets waiting_since and writes "waiting".
@@ -662,14 +696,18 @@ network_check() {
     timeout --kill-after=10 600 bash "$DEPLOY_CHECKOUT/scripts/check-agent-host-network.sh" >"$STATE_DIR/last-network-check.log" 2>&1
 }
 # hold-for-rollback in a one-off container of the given image, on the database as it is now, before an app starts on it.
-hold_in_database() { # <image tag>: fails unless the version's own script held every project's new tasks (exit 0)
-  local code try
+# Fails unless the version's own script held every project's new tasks: it must end with one of <exit codes> and say
+# so (HOLD-ALL-OK); an older script that does not know --hold-all ends with 0 and holds nothing, and says nothing.
+hold_in_database() { # <image tag> <exit codes that count, such as "0" or "0 2">
+  local code try out
   for try in 1 2; do
     code=0
-    APP_IMAGE="$1" compose_ 180 run --rm --no-deps -T --entrypoint node app dist/hold-for-rollback.js --hold-all >/dev/null || code=$?
+    out="$(APP_IMAGE="$1" compose_ 180 run --rm --no-deps -T --entrypoint node app dist/hold-for-rollback.js --hold-all)" || code=$?
     log "hold-for-rollback in the database with $1 exit=$code"
-    ((code == 0)) && return 0
-    ((try == 2)) || sleep 10
+    if [[ " $2 " == *" $code "* ]] && grep -qE '^HOLD-ALL-OK [0-9]+$' <<<"$out"; then return 0; fi
+    # 2 means work that cannot change while the app is stopped (a plan still being written): the same answer again.
+    ((try == 1 && code != 2)) || break
+    sleep 10
   done
   return 1
 }
@@ -862,7 +900,7 @@ conclude() {
 nothing_running() {
   report nothing_running
   echo "host-updater: no version of the app is running; a person must deploy by hand (docs/HOST_UPDATER.md)" >&2
-  desktop_notice "Recursive Factory is not running" "No version of the app runs, and the updater starts none by itself. A person deploys by hand: docs/HOST_UPDATER.md."
+  desktop_notice "Recursive Factory is not running" "No version of the app runs, and the updater starts none by itself. A person deploys by hand: docs/HOST_UPDATER.md." || true
   exit 3
 }
 # A notice on the desktop of this account, outside the app, for when the app cannot show one: at most one an hour.
@@ -940,7 +978,7 @@ rollback() { # <reason>
       fi
     fi
     # Never started without its holds: an earlier version would start the whole queue.
-    if ! hold_in_database "$(tag_of "$P_oldapp")"; then
+    if ! hold_in_database "$(tag_of "$P_oldapp")" 0; then
       log "the earlier version could not hold new tasks in its database: it is not started"
       newer_on_hold || true
       end_update rollback_failed "$P_reason" "${P_restored:-0}" "$P_copy"
@@ -983,15 +1021,16 @@ host_back() {
 # The last resort when the earlier version cannot run: the newer one again, with new tasks held in its database first.
 newer_on_hold() {
   [[ -n "$P_new" ]] || return 1
-  if ! hold_in_database "$(tag_of "$P_new")"; then
-    log "the newer version could not hold new tasks either: neither version is started"
+  # 2 counts here: the projects' own holds are written (--hold-all does that first), and the newer version honours them.
+  if ! hold_in_database "$(tag_of "$P_new")" "0 2"; then
+    log "the newer version could not hold new tasks either: it is not started"
     return 1
   fi
   if APP_IMAGE="$(tag_of "$P_new")" compose_up app && wait_login 180; then
     log "the newer version runs again, with new tasks held"
     return 0
   fi
-  log "neither version could be started"
+  log "the newer version could not be started either"
   return 1
 }
 
@@ -1213,7 +1252,7 @@ case "$command" in
     sha="$(resolve "$argument")"
     [[ "$(git_ rev-parse --quiet --verify HEAD)" == "$sha" ]] || die "the deploy checkout is not at $sha: check it out there first"
     [[ -z "$(git_ status --porcelain --untracked-files=normal)" ]] || die "the deploy checkout is not clean"
-    env_link_ok || die "the deploy checkout's .env must be a link to ENV_FILE (or, without ENV_FILE, a link or absent), never a copy"
+    env_link_ok || die "the deploy checkout's .env must be a link to ENV_FILE (without ENV_FILE, absent), never a copy"
     app="$(container_of app)" && app_image="$(image_of "$app")" || die "no running app container in the compose project"
     host="$(container_of agent-host)" && host_image="$(image_of "$host")" || die "no running agent-host container in the compose project"
     docker_ 60 tag "$app_image" "$(tag_of "$app_image")" >/dev/null && docker_ 60 tag "$host_image" "$(tag_of "$host_image")" >/dev/null || die "the running images could not be tagged"
@@ -1276,7 +1315,7 @@ fi
 [[ "$(git_ rev-parse --quiet --verify HEAD)" == "$REC_COMMIT" ]] || die "the deploy checkout is not at the recorded version $REC_COMMIT"
 status="$(git_ status --porcelain --untracked-files=normal)" || die "git status failed in the deploy checkout"
 [[ -z "$status" ]] || die "the deploy checkout is not clean"
-env_link_ok || die "the deploy checkout's .env must be a link to ENV_FILE (or, without ENV_FILE, a link or absent), never a copy"
+env_link_ok || die "the deploy checkout's .env must be a link to ENV_FILE (without ENV_FILE, absent), never a copy"
 
 
 if ! git_ fetch --quiet --no-tags --no-recurse-submodules "$REMOTE_URL" "+refs/heads/$BRANCH:refs/updater/$BRANCH"; then

@@ -62,6 +62,12 @@ export interface DockerState {
   fail: Record<string, boolean>;
   /** The one image whose hold-for-rollback run fails. */
   failHoldImage?: string;
+  /** The one image whose hold-for-rollback is older than --hold-all. */
+  oldHoldImage?: string;
+  /** hold-for-rollback ends with 2 (a plan still being written). */
+  planOpen?: boolean;
+  /** How often hold-for-rollback ran in a one-off container. */
+  holdRuns?: number;
   backups: { name: string; version: number; held: boolean }[];
   restores: { name: string; copy: string }[];
   holds: { image: string; dbVersion: number }[];
@@ -76,6 +82,7 @@ export interface DockerState {
   next: number;
   /** What the app reports as busy once the backup was taken: work that started during the build. */
   busyAfterBackup?: string[];
+  copyEnvAfterBackup?: boolean;
   /** Every `compose up`: the service, its image, the checkout's commit at that moment and whether new tasks were held. */
   ups?: { service: string; image: string; head: string; heldAtStart: boolean }[];
 }
@@ -177,6 +184,9 @@ export function writeConfig(extra: Record<string, string | undefined> = {}): voi
     WATCH_MINUTES: "3",
     SCHEDULER_WAIT_SECONDS: "120",
     ENV_FILE: at("live.env"),
+    // The scratch folders lie on the host's /tmp, which other jobs fill: a free-space rule of the host's own would make
+    // these tests depend on them (the disk_low test sets its own).
+    MIN_FREE_GB: "0",
     ...extra
   };
   writeFileSync(at("updater.conf"), `# test\n${Object.entries(values).filter(([, value]) => value !== undefined).map(([key, value]) => `${key}=${value}`).join("\n")}\n`);
@@ -244,6 +254,9 @@ if (url.endsWith("/login")) {
   process.exit(ok ? 0 : 7);
 }
 if (fs.existsSync(${JSON.stringify(at("github-down"))})) process.exit(6);
+// Only the list of recent runs, or only the query about one commit, fails.
+if (!url.includes("head_sha=") && fs.existsSync(${JSON.stringify(at("list-down"))})) process.exit(6);
+if (fs.existsSync(${JSON.stringify(at("sha-down"))}) && url.includes("head_sha=" + fs.readFileSync(${JSON.stringify(at("sha-down"))}, "utf8").trim())) process.exit(6);
 // The list of recent runs (no head_sha) can differ from what a commit's own query gives: list-runs.json when present.
 const list = ${JSON.stringify(at("list-runs.json"))};
 process.stdout.write(fs.readFileSync(!url.includes("head_sha=") && fs.existsSync(list) ? list : ${JSON.stringify(at("runs.json"))}, "utf8"));
@@ -300,6 +313,8 @@ if (a[0] === "compose") {
         if (st.fail.backup) fail();
         st.backups.push({ name: rest[e + 2], version: st.dbVersion, held: st.held });
         if (st.busyAfterBackup) st.busy = st.busyAfterBackup;
+        // Someone puts a copy in place of the deploy checkout's .env link during the update.
+        if (st.copyEnvAfterBackup) { const env = ${JSON.stringify(join(checkout, ".env"))}; fs.unlinkSync(env); fs.writeFileSync(env, "SESSION_SECRET=copy\\n", { mode: 0o600 }); }
         out((st.fail.backupVersion ? "ok 1" : "ok " + st.dbVersion));
       }
     }
@@ -322,10 +337,15 @@ if (a[0] === "compose") {
   if (cmd === "run") {
     if (rest.includes("dist/hold-for-rollback.js")) {
       const img = resolveRef(process.env.RF_APP_IMAGE);
+      st.holdRuns = (st.holdRuns || 0) + 1;
       if (!img || st.fail.hold || st.failHoldImage === img) fail();
+      // An older script that does not know --hold-all: ends with 0, holds nothing, prints no HOLD-ALL-OK.
+      if (st.oldHoldImage === img) out("No project holds new tasks, so no task was changed.");
       st.holds.push({ image: img, dbVersion: st.dbVersion });
       st.held = true;
-      out("");
+      // A plan still being written: the projects hold new tasks, but the script ends with 2.
+      if (st.planOpen) { save(); process.stdout.write("p-x: NOT YET: 1 task(s) have a plan that is still being written.\\nHOLD-ALL-OK 1\\n"); process.exit(2); }
+      out("HOLD-ALL-OK 1");
     }
     const e = rest.indexOf("-e");
     const js = rest[e + 1];

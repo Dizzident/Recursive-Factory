@@ -40,6 +40,11 @@ function main(argv) {
     ready &&= !result.missed && !result.plansOpen;
   }
   if (!found) print("No project holds new tasks, so no task was changed. An earlier version starts queued work as usual.");
+  // The host updater starts a version only after this line: an older script that ignores --hold-all never prints it.
+  if (holdAll) {
+    const projects = listAllProjects();
+    if (projects.every((project) => areNewTasksHeld(project.id))) print(`HOLD-ALL-OK ${projects.length}`);
+  }
   return ready ? 0 : 2;
 }
 
