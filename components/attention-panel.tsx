@@ -4,7 +4,7 @@ import { acknowledgeAttentionAction, dismissAttentionAction } from "@/app/(works
 import type { ReactNode } from "react";
 
 import { EmptyState } from "@/components/empty-state";
-import type { AttentionItem } from "@/lib/types";
+import { MAX_ATTENTION_VERSION_CHARS, type AttentionItem, type AttentionVersion } from "@/lib/types";
 
 const SEVERITY_STYLES: Record<AttentionItem["severity"], string> = {
   info: "border border-accent bg-accent/10 text-accent",
@@ -49,6 +49,26 @@ function Repeats({ item }: { item: AttentionItem }) {
   );
 }
 
+/** Whether an earlier description is the current one: equal, or only cut with `…` at the history cap. */
+function sameDescription(version: AttentionVersion, current: string): boolean {
+  if (version.detail === current) return true;
+  const stored = version.title.length + version.detail.length + (version.recommendation?.length ?? 0);
+  return stored === MAX_ATTENTION_VERSION_CHARS && version.detail.endsWith("…") && current.startsWith(version.detail.slice(0, -1));
+}
+
+/** The description, or "Was: … / Now: …" when the last repeat changed the title or the description. */
+function Description({ item }: { item: AttentionItem }) {
+  const was = item.history?.at(-1);
+  const titleChanged = Boolean(was) && was!.title !== item.title;
+  return (
+    <p className="mt-2 whitespace-pre-line text-muted">
+      {was && (titleChanged || !sameDescription(was, item.detail))
+        ? `Was: ${titleChanged ? `${was.title} • ` : ""}${was.detail}\nNow: ${item.detail}`
+        : item.detail}
+    </p>
+  );
+}
+
 /** "Needs your attention" inbox: items raised by playbook runs, with acknowledge and dismiss. */
 export function AttentionPanel({
   items,
@@ -88,7 +108,7 @@ export function AttentionPanel({
                   {projectNames.get(item.projectId) ?? item.projectId} • {item.createdAt.slice(0, 16).replace("T", " ")}
                 </span>
               </div>
-              <p className="mt-2 whitespace-pre-line text-muted">{item.detail}</p>
+              <Description item={item} />
               {item.recommendation ? <p className="mt-1 text-xs text-text">Next: {item.recommendation}</p> : null}
               <Repeats item={item} />
               <div className="mt-3 flex flex-wrap items-center gap-2">

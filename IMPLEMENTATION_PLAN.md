@@ -1237,3 +1237,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-960: duplicate disk attention items (s-1584, 2026-12-25)
 
 - [x] it-960: added a regression test that the app's disk alert keeps one open item at 85, 95 and 96 percent (`tests/maintenance.test.ts`); the disk-alert prompt rule was not built, so playbooks can still raise duplicate disk items
+
+## it-928: a repeated disk notice updates the open one (s-1568, 2026-12-25)
+
+- [x] it-928 (keys): the app's disk alert passes a key to `createAttentionItem` and updates one open item per filesystem in place
+- [x] it-928 (panel): a changed wording shows "Was: … / Now: …"
+- [x] it-928 (quiet period): a person-closed disk item quiets only the volumes it names, at its severity or lower
+- [ ] it-928 (playbook key matching): not built; not accepted
+- [x] it-928 (docs): decision record, architecture text, known gap and security change-log line
