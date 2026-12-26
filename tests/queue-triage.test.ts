@@ -16,6 +16,7 @@ import {
   createSession,
   findDecisionByKey,
   getImprovementTask,
+  inviteUser,
   getSystemSettings,
   patchImprovementTask,
   patchSession,
@@ -29,7 +30,6 @@ import { makePassableTempDir, makeTempDir } from "./temp";
 
 const ADMIN = { id: "u-admin", role: "admin" as const };
 const POWER = { id: "u-power", role: "power_user" as const };
-const OUTSIDE_POWER = { id: "u-outsider", role: "power_user" as const };
 const MEMBER = { id: "u-standard", role: "standard" as const };
 
 const TITLE = "Retry the branch push when GitHub returns a server error";
@@ -365,7 +365,7 @@ describe("answering close_task", () => {
 
   it("refuses non-members and standard members before anything changes", async () => {
     const { id, fixId, item } = flagged();
-    for (const user of [OUTSIDE_POWER, MEMBER]) {
+    for (const user of [inviteUser("outsider@t.invalid", "power_user"), MEMBER]) {
       expect(canAnswerDecision(user, item)).toBe(false);
       expect(await answerDecision({ itemId: item.id, user, optionId: "close" })).toEqual({ ok: false, error: "forbidden" });
     }

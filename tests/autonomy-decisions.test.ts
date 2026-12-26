@@ -8,6 +8,7 @@ vi.mock("@/lib/claude/background-runtime", () => ({
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { answerDecision, canAnswerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import type { DecisionDraft } from "@/lib/autonomy/decisions";
+import { inviteUser } from "@/lib/mock-db";
 import { applyPolicyChange, canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
 import { getAttentionItem, getSessionById, listAutopilotAudit, resolveAttentionItem } from "./autonomy-db2";
 import { PROJECT, executingSession } from "./autonomy-helpers";
@@ -15,7 +16,6 @@ import { PROJECT, executingSession } from "./autonomy-helpers";
 const admin = { id: "u-admin", role: "admin" as const };
 const power = { id: "u-power", role: "power_user" as const };
 const standard = { id: "u-standard", role: "standard" as const };
-const outsider = { id: "u-nobody", role: "standard" as const };
 
 function draft(overrides: Partial<DecisionDraft> = {}): DecisionDraft {
   const session = executingSession({ idle: false });
@@ -130,6 +130,7 @@ describe("answering decisions", () => {
 
   it("enforces access in the function itself", async () => {
     const { item } = requestDecision(draft());
+    const outsider = inviteUser("outsider@t.invalid", "standard");
     expect(canAnswerDecision(outsider, item)).toBe(false);
     expect(await answerDecision({ itemId: item.id, user: outsider, optionId: "accept" })).toEqual({ ok: false, error: "forbidden" });
     expect(await answerDecision({ itemId: item.id, user: admin, optionId: "bogus" })).toEqual({ ok: false, error: "invalid_option" });

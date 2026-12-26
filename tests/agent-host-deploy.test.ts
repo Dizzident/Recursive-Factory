@@ -253,7 +253,7 @@ describe("the bundled agent host", () => {
   });
 
   it("drains, resumes and waits for a running bundled host, as the host deploy does", async () => {
-    const dir = makeTempDir("live-", bundle.dir);
+    const dir = makeTempDir("l-", bundle.dir);
     const socketPath = join(dir, "run", "agent-host.sock");
     const env = {
       ...process.env,

@@ -16,7 +16,8 @@ import { askForPlanApproval, launchBatch } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { answerDecisionItem, createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, getSessionById, listPlaybooks, patchSession, setSessionPlan, transitionSessionStatus, createPlaybookProposal } from "@/lib/mock-db";
+import { getDb } from "@/lib/db/connection";
+import { answerDecisionItem, createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, getSessionById, listPlaybooks, patchSession, setSessionPlan, transitionSessionStatus, createPlaybookProposal, OPERATOR_USER_ID } from "@/lib/mock-db";
 import { ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, PreviousRound } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
@@ -405,6 +406,25 @@ describe("finished work: case (b), accepted by a person on this session", () => 
   it.each(["pb-security-owner", "automation", "system", ""])("refuses an answer by %j, which is no user", async (user) => {
     const session = newSession();
     await refuses(session, decide(session, { user }));
+  });
+
+  it("refuses an approval answered from the operator's account, which is an AI's", async () => {
+    const session = newSession();
+    await refuses(session, decide(session, { user: OPERATOR_USER_ID }));
+  });
+
+  it("refuses an approval whose answer does not record who made it", async () => {
+    const session = newSession();
+    const id = decide(session);
+    getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.answer.answeredByKind') WHERE type = 'attention_item'").run();
+    await refuses(session, id);
+  });
+
+  it("ends an approval on the operator's rejection", async () => {
+    const session = newSession();
+    const id = decide(session);
+    decide(session, { type: "agent_question", option: "stop", user: OPERATOR_USER_ID });
+    await refuses(session, id);
   });
 
   it("refuses an open decision", async () => {

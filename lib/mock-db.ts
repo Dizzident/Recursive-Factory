@@ -49,6 +49,7 @@ import { FACTORY_ONLY_OWNER_TEMPLATE_KEYS, OWNER_TEMPLATES, QUALITY_MANAGER_TEMP
 import { detectOwnershipOverlap, matchesAny, MAX_PATTERNS, parsePatterns } from "@/lib/playbooks/ownership";
 import { PLAYBOOK_TEMPLATES, TEMPLATE_AGENT_ID, TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type {
+  ActorKind,
   Agent,
   AttentionItem,
   AttentionVersion,
@@ -144,8 +145,12 @@ const TYPE_AUTOPILOT_COUNTER = "autopilot_counter";
 const TYPE_DECISION_RULE = "decision_rule";
 const METADATA_DATA_SCHEMA_VERSION = "data_schema_version";
 
-export const CURRENT_DATA_SCHEMA_VERSION = "32";
+export const CURRENT_DATA_SCHEMA_VERSION = "33";
 const logger = getLogger("mock-db");
+
+/** The operator's account: an AI that runs the factory for the project owner. Nobody can sign in to it. */
+export const OPERATOR_USER_ID = "u-operator";
+const OPERATOR_EMAIL = "operator@account.invalid";
 
 interface GithubRemoteRepository {
   id: string;
@@ -1053,6 +1058,7 @@ function seedIfNeeded(): void {
       passwordHash: hashPassword("admin"),
       githubUsername: "recursive-admin",
       role: "admin",
+      kind: "person",
       active: true,
       createdAt: now,
       updatedAt: now
@@ -1064,6 +1070,7 @@ function seedIfNeeded(): void {
       passwordHash: hashPassword("power"),
       githubUsername: "recursive-power",
       role: "power_user",
+      kind: "person",
       active: true,
       createdAt: now,
       updatedAt: now
@@ -1075,6 +1082,7 @@ function seedIfNeeded(): void {
       passwordHash: hashPassword("dev"),
       githubUsername: "recursive-dev",
       role: "standard",
+      kind: "person",
       active: true,
       createdAt: now,
       updatedAt: now
@@ -1921,6 +1929,40 @@ function applyUpgradeToV32(): void {
   // Nothing to rewrite.
 }
 
+/**
+ * v33: accounts have a kind, and the operator has an account of its own. Existing accounts are people. Answers and audit
+ * entries stored before this keep having no kind: who really made them is not known, so nothing fills it in. Safe to
+ * run twice and on an empty database: an operator account that exists is left as it is.
+ */
+function applyUpgradeToV33(): void {
+  for (const user of listUsers()) {
+    if (!user.kind) upsertRecord(TYPE_USER, user.id, { ...user, kind: "person" });
+  }
+  if (getUserById(OPERATOR_USER_ID)) return;
+  const timestamp = new Date().toISOString();
+  const operator: User = {
+    id: OPERATOR_USER_ID,
+    // "operator", unless a person already has that name.
+    username: buildUsernameFromEmail(OPERATOR_EMAIL),
+    email: OPERATOR_EMAIL,
+    // Not a hash of anything, so `verifyPassword` refuses every password.
+    passwordHash: "",
+    role: "standard",
+    kind: "operator",
+    active: true,
+    createdAt: timestamp,
+    updatedAt: timestamp
+  };
+  upsertRecord(TYPE_USER, operator.id, operator);
+  if (operator.username !== "operator") {
+    logger.warn("the name operator is taken by a person's account; the operator account got another", { userId: operator.id, username: operator.username });
+  }
+  if (getProjectById(TEMPLATE_PROJECT_ID)) {
+    const id = nextSequentialId(TYPE_PROJECT_MEMBER, "pm-", 0);
+    upsertRecord(TYPE_PROJECT_MEMBER, id, { id, projectId: TEMPLATE_PROJECT_ID, userId: operator.id } satisfies ProjectMember);
+  }
+}
+
 function applyUpgradeStep(fromVersion: number): void {
   if (process.env.RF_FORCE_DATA_UPGRADE_FAILURE === "1") {
     throw new Error("Forced data upgrade failure (RF_FORCE_DATA_UPGRADE_FAILURE=1).");
@@ -2054,6 +2096,10 @@ function applyUpgradeStep(fromVersion: number): void {
     applyUpgradeToV32();
     return;
   }
+  if (fromVersion === 32) {
+    applyUpgradeToV33();
+    return;
+  }
 
   throw new Error(`No upgrade path defined from schema version ${fromVersion}.`);
 }
@@ -2099,8 +2145,19 @@ export function listUsers(): User[] {
   return listRecords<User>(TYPE_USER);
 }
 
-function getUserById(userId: string): User | undefined {
+export function getUserById(userId: string): User | undefined {
   return getRecord<User>(TYPE_USER, userId);
+}
+
+/** The operator's or a delegate's account: it never signs in, holds no session or token and no GitHub connection. */
+export function isNonPersonAccount(userId: string): boolean {
+  const user = getUserById(userId);
+  return user !== undefined && user.kind !== "person";
+}
+
+/** What a record says about who acted, read from the stored account: a caller cannot choose it. */
+function actorKindOf(actor: string): ActorKind {
+  return actor === "autopilot" ? "app" : (getUserById(actor)?.kind ?? "unknown");
 }
 
 export function listProjectsForUser(userId: string): Project[] {
@@ -2459,6 +2516,9 @@ export function connectGithubForUserOrg(input: {
   scopes?: string[];
   accessToken?: string;
 }): GithubAuthorization {
+  if (isNonPersonAccount(input.userId)) {
+    throw new Error("Only a person's account can hold a GitHub connection.");
+  }
   const authorization: GithubAuthorization = {
     userId: input.userId,
     githubOrg: input.githubOrg,
@@ -4176,6 +4236,9 @@ function recordSessionBranchPush(sessionId: string, record: Omit<SessionBranchPu
  * Pushes a completed session's branch to the project's GitHub repository for review, with the completing
  * user's GitHub connection. The agent itself never holds GitHub credentials. The default branch is never
  * pushed: commits the agent left there go to rf/session-<id> instead.
+ *
+ * The operator's or a delegate's account has no connection. Work it accepts in a project it is a member of is pushed
+ * with the connection of an active administrator, the first in `projectActors` with one. The token goes to the push only.
  */
 export function pushSessionWork(
   sessionId: string,
@@ -4188,15 +4251,25 @@ export function pushSessionWork(
   if (!session || !project || !parentRepository) {
     return undefined;
   }
-  const context = { sessionId, projectId: project.id, userId: actorUserId };
+  const forProject = isNonPersonAccount(actorUserId);
+  const lenders = forProject && hasProjectAccess(actorUserId, project.id) ? projectActors(project.id).filter((user) => user.role === "admin") : [];
+  const lender = lenders.find((user) => getGithubAuthorization(user.id, parentRepository.githubOrg));
+  const connectionUserId = forProject ? lender?.id : actorUserId;
+  const context = { sessionId, projectId: project.id, userId: actorUserId, ...(forProject ? { connectionUserId } : {}) };
 
-  const authorization = getGithubAuthorization(actorUserId, parentRepository.githubOrg);
+  const authorization = connectionUserId ? getGithubAuthorization(connectionUserId, parentRepository.githubOrg) : undefined;
   if (!authorization) {
-    logger.info("session branch push skipped", { ...context, reason: "no_github_connection" });
+    logger.info("session branch push skipped", { ...context, reason: "no_github_connection", ...(forProject ? { triedUserIds: lenders.map((user) => user.id) } : {}) });
+    const names = lenders.map((user) => user.username).join(", ");
+    const missing = !forProject
+      ? `your account has no GitHub connection for ${parentRepository.githubOrg}`
+      : hasProjectAccess(actorUserId, project.id)
+        ? `no active administrator has a GitHub connection for ${parentRepository.githubOrg}${names ? ` (looked at: ${names})` : ""}`
+        : "the account that accepted this has no GitHub connection and may not use another here";
     return recordSessionBranchPush(sessionId, {
       status: "skipped",
       reason: "no_github_connection",
-      message: `Not pushed: your account has no GitHub connection for ${parentRepository.githubOrg}.`
+      message: `Not pushed: ${missing}.`
     });
   }
 
@@ -4333,7 +4406,7 @@ export function findUserByUsernameOrEmail(identifier: string): User | undefined 
 
 export function authenticateInternalUser(identifier: string, password: string): User | undefined {
   const user = findUserByUsernameOrEmail(identifier);
-  if (!user || !user.active) {
+  if (!user || !user.active || user.kind !== "person") {
     return undefined;
   }
   if (!verifyPassword(password, user.passwordHash)) {
@@ -4342,9 +4415,10 @@ export function authenticateInternalUser(identifier: string, password: string): 
   return user;
 }
 
+/** Changes a person's role. The operator's and a delegate's access is fixed, so theirs is left as it is (undefined). */
 export function updateUserRole(userId: string, role: UserRole): User | undefined {
   const user = getRecord<User>(TYPE_USER, userId);
-  if (!user) {
+  if (!user || user.kind !== "person") {
     return undefined;
   }
   const updated: User = {
@@ -4361,7 +4435,8 @@ export function inviteUser(email: string, role: UserRole): User {
   if (existing) {
     const updated: User = {
       ...existing,
-      role,
+      // Inviting the operator's address only makes a deactivated account active again.
+      role: existing.kind === "person" ? role : existing.role,
       active: true,
       updatedAt: new Date().toISOString()
     };
@@ -4376,6 +4451,7 @@ export function inviteUser(email: string, role: UserRole): User {
     email,
     passwordHash: hashPassword("changeme"),
     role,
+    kind: "person",
     active: true,
     createdAt: timestamp,
     updatedAt: timestamp
@@ -5901,9 +5977,26 @@ export function ensureInterventionPolicy(projectId: string, options?: { actingUs
   return policy;
 }
 
-export function appendAutopilotAudit(input: Omit<AutopilotAuditEntry, "id" | "createdAt">): AutopilotAuditEntry {
+/**
+ * The accounts the app may act as in a project, best first: the one its policy names, the one that last saved the
+ * policy, then administrators. Only active people who are a member of the project or an administrator.
+ */
+function projectActors(projectId: string): User[] {
+  const stored = ensureInterventionPolicy(projectId);
+  const people = listUsers().filter((user) => user.active && user.kind === "person" && (user.role === "admin" || hasProjectAccess(user.id, projectId)));
+  const named = [stored.actingUserId, stored.updatedByUserId].flatMap((id) => people.filter((user) => user.id === id));
+  return [...new Set([...named, ...people.filter((user) => user.role === "admin")])];
+}
+
+/** The user the autopilot acts as when it completes work, so the branch is pushed with a real GitHub connection. */
+export function autopilotActorUserId(projectId: string): string | undefined {
+  return projectActors(projectId)[0]?.id;
+}
+
+export function appendAutopilotAudit(input: Omit<AutopilotAuditEntry, "id" | "createdAt" | "actorKind">): AutopilotAuditEntry {
   const entry: AutopilotAuditEntry = {
     ...input,
+    actorKind: actorKindOf(input.actor),
     id: `au-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`,
     createdAt: new Date().toISOString()
   };
@@ -6010,7 +6103,7 @@ export function createDecisionItem(input: {
  * Compare-and-set for answering: only an open decision can be answered, and the first caller wins. better-sqlite3
  * is synchronous, so the read and the write cannot interleave with another request in this process.
  */
-export function answerDecisionItem(itemId: string, answer: NonNullable<DecisionRecord["answer"]>): AttentionItem | undefined {
+export function answerDecisionItem(itemId: string, answer: Omit<NonNullable<DecisionRecord["answer"]>, "answeredByKind">): AttentionItem | undefined {
   const item = getAttentionItem(itemId);
   if (!item || item.kind !== "decision" || !item.decision || item.status !== "open") {
     return undefined;
@@ -6019,7 +6112,7 @@ export function answerDecisionItem(itemId: string, answer: NonNullable<DecisionR
     ...withoutHistory(item),
     status: "answered",
     acknowledgedByUserId: answer.answeredByUserId,
-    decision: { ...item.decision, answer },
+    decision: { ...item.decision, answer: { ...answer, answeredByKind: actorKindOf(answer.answeredByUserId) } },
     updatedAt: new Date().toISOString()
   };
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
