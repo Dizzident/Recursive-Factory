@@ -409,7 +409,8 @@ export const OWNER_CLEARABLE_STOPS: ReadonlySet<HardStopCategory> = new Set<Hard
 export const OWNER_TIGHTENING_STOPS: ReadonlySet<HardStopCategory> = new Set<HardStopCategory>(["credentials", "access", "policy_change"]);
 
 /**
- * The code that decides whether a person is asked. A plan that changes it may call itself stricter, but a plan cannot show
+ * The code that decides whether a person is asked, holds work back or cuts a reviewer's call off from what agents can
+ * write. A plan that changes it may call itself stricter, but a plan cannot show
  * that, so `tightens` does not clear a stop for such a plan (`mentions_only` still may). Every one of these files is also
  * a protected file (`diffHardStopPaths`): a change to it asks a person, and a plan that lists it is never cleared.
  */
@@ -419,6 +420,10 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/autonomy/dispatcher.ts",
   "lib/autonomy/finished-work.ts",
   "lib/autonomy/carried-escalations.ts",
+  "lib/autonomy/continuations.ts",
+  "lib/autonomy/slice-order.ts",
+  "lib/session-lifecycle.ts",
+  "lib/dispatch/pause.ts",
   "lib/developer-profile.ts",
   "lib/autonomy/decisions.ts",
   "lib/autonomy/decision-rules.ts",
@@ -431,6 +436,11 @@ export const GATE_CODE_FILES: readonly string[] = [
   "lib/playbooks/policy-diff.ts",
   "lib/playbooks/weakening-clearance.ts",
   "lib/playbooks/verdict-schema.ts",
+  "lib/playbooks/filing-cap.ts",
+  "lib/claude/one-shot.ts",
+  "lib/claude/one-shot-isolation.ts",
+  "lib/claude/one-shot-login.ts",
+  "lib/claude/project-instructions.ts",
   "lib/autonomy/acceptance-carry.ts",
   "lib/autonomy/skipped-questions.ts",
   "lib/autonomy/policy.ts",

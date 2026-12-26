@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -327,6 +327,15 @@ describe("the files that decide whether a person is asked are protected", () => 
     for (const path of ["lib/autonomy/finished-work.ts", "lib/autonomy/skipped-questions.ts", "lib/autonomy/policy.ts", "lib/autonomy/dispatcher.ts", "lib/workflows/steps/delivery.ts", "lib/integration.ts"]) {
       expect(GATE_CODE_FILES).toContain(path);
     }
+  });
+
+  it.each([
+    ["cuts a reviewer's call off and chooses its login", ["one-shot", "one-shot-isolation", "one-shot-login", "project-instructions"].map((name) => `lib/claude/${name}.ts`)],
+    ["holds work back or limits what owners file", ["lib/dispatch/pause.ts", "lib/playbooks/filing-cap.ts", "lib/autonomy/slice-order.ts"]],
+    ["clears waiting questions on an answer", ["lib/autonomy/continuations.ts", "lib/session-lifecycle.ts"]]
+  ])("lists every file that %s", (_what, files) => {
+    expect(diffHardStopPaths(files)).toEqual(files);
+    for (const file of files) expect(existsSync(file)).toBe(true);
   });
 });
 

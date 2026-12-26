@@ -6943,15 +6943,24 @@ export function pageRepositories(scope: ListScope, projectId: string, filters: L
 const TYPE_DELEGATE_PROPOSAL = "delegate_proposal";
 export const ONLY_PERSON_STARTS_DELEGATE = "Only a person can switch the assistant's trial on.";
 export const WHO_STOPS_DELEGATE = "Only a person or the operator can switch the assistant's trial off.";
+export const DELEGATE_NOT_ISOLATED = "The assistant's trial cannot start: its call would not be cut off from the project's files.";
+
+let delegateCallLacks: (() => readonly string[]) | undefined;
+/** Set by lib/delegate/isolation.ts, which this file cannot import. While nothing has set it, the trial cannot start. */
+export function setDelegateIsolationCheck(missing: () => readonly string[]): void {
+  delegateCallLacks = missing;
+}
 
 /**
- * Switches the trial on or off. It spends money, so only a person may switch it on; the operator may stop it too. The
- * check is here, where every caller passes. Whether the account may change this project's policy is the caller's check.
+ * Switches the trial on or off. It spends money, so only a person may switch it on, and only while its call would be cut
+ * off from what the project's agents can write; the operator may stop it too. The checks are here, where every caller
+ * passes. Whether the account may change this project's policy is the caller's check.
  */
 export function setDelegateTrial(projectId: string, on: boolean, userId: string): { ok: true; project: Project } | { ok: false; error: string } {
   const user = getUserById(userId);
   if (on && !isActivePerson(userId)) return { ok: false, error: ONLY_PERSON_STARTS_DELEGATE };
   if (!user?.active || (user.kind !== "person" && user.kind !== "operator")) return { ok: false, error: WHO_STOPS_DELEGATE };
+  if (on && delegateCallLacks?.().length !== 0) return { ok: false, error: DELEGATE_NOT_ISOLATED };
   const project = getProjectById(projectId);
   if (!project) return { ok: false, error: "Project does not exist." };
   const timestamp = new Date().toISOString();
