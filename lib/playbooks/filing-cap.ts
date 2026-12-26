@@ -86,6 +86,12 @@ export interface LeftOutFinding {
 /** As a task's title is compared when it is created, but redacted, as the list is. */
 const titleKey = (title: string) => redactText(title).trim().toLowerCase();
 const sameTitle = (a: string, b: string) => titleKey(a) === titleKey(b);
+/** Tells whether an open task of the project has this title. */
+function openTaskTitles(projectId: string): (title: string) => boolean {
+  const titles = new Set(listOpenImprovementTasksForProject(projectId).map((task) => titleKey(task.description)));
+  return (title) => titles.has(titleKey(title));
+}
+const sameEntry = (a: ShownLeftOut, b: ShownLeftOut) => a.at === b.at && a.ownerId === b.ownerId && sameTitle(a.title, b.title);
 const mostSeriousFirst = (a: LeftOutFinding, b: LeftOutFinding) => FINDING_LEVELS.indexOf(a.level) - FINDING_LEVELS.indexOf(b.level);
 
 function storedLeftOut(projectId: string): LeftOutFinding[] {
@@ -102,26 +108,33 @@ const save = (projectId: string, entries: readonly LeftOutFinding[]) => writeMet
 /** Neither its age nor the length of the list ends it: it is serious, or its rating cannot be read, and nobody has judged it. */
 export const mustStay = (entry: LeftOutFinding): boolean => !entry.judged && mustBeFiled(readLevel(entry.level));
 
+/** What is kept. An open task with its title ends one that need not stay; it only hides one that must, as the task may be closed undone. */
 function currentLeftOut(projectId: string, now: Date): LeftOutFinding[] {
   const oldest = new Date(now.getTime() - LEFT_OUT_DAYS * 24 * 60 * 60_000).toISOString();
-  const open = listOpenImprovementTasksForProject(projectId);
-  return storedLeftOut(projectId).filter((entry) => (mustStay(entry) || entry.at >= oldest) && !open.some((task) => sameTitle(task.description, entry.title)));
+  const hasOpenTask = openTaskTitles(projectId);
+  return storedLeftOut(projectId).filter((entry) => mustStay(entry) || (entry.at >= oldest && !hasOpenTask(entry.title)));
 }
 
 /** What has no task and has not been judged since, most serious first, then the longest waiting. */
 export function leftOutFindings(projectId: string, now: Date = new Date()): LeftOutFinding[] {
+  const hasOpenTask = openTaskTitles(projectId);
   return currentLeftOut(projectId, now)
-    .filter((entry) => !entry.judged)
+    .filter((entry) => !entry.judged && !hasOpenTask(entry.title))
     .sort((a, b) => mostSeriousFirst(a, b) || a.at.localeCompare(b.at));
 }
 
-/** Lists a finding that got no task; false when an open task with its title exists already. Raised again, it is listed once. */
+/**
+ * Lists a finding that got no task; false when an open task with its title exists already. Raised again, it is listed once;
+ * a serious one that nobody judged is replaced by its own owner's words only.
+ */
 export function leaveOut(projectId: string, finding: Omit<LeftOutFinding, "at">, now: Date = new Date()): boolean {
-  if (listOpenImprovementTasksForProject(projectId).some((task) => sameTitle(task.description, finding.title))) return false;
+  if (openTaskTitles(projectId)(finding.title)) return false;
   const earlier = findLeftOut(projectId, finding.title);
-  const kept = earlier && mustStay(earlier) ? earlier : undefined;
-  // Another owner's milder finding under the same title does not judge it, so it takes nothing from it.
-  if (kept && kept.ownerId !== finding.ownerId && !mustBeFiled(finding.level)) return true;
+  const same = storedLeftOut(projectId).filter((other) => sameTitle(other.title, finding.title));
+  const own = same.find((other) => other.ownerId === finding.ownerId);
+  const kept = own && mustStay(own) ? own : undefined;
+  // Another owner's milder finding under the same title does not judge it and needs no line of its own.
+  if (!own && !mustBeFiled(finding.level) && same.some(mustStay)) return true;
   const entry: LeftOutFinding = {
     ...finding,
     title: redactText(finding.title.trim()),
@@ -131,7 +144,7 @@ export function leaveOut(projectId: string, finding: Omit<LeftOutFinding, "at">,
     at: now.toISOString(),
     ...(mustBeFiled(finding.level) ? { since: kept ? (kept.since ?? kept.at) : now.toISOString(), noticedOn: kept?.noticedOn } : {})
   };
-  const others = currentLeftOut(projectId, now).filter((other) => !sameTitle(other.title, entry.title));
+  const others = currentLeftOut(projectId, now).filter((other) => !sameTitle(other.title, entry.title) || (other.ownerId !== entry.ownerId && mustStay(other)));
   const sorted = [entry, ...others].sort((a, b) => Number(Boolean(a.judged)) - Number(Boolean(b.judged)) || mostSeriousFirst(a, b) || b.at.localeCompare(a.at));
   save(projectId, sorted.filter((other, index) => index < MAX_LEFT_OUT || mustStay(other)));
   return true;
@@ -143,7 +156,7 @@ export type ShownLeftOut = Pick<LeftOutFinding, "title" | "at" | "ownerId">;
 /** After a review has finished: what it was shown is not shown again, unless it left it out anew (which has a later `at`). */
 export function markJudged(projectId: string, shown: readonly ShownLeftOut[]): void {
   if (!shown.length) return;
-  save(projectId, storedLeftOut(projectId).map((entry) => (shown.some((seen) => seen.at === entry.at && sameTitle(seen.title, entry.title)) ? { ...entry, judged: true as const } : entry)));
+  save(projectId, storedLeftOut(projectId).map((entry) => (shown.some((seen) => sameEntry(seen, entry)) ? { ...entry, judged: true as const } : entry)));
 }
 
 /**
@@ -152,9 +165,9 @@ export function markJudged(projectId: string, shown: readonly ShownLeftOut[]): v
  */
 export function untoldLeftOut(projectId: string, until: Date, waitingSince: Date): LeftOutFinding[] {
   const before = new Date(until.getTime() - LEFT_OUT_DAYS * 24 * 60 * 60_000).toISOString();
-  const open = listOpenImprovementTasksForProject(projectId);
+  const hasOpenTask = openTaskTitles(projectId);
   return storedLeftOut(projectId).filter((entry) => {
-    if (entry.noticedOn || open.some((task) => sameTitle(task.description, entry.title))) return false;
+    if (entry.noticedOn || hasOpenTask(entry.title)) return false;
     return mustStay(entry) ? (entry.since ?? entry.at) < waitingSince.toISOString() : Boolean(entry.personInfluenced) && entry.at < before;
   });
 }
@@ -162,10 +175,14 @@ export function untoldLeftOut(projectId: string, until: Date, waitingSince: Date
 export const noticedOn = (projectId: string, day: string): boolean => storedLeftOut(projectId).some((entry) => entry.noticedOn === day);
 
 export function markNoticed(projectId: string, entries: readonly LeftOutFinding[], day: string): void {
-  save(projectId, storedLeftOut(projectId).map((entry) => (entries.some((other) => other.at === entry.at && sameTitle(other.title, entry.title)) ? { ...entry, noticedOn: day } : entry)));
+  save(projectId, storedLeftOut(projectId).map((entry) => (entries.some((other) => sameEntry(other, entry)) ? { ...entry, noticedOn: day } : entry)));
 }
 
-export const findLeftOut = (projectId: string, title: string): LeftOutFinding | undefined => storedLeftOut(projectId).find((entry) => sameTitle(entry.title, title));
+/** By title, whoever raised it; first the one that says to ask before the start. */
+export function findLeftOut(projectId: string, title: string): LeftOutFinding | undefined {
+  const same = storedLeftOut(projectId).filter((entry) => sameTitle(entry.title, title));
+  return same.find((entry) => entry.askBeforeStart) ?? same[0];
+}
 
 /** Takes a finding off the list once it has a task. */
 export function settleLeftOut(projectId: string, title: string): void {

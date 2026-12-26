@@ -15,7 +15,7 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { LOGIN_VARIABLES } from "@/lib/claude/one-shot-isolation";
 import { forgetProjectLogin, recordProjectLogin } from "@/lib/claude/one-shot-login";
 import { resolveProjectClaudeOAuthTokenPath, writeProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
-import { createSession, deleteProjectWithOptions, getProjectById, getSessionById, listAllProjects, listAutopilotAudit, listPlaybooks, ownerReviewsKey, patchSession, readMetadataValue, recordAgentTurn, setSessionPlan, transitionSessionStatus, updatePlaybook, writeMetadataValue } from "@/lib/mock-db";
+import { createSession, deleteProjectWithOptions, getProjectById, getSessionById, listAllProjects, listAutopilotAudit, listPlaybooks, ownerReviewsKey, patchSession, readMetadataValue, recordAgentTurn, saveInstructionProposal, setPlaybookBuilderInstructions, setSessionPlan, transitionSessionStatus, updatePlaybook, writeMetadataValue } from "@/lib/mock-db";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
@@ -185,6 +185,16 @@ describe("anything else is a new review", () => {
     patchSession(session.id, { worktreePath: makePassableTempDir("rf-reuse-") });
     expect(await turn(session.id, { verdicts: { architect: approve, security: () => changes("Fix it.") } })).toMatchObject({ asked: 2, result: { action: "owner_changes_requested" } });
     expect((await turn(session.id)).asked).toBe(2);
+  });
+
+  it("after the owner's accepted or proposed rules changed, which are in its prompt", async () => {
+    const owner = () => listPlaybooks().find((playbook) => playbook.projectId === PROJECT && playbook.templateKey === "architect-owner")!;
+    const id = await reviewed();
+    setPlaybookBuilderInstructions(owner().id, { path: "docs/architecture/builder-instructions.md", blobId: "9".repeat(40), acceptedAt: "x", firstAcceptedAt: "x", sessionId: "s-other" });
+    expect((await turn(id)).asked).toBe(1);
+    expect((await turn(id)).asked).toBe(0);
+    saveInstructionProposal({ projectId: PROJECT, ownerPlaybookId: owner().id, rule: "NEW-RULE", when: "always", why: "w", occurrences: [], status: "open", createdAt: "x", updatedAt: "x" });
+    expect((await turn(id)).asked).toBe(1);
   });
 
   it("while no login can be used, although nothing else changes", async () => {

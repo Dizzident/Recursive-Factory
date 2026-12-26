@@ -101,16 +101,15 @@ export async function evaluateDeliveryTurn(sessionId: string, turn: FinishedTurn
   if (isAdvancing(found.id)) return { action: "skipped", reason: "already being checked" };
 
   const newTurn = found.states.checks?.data?.turn !== turn.endedAt;
-  // The same turn again after an interruption: reviews that already finished are kept, not paid for twice. Not those of an
-  // earlier way of reviewing, which start over with the checks. The checks step writes the present one before any review
-  // starts, so this happens once, however often the app stops after that.
-  const sameMethod = found.states.checks?.data?.method === REVIEW_METHOD;
-  const resume = !newTurn && sameMethod && found.states.acceptance.status !== "done";
+  // The same turn again after an interruption: reviews that already finished are kept, not paid for twice. Not one made in
+  // an earlier way: it runs once more and then carries the present one, however often the app stops after that.
+  const resume = !newTurn && found.states.acceptance.status !== "done";
+  const outdated = (state: StepState) => state.data !== undefined && state.data.method !== REVIEW_METHOD;
   if (resume) {
     updateRun(found.id, (run) => {
       for (const step of run.steps) {
         const state = run.states[step.id];
-        if (step.id === "checks" || step.id === "acceptance" || state.skip === "blocked" || (step.uses === "delivery.owner_review" && state.status !== "done")) {
+        if (step.id === "checks" || step.id === "acceptance" || state.skip === "blocked" || (step.uses === "delivery.owner_review" && (state.status !== "done" || outdated(state)))) {
           run.states[step.id] = { status: "waiting", attempts: state.attempts, rounds: state.rounds, data: step.id === "checks" ? state.data : undefined };
         }
       }

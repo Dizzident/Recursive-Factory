@@ -299,7 +299,7 @@ describe("change delivery as a workflow", () => {
     };
     interrupted();
     updateRun(run().id, (fresh) => {
-      fresh.states.checks.data = { ...fresh.states.checks.data, method };
+      for (const step of ["architect_review", "security_review"]) fresh.states[step].data = { ...fresh.states[step].data, method };
     });
     const reports = () => listThread(run().id).filter((message) => message.kind === "step" && message.stepId === "develop").length;
     const before = reports();
@@ -309,6 +309,23 @@ describe("change delivery as a workflow", () => {
       interrupted();
     }
     expect(reports()).toBe(before);
+  });
+
+  it("runs only the review an earlier version of the app finished again, not the one made the present way", async () => {
+    installOwners();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const owners = { architect: approve, security: approve };
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts(owners, seen), ["lib/mock-db.ts"]));
+    expect(seen).toHaveLength(2);
+    transitionSessionStatus(session.id, "executing");
+    updateRun(deliveryRunsFor(session.id)[0].id, (fresh) => {
+      fresh.status = "running";
+      fresh.states.acceptance = { status: "running", attempts: 1, rounds: 0 };
+      delete fresh.states.security_review.data!.method;
+    });
+    expect(await evaluateFinishedSession(session.id, deps(ownerVerdicts(owners, seen), ["lib/mock-db.ts"]))).toMatchObject({ action: "accepted" });
+    expect(seen).toHaveLength(3);
   });
 
   it("keeps every review when the workflow is switched off", async () => {

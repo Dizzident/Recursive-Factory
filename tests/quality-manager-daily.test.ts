@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
-import { createImprovementTaskFromPlaybook, createPlaybookRun, deleteProjectWithOptions, getProjectById, holdsBeforeRollbackKey, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listImprovementTasks, listPlaybooks, ownerFindingsLeftKey, ownerTasksFiledKey, patchSession, readMetadataValue, testRerunsKey, updatePlaybookRun, writeMetadataValue } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, createPlaybookRun, deleteProjectWithOptions, getProjectById, holdsBeforeRollbackKey, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, listPlaybooks, ownerFindingsLeftKey, ownerTasksFiledKey, patchSession, readMetadataValue, testRerunsKey, updatePlaybookRun, writeMetadataValue } from "@/lib/mock-db";
 import { collectQualitySignals } from "@/lib/playbooks/collectors/quality-signals";
 import { areNewTasksHeld, holdNewTasks } from "@/lib/dispatch/pause";
 import { runAutopilotScan } from "@/lib/autonomy/autopilot";
@@ -319,7 +319,7 @@ describe("the daily number of tasks from the owners' own reviews", () => {
       expect(titles(at(20))).toHaveLength(MAX_LEFT_OUT + 4);
       expect(titles(at(20))).toContain("First");
       expect(titles(at(20))).not.toContain("Mild");
-      markJudged(FACTORY, [{ title: "First", at: start.toISOString(), ownerId: "pb" }]);
+      markJudged(FACTORY, [{ title: "First", at: start.toISOString(), ownerId: owner("Security").id }]);
       expect(titles(at(1))).not.toContain("First");
     });
 
@@ -346,7 +346,7 @@ describe("the daily number of tasks from the owners' own reviews", () => {
 
     it("starts anew when it is raised again after it was judged", () => {
       leaveOut(FACTORY, entry("Back"), start);
-      markJudged(FACTORY, [{ title: "Back", at: start.toISOString(), ownerId: "pb" }]);
+      markJudged(FACTORY, [{ title: "Back", at: start.toISOString(), ownerId: owner("Security").id }]);
       expect(noteUnjudged(FACTORY, at(3))).toBe(false);
       leaveOut(FACTORY, entry("Back"), at(3));
       expect(noteUnjudged(FACTORY, at(4))).toBe(false);
@@ -360,6 +360,39 @@ describe("the daily number of tasks from the owners' own reviews", () => {
       leaveOut(FACTORY, entry("Shared title", { level: "info" }), at(1));
       expect(leftOutFindings(FACTORY, at(1))).toMatchObject([{ level: "info" }]);
       expect(leftOutFindings(FACTORY, at(30))).toEqual([]);
+    });
+
+    it("stays beside another owner's serious finding of the same title, and only its own owner's review judges it", () => {
+      leaveOut(FACTORY, entry("Shared title"), start);
+      leaveOut(FACTORY, entry("Shared title", { level: "high", ownerId: "other", owner: "Architect" }), start);
+      const both = leftOutFindings(FACTORY, start);
+      expect(both.map((one) => [one.owner, one.level])).toEqual([["Security", "critical"], ["Architect", "high"]]);
+      markJudged(FACTORY, both.filter((one) => one.owner === "Architect"));
+      expect(leftOutFindings(FACTORY, at(30)).map((one) => one.owner)).toEqual(["Security"]);
+    });
+
+    it("is only hidden while an open task has its title, and is back when that task is closed undone", () => {
+      leaveOut(FACTORY, entry("Leaks a token"), start);
+      const task = createImprovementTaskFromPlaybook({ projectId: FACTORY, runId: "x", title: "Leaks a token", detail: "-", recommendation: "-" })!;
+      leaveOut(FACTORY, entry("Other", { level: "info" }), start);
+      expect(leftOutFindings(FACTORY, start).map((one) => one.title)).toEqual(["Other"]);
+      patchImprovementTask(task.id, { status: "rejected" });
+      expect(leftOutFindings(FACTORY, start).map((one) => one.title)).toEqual(["Leaks a token", "Other"]);
+    });
+
+    it("stays when the Quality Manager raises it again without a file and line", async () => {
+      const owner = manager();
+      leaveOut(FACTORY, entry("Broken gate", { ownerId: owner.id, owner: owner.name }), new Date());
+      const finding = { kind: "improvement", title: "Broken gate", detail: "Still holds.", recommendation: "Fix it." };
+      const review = async (findings: unknown[]) => {
+        const run = createPlaybookRun({ playbookId: owner.id, trigger: "schedule" })!;
+        await executePlaybookRun(run.id, { oneShot: (async () => ({ ok: true, text: JSON.stringify({ summary: "s", health: "ok", findings }), costUsd: 0 })) as never });
+      };
+      await review([{ ...finding, severity: "critical" }]);
+      expect(leftOutFindings(FACTORY).map((one) => one.title)).toEqual(["Broken gate"]);
+      // Not raised again: it has been judged.
+      await review([]);
+      expect(leftOutFindings(FACTORY)).toEqual([]);
     });
 
     it("whose text is held back never keeps one that can be judged from being shown", () => {

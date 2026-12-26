@@ -4,7 +4,7 @@
  *
  * Exactly this work means that everything the owner is told and judges by is the same, one hash over all of it: the
  * commit and its whole diff, the commit the base branch is at (any move of it counts), the owner's instructions, version
- * and paths, its model, the login the call would run on and the environment it would get (`oneShotCallFingerprint`,
+ * and paths, the rules of its that are accepted or proposed, its model, the login the call would run on and the environment it would get (`oneShotCallFingerprint`,
  * lib/claude/one-shot-login.ts), the task, the plan, what earlier reviews asked for, and every answer given about this
  * session. A one-shot call reads no settings file of the project's user or of the session's folder, so none is looked at.
  * What is left out on purpose is what the run of the same work writes with every turn: the agent's closing message, which
@@ -19,6 +19,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { describeOpenProposals } from "@/lib/playbooks/instruction-proposals";
 import { oneShotCallFingerprint } from "@/lib/claude/one-shot-login";
 import { baseInstructions } from "@/lib/developer-profile";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -129,7 +130,9 @@ function fingerprintOf(sessionId: string, match: OwnerMatch, change: ChangeSet, 
         model: owner.model,
         call,
         effort: owner.effort,
-        budget: owner.budget
+        budget: owner.budget,
+        accepted: owner.builderInstructions,
+        proposals: describeOpenProposals(owner)
       },
       [match.owned, match.watched, match.codeRuleFiles],
       [session.initialPrompt, session.plan, requested],

@@ -6,6 +6,18 @@ import { readFileSync } from "node:fs";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const crash = vi.hoisted(() => ({ on: false }));
+vi.mock("@/lib/playbooks/review-reuse", async (original) => {
+  const real = await original<typeof import("@/lib/playbooks/review-reuse")>();
+  return {
+    ...real,
+    reviewUnlessUnchanged: (...args: Parameters<typeof real.reviewUnlessUnchanged>) => {
+      if (crash.on && (args[1].playbook as { templateKey?: string }).templateKey === "architect-owner") throw new Error("the step crashed");
+      return real.reviewUnlessUnchanged(...args);
+    }
+  };
+});
+
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 const agentStart = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
@@ -165,9 +177,32 @@ describe("an owner that could not review", () => {
     expect(await round(session.id, MISSING)).toMatchObject({ action: "owner_changes_requested" });
     commit = "b".repeat(40);
     const item = asked(await round(session.id, MISSING));
-    expect(item.detail).toContain("Architect could not review this work for the second round running");
+    expect(item.detail).toContain("Architect could not review this work, and a review was missing in the round before too");
     expect(item.detail).toContain("Use the helper.");
     expect(agentStart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["failed and then its step crashed", false],
+    ["had its step crash and then failed", true]
+  ])("is asked about at once when it %s: a crashed step does not say whose review it was", async (_case, crashFirst) => {
+    const session = executingSession();
+    const crashing = async (now: boolean) => {
+      crash.on = now;
+      try {
+        // A crash is thrown on after the steps behind it have run.
+        await round(session.id, MISSING).catch((error: Error) => expect(error.message).toBe("the step crashed"));
+      } finally {
+        crash.on = false;
+      }
+    };
+    await crashing(crashFirst);
+    expect(agentStart).toHaveBeenCalledTimes(1);
+    expect(questions()).toEqual([]);
+    commit = "b".repeat(40);
+    await crashing(!crashFirst);
+    expect(agentStart).toHaveBeenCalledTimes(1);
+    expect(questions()).toMatchObject([{ detail: expect.stringContaining("a review was missing in the round before too") }]);
   });
 
   it("may be put off once more after it reviewed in between", async () => {

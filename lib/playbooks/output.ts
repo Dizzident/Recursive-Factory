@@ -152,8 +152,10 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   // tasks about tasks. Other playbooks' improvement findings become queued tasks.
   const quality = playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY;
   let improvements = report.findings.filter((candidate) => candidate.kind === "improvement" && !isOrchestrator);
+  let uncited: PlaybookFinding[] = [];
   if (quality) {
     const cited = improvements.filter((finding) => citesFileLine(`${finding.title}\n${finding.detail}\n${finding.recommendation}`));
+    uncited = improvements.filter((finding) => !cited.includes(finding));
     if (cited.length < improvements.length) {
       logger.info("quality findings without a file and line dropped", { projectId: playbook.projectId, playbookId: playbook.id, runId: run.id, dropped: improvements.length - cited.length });
     }
@@ -175,6 +177,10 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
     const askBeforeStart = quality ? askForRisk(`${title}\n${detail}\n${recommendation}`) : askForSafetyTopic(`${title}\n${recommendation}`);
     if (leaveOut(playbook.projectId, { title, detail, recommendation, level, ownerId: playbook.id, owner: playbook.name, runId: run.id, askBeforeStart }, now)) notFiled += 1;
   };
+  // Raised again, but without a file and line: that is no judgement that it is settled, so a serious one stays listed.
+  for (const finding of uncited) {
+    if (mustBeFiled(findingLevel(finding)) && findLeftOut(playbook.projectId, finding.title)) leave(finding.title, finding.detail, finding.recommendation, findingLevel(finding));
+  }
   // The documentation task below counts in the cap too, so it keeps one place.
   const cap = MAX_NEW_TASKS - (playbook.owner && report.proposedDocChange ? 1 : 0);
   for (const finding of improvements) {

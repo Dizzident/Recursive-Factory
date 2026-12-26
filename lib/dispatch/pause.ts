@@ -92,6 +92,12 @@ function readHolds(projectId: string): Record<string, StoredHold> {
   }
 }
 
+/** A task's hold now, or the one kept for it where that ends later. One that was ended meanwhile (no hold now) stays ended. */
+const laterHold = (now: StoredHold, kept: StoredHold | undefined): StoredHold => {
+  const later = now.holdUntil && kept?.holdUntil && kept.holdUntil > now.holdUntil ? kept : now;
+  return { holdUntil: later.holdUntil, holdReason: later.holdReason };
+};
+
 const queuedOf = (projectId: string) => listImprovementTasks("queued").filter((task) => improvementTaskProjectId(task) === projectId);
 
 export interface RollbackHold {
@@ -113,8 +119,9 @@ export interface RollbackHold {
 export function holdTasksForRollback(projectId: string): RollbackHold | undefined {
   if (!areNewTasksHeld(projectId)) return undefined;
   const wanted = queuedOf(projectId).filter((task) => task.holdUntil !== ROLLBACK_HOLD_UNTIL);
+  const kept = readHolds(projectId);
   // Stored before any task is changed, so an interrupted run loses no hold.
-  writeMetadataValue(holdsBeforeRollbackKey(projectId), JSON.stringify({ ...readHolds(projectId), ...Object.fromEntries(wanted.map((task) => [task.id, { holdUntil: task.holdUntil, holdReason: task.holdReason }])) }));
+  writeMetadataValue(holdsBeforeRollbackKey(projectId), JSON.stringify({ ...kept, ...Object.fromEntries(wanted.map((task) => [task.id, laterHold(task, kept[task.id])])) }));
   // Not "failure", which an earlier Team Manager may end, nor "spend", which it reads as a budget that is used up.
   for (const task of wanted) patchImprovementTask(task.id, { holdUntil: ROLLBACK_HOLD_UNTIL, holdReason: "rejected_plan" });
   const after = queuedOf(projectId);
@@ -144,8 +151,8 @@ export function keepUnderRollback(projectId: string, taskId: string, hold: Store
 function restoreHolds(projectId: string): void {
   if (!readMetadataValue(holdsBeforeRollbackKey(projectId))) return;
   for (const [id, hold] of Object.entries(readHolds(projectId))) {
-    const now = getImprovementTask(id)?.holdUntil;
-    if (now === ROLLBACK_HOLD_UNTIL || (now && hold.holdUntil && hold.holdUntil > now)) patchImprovementTask(id, { holdUntil: hold.holdUntil, holdReason: hold.holdReason });
+    const task = getImprovementTask(id);
+    if (task) patchImprovementTask(id, task.holdUntil === ROLLBACK_HOLD_UNTIL ? { holdUntil: hold.holdUntil, holdReason: hold.holdReason } : laterHold(task, hold));
   }
   writeMetadataValue(holdsBeforeRollbackKey(projectId), "");
 }

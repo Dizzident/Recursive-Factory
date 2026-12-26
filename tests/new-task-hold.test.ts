@@ -344,6 +344,19 @@ describe("going back to a version without the switch", () => {
       expect([holdOf(held.id), holdOf(free.id)]).toEqual([{ until: own, reason: "rejected_plan" }, { until: short, reason: "spend" }]);
     });
 
+    it("keeps the longest hold when the rollback step runs again after an earlier version wrote a shorter one", () => {
+      const [held, ended] = [task(), task()];
+      const own = inDays(9);
+      for (const { id } of [held, ended]) patchImprovementTask(id, { holdUntil: own, holdReason: "rejected_plan" });
+      holdNewTasks(PROJECT, "rework");
+      holdTasksForRollback(PROJECT);
+      patchImprovementTask(held.id, { holdUntil: inDays(1), holdReason: "failure" });
+      patchImprovementTask(ended.id, { holdUntil: undefined, holdReason: undefined });
+      holdTasksForRollback(PROJECT);
+      releaseNewTasks(PROJECT);
+      expect([holdOf(held.id), holdOf(ended.id)]).toEqual([{ until: own, reason: "rejected_plan" }, { until: undefined, reason: undefined }]);
+    });
+
     it("does not bring back a hold that was ended meanwhile", () => {
       const held = task();
       patchImprovementTask(held.id, { holdUntil: inDays(9), holdReason: "rejected_plan" });

@@ -163,7 +163,7 @@ export const checks = guarded(async (context, bag) => {
     return session.status === "completed" ? { status: "skipped", detail: "The work was already accepted." } : waiting(context);
   }
   const checked = await checkFinishedTurn(sessionId, bag.turn, deps.finishedWork);
-  const data = { turn: bag.turn.endedAt, method: REVIEW_METHOD };
+  const data = { turn: bag.turn.endedAt };
   if (!checked.proceed) {
     const result = checked.result;
     bag.turnResult = result;
@@ -244,7 +244,7 @@ export const ownerReview = guarded(async (context, bag) => {
   const runner = deps.finishedWork?.runner ?? defaultCheckoutRunner;
   bag.change ??= (deps.finishedWork?.owner?.change ?? ((id: string) => readSessionChange(id, runner, deps.finishedWork?.gitMode)))(sessionId).catch(() => undefined);
   const change: ChangeSet | undefined = await bag.change;
-  if (!change) return { status: "done", outcome: "escalate", summary: "The app could not read what this work changed.", data: { unreadable: true } };
+  if (!change) return { status: "done", outcome: "escalate", summary: "The app could not read what this work changed.", data: { unreadable: true, method: REVIEW_METHOD } };
   // The Architect may only be left out when this run's acceptance waits for a Security review.
   const acceptanceStep = run.steps.find((entry) => entry.uses === "delivery.acceptance");
   const upstream = acceptanceStep ? ancestorsOf(run.steps, acceptanceStep.id) : new Set<string>();
@@ -268,7 +268,7 @@ export const ownerReview = guarded(async (context, bag) => {
     outcome: combined.status === "changes_requested" ? "request_changes" : combined.status === "escalate" ? "escalate" : "pass",
     summary: decisions.map((decision) => `${decision.ownerName} ${decision.decision.replace("_", " ")}: ${decision.summary}`).join("\n"),
     reasons: combined.status === "changes_requested" ? combined.reasons : undefined,
-    data: { decisions, files: change.files, judged: change.judged, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
+    data: { method: REVIEW_METHOD, decisions, files: change.files, judged: change.judged, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
   };
 });
 

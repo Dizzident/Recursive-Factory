@@ -22,7 +22,7 @@ import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-revie
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { recordTestRun } from "@/lib/playbooks/test-reruns";
 import { describeInstructionCandidates, instructionVersionKey } from "@/lib/playbooks/builder-instructions";
-import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getPlaybook, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { quote, redactText } from "@/lib/playbooks/text";
@@ -755,8 +755,12 @@ export async function concludeFinishedTurn(
   const policy = loadPolicy(projectId);
   // An owner that could not review an earlier round and has reviewed this one leaves nothing for a person.
   if (review.status !== "none") settleMissingReviews(sessionId, review.decisions);
-  // One that could not review then and cannot now: its entry of the earlier round is still there.
-  const missedAgain = (review.status === "none" ? [] : review.decisions).filter((decision) => decision.decision === "unavailable" && carriedEscalations(sessionId).some((entry) => entry.kind === "unavailable" && entry.ownerId === decision.ownerId));
+  // One that could not review then and cannot now: its entry of the earlier round is still there. A review step that crashed
+  // is listed under the step's id, which does not say whose review it was, so it counts as anyone's.
+  const missedBefore = carriedEscalations(sessionId).filter((entry) => entry.kind === "unavailable");
+  const missedAgain = (review.status === "none" ? [] : review.decisions).filter(
+    (decision) => decision.decision === "unavailable" && missedBefore.some((entry) => entry.ownerId === decision.ownerId || !getPlaybook(entry.ownerId) || !getPlaybook(decision.ownerId))
+  );
   // Instruction versions a person must accept: only a yes on a decision that shows one activates it.
   const instructions = (getSessionById(sessionId)?.instructionCandidates ?? []).filter(
     (candidate) => candidate.needsPerson && (inspection.changedFiles?.includes(candidate.path) ?? true)
@@ -904,7 +908,7 @@ export async function concludeFinishedTurn(
       }
       // Not sent back past the same missing review twice, whoever asks for changes.
       if (missedAgain.length) {
-        return askForDecision(`${missedAgain.map((decision) => decision.ownerName).join(" and ")} could not review this work for the second round running, so nobody has looked at it for ${missedAgain.length === 1 ? "that owner" : "them"}.`, "owner_review", reasons, true);
+        return askForDecision(`${missedAgain.map((decision) => decision.ownerName).join(" and ")} could not review this work, and a review was missing in the round before too, so nobody has looked at it for ${missedAgain.length === 1 ? "that owner" : "them"}.`, "owner_review", reasons, true);
       }
       if (onlyQuality) {
         if (ownerHardStop || diffHardStopPaths(inspection.changedFiles ?? []).length > 0) return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", reasons);
