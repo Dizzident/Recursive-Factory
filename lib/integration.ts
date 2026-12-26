@@ -27,10 +27,12 @@ import { cleanRepositoryText } from "@/lib/plan-drift";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
+import { leftForOwner, settledByOwners, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { hasPackageScript } from "@/lib/package-scripts";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
+import { ownersToSettle } from "@/lib/playbooks/owner-review";
 import { redactText } from "@/lib/playbooks/text";
 import {
   createAttentionItem,
@@ -888,14 +890,18 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
     // First, because it asks nobody but the owner: a held merge is reviewed once, after the yes. Work a person must accept
     // again is held by the review itself, without asking the owners.
-    const mustAsk = await openMustAsk(session, async (args) => {
+    const readMerge = async (args: string[]) => {
       const result = runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode, maxOutputBytes: MAX_READ_BYTES });
       return result.ok ? { status: 0, stdout: result.value.stdout } : { status: result.completed?.status ?? 1, stdout: "" };
-    }, { from: before, to: mergedCommit, tree });
+    };
+    const mustAsk = await openMustAsk(session, readMerge, { from: before, to: mergedCommit, tree });
+    // The owners may settle some changes to the approval rules, and then on this very merge.
+    const settle = mustAsk.length ? await settleQuestion(session, readMerge, { from: before, to: mergedCommit }) : undefined;
     let review: MergeReview = { verdict: "pass" };
     try {
-      if (!mustAsk.length || getSessionById(session.id)?.integrationState?.reacceptanceRequired) review = await reviewMergedChange({
+      if (!mustAsk.length || settle || getSessionById(session.id)?.integrationState?.reacceptanceRequired) review = await reviewMergedChange({
         session,
+        settle,
         path,
         before,
         merged: mergedCommit,
@@ -918,13 +924,16 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       const detail = review.reasons.map((reason) => `- ${reason}`).join("\n");
       return handBack(session, "changes_requested", detail, deps, path, review.reasons[0], review.reasons);
     }
-    if (review.verdict === "hold") {
+    const owners = settle ? ownersToSettle(projectId, settle.files) : [];
+    // What needs the project's owner is asked first, unless the owners settled that part or the work is held anyway.
+    if (review.verdict === "hold" && (!settle || settledByOwners(settle, owners, review.decisions ?? []))) {
       restore();
       return holdForPerson(session, tree, review);
     }
-    if (mustAsk.length) {
+    const left = leftForOwner({ session, mustAsk, question: settle, owners, decisions: review.decisions ?? [], where: "Merge" });
+    if (left.length) {
       restore();
-      return holdForOwner(session, tree, mustAsk);
+      return holdForOwner(session, tree, left);
     }
     // The checks run on the merge commit, whatever the review left checked out.
     if (!git(["checkout", "--quiet", "--force", "--detach", mergedCommit]).ok) {

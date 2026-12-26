@@ -16,9 +16,10 @@ import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, mustAskRule, openMustAsk } from "@/lib/must-ask/gate";
+import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, ownersToSettle, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -978,7 +979,12 @@ async function mustAskOf(session: Session, inspection: CheckoutInspection, revie
     logger.warn("could not tell which commits finished work consists of", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
   }
   const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
-  return openMustAsk(session, git, judged && judged.commit === inspection.commit ? { from: judged.from, to: judged.commit } : undefined);
+  const change = judged && judged.commit === inspection.commit ? { from: judged.from, to: judged.commit } : undefined;
+  const mustAsk = await openMustAsk(session, git, change);
+  if (!mustAsk.length || review.status !== "approved") return mustAsk;
+  // Asked anew, not taken from the review: the verdicts count only for the change as it is now.
+  const question = await settleQuestion(session, git, change);
+  return leftForOwner({ session, mustAsk, question, owners: question ? ownersToSettle(session.projectId, question.files) : [], decisions: review.decisions, where: "Finished work" });
 }
 
 /** Whether an earlier acceptance of this session counts for this turn's commit; undefined when there is none. */

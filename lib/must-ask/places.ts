@@ -23,6 +23,12 @@ export interface Place {
   uses?: boolean;
   /** It stores a record: one more field that says nothing about money, a kind of account, a role or who answered does not ask. */
   record?: boolean;
+  /**
+   * The owners may settle a change that only makes it stricter or changes no decision (settle.ts). Never where it is decided
+   * whose yes counts, on money, credentials, access, deletion, history or the record, or by a list of words
+   * (`HARD_STOP_PATTERNS`, `hard-stops.ts`, redaction): there one more word can make a check miss something.
+   */
+  settle?: boolean;
 }
 
 export const PLACES: readonly Place[] = [
@@ -85,18 +91,18 @@ export const PLACES: readonly Place[] = [
   { path: "lib/autonomy/policy-store.ts", name: "canChangePolicy", item: "rules", about: "who may change the project's rules", stricter: "refuses" },
   { path: "lib/autonomy/policy.ts", name: "presetRules", item: "rules", about: "what the app does without asking" },
   { path: "lib/autonomy/policy.ts", name: "sanitizeRules", item: "rules", about: "the limits a project's rules may not go past" },
-  { path: "lib/autonomy/policy.ts", name: "applyHardStops", item: "rules", about: "what always needs a person" },
+  { path: "lib/autonomy/policy.ts", name: "applyHardStops", item: "rules", about: "what always needs a person", settle: true },
   { path: "lib/autonomy/policy.ts", name: "OWNER_CLEARABLE_STOPS", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/autonomy/policy.ts", name: "OWNER_TIGHTENING_STOPS", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/autonomy/policy.ts", name: "clearStopsByOwners", item: "rules", about: "what the owners may decide without a person" },
   { path: "lib/playbooks/owner-review.ts", name: "combineOwnerDecisions", item: "rules", about: "when the owners' answers count as a yes", logs: true },
   { path: "lib/autonomy/policy.ts", name: "HARD_STOPS", item: "rules", about: "what always needs a person", logs: true },
   { path: "lib/autonomy/policy.ts", name: "HARD_STOP_PATTERNS", item: "rules", about: "what always needs a person", stricter: "grows" },
-  { path: "lib/autonomy/policy.ts", name: "decidePlanApproval", item: "rules", about: "which plans the app starts without asking", logs: true },
-  { path: "lib/autonomy/policy.ts", name: "decideSessionAcceptance", item: "rules", about: "which finished work the app accepts without asking", logs: true },
-  { path: "lib/autonomy/policy.ts", name: "decideMergeOrDeploy", item: "rules", about: "what the app may combine or put live without asking", logs: true },
-  { path: "lib/autonomy/policy.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files", stricter: "grows" },
-  { path: "lib/playbooks/owner-review.ts", name: "diffHardStopPaths", item: "rules", about: "the list of protected files", stricter: "widens" },
+  { path: "lib/autonomy/policy.ts", name: "decidePlanApproval", item: "rules", about: "which plans the app starts without asking", logs: true, settle: true },
+  { path: "lib/autonomy/policy.ts", name: "decideSessionAcceptance", item: "rules", about: "which finished work the app accepts without asking", logs: true, settle: true },
+  { path: "lib/autonomy/policy.ts", name: "decideMergeOrDeploy", item: "rules", about: "what the app may combine or put live without asking", logs: true, settle: true },
+  { path: "lib/autonomy/policy.ts", name: "GATE_CODE_FILES", item: "rules", about: "the list of protected files", stricter: "grows", settle: true },
+  { path: "lib/playbooks/owner-review.ts", name: "diffHardStopPaths", item: "rules", about: "the list of protected files", stricter: "widens", settle: true },
   { path: "lib/autonomy/continuations.ts", name: "markAccepted", item: "rules", about: "whose yes combines work without another look", uses: true },
   { path: "lib/integration-review.ts", name: "isApprovedResult", item: "rules", about: "when combined work needs no other look" },
   { path: "lib/integration-review.ts", name: "reviewMergedChange", item: "rules", about: "when combined work is held for a person", logs: true },
@@ -149,6 +155,8 @@ export const isWholeFile = (path: string) => WHOLE_FILES.some((entry) => entry.p
 export const GUARD_ANSWERS: ReadonlyArray<{ call: string; item: MustAskItem; what: string; told?: boolean }> = [
   { call: "openMustAsk", item: "rules", what: "The app could go on with work although it does something that always needs you.", told: true },
   { call: "mustAskOf", item: "rules", what: "The app could go on with work although it does something that always needs you.", told: true },
+  { call: "leftForOwner", item: "rules", what: "The app could take a change to its approval rules as settled by the owners although they did not all say that it is harmless.", told: true },
+  { call: "settledByOwners", item: "rules", what: "The app could take a change to its approval rules as settled by the owners although they did not all say that it is harmless.", told: true },
   { call: "markAccepted", item: "rules", what: "The app could take another account's yes for a person's.", told: true },
   { call: "reviewMergedChange", item: "rules", what: "The app could combine work although its review says that a person has to look." },
   { call: "decideSessionAcceptance", item: "rules", what: "The app could accept finished work although its rules say to ask." },

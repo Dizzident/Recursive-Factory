@@ -70,6 +70,9 @@ export function describeRule(ruleId: string): string {
   if (ruleId === "owner_cleared_weakening") {
     return "Security cleared a weakening flag";
   }
+  if (ruleId === "owners_settled_rule") {
+    return "The owners settled a change to an approval rule";
+  }
   if (ruleId === "carried_acceptance") {
     return "Your earlier acceptance was carried forward";
   }

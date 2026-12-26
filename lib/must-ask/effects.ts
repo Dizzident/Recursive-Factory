@@ -32,6 +32,8 @@ export interface MustAskEffect {
   what: string;
   /** Of exactly this effect, before and after: an approval counts for this value only. */
   fingerprint: string;
+  /** `path#name` of the changed places, only when the owners may settle a change to every one of them (settle.ts). */
+  settle?: string[];
 }
 
 export interface FileVersion {
@@ -61,6 +63,7 @@ interface Found {
   state: string;
   /** Instead of the one made of the key and the state. */
   fingerprint?: string;
+  settle?: string[];
 }
 
 interface Read {
@@ -90,9 +93,9 @@ export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readon
   // What a file that is gone did already is not new in the file it moved to.
   const gone = files.filter(({ path, before, after }) => before?.text !== undefined && !after && SCRIPT.test(path) && !TEST.test(path)).map(({ path, before }) => tokensOf(path, before!.text!));
   return files.flatMap((file) =>
-    checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone.flat()).map(({ rule, item, about, what, state, fingerprint }) => {
+    checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone.flat()).map(({ rule, item, about, what, state, fingerprint, settle }) => {
       const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
-      return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32) };
+      return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}) };
     })
   );
 }
@@ -199,7 +202,7 @@ function places(path: string, was: Read, is: Read): Found[] {
   });
   return [...new Set(changed.map(({ place }) => place.about))].map((about) => {
     const same = changed.filter(({ place }) => place.about === about);
-    return { rule: "place", item: same[0].place.item, about: same.map(({ place }) => place.name).join("+"), what: `This would change ${about}.`, state: JSON.stringify(same.map(({ state }) => state)) };
+    return { rule: "place", item: same[0].place.item, about: same.map(({ place }) => place.name).join("+"), what: `This would change ${about}.`, state: JSON.stringify(same.map(({ state }) => state)), ...(same.every(({ place, state }) => place.settle && state[1] !== "gone") ? { settle: same.map(({ place }) => `${path}#${place.name}`) } : {}) };
   });
 }
 

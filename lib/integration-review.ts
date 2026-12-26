@@ -19,6 +19,7 @@ import {
   withIntegrationRequests
 } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerMatch } from "@/lib/playbooks/owner-review";
+import type { SettleQuestion } from "@/lib/must-ask/settle";
 import { MAX_REASON_CHARS } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
@@ -58,10 +59,10 @@ const RAW_ENTRY = /^:([0-7]{6}) ([0-7]{6}) ([0-9a-f]+) ([0-9a-f]+) ([ADMT])$/;
 const RULE_FILE = /^docs\/|(^|\/)(AGENTS\.md|CLAUDE\.md|\.gitattributes)$/i;
 
 export type MergeReview =
-  | { verdict: "pass" }
+  | { verdict: "pass"; decisions?: OwnerDecisionSummary[] }
   | { verdict: "changes"; reasons: string[] }
   /** A person decides. `concerns` is what the agent and later reviewers are told if the work is sent back. */
-  | { verdict: "hold"; summary: string; concerns: string[]; /** The owners who did not approve. */ objectedOwnerIds?: string[] };
+  | { verdict: "hold"; summary: string; concerns: string[]; /** The owners who did not approve. */ objectedOwnerIds?: string[]; decisions?: OwnerDecisionSummary[] };
 
 export interface MergeReviewInput {
   session: Session;
@@ -77,6 +78,8 @@ export interface MergeReviewInput {
   /** One hardened git command in `path`. */
   git: (args: string[]) => AsyncRunResult;
   owner?: OwnerRunDeps;
+  /** Changed approval rules the owners may settle: then they are asked about this merge whatever was accepted before. */
+  settle?: SettleQuestion;
 }
 
 const clean = (text: string) => truncateAtSentence(redactText(text), MAX_REASON_CHARS);
@@ -90,7 +93,7 @@ function isApprovedResult(input: MergeReviewInput, record: SessionReviewRecord |
   return Boolean(record?.tree) && record!.tree === input.tree && record!.from === input.before;
 }
 
-function hold(summary: string, concerns: string[] = [], objectedOwnerIds?: string[]): MergeReview {
+function hold(summary: string, concerns: string[] = [], objectedOwnerIds?: string[]): Extract<MergeReview, { verdict: "hold" }> {
   return { verdict: "hold", ...(objectedOwnerIds?.length ? { objectedOwnerIds } : {}), summary: truncateAtSentence(redactText(summary), MAX_SUMMARY_CHARS), concerns: concerns.length ? concerns.map(clean) : [clean(summary)] };
 }
 
@@ -113,7 +116,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const record = heldBefore ? undefined : stored?.reviewRecord;
   const approved = isApprovedResult(input, record) ? record : undefined;
   // A person accepted this very result: nothing is asked again.
-  if (approved?.personAccepted) {
+  if (approved?.personAccepted && !input.settle) {
     logger.info("integration review skipped: a person accepted this result", context);
     return { verdict: "pass" };
   }
@@ -136,7 +139,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const matches = ownerMatches(projectId, change.files, { sessionId: session.id, change, log: true });
   // The operator's yes to a protected file counts only with that of every owner, given on this very merge.
   const ownersMustAgree = Boolean(approved?.operatorAccepted) && protectedFiles.length > 0;
-  const ownersSkipped = !ownersMustAgree && Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
+  const ownersSkipped = !ownersMustAgree && !input.settle && Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
   const quoted = change.files.filter((file) => file.startsWith('"'));
   if (quoted.length) return hold(`The app could not read all of the merge: ${quoted.slice(0, MAX_NAMED_FILES).join(", ")}.`);
   if (withoutPerson && !matches.length) return hold("This work was held before, and no owner looks after what it changes, so a person accepts it.");
@@ -147,7 +150,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
 
   logReuseShadow(input, { record, heldBefore, change, matches, protectedFiles });
 
-  const decisions = await askOwners(input, change, matches);
+  const decisions = await askOwners(input, input.settle ? { ...change, settle: input.settle } : change, matches);
   const combined = combineOwnerDecisions(decisions);
   logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
   // An owner told of unread content must escalate; an approval that did not is not relied on.
@@ -163,7 +166,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const approving = decisions.flatMap((decision) => (decision.decision === "approve" && !decision.unseen?.length ? [decision.ownerId] : []));
   const missing = withoutPerson ? [...matches.map((match) => match.playbook.id), ...(stored?.integrationState?.objectedOwnerIds ?? [])].some((id) => !approving.includes(id)) || decisions.every((decision) => decision.reviewsEverything) : false;
   const missingNote = missing ? "This work was held before and no person accepted it since: then an owner besides the Quality Manager, and every owner who objected, has to approve this very merge." : "";
-  const personNeeded = Boolean((protectedNote && !allAgreed) || unreadNote || missingNote);
+  const personNeeded = Boolean((protectedNote && !allAgreed && !approved?.personAccepted) || unreadNote || missingNote);
   const reversed = reversalNote(decisions);
   // The rule of finished work (lib/autonomy/finished-work.ts): a send-back carries requests only, so it does not go past
   // another owner's "ask a person" or missing review; and the Quality Manager, which takes every change, must not put off
@@ -178,9 +181,9 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
       .flatMap((decision) => (decision.decision === "request_changes" ? (decision.reasons ?? [decision.summary]) : [decision.summary]).map((concern) => `${decision.ownerName}: ${concern}`));
     // The app's own notes first, so the summary's cut keeps them.
     const notes = [reversed, protectedNote, unreadNote, missingNote].filter(Boolean);
-    return hold(`${notes.join("\n")}${words}`.trim(), [...notes, ...concerns], decisions.filter(({ decision }) => decision !== "approve").map(({ ownerId }) => ownerId));
+    return { ...hold(`${notes.join("\n")}${words}`.trim(), [...notes, ...concerns], decisions.filter(({ decision }) => decision !== "approve").map(({ ownerId }) => ownerId)), decisions };
   }
-  return { verdict: "pass" };
+  return { verdict: "pass", decisions };
 }
 
 interface ReuseCheck {

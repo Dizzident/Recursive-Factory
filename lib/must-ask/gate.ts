@@ -22,7 +22,7 @@ const logger = getLogger("must-ask");
 export const mustAskRule = (effects: readonly MustAskEffect[]) => `must_ask:${effects[0].item}`;
 
 /** This app's own secrets, so that one of them in a changed file is found whatever it looks like. They are only compared. */
-function ownSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
+export function ownSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
   return Object.entries(env).flatMap(([name, value]) => (value && value.length >= 12 && /SECRET|PASSWORD|_KEY$|TOKEN/.test(name) ? [value.trim()] : []));
 }
 
