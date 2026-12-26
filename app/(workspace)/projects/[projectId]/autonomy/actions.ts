@@ -4,7 +4,6 @@ import { redirect } from "next/navigation";
 
 import { requireProjectAccess } from "@/lib/access-control";
 import { runLoggedAction } from "@/lib/actions/run-action";
-import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { requestDecisionAgain } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { applyPolicyChange, canChangePolicy } from "@/lib/autonomy/policy-store";
@@ -13,7 +12,7 @@ import { isolationMissing } from "@/lib/delegate/isolation";
 import { offerToDelegate } from "@/lib/delegate/trial";
 import { pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import { getLogger } from "@/lib/logging/logger";
-import { getProjectById, setDelegateTrial, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { getProjectById, markDelegateQuestion, setDelegateTrial, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { parseLimitInput } from "@/lib/parallel/limits";
 
 const logger = getLogger("action.autonomy-policy");
@@ -137,16 +136,26 @@ export async function setDelegateTrialAction(formData: FormData) {
       setMeta({ rejected: "account_kind" });
       redirect(`${basePath}?error=trial_forbidden`);
     }
-    recordAutopilotEvent({
-      projectId,
-      actor: actor.id,
-      ruleId: "delegate_trial",
-      kind: "recorded",
-      summary: `Switched the assistant's trial ${intent}`,
-      outcome: intent === "on" ? "It proposes answers to routine questions and answers none." : "It makes no more proposals."
-    });
     offerToDelegate(projectId);
     setMeta({ intent });
+    redirect(`${basePath}?trialSaved=1`);
+  });
+}
+
+/** Marks an answered question of the trial as one only a person decides, or removes the mark. The answer stays as it is. */
+export async function markTrialQuestionAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
+  await runLoggedAction(logger, { route: "/projects/[projectId]/autonomy#markTrialQuestion", projectId }, async (_log, setMeta) => {
+    const actor = await requireProjectAccess(projectId);
+    setMeta({ userId: actor.id });
+    const decisionId = String(formData.get("decisionId") || "");
+    const intent = formData.get("intent");
+    if (!canChangePolicy(actor, projectId) || (intent !== "mark" && intent !== "unmark") || !markDelegateQuestion(projectId, decisionId, intent === "mark", actor.id)) {
+      setMeta({ rejected: "mark" });
+      redirect(`${basePath}?error=trial_mark`);
+    }
+    setMeta({ decisionId, intent });
     redirect(`${basePath}?trialSaved=1`);
   });
 }

@@ -40,7 +40,7 @@ export function routineKind(decision: Pick<DecisionRecord, "action" | "ruleId" |
     case "approve_plan":
       return ruleId === "plan_approval" ? "plan_approval" : undefined;
     case "accept_work":
-      return ruleId === "owner_review" && !action.weakenings?.length && !action.instructionVersions?.length && !(action.securityReview ?? []).some(hasSecurityConcern) ? "send_back" : undefined;
+      return ruleId === "owner_review" && !action.instructionVersions?.length && !hasSafetyConcern(action) ? "send_back" : undefined;
     case "integration_review":
       return ruleId === "owner_review" ? "send_back" : undefined;
     default:
@@ -51,6 +51,9 @@ export function routineKind(decision: Pick<DecisionRecord, "action" | "ruleId" |
 type SecurityReview = NonNullable<Extract<DecisionRecord["action"], { type: "accept_work" }>["securityReview"]>[number];
 const hasSecurityConcern = (review: SecurityReview) =>
   Boolean(review.weakened.length || review.notShown || review.reviewMissing || review.codeRuleFiles?.length || review.sensitiveCode) || review.decision === "escalate" || review.decision === "unavailable" || review.ownAnswer === "escalate";
+
+/** Whether a question about finished work names a weakening or a concern of Security. */
+export const hasSafetyConcern = (action: DecisionRecord["action"]) => action.type === "accept_work" && Boolean(action.weakenings?.length || action.securityReview?.some(hasSecurityConcern));
 
 /** Every string in a value, so a new text field of a verdict or a document change is read without being listed here. */
 function stringsIn(value: unknown): string[] {

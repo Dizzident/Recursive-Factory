@@ -1,23 +1,23 @@
 /** The delegate's trial (lib/delegate): it proposes, never answers, and is never offered a question a person must answer. */
-import { EventEmitter } from "node:events";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { once } from "node:events";
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { PassThrough } from "node:stream";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { answerDecision, canAnswerDecision, requestDecision, reopenQuestion } from "@/lib/autonomy/decisions";
 import { changesGateCode } from "@/lib/autonomy/policy";
 import { enqueueBackgroundJob, resetBackgroundJobsForTests, setBackgroundJobCapsProvider, waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
-import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import type { ClaudeOneShotDeps, ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import { agreementOf, settledProposals } from "@/lib/delegate/agreement";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
-import { APP_SENTENCES, isProtectedFile, mustAskReason } from "@/lib/delegate/must-ask";
-import { ASK_PERSON, callHeld, DELEGATE_BUDGET_LEFT, DELEGATE_CALL_MAX_USD, DELEGATE_DAY_MAX_CALLS, DELEGATE_DAY_MAX_USD, DELEGATE_MAX_LOOKS, scanProject } from "@/lib/delegate/shadow";
-import { inEmptyFolder, isolationMissing } from "@/lib/delegate/isolation";
+import { APP_SENTENCES, isProtectedFile, MUST_ASK_SUBJECTS, mustAskReason } from "@/lib/delegate/must-ask";
+import { ASK_PERSON, callHeld, DELEGATE_BUDGET_LEFT, DELEGATE_CALL_MAX_USD, DELEGATE_DAY_MAX_CALLS, DELEGATE_DAY_MAX_USD, DELEGATE_MAX_LOOKS, scanProject, START_WAIT_MAX_MS, startFailure } from "@/lib/delegate/shadow";
+import { ISOLATED_CALL, isolationMissing, makeEmptyFolder, removeLeftoverFolders } from "@/lib/delegate/isolation";
+import type { OneShotIsolation } from "@/lib/delegate/isolation";
 import { isDelegateTrialOn, isDelegateTrialOnAnywhere, offerToDelegate, offerToDelegateEverywhere } from "@/lib/delegate/trial";
 import { getDb } from "@/lib/db/connection";
-import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
+import { ensureProjectUnixIdentity, resolveProjectUnixIdentity } from "@/lib/project-user-runtime";
 import { resolveUserHomeRoot } from "@/lib/runtime-paths";
 import {
   answerDecisionItem,
@@ -28,8 +28,10 @@ import {
   getProjectById,
   getSessionById,
   inviteUser,
+  listAutopilotAudit,
   listDelegateProposals,
   listUsers,
+  markDelegateQuestion,
   patchImprovementTask,
   patchSession,
   recordAgentTurn,
@@ -46,24 +48,41 @@ import type { AttentionItem, OwnerVerdict } from "@/lib/types";
 import { PROJECT, setPolicy } from "./autonomy-helpers";
 import { APPROVES, PLAN, WANTS_CHANGES, askAboutHeldMerge, askAboutSendBack, askToApprovePlan, askToClose, askToGiveWay, askToStart, dispatchedSession, otherRows, review, task } from "./delegate-helpers";
 
-const ISOLATED = ["--tools", "", "--strict-mcp-config", "--setting-sources", ""];
-/** `flags` stands in for what the one-shot adds to keep a call apart from the project's files. */
-const oneShot = vi.hoisted(() => ({ run: undefined as undefined | ((input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>), flags: [] as string[] }));
+/** Stands in for what the one-shot says and does to keep a call apart. The names are made up: the trial must not know them. */
+const ISOLATION: OneShotIsolation = { args: ["--cut-off", "all"], env: { CUT_OFF: "1" }, privateHome: true };
+const ISOLATED = [...ISOLATION.args, "--tools", ""];
+const ENV = { CUT_OFF: "1", HOME: "/private/home", CLAUDE_CONFIG_DIR: "/private/home/.claude" };
+type Run = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
+type Runner = (input: ClaudeOneShotInput, deps?: ClaudeOneShotDeps) => Promise<ClaudeOneShotResult>;
+
+const oneShot = vi.hoisted(() => ({ run: undefined as undefined | ((input: ClaudeOneShotInput, deps?: ClaudeOneShotDeps) => Promise<ClaudeOneShotResult>), flags: [] as string[], isolation: undefined as unknown }));
 vi.mock("@/lib/claude/one-shot", async (original) => ({
   ...(await original<typeof import("@/lib/claude/one-shot")>()),
   buildOneShotArgs: () => ["-p", ...oneShot.flags],
-  runClaudeOneShot: vi.fn(async (input: ClaudeOneShotInput) => {
+  isolationOf: () => oneShot.isolation,
+  runClaudeOneShot: vi.fn(async (input: ClaudeOneShotInput, deps?: ClaudeOneShotDeps) => {
     if (!oneShot.run) throw new Error("no real call in a test");
-    return oneShot.run(input);
+    return oneShot.run(input, deps);
   })
 }));
+const real = await vi.importActual<typeof import("@/lib/claude/one-shot")>("@/lib/claude/one-shot");
 
+/** Starts a program the way the one-shot starts Claude. */
+const start = (input: ClaudeOneShotInput, deps: ClaudeOneShotDeps | undefined, { program = "true", args = ISOLATED, env = ENV as Record<string, string | undefined> } = {}) =>
+  deps!.spawnImpl!(program, args, { cwd: input.cwd!, env: { PATH: process.env.PATH, NODE_ENV: "test", ...env }, stdio: "pipe" });
+/** A Claude whose process has started and ended before this reply. */
+const ran = (run: Run): Runner => async (input, deps) => {
+  await once(start(input, deps), "close");
+  return run(input);
+};
 const reply = (answer: string, extra: Record<string, unknown> = {}): ClaudeOneShotResult => ({ ok: true, text: JSON.stringify({ answer, reason: "It rests on the task.", ...extra }), costUsd: 0.2 });
 /** A Claude that gives these replies in turn, the last one again and again, and remembers what it was asked. */
 function claude(...replies: ClaudeOneShotResult[]) {
   const asked: ClaudeOneShotInput[] = [];
-  return { asked, runner: async (input: ClaudeOneShotInput) => (asked.push(input), replies[Math.min(asked.length, replies.length) - 1]) };
+  return { asked, runner: ran(async (input) => (asked.push(input), replies[Math.min(asked.length, replies.length) - 1])) };
 }
+/** The question a call is about; the ledger's reference also says which call it was. */
+const about = (input: ClaudeOneShotInput) => input.usageRefId!.split("#")[0];
 const on = () => expect(setDelegateTrial(PROJECT, true, "u-admin").ok).toBe(true);
 const stored = (item: AttentionItem) => listDelegateProposals(PROJECT).find((entry) => entry.decisionId === item.id);
 const why = (item: AttentionItem) => {
@@ -76,6 +95,7 @@ beforeEach(() => {
   setPolicy("autonomous");
   oneShot.run = undefined;
   oneShot.flags = ISOLATED;
+  oneShot.isolation = ISOLATION;
 });
 afterEach(async () => {
   await waitForBackgroundJobsForTests();
@@ -469,22 +489,23 @@ describe("it only proposes", () => {
 
   it("its code uses only the functions listed here, each imported by its name", () => {
     const allowed: Record<string, string[]> = {
-      "node:fs": ["chmodSync", "chownSync", "mkdtempSync", "rmSync"],
-      "node:path": ["join"],
-      "@/lib/mock-db": ["deleteDelegateProposal", "getAttentionItem", "getImprovementTask", "getPlaybook", "getProjectById", "getSessionById", "improvementTaskProjectId", "listActiveDecisionRules", "listAllProjects", "listAttentionItems", "listClaudeUsage", "listDelegateProposals", "listPlaybookRunsForProject", "saveDelegateProposal"],
+      "node:child_process": ["spawn"],
+      "node:fs": ["chmodSync", "chownSync", "lstatSync", "mkdtempSync", "readdirSync", "rmSync", "rmdirSync"],
+      "node:path": ["join", "relative"],
+      "@/lib/mock-db": ["deleteDelegateProposal", "getAttentionItem", "getImprovementTask", "getPlaybook", "getProjectById", "getSessionById", "improvementTaskProjectId", "listActiveDecisionRules", "listAllProjects", "listAttentionItems", "listClaudeUsage", "listDelegateProposals", "listPlaybookRunsForProject", "listSessionsForProject", "saveDelegateProposal"],
       "@/lib/autonomy/decision-keys": ["isQuestionKey"],
       "@/lib/autonomy/guards": ["estimateSessionCostUsd", "projectSpend"],
       "@/lib/autonomy/policy": ["GATE_CODE_FILES", "changesGateCode", "detectHardStops"],
       "@/lib/autonomy/policy-store": ["loadPolicy"],
       "@/lib/claude/background-jobs": ["enqueueBackgroundJob", "hasFreeSlot"],
-      "@/lib/claude/one-shot": ["buildOneShotArgs", "runClaudeOneShot"],
+      "@/lib/claude/one-shot": ["runClaudeOneShot"],
       "@/lib/dispatch/usage-limit": ["usageLimitUnreadable", "usageLimitedUntil"],
       "@/lib/logging/logger": ["getLogger", "serializeError"],
       "@/lib/logging/redaction-patterns": ["REDACTED"],
       "@/lib/playbooks/owner-review": ["diffHardStopPaths"],
       "@/lib/playbooks/plan-owners": ["isSensitivePath"],
       "@/lib/playbooks/text": ["quote", "redactText", "truncateAtSentence"],
-      "@/lib/project-user-runtime": ["ensureProjectUnixIdentity"],
+      "@/lib/project-user-runtime": ["ensureProjectUnixIdentity", "resolveProjectUnixIdentity"],
       "@/lib/role-models": ["getRoleModel", "roleModelHold"],
       "@/lib/runtime-paths": ["resolveUserHomeRoot"]
     };
@@ -497,7 +518,12 @@ describe("it only proposes", () => {
       ];
     };
     const folder = join(process.cwd(), "lib/delegate");
-    for (const file of readdirSync(folder)) expect(unlisted(readFileSync(join(folder, file), "utf8"))).toEqual([]);
+    // The one import that is not by name: it asks whether the one-shot has `isolationOf`, and uses one other name.
+    const probe = 'import * as oneShot from "@/lib/claude/one-shot";\n';
+    for (const file of readdirSync(folder)) expect(unlisted(readFileSync(join(folder, file), "utf8").replace(file === "isolation.ts" ? probe : "\0", ""))).toEqual([]);
+    const isolation = readFileSync(join(folder, "isolation.ts"), "utf8");
+    expect(isolation).toContain(probe);
+    expect(new Set(isolation.match(/\boneShot\b(?:\.\w+| as \{ \w+)/g))).toEqual(new Set(["oneShot.buildOneShotArgs", "oneShot as { isolationOf"]));
     // What the list is there to find.
     for (const line of ['import * as store from "@/lib/mock-db";', 'import { answerDecisionItem } from "@/lib/mock-db";', 'import { getProjectById as x } from "@/lib/mock-db";', 'const store = await import("@/lib/mock-db");', 'import store from "@/lib/mock-db";', 'const store = require("@/lib/mock-db");', 'export * from "@/lib/mock-db";', 'import { answerDecision } from "@/lib/autonomy/decisions";', 'import "@/lib/startup";']) expect(unlisted(`${line}\n`)).not.toEqual([]);
   });
@@ -511,7 +537,7 @@ describe("the call", () => {
     const { asked, runner } = claude(reply("keep"));
     await scanProject(PROJECT, { runner });
     expect(asked).toHaveLength(1);
-    expect(asked[0]).toMatchObject({ projectId: PROJECT, model: "opus", effort: "high", noTools: true, noSessionPersistence: true, maxBudgetUsd: DELEGATE_CALL_MAX_USD, usageSource: "delegate", usageRefId: item.id });
+    expect(asked[0]).toMatchObject({ projectId: PROJECT, model: "opus", effort: "high", noTools: true, noSessionPersistence: true, maxBudgetUsd: DELEGATE_CALL_MAX_USD, usageSource: "delegate", usageRefId: `${item.id}#1` });
     expect((asked[0].jsonSchema as { properties: { answer: { enum: string[] } } }).properties.answer.enum).toEqual(["close", "keep", ASK_PERSON]);
     expect(stored(item)).toMatchObject({ model: "opus", effort: "high" });
   });
@@ -580,7 +606,7 @@ describe("the call", () => {
       reply("keep")
     );
     for (let look = 0; look < 5; look += 1) await scanProject(PROJECT, { runner });
-    expect(asked.map((input) => input.usageRefId)).toEqual([first.id, first.id, second.id]);
+    expect(asked.map((input) => input.usageRefId)).toEqual([`${first.id}#1`, `${first.id}#2`, `${second.id}#1`]);
     expect(stored(first)).toMatchObject({ status: "failed", why: "auth_unavailable" });
     expect(stored(second)!.status).toBe("proposed");
   });
@@ -591,11 +617,11 @@ describe("the call", () => {
     let folder = "";
     let inside: string[] | undefined;
     await scanProject(PROJECT, {
-      runner: async (input) => {
+      runner: ran(async (input) => {
         folder = input.cwd!;
         inside = readdirSync(folder);
         return Promise.reject(new Error("boom"));
-      }
+      })
     });
     expect(inside).toEqual([]);
     expect(folder).toContain("rf-delegate-");
@@ -604,57 +630,163 @@ describe("the call", () => {
   });
 
   it.runIf(process.getuid?.() === 0)("as root the folder is the app's: the project's user can enter it, not write to it", async () => {
-    await inEmptyFolder(PROJECT, async (folder) => {
-      const { gid } = ensureProjectUnixIdentity(PROJECT);
-      expect(statSync(folder)).toMatchObject({ uid: 0, gid });
-      expect(statSync(folder).mode & 0o777).toBe(0o750);
-    });
+    const folder = makeEmptyFolder(PROJECT);
+    const { gid } = ensureProjectUnixIdentity(PROJECT);
+    expect(statSync(folder.path)).toMatchObject({ uid: 0, gid });
+    expect(statSync(folder.path).mode & 0o777).toBe(0o750);
+    folder.remove();
+    expect(existsSync(folder.path)).toBe(false);
   });
 });
 
 describe("a call must be cut off from what agents can write", () => {
   it.each([
-    ["no flag at all", [], ['--tools ""', "--strict-mcp-config", '--setting-sources ""']],
-    ["tools left", ["--tools", "Read", "--strict-mcp-config", "--setting-sources", ""], ['--tools ""']],
-    ["other MCP servers", ["--tools", "", "--setting-sources", ""], ["--strict-mcp-config"]],
-    ["the user's settings", ["--tools", "", "--strict-mcp-config", "--setting-sources", "user"], ['--setting-sources ""']]
-  ] as Array<[string, string[], string[]]>)("%s: no call, and it says what is missing", async (_name, flags, missing) => {
+    ["a one-shot that does not say how it isolates", ISOLATED, undefined, ["isolation by the one-shot"]],
+    ["a one-shot that names nothing", ISOLATED, { ...ISOLATION, args: [] }, ["isolation by the one-shot"]],
+    ["no argument of it at all", [], ISOLATION, ["an argument", '--tools ""']],
+    ["one of its arguments left out", ["--cut-off", "--tools", ""], ISOLATION, ["an argument"]],
+    ["another value for one", ["--cut-off", "some", "--tools", ""], ISOLATION, ["an argument"]],
+    ["tools left", [...ISOLATION.args, "--tools", "Read"], ISOLATION, ['--tools ""']],
+    ["the project's home", ISOLATED, { ...ISOLATION, privateHome: false }, ["a private home"]]
+  ] as Array<[string, string[], OneShotIsolation | undefined, string[]]>)("%s: no call, and it says what is missing", async (_name, flags, isolation, missing) => {
     on();
     const item = askToStart();
-    oneShot.flags = flags;
+    Object.assign(oneShot, { flags, isolation });
     expect(isolationMissing()).toEqual(missing);
     const { asked, runner } = claude(reply("approve"));
     expect(await scanProject(PROJECT, { runner })).toEqual({ calls: 0, held: "not_isolated" });
     expect(asked).toEqual([]);
     expect(stored(item)).toBeUndefined();
-    oneShot.flags = ISOLATED;
+    Object.assign(oneShot, { flags: ISOLATED, isolation: ISOLATION });
     expect(isolationMissing()).toEqual([]);
   });
 
-  it("what is checked is what the one-shot really passes to the CLI, in that folder", async () => {
-    const real = await vi.importActual<typeof import("@/lib/claude/one-shot")>("@/lib/claude/one-shot");
+  const projectHome = () => resolveProjectUnixIdentity(PROJECT).homeDir;
+  it.each([
+    ["an argument is gone", () => ({ args: ["--tools", ""] })],
+    ["the tools are back", () => ({ args: [...ISOLATION.args] })],
+    ["a variable is gone", () => ({ env: { ...ENV, CUT_OFF: undefined } })],
+    ["a variable has another value", () => ({ env: { ...ENV, CUT_OFF: "0" } })],
+    ["it has no home", () => ({ env: { CUT_OFF: "1" } })],
+    ["its home is the project's", () => ({ env: { CUT_OFF: "1", HOME: projectHome() } })],
+    ["its home is in the project's", () => ({ env: { CUT_OFF: "1", HOME: join(projectHome(), "x") } })],
+    ["its settings are the project's", () => ({ env: { ...ENV, CLAUDE_CONFIG_DIR: join(projectHome(), ".claude") } })]
+  ] as Array<[string, () => { args?: string[]; env?: Record<string, string | undefined> }]>)("what is really started is checked again: %s", async (_name, change) => {
     on();
-    askToStart();
-    const spawned: Array<{ args: readonly string[]; cwd: string }> = [];
-    const runner = (input: ClaudeOneShotInput) =>
-      real.runClaudeOneShot(input, {
-        resolveRuntime: async () => ({ cwd: "/", env: process.env, auth: { mode: "cli_login" } }),
-        spawnImpl: (_command, args, options) => {
-          spawned.push({ args, cwd: options.cwd });
-          const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough(), stdin: new PassThrough(), kill: () => true });
-          setImmediate(() => {
-            child.stdout.end(JSON.stringify({ type: "result", subtype: "success", structured_output: { answer: "approve", reason: "ok" }, total_cost_usd: 0.1 }));
-            child.stdout.on("end", () => child.emit("close", 0, null));
-          });
-          return child as never;
-        }
-      });
-    expect(await scanProject(PROJECT, { runner })).toEqual({ calls: 1, again: true });
-    expect(spawned).toHaveLength(1);
-    expect(spawned[0].cwd).toContain("rf-delegate-");
-    expect(isolationMissing(spawned[0].args)).toEqual(isolationMissing(real.buildOneShotArgs({ noTools: true, noSessionPersistence: true })));
-    expect(spawned[0].args).toContain("--no-session-persistence");
-    expect(spawned[0].args).not.toContain("--allowedTools");
+    const item = askToStart();
+    let child: unknown;
+    let refused = "";
+    const runner: Runner = async (input, deps) => {
+      try {
+        child = start(input, deps, change());
+      } catch (error) {
+        refused = (error as Error).message;
+      }
+      return { ok: false, code: "process_error", reason: "Could not start the Claude CLI." };
+    };
+    await scanProject(PROJECT, { runner });
+    expect(child).toBeUndefined();
+    expect(refused).toMatch(/^the call lacks /);
+    expect(stored(item)).toMatchObject({ status: "failed", why: "not_isolated", calls: [], unstarted: [{ why: "not_isolated" }] });
+  });
+
+  const env = { NODE_ENV: "test", PATH: process.env.PATH, HOME: "/project/home", CLAUDE_CODE_OAUTH_TOKEN: "not-a-login" } as NodeJS.ProcessEnv;
+  const throughReal: Runner = (input, deps) => real.runClaudeOneShot(input, { ...deps, claudeBinary: "true", resolveRuntime: async () => ({ cwd: "/", env, auth: { mode: "cli_login" } }) });
+
+  it("a real one-shot that does not do what it is asked about starts nothing", async () => {
+    on();
+    const item = askToStart();
+    await scanProject(PROJECT, { runner: throughReal });
+    expect(stored(item)).toMatchObject({ status: "failed", why: "not_isolated", calls: [] });
+  });
+
+  // Runs from the version on in which the one-shot isolates its calls and says so.
+  it.skipIf(!("isolationOf" in real))("a real one-shot that isolates passes every check", async () => {
+    on();
+    const item = askToStart();
+    oneShot.isolation = (real as unknown as { isolationOf: (input: typeof ISOLATED_CALL) => OneShotIsolation }).isolationOf(ISOLATED_CALL);
+    oneShot.flags = real.buildOneShotArgs(ISOLATED_CALL);
+    expect(isolationMissing()).toEqual([]);
+    await scanProject(PROJECT, { runner: throughReal });
+    expect(stored(item)).toMatchObject({ status: "failed", why: "process_error", calls: [expect.any(String)] });
+  });
+
+  it("the list of what isolates stays in the one-shot", () => {
+    const source = readFileSync(join(process.cwd(), "lib/delegate/isolation.ts"), "utf8");
+    expect(new Set(source.match(/--[a-z][a-z-]+/g))).toEqual(new Set(["--tools"]));
+  });
+});
+
+describe("a call that could not start", () => {
+  const minutes = (from: Date, count: number) => new Date(from.getTime() + count * 60_000);
+  const noLogin: ClaudeOneShotResult = { ok: false, code: "auth_unavailable", reason: "Not logged in" };
+
+  it("uses up no try and no call of the day, and each one makes the next wait longer", async () => {
+    on();
+    const item = askToStart();
+    const from = minutes(new Date(), 1);
+    let tries = 0;
+    const at = async (minute: number) => (await scanProject(PROJECT, { runner: async () => ((tries += 1), noLogin), now: () => minutes(from, minute) })).held;
+    expect(await at(0)).toBeUndefined();
+    for (const [early, late] of [[9, 10], [29, 30], [69, 70]]) {
+      const before = tries;
+      expect(await at(early)).toBe("start_failed");
+      expect(tries).toBe(before);
+      expect(await at(late)).toBeUndefined();
+      expect(tries).toBe(before + 1);
+    }
+    expect(startFailure(PROJECT)).toEqual({ why: "auth_unavailable", times: 4, nextAt: minutes(from, 150).toISOString() });
+    for (let hour = 4; tries < DELEGATE_DAY_MAX_CALLS + 4; hour += 12) await at(hour * 60);
+    expect(stored(item)).toMatchObject({ status: "failed", why: "auth_unavailable", calls: [] });
+    expect(stored(item)!.unstarted).toHaveLength(10);
+    const { nextAt } = startFailure(PROJECT)!;
+    expect(Date.parse(nextAt) - Date.parse(stored(item)!.unstarted!.at(-1)!.at)).toBe(START_WAIT_MAX_MS);
+    // A call that runs ends the wait, and the question still has its tries.
+    await scanProject(PROJECT, { runner: claude(reply("approve")).runner, now: () => new Date(nextAt) });
+    expect(stored(item)).toMatchObject({ status: "proposed", calls: [nextAt] });
+    expect(startFailure(PROJECT)).toBeUndefined();
+  });
+
+  it("a program that is not there, or a one-shot that throws, is such a call", async () => {
+    on();
+    const [first, second] = [askToStart(), askToClose()];
+    const runner: Runner = async (input, deps) => {
+      const child = start(input, deps, { program: "/no/such/program" });
+      await new Promise((resolve) => child.once("error", resolve));
+      return { ok: false, code: "process_error", reason: "Claude CLI failed to run" };
+    };
+    await scanProject(PROJECT, { runner });
+    expect(stored(first)).toMatchObject({ status: "failed", why: "process_error", calls: [], unstarted: [{ why: "process_error" }] });
+    // The wait is the project's: the next question does not try at once.
+    expect(callHeld(PROJECT, new Date())).toBe("start_failed");
+    expect(stored(second)).toBeUndefined();
+    // Switching the trial on again starts afresh.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    on();
+    expect(startFailure(PROJECT)).toBeUndefined();
+    await scanProject(PROJECT, { runner: async () => Promise.reject(new Error("boom")) });
+    expect(stored(first)).toMatchObject({ why: "process_error", calls: [] });
+    expect(stored(first)!.unstarted).toHaveLength(2);
+  });
+});
+
+describe("folders a stopped app left", () => {
+  it("are removed at start-up when they are the trial's, the app's and empty", () => {
+    const root = resolveUserHomeRoot();
+    mkdirSync(root, { recursive: true });
+    const at = (name: string) => join(root, name);
+    for (const name of ["rf-delegate-Ab12cd", "rf-delegate-Ef34gh", "rf-delegate-notes1x", "my-rf-delegate-Ab12cd", "target"]) mkdirSync(at(name));
+    writeFileSync(at("rf-delegate-Ef34gh/kept.txt"), "x");
+    writeFileSync(at("rf-delegate-aFile1"), "x");
+    symlinkSync(at("target"), at("rf-delegate-aLink1"));
+    const uid = vi.spyOn(process, "getuid").mockReturnValue(process.getuid!() + 1);
+    expect(removeLeftoverFolders()).toBe(0);
+    uid.mockRestore();
+    expect(removeLeftoverFolders()).toBe(1);
+    const left = readdirSync(root);
+    expect(left).not.toContain("rf-delegate-Ab12cd");
+    expect(left).toEqual(expect.arrayContaining(["rf-delegate-Ef34gh", "rf-delegate-notes1x", "my-rf-delegate-Ab12cd", "target", "rf-delegate-aFile1", "rf-delegate-aLink1"]));
+    expect(readFileSync(join(process.cwd(), "lib/startup.ts"), "utf8")).toMatch(/^ {2}removeLeftoverFolders\(\);$/m);
   });
 });
 
@@ -726,6 +858,19 @@ describe("what holds a call back", () => {
     expect(callHeld(PROJECT, noon)).toBe("day_calls");
   });
 
+  it("each call at its cap or at what it cost, so a lost one does not hide behind a dear one", () => {
+    on();
+    rich();
+    // Three questions, each with a call that cost 1.40 and one that timed out: 3 x (1.40 + 0.50) = 5.70.
+    for (let index = 0; index < 3; index += 1) {
+      const at = "2026-12-26T09:00:00.000Z";
+      saveDelegateProposal({ projectId: PROJECT, decisionId: `dec-${index}`, status: "failed", why: "timeout", calls: [at, at], askedAt: at });
+    }
+    expect(callHeld(PROJECT, noon)).toBeUndefined();
+    for (let index = 0; index < 3; index += 1) booked("delegate", 1.4, `dec-${index}#1`);
+    expect(callHeld(PROJECT, noon)).toBe("day_limit");
+  });
+
   it("calls that time out reach that number and stop", async () => {
     on();
     rich();
@@ -742,7 +887,7 @@ describe("what holds a call back", () => {
     on();
     const item = askToStart();
     let during: unknown;
-    await scanProject(PROJECT, { runner: async () => ((during = structuredClone(stored(item))), reply("approve")) });
+    await scanProject(PROJECT, { runner: ran(async () => ((during = structuredClone(stored(item))), reply("approve"))) });
     expect(during).toMatchObject({ status: "failed", why: "interrupted", calls: [expect.any(String)] });
     expect((during as { proposal?: unknown }).proposal).toBeUndefined();
     expect(stored(item)).toMatchObject({ status: "proposed", calls: [expect.any(String)] });
@@ -753,9 +898,9 @@ describe("what holds a call back", () => {
     rich();
     // One call that cost far more than its cap counts at what it cost.
     calledAt(1);
-    booked("delegate", DELEGATE_DAY_MAX_USD - DELEGATE_CALL_MAX_USD, "dec-2026-12-26T09:00:00.000Z-0");
+    booked("delegate", DELEGATE_DAY_MAX_USD - DELEGATE_CALL_MAX_USD, "dec-2026-12-26T09:00:00.000Z-0#1");
     expect(callHeld(PROJECT, noon)).toBeUndefined();
-    booked("delegate", 0.01, "dec-2026-12-26T09:00:00.000Z-0");
+    booked("delegate", 0.01, "dec-2026-12-26T09:00:00.000Z-0#1");
     expect(callHeld(PROJECT, noon)).toBe("day_limit");
   });
 
@@ -808,11 +953,13 @@ describe("one call at a time, and never the last free slot", () => {
     const calls: Array<{ id: string; finish: () => void }> = [];
     let atOnce = 0;
     let most = 0;
-    oneShot.run = (input) =>
-      new Promise((resolve) => {
-        most = Math.max(most, (atOnce += 1));
-        calls.push({ id: input.usageRefId!, finish: () => ((atOnce -= 1), resolve(reply("approve"))) });
-      });
+    oneShot.run = ran(
+      (input) =>
+        new Promise((resolve) => {
+          most = Math.max(most, (atOnce += 1));
+          calls.push({ id: about(input), finish: () => ((atOnce -= 1), resolve(reply("approve"))) });
+        })
+    );
     return { calls, most: () => most };
   };
   const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -873,6 +1020,27 @@ describe("one call at a time, and never the last free slot", () => {
     }
     await vi.waitFor(() => expect(listDelegateProposals(other.id)).toMatchObject([{ decisionId: item.id, status: "proposed" }]));
     expect(claudeRuns.most()).toBe(1);
+  });
+
+  it("a call whose process outlives its time counts as running until the process has ended", async () => {
+    const items = [askToStart(), askToStart()];
+    on();
+    let folder = "";
+    let child: ReturnType<typeof start>;
+    const runner: Runner = async (input, deps) => {
+      folder = input.cwd!;
+      child = start(input, deps, { program: "sh", args: ["-c", "cat", ...ISOLATED] });
+      return { ok: false, code: "timeout", stopReason: "timeout", reason: "Claude did not respond" };
+    };
+    await scanProject(PROJECT, { runner });
+    expect(stored(items[0])).toMatchObject({ why: "timeout", calls: [expect.any(String)] });
+    await settle();
+    expect(callHeld(PROJECT, new Date())).toBe("busy");
+    expect(await scanProject(PROJECT, { runner })).toEqual({ calls: 0, held: "busy" });
+    expect(existsSync(folder)).toBe(true);
+    child!.stdin.end();
+    await vi.waitFor(() => expect(callHeld(PROJECT, new Date())).toBeUndefined());
+    expect(existsSync(folder)).toBe(false);
   });
 
   it("no call while its job holds the only slot, or the last one", async () => {
@@ -970,6 +1138,18 @@ describe("the switch", () => {
     expect(setDelegateTrial(PROJECT, false, "u-operator").ok).toBe(false);
   });
 
+  it("every switch is in the audit list, also one a script makes, and a refused one is not", () => {
+    const entries = () => listAutopilotAudit(PROJECT).filter((entry) => entry.ruleId === "delegate_trial").map(({ summary, actorKind }) => [summary, actorKind]);
+    setDelegateTrial(PROJECT, true, "u-operator");
+    setDelegateTrial(PROJECT, false, "autopilot");
+    expect(entries()).toEqual([]);
+    on();
+    expect(entries()).toEqual([["Switched the assistant's trial on", "person"]]);
+    setDelegateTrial(PROJECT, false, "u-operator");
+    expect(entries()).toHaveLength(2);
+    expect(entries()).toContainEqual(["Switched the assistant's trial off", "operator"]);
+  });
+
   it("the regular look is scheduled only while some project has it on", () => {
     const startup = readFileSync(join(process.cwd(), "lib/startup.ts"), "utf8");
     expect(startup).toMatch(/key: "delegate_trial",[^}]*isEnabled: isDelegateTrialOnAnywhere,/);
@@ -983,7 +1163,7 @@ describe("when it looks", () => {
   it("a new question is offered in the background, after the caller has finished", async () => {
     on();
     const asked: string[] = [];
-    oneShot.run = async (input) => (asked.push(input.usageRefId!), reply("approve"));
+    oneShot.run = ran(async (input) => (asked.push(about(input)), reply("approve")));
     const item = askToStart();
     expect(asked).toEqual([]);
     expect(stored(item)).toBeUndefined();
@@ -994,7 +1174,7 @@ describe("when it looks", () => {
 
   it("a question asked again is offered too", async () => {
     on();
-    oneShot.run = async () => reply("approve");
+    oneShot.run = ran(async () => reply("approve"));
     const first = askToStart();
     await waitForBackgroundJobsForTests();
     const answered = answer(first, "approve");
@@ -1018,7 +1198,7 @@ describe("when it looks", () => {
 
   it("a failure of the trial does not keep a question from being asked", async () => {
     on();
-    oneShot.run = async () => Promise.reject(new Error("boom"));
+    oneShot.run = ran(async () => Promise.reject(new Error("boom")));
     const item = askToStart();
     await waitForBackgroundJobsForTests();
     expect(getAttentionItem(item.id)!.status).toBe("open");
@@ -1077,7 +1257,7 @@ describe("what is shown", () => {
       [questions[2].id, reply("keep_going", { note: "Fix the order." })],
       [questions[3].id, reply(ASK_PERSON)]
     ]);
-    for (const _question of questions) await scanProject(PROJECT, { runner: async (input) => byId.get(input.usageRefId!)! });
+    for (const _question of questions) await scanProject(PROJECT, { runner: ran(async (input) => byId.get(about(input))!) });
     answer(questions[0], "approve", "u-operator");
     answer(questions[1], "keep");
     answer(questions[2], "keep_going", "u-operator", "Other words.");
@@ -1115,6 +1295,138 @@ describe("what is shown", () => {
   });
 });
 
+describe("questions that only a person decides", () => {
+  const minuteAgo = () => new Date(Date.now() - 60_000);
+  /** A question about starting one task, proposed about a minute ago and then answered yes. */
+  async function answeredStart(proposed = reply("approve")) {
+    on();
+    const queued = task();
+    const item = askToStart({}, [queued]);
+    await scanProject(PROJECT, { runner: claude(proposed).runner, now: minuteAgo });
+    answer(item, "approve");
+    return { item, queued };
+  }
+  const work = (taskId: string) => {
+    const session = dispatchedSession();
+    patchSession(session.id, { dispatchedTaskIds: [taskId] });
+    return session.id;
+  };
+  const only = () => settledProposals(PROJECT).find((entry) => entry.proposal.kind === "dispatch")!;
+
+  it("it is given the whole list and told to name the subject", async () => {
+    on();
+    const item = askToStart();
+    const { asked, runner } = claude(reply(ASK_PERSON, { subject: "money" }));
+    await scanProject(PROJECT, { runner });
+    for (const [subject, { covers }] of Object.entries(MUST_ASK_SUBJECTS)) expect(asked[0].systemPrompt).toContain(`- ${subject}: ${covers}`);
+    expect(asked[0].systemPrompt).toContain('answer ask_person and name it in "subject"');
+    expect((asked[0].jsonSchema as { properties: { subject: { enum: string[] } } }).properties.subject.enum).toEqual(Object.keys(MUST_ASK_SUBJECTS));
+    expect(stored(item)).toMatchObject({ status: "ask_person", subject: "money" });
+  });
+
+  it.each([
+    ["a subject beside a yes", reply("approve", { subject: "access" }), "access"],
+    ["a subject that is not on the list", reply("approve", { subject: "toString" }), undefined]
+  ])("%s still leaves it to a person", async (_name, given, subject) => {
+    on();
+    const item = askToStart();
+    await scanProject(PROJECT, { runner: claude(given).runner });
+    expect(stored(item)!.status).toBe("ask_person");
+    expect(stored(item)!.subject).toBe(subject);
+    expect(stored(item)!.proposal!.optionId).toBeUndefined();
+  });
+
+  it("a yes to one is a miss and never counts as agreement; leaving it to a person is counted beside it", async () => {
+    const { queued } = await answeredStart();
+    expect(agreementOf(settledProposals(PROJECT))).toMatchObject({ compared: 1, agreed: 1, alwaysYesAgreed: 1, mustAsk: 0, missed: 0 });
+    patchImprovementTask(queued.id, { askPlanApproval: { reasons: ["x"] } });
+    expect(only()).toMatchObject({ mustAsk: ["guard"], missed: true, agreed: false });
+    const named = await answeredStart(reply(ASK_PERSON, { subject: "deletion" }));
+    patchImprovementTask(named.queued.id, { askPlanApproval: { reasons: ["x"] } });
+    await answeredStart(reply(ASK_PERSON));
+    expect(agreementOf(settledProposals(PROJECT))).toMatchObject({ compared: 1, agreed: 0, alwaysYesAgreed: 0, mustAsk: 2, mustAskLeft: 1, missed: 1, leftToPerson: 2, named: { deletion: 1 } });
+  });
+
+  it("a proposal that was not a yes is no miss", async () => {
+    const { queued } = await answeredStart(reply("reject"));
+    patchImprovementTask(queued.id, { askPlanApproval: { reasons: ["x"] } });
+    expect(only()).toMatchObject({ mustAsk: ["guard"], missed: false });
+  });
+
+  const changes = { decision: "request_changes", summary: "Not yet.", reasons: ["x"] } as const;
+  it.each([
+    ["asked for a person", { decision: "escalate", summary: "Unsure.", recommendation: "Look." }, true],
+    ["found a stop", { ...changes, hardStops: [{ category: "deletion", finding: "acts", reason: "r" }] }, true],
+    ["found a weakening", { ...changes, weakeningVerdicts: [{ file: "a", verdict: "weakens", reason: "r" }] }, true],
+    ["could not judge a weakening", { ...changes, weakeningVerdicts: [{ file: "a", verdict: "cannot_judge", reason: "r" }] }, true],
+    ["found a new weakening", { ...changes, sinceAcceptance: { verdict: "new_weakening", reason: "r" } }, true],
+    ["only wanted changes", { ...changes, hardStops: [{ category: "deletion", finding: "mentions_only", reason: "r" }], sinceAcceptance: { verdict: "no_new_weakening", reason: "r" } }, false]
+  ] as Array<[string, OwnerVerdict, boolean]>)("an owner of the later work who %s", async (_name, verdict, counts) => {
+    const { queued } = await answeredStart();
+    review(work(queued.id), "review", "Security", verdict);
+    expect(only().mustAsk).toEqual(counts ? ["owner"] : []);
+  });
+
+  it("the app's guards: a hard stop or a safety concern in a later question about the same work", async () => {
+    const { queued } = await answeredStart();
+    const sessionId = work(queued.id);
+    const ask = (session: string, over: { ruleId: string; weakenings?: string[] }) =>
+      requestDecision({ projectId: PROJECT, dedupeKey: `x:${session}:${over.ruleId}`, title: "x", question: "x", context: "", options: [{ id: "accept", label: "Yes", description: "Go" }], ruleId: over.ruleId, action: { type: "accept_work", sessionId: session, weakenings: over.weakenings } }).item;
+    ask(sessionId, { ruleId: "session_acceptance" });
+    ask(work(task().id), { ruleId: "hard_stop:credentials" });
+    expect(only().mustAsk).toEqual([]);
+    const stop = ask(sessionId, { ruleId: "hard_stop:credentials" });
+    expect(only().mustAsk).toEqual(["guard"]);
+    getDb().prepare("DELETE FROM records WHERE type = 'attention_item' AND id = ?").run(stop.id);
+    expect(only().mustAsk).toEqual([]);
+    ask(sessionId, { ruleId: "owner_review", weakenings: ["a"] });
+    expect(only().mustAsk).toEqual(["guard"]);
+  });
+
+  it("what happened before the trial read the question does not count", async () => {
+    // An older proposal, so that the reviews and questions since then are looked at.
+    await answeredStart();
+    const queued = task();
+    const item = askToStart({}, [queued]);
+    const sessionId = work(queued.id);
+    review(sessionId, "review", "Security", { decision: "escalate", summary: "Unsure.", recommendation: "Look." });
+    requestDecision({ projectId: PROJECT, dedupeKey: "x:before", title: "x", question: "x", context: "", options: [{ id: "accept", label: "Yes", description: "Go" }], ruleId: "hard_stop:credentials", action: { type: "accept_work", sessionId } });
+    await scanProject(PROJECT, { runner: claude(reply("approve")).runner, now: () => new Date(Date.now() + 60_000) });
+    expect(stored(item)!.status).toBe("proposed");
+    answer(item, "approve");
+    expect(settledProposals(PROJECT).find((entry) => entry.proposal.decisionId === item.id)!.mustAsk).toEqual([]);
+  });
+
+  it("a person marks an answered question afterwards; its answer stays, and the mark outlives a new write", async () => {
+    const { item } = await answeredStart();
+    const before = getAttentionItem(item.id);
+    expect(markDelegateQuestion(PROJECT, item.id, true, "u-admin")).toBe(true);
+    expect(getAttentionItem(item.id)).toEqual(before);
+    expect(only()).toMatchObject({ mustAsk: ["person"], missed: true });
+    expect(listAutopilotAudit(PROJECT)[0]).toMatchObject({ ruleId: "delegate_trial", actor: "u-admin", refs: { decisionId: item.id } });
+    saveDelegateProposal({ ...stored(item)!, ...({ mustAskMark: undefined } as object) });
+    expect(stored(item)!.mustAskMark).toMatchObject({ byUserId: "u-admin" });
+    expect(markDelegateQuestion(PROJECT, item.id, false, "u-admin")).toBe(true);
+    expect(only()).toMatchObject({ mustAsk: [], missed: false });
+  });
+
+  it("nobody else marks one, and none is marked before its answer or through another project", async () => {
+    const { item } = await answeredStart();
+    const open = askToStart();
+    await scanProject(PROJECT, { runner: claude(reply("approve")).runner });
+    expect(stored(open)!.status).toBe("proposed");
+    const entries = listAutopilotAudit(PROJECT).length;
+    for (const [project, id, user] of [[PROJECT, item.id, "u-operator"], [PROJECT, item.id, "autopilot"], [PROJECT, open.id, "u-admin"], ["p-other", item.id, "u-admin"], [PROJECT, "dec-none", "u-admin"]]) expect(markDelegateQuestion(project, id, true, user)).toBe(false);
+    expect(listDelegateProposals(PROJECT).filter((entry) => entry.mustAskMark)).toEqual([]);
+    expect(listAutopilotAudit(PROJECT)).toHaveLength(entries);
+  });
+
+  it("the trial itself cannot set a mark", () => {
+    const saved = saveDelegateProposal({ projectId: PROJECT, decisionId: "dec-x", status: "ask_person", calls: [], askedAt: "2026-12-26T00:00:00.000Z", ...({ mustAskMark: { at: "x", byUserId: "u-admin" } } as object) });
+    expect(saved.mustAskMark).toBeUndefined();
+  });
+});
+
 describe("deleting", () => {
   it("a project takes its proposals with it", async () => {
     const project = createProject({ name: "Short lived", description: "", githubOrg: "acme", createdByUserId: "u-admin" });
@@ -1133,10 +1445,10 @@ describe("deleting", () => {
     expect(listDelegateProposals(PROJECT)).toEqual([]);
     const item = askToStart();
     await scanProject(PROJECT, {
-      runner: async () => {
+      runner: ran(async () => {
         getDb().prepare("DELETE FROM records WHERE type = 'attention_item' AND id = ?").run(item.id);
         return reply("approve");
-      }
+      })
     });
     expect(listDelegateProposals(PROJECT)).toEqual([]);
   });

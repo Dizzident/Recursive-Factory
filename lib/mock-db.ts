@@ -6919,7 +6919,18 @@ export function setDelegateTrial(projectId: string, on: boolean, userId: string)
   if (!project) return { ok: false, error: "Project does not exist." };
   const timestamp = new Date().toISOString();
   const updated: Project = { ...project, delegateTrial: { on: on === true, updatedAt: timestamp, updatedByUserId: userId }, updatedAt: timestamp };
-  upsertRecord(TYPE_PROJECT, projectId, updated);
+  // The audit entry is written here and not in the page's action, so that a switch by a script is listed too.
+  db().transaction(() => {
+    upsertRecord(TYPE_PROJECT, projectId, updated);
+    appendAutopilotAudit({
+      projectId,
+      actor: userId,
+      ruleId: "delegate_trial",
+      kind: "recorded",
+      summary: `Switched the assistant's trial ${on === true ? "on" : "off"}`,
+      outcome: on === true ? "It proposes answers to routine questions and answers none." : "It makes no more proposals."
+    });
+  })();
   return { ok: true, project: updated };
 }
 
@@ -6932,13 +6943,38 @@ export function listDelegateProposals(projectId: string): DelegateProposal[] {
 }
 
 /** One record per question. The kind of account that proposed is written here, whatever the caller passes. */
-export function saveDelegateProposal(input: Omit<DelegateProposal, "id" | "proposedByKind" | "createdAt" | "updatedAt">): DelegateProposal {
+export function saveDelegateProposal(input: Omit<DelegateProposal, "id" | "proposedByKind" | "mustAskMark" | "createdAt" | "updatedAt">): DelegateProposal {
   const id = `dp-${input.decisionId}`;
   const timestamp = new Date().toISOString();
-  const createdAt = getRecord<DelegateProposal>(TYPE_DELEGATE_PROPOSAL, id)?.createdAt ?? timestamp;
-  const saved: DelegateProposal = { ...input, id, proposedByKind: "delegate", createdAt, updatedAt: timestamp };
+  const existing = getRecord<DelegateProposal>(TYPE_DELEGATE_PROPOSAL, id);
+  // Only `markDelegateQuestion` sets or removes a person's mark.
+  const saved: DelegateProposal = { ...input, id, proposedByKind: "delegate", mustAskMark: existing?.mustAskMark, createdAt: existing?.createdAt ?? timestamp, updatedAt: timestamp };
   upsertRecord(TYPE_DELEGATE_PROPOSAL, id, saved);
   return saved;
+}
+
+/**
+ * A person says afterwards that an answered question was one only a person decides, or takes that back. It is written on
+ * the proposal, so the question and its answer stay as they are. Whether the account may change this project's policy is
+ * the caller's check.
+ */
+export function markDelegateQuestion(projectId: string, decisionId: string, mustAsk: boolean, userId: string): boolean {
+  const proposal = getRecord<DelegateProposal>(TYPE_DELEGATE_PROPOSAL, `dp-${decisionId}`);
+  if (!isActivePerson(userId) || proposal?.projectId !== projectId || getAttentionItem(decisionId)?.status !== "answered") return false;
+  const timestamp = new Date().toISOString();
+  db().transaction(() => {
+    upsertRecord(TYPE_DELEGATE_PROPOSAL, proposal.id, { ...proposal, mustAskMark: mustAsk ? { at: timestamp, byUserId: userId } : undefined, updatedAt: timestamp });
+    appendAutopilotAudit({
+      projectId,
+      actor: userId,
+      ruleId: "delegate_trial",
+      kind: "recorded",
+      summary: mustAsk ? "Marked an answered question of the assistant's trial as one only a person decides" : "Removed the mark that only a person decides an answered question of the assistant's trial",
+      outcome: "The question's answer is not changed.",
+      refs: { decisionId }
+    });
+  })();
+  return true;
 }
 
 export function deleteDelegateProposal(id: string): void {

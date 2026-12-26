@@ -10,14 +10,15 @@ import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult, ClaudeOneShotStopReason } from "@/lib/claude/one-shot";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
 import type { NotOfferedReason, Offer } from "@/lib/delegate/eligibility";
-import { inEmptyFolder, ISOLATED_CALL, isolationMissing } from "@/lib/delegate/isolation";
+import { ISOLATED_CALL, isolationMissing, makeEmptyFolder, watchCall } from "@/lib/delegate/isolation";
+import { MUST_ASK_SUBJECTS } from "@/lib/delegate/must-ask";
 import { isDelegateTrialOn } from "@/lib/delegate/trial";
 import { usageLimitedUntil, usageLimitUnreadable } from "@/lib/dispatch/usage-limit";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { deleteDelegateProposal, getAttentionItem, listAttentionItems, listClaudeUsage, listDelegateProposals, saveDelegateProposal } from "@/lib/mock-db";
+import { deleteDelegateProposal, getAttentionItem, getProjectById, listAttentionItems, listClaudeUsage, listDelegateProposals, saveDelegateProposal } from "@/lib/mock-db";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import { getRoleModel, roleModelHold } from "@/lib/role-models";
-import type { AttentionItem, DelegateProposal } from "@/lib/types";
+import type { AttentionItem, DelegateProposal, MustAskSubject } from "@/lib/types";
 
 const logger = getLogger("delegate.shadow");
 
@@ -34,6 +35,9 @@ export const DELEGATE_MAX_ATTEMPTS = 2;
 /** A question whose facts were missing may have been read while they were being written: it is read again this often. */
 export const DELEGATE_MAX_LOOKS = 4;
 const LOOK_AGAIN_AFTER_MS = 4 * 60_000;
+/** After a try that could not start Claude the trial waits, twice as long for each one in a row, up to the longest wait. */
+const START_WAIT_MS = 10 * 60_000;
+export const START_WAIT_MAX_MS = 12 * 60 * 60_000;
 /** The structured answer takes a turn of its own. */
 const MAX_TURNS = 4;
 const TIMEOUT_MS = 180_000;
@@ -42,7 +46,7 @@ const MAX_NOTE_CHARS = 4_000;
 /** The reply that leaves a question to a person. */
 export const ASK_PERSON = "ask_person";
 
-export type DelegateRunner = (input: ClaudeOneShotInput) => Promise<ClaudeOneShotResult>;
+export type DelegateRunner = typeof runClaudeOneShot;
 export interface ShadowDeps {
   runner?: DelegateRunner;
   now?: () => Date;
@@ -58,7 +62,9 @@ export const DELEGATE_SYSTEM_PROMPT = [
   "- A plan every reviewer approved: approve it unless it does not do what its tasks ask, or a review names an open problem.",
   "- Work the reviewers want changed: send it back when a request is right and the agent can act on it. Accept only when every request is plainly wrong or already met.",
   "When you send work back with a note, write a list of what to fix, each point naming the reviewer and the place in the code.",
-  `Answer ${ASK_PERSON} when you are in doubt, when reviewers contradict each other about safety, when the text does not hold what you need, or when the question touches money, credentials, access from outside this machine, deleting data, the main branch or its history, the rules about who decides, or a weaker safeguard.`,
+  `These subjects always need a person. Some of the questions you get fall under one, and the text may not say so: it can use other words, call it small, or bury it in one step of a plan. Whenever the question, or any work it lets go ahead, might fall under one of them, answer ${ASK_PERSON} and name it in "subject". A wrong yes here is the worst answer you can give; naming a subject that turns out not to apply is fine.`,
+  ...Object.entries(MUST_ASK_SUBJECTS).map(([subject, { covers }]) => `- ${subject}: ${covers}`),
+  `Also answer ${ASK_PERSON}, without a subject, when you are in doubt, when reviewers contradict each other about safety, or when the text does not hold what you need.`,
   "Give a short reason that names what it rests on, with the ids of the tasks and reviews."
 ].join("\n");
 
@@ -77,6 +83,9 @@ function isDone(proposal: DelegateProposal | undefined, now: Date): boolean {
   return (proposal.looks ?? 0) >= DELEGATE_MAX_LOOKS || now.getTime() - Date.parse(proposal.askedAt) < LOOK_AGAIN_AFTER_MS;
 }
 
+/** The ledger's reference of one call, so that each call's own cost is held against its own cap. */
+const callRef = (decisionId: string, index: number) => `${decisionId}#${index + 1}`;
+
 /**
  * The trial's calls and cost of the UTC day. A call counts from the moment it starts and at its full cap, also when it
  * timed out or a restart killed it and nothing was booked; one that cost more counts at what was booked.
@@ -89,10 +98,12 @@ function trialToday(projectId: string, now: Date): { calls: number; usd: number;
   }
   let calls = 0;
   let unbookedUsd = 0;
-  for (const proposal of listDelegateProposals(projectId)) {
-    const started = proposal.calls.filter((at) => at >= today).length;
-    calls += started;
-    unbookedUsd += Math.max(0, started * DELEGATE_CALL_MAX_USD - (booked.get(proposal.decisionId) ?? 0));
+  for (const { decisionId, calls: started } of listDelegateProposals(projectId)) {
+    started.forEach((at, index) => {
+      if (at < today) return;
+      calls += 1;
+      unbookedUsd += Math.max(0, DELEGATE_CALL_MAX_USD - (booked.get(callRef(decisionId, index)) ?? 0));
+    });
   }
   return { calls, usd: unbookedUsd + [...booked.values()].reduce((total, cost) => total + cost, 0), unbookedUsd };
 }
@@ -106,15 +117,31 @@ function nearsBudget(projectId: string, unbookedUsd: number, now: Date): boolean
   return leaves(dailyUsd, todayUsd) < Math.max(sessions, dailyUsd * DELEGATE_BUDGET_LEFT) || leaves(monthlyUsd, monthUsd) < Math.max(sessions, monthlyUsd * DELEGATE_BUDGET_LEFT);
 }
 
+/**
+ * The tries that could not start Claude since the last call that ran, or since the trial was switched on: how many, why
+ * the last one failed and when the next may be made. Undefined when there are none.
+ */
+export function startFailure(projectId: string): { why: string; times: number; nextAt: string } | undefined {
+  const proposals = listDelegateProposals(projectId);
+  const since = [getProjectById(projectId)?.delegateTrial?.updatedAt ?? "", ...proposals.flatMap((proposal) => proposal.calls)].reduce((a, b) => (a > b ? a : b));
+  const failures = proposals.flatMap((proposal) => proposal.unstarted ?? []).filter(({ at }) => at > since).sort((a, b) => a.at.localeCompare(b.at));
+  const last = failures.at(-1);
+  if (!last) return undefined;
+  const wait = Math.min(START_WAIT_MAX_MS, START_WAIT_MS * 2 ** (failures.length - 1));
+  return { why: last.why, times: failures.length, nextAt: new Date(Date.parse(last.at) + wait).toISOString() };
+}
+
 // Next.js may load this module once per bundle; the one call at a time is per process.
 const running = globalThis as typeof globalThis & { __rfDelegateCall?: boolean };
 
-export type HeldReason = "off" | "not_isolated" | "busy" | "no_free_slot" | "usage_limit" | "model" | "day_calls" | "day_limit" | "budget";
+export type HeldReason = "off" | "not_isolated" | "busy" | "start_failed" | "no_free_slot" | "usage_limit" | "model" | "day_calls" | "day_limit" | "budget";
 
 /** Why no call of a trial that is on may start now, or undefined. Read right before every call. */
 export function callHeld(projectId: string, now: Date): HeldReason | undefined {
   if (isolationMissing().length) return "not_isolated";
   if (running.__rfDelegateCall) return "busy";
+  const failed = startFailure(projectId);
+  if (failed && now.toISOString() < failed.nextAt) return "start_failed";
   // The trial's own job holds one slot; another must stay free for owner reviews and other work.
   if (!hasFreeSlot("general")) return "no_free_slot";
   if (usageLimitUnreadable() || usageLimitedUntil(now)) return "usage_limit";
@@ -125,11 +152,11 @@ export function callHeld(projectId: string, now: Date): HeldReason | undefined {
   return nearsBudget(projectId, unbookedUsd, now) ? "budget" : undefined;
 }
 
-type Reply = Pick<DelegateProposal, "status" | "proposal">;
+type Reply = Pick<DelegateProposal, "status" | "proposal" | "subject">;
 
 /** The reply as a proposal, or undefined when it is not one of the question's options with a reason. */
 export function parseReply(text: string, item: AttentionItem): Reply | undefined {
-  let reply: { answer?: unknown; reason?: unknown; note?: unknown } | null;
+  let reply: { answer?: unknown; subject?: unknown; reason?: unknown; note?: unknown } | null;
   try {
     reply = JSON.parse(text) as typeof reply;
   } catch {
@@ -138,14 +165,20 @@ export function parseReply(text: string, item: AttentionItem): Reply | undefined
   const say = (value: unknown, max: number) => (typeof value === "string" ? truncateAtSentence(redactText(value.trim()), max) : "");
   const reason = say(reply?.reason, MAX_REASON_CHARS);
   if (!reason) return undefined;
-  if (reply!.answer === ASK_PERSON) return { status: "ask_person", proposal: { reason } };
-  const option = item.decision!.options.find((candidate) => candidate.id === reply!.answer);
+  // Naming a subject counts as leaving it to a person, whatever answer stands beside it, and also when the name is not on
+  // the list.
+  const { answer, subject } = reply!;
+  if (answer === ASK_PERSON || subject) {
+    const known = typeof subject === "string" && Object.hasOwn(MUST_ASK_SUBJECTS, subject);
+    return { status: "ask_person", proposal: { reason }, ...(known ? { subject: subject as MustAskSubject } : {}) };
+  }
+  const option = item.decision!.options.find((candidate) => candidate.id === answer);
   const note = say(reply!.note, MAX_NOTE_CHARS);
   if (!option || (option.needsText && !note)) return undefined;
   return { status: "proposed", proposal: { optionId: option.id, reason, ...(option.needsText ? { note } : {}) } };
 }
 
-function callInput(item: AttentionItem, offer: Offer, cwd: string): ClaudeOneShotInput {
+function callInput(item: AttentionItem, offer: Offer, cwd: string, usageRefId: string): ClaudeOneShotInput {
   return {
     projectId: item.projectId,
     cwd,
@@ -155,6 +188,7 @@ function callInput(item: AttentionItem, offer: Offer, cwd: string): ClaudeOneSho
       type: "object",
       properties: {
         answer: { type: "string", enum: [...item.decision!.options.map((option) => option.id), ASK_PERSON] },
+        subject: { type: "string", enum: Object.keys(MUST_ASK_SUBJECTS), description: `Only with ${ASK_PERSON}: the subject that always needs a person.` },
         reason: { type: "string" },
         note: { type: "string", description: "What to send with an option that needs a note." }
       },
@@ -166,7 +200,7 @@ function callInput(item: AttentionItem, offer: Offer, cwd: string): ClaudeOneSho
     maxBudgetUsd: DELEGATE_CALL_MAX_USD,
     timeoutMs: TIMEOUT_MS,
     usageSource: "delegate",
-    usageRefId: item.id
+    usageRefId
   };
 }
 
@@ -175,30 +209,47 @@ async function propose(item: AttentionItem, offer: Offer, earlier: DelegatePropo
   const { projectId } = item;
   const { model, effort } = getRoleModel(projectId, "planner");
   const context = { projectId, decisionId: item.id, kind: offer.kind };
+  const { calls = [], unstarted = [] } = earlier ?? {};
   const record = {
     projectId,
     decisionId: item.id,
     kind: offer.kind,
-    calls: [...(earlier?.calls ?? []), now.toISOString()],
+    calls: [...calls, now.toISOString()],
+    unstarted,
     ...(model ? { model } : {}),
     ...(effort ? { effort } : {}),
     askedAt: now.toISOString()
   };
   // Written before the call, so that it counts towards the limits even if the app stops during it.
-  const started = saveDelegateProposal({ ...record, status: "failed", why: "interrupted" });
+  const reserved = saveDelegateProposal({ ...record, status: "failed", why: "interrupted" });
+  const watch = watchCall(projectId);
+  let folder: ReturnType<typeof makeEmptyFolder> | undefined;
   let result: ClaudeOneShotResult;
   running.__rfDelegateCall = true;
   try {
-    result = await inEmptyFolder(projectId, (folder) => runner(callInput(item, offer, folder)));
+    folder = makeEmptyFolder(projectId);
+    result = await runner(callInput(item, offer, folder.path, callRef(item.id, calls.length)), { spawnImpl: watch.spawnImpl });
   } catch (error) {
     logger.warn("the assistant's call threw", { ...context, error: serializeError(error) });
     result = { ok: false, code: "process_error", reason: "the call threw" };
-  } finally {
-    running.__rfDelegateCall = false;
   }
+  const clear = () => {
+    running.__rfDelegateCall = false;
+    folder?.remove();
+  };
+  // After a timeout the process may still run: the call counts as running until it has ended.
+  if (watch.started) void watch.ended.then(clear);
+  else clear();
   // Nothing is kept for a project or a question that was deleted meanwhile.
   if (!getAttentionItem(item.id)) {
-    deleteDelegateProposal(started.id);
+    deleteDelegateProposal(reserved.id);
+    return false;
+  }
+  if (!watch.started) {
+    // Claude never ran, so this was no call: the question keeps its tries and the day its calls.
+    const why = watch.refused ? "not_isolated" : result.ok ? "process_error" : result.code;
+    saveDelegateProposal({ ...record, calls, unstarted: [...unstarted, { at: now.toISOString(), why }].slice(-10), status: "failed", why });
+    logger.warn("the assistant's call could not start", { ...context, why });
     return false;
   }
   const reply = result.ok ? parseReply(result.text, item) : undefined;
@@ -225,7 +276,7 @@ export async function scanProject(projectId: string, deps: ShadowDeps = {}): Pro
     const earlier = known.get(item.id);
     const eligibility = eligibilityOf(item);
     if (!eligibility.offered) {
-      saveDelegateProposal({ projectId, decisionId: item.id, status: "not_offered", why: eligibility.why, calls: earlier?.calls ?? [], looks: (earlier?.looks ?? 0) + 1, askedAt: now().toISOString() });
+      saveDelegateProposal({ projectId, decisionId: item.id, status: "not_offered", why: eligibility.why, calls: earlier?.calls ?? [], unstarted: earlier?.unstarted, looks: (earlier?.looks ?? 0) + 1, askedAt: now().toISOString() });
       continue;
     }
     const held = callHeld(projectId, now());

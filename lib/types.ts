@@ -1367,6 +1367,9 @@ export interface ChangeVersion {
 /** The routine questions the delegate may be offered (lib/delegate/eligibility.ts). */
 export type DelegateQuestionKind = "close_task" | "dispatch" | "give_way" | "plan_approval" | "send_back";
 
+/** What only a person decides (`MUST_ASK_SUBJECTS`, lib/delegate/must-ask.ts). */
+export type MustAskSubject = "money" | "credentials" | "access" | "main_branch" | "deletion" | "delegation" | "weakening" | "person_only";
+
 /**
  * What the delegate would have answered to one question (lib/delegate, `dp-<decision id>`), kept for the trial. It is
  * not an answer: it is a record type of its own, and nothing that carries out or shows an answer reads it.
@@ -1394,8 +1397,14 @@ export interface DelegateProposal {
     note?: string;
   };
   why?: string;
+  /** For "ask_person": the must-ask subject it named, if any. */
+  subject?: MustAskSubject;
   /** When each call about the question started. Written before the call, so one that never came back counts too. */
   calls: string[];
+  /** Tries that could not even start Claude, the newest ten. They are not calls. */
+  unstarted?: Array<{ at: string; why: string }>;
+  /** A person who reviews the trial marked the answered question as one only a person decides. It changes no answer. */
+  mustAskMark?: { at: string; byUserId: string };
   /** How often a question that was not offered was read. */
   looks?: number;
   model?: string;

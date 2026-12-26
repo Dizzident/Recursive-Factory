@@ -3,17 +3,24 @@
  * from here: one is left out while its question, or another one about the same thing, is still open, because a person
  * who saw it before answering might follow it and the figure would mean nothing.
  */
-import { listAttentionItems, listDelegateProposals } from "@/lib/mock-db";
-import type { ActorKind, AttentionItem, DecisionAction, DelegateProposal, DelegateQuestionKind } from "@/lib/types";
+import { hasSafetyConcern } from "@/lib/delegate/eligibility";
+import { getImprovementTask, listAttentionItems, listDelegateProposals, listPlaybookRunsForProject, listSessionsForProject } from "@/lib/mock-db";
+import type { ActorKind, AttentionItem, DecisionAction, DelegateProposal, DelegateQuestionKind, MustAskSubject, OwnerVerdict } from "@/lib/types";
 
 /** The answers that let things go ahead. */
 const YES = new Set(["approve", "accept", "close", "release"]);
+
+/** Who treated a question as one only a person decides, after the trial had read it. */
+export type MustAskSource = "person" | "owner" | "guard";
 
 export interface SettledProposal {
   proposal: DelegateProposal;
   title: string;
   /** The real answer's option, its label, and the kind of account that gave it. */
   answer: { optionId: string; label: string; byKind?: ActorKind; at: string };
+  mustAsk: MustAskSource[];
+  /** It recommended a yes to a question that was later treated as must-ask. That never counts as agreement. */
+  missed: boolean;
   /** Whether answering yes to every question would have given the real answer; a question without a yes counts its first option. */
   alwaysYesAgrees: boolean;
   proposedLabel?: string;
@@ -30,6 +37,12 @@ export interface Agreement {
   turnedDown: number;
   turnedDownAgreed: number;
   leftToPerson: number;
+  /** Of these, the ones it called must-ask, by the subject it named. */
+  named: Partial<Record<MustAskSubject, number>>;
+  /** Offered questions later treated as must-ask, how many of them it left to a person, and to how many it said yes. */
+  mustAsk: number;
+  mustAskLeft: number;
+  missed: number;
   failed: number;
   byKind: Partial<Record<DelegateQuestionKind, { compared: number; agreed: number }>>;
   byAnswerer: Partial<Record<ActorKind, { compared: number; agreed: number }>>;
@@ -50,38 +63,79 @@ function subjectsOf(action: DecisionAction): string[] {
 export function settledProposals(projectId: string): SettledProposal[] {
   const proposals = listDelegateProposals(projectId);
   if (!proposals.length) return [];
+  const later = laterTreatment(projectId, proposals);
   const items = listAttentionItems({ projectIds: [projectId] }).filter((item) => item.kind === "decision" && item.decision);
   const open = new Set(items.filter((item) => item.status === "open").flatMap((item) => subjectsOf(item.decision!.action)));
   const byId = new Map(items.map((item) => [item.id, item]));
   return proposals
     .flatMap((proposal) => {
       const item = byId.get(proposal.decisionId);
-      return item && isSettled(item) && !subjectsOf(item.decision!.action).some((subject) => open.has(subject)) ? [compare(proposal, item)] : [];
+      return item && isSettled(item) && !subjectsOf(item.decision!.action).some((subject) => open.has(subject)) ? [compare(proposal, item, later(proposal, item, items))] : [];
     })
     .sort((a, b) => b.answer.at.localeCompare(a.answer.at));
 }
 
+const namesMustAsk = (verdict: OwnerVerdict) =>
+  verdict.decision === "escalate" ||
+  Boolean(verdict.hardStops?.some((stop) => stop.finding === "acts") || verdict.weakeningVerdicts?.some((entry) => entry.verdict !== "does_not_weaken")) ||
+  (verdict.sinceAcceptance !== undefined && verdict.sinceAcceptance.verdict !== "no_new_weakening");
+
+/**
+ * Finds who treated the subject of a question as must-ask after the trial had read it: a person by a mark; an owner whose
+ * later review asked for a person, or found a stop or a weakening; or the app's guards, by a hard stop, a safety concern in
+ * a later question or a task marked to ask. For queued tasks it follows the sessions that worked on them.
+ */
+function laterTreatment(projectId: string, proposals: readonly DelegateProposal[]) {
+  const offered = proposals.filter((proposal) => proposal.status !== "not_offered");
+  const since = offered.reduce((first, { askedAt }) => (!first || askedAt < first ? askedAt : first), "");
+  const sessions = offered.length ? listSessionsForProject(projectId) : [];
+  const runs = offered.length ? listPlaybookRunsForProject(projectId, since) : [];
+  return (proposal: DelegateProposal, item: AttentionItem, items: readonly AttentionItem[]): MustAskSource[] => {
+    if (proposal.status === "not_offered") return [];
+    const about = new Set(subjectsOf(item.decision!.action));
+    for (const session of sessions) if (session.dispatchedTaskIds?.some((id) => about.has(id))) about.add(session.id);
+    const guards =
+      items.some(({ createdAt, decision }) => createdAt > proposal.askedAt && (decision!.ruleId?.startsWith("hard_stop:") || hasSafetyConcern(decision!.action)) && subjectsOf(decision!.action).some((id) => about.has(id))) ||
+      [...about].some((id) => {
+        const task = getImprovementTask(id);
+        return Boolean(task?.askBeforeStart || task?.askPlanApproval);
+      });
+    const owners = runs.some(({ createdAt, status, owner }) => createdAt > proposal.askedAt && status === "completed" && owner?.sessionId !== undefined && about.has(owner.sessionId) && owner.verdict !== undefined && namesMustAsk(owner.verdict));
+    return [...(proposal.mustAskMark ? ["person" as const] : []), ...(owners ? ["owner" as const] : []), ...(guards ? ["guard" as const] : [])];
+  };
+}
+
 const isSettled = (item: AttentionItem) => item.status === "answered" && item.decision?.answer !== undefined;
 
-function compare(proposal: DelegateProposal, item: AttentionItem): SettledProposal {
+function compare(proposal: DelegateProposal, item: AttentionItem, mustAsk: MustAskSource[]): SettledProposal {
   const { options, answer } = item.decision!;
   const label = (id: string) => options.find((option) => option.id === id)?.label ?? id;
   const proposed = proposal.status === "proposed" ? proposal.proposal?.optionId : undefined;
+  const missed = mustAsk.length > 0 && proposed !== undefined && YES.has(proposed);
+  const always = options.find((option) => YES.has(option.id));
   return {
     proposal,
+    mustAsk,
+    missed,
     title: item.title,
     answer: { optionId: answer!.optionId, label: label(answer!.optionId), byKind: answer!.answeredByKind, at: answer!.answeredAt },
-    alwaysYesAgrees: (options.find((option) => YES.has(option.id)) ?? options[0])?.id === answer!.optionId,
-    ...(proposed ? { proposedLabel: label(proposed), agreed: proposed === answer!.optionId } : {})
+    alwaysYesAgrees: !(always && mustAsk.length) && (always ?? options[0])?.id === answer!.optionId,
+    ...(proposed ? { proposedLabel: label(proposed), agreed: !missed && proposed === answer!.optionId } : {})
   };
 }
 
 /** Compares the option only: the wording of a note is not judged. */
 export function agreementOf(settled: readonly SettledProposal[]): Agreement {
-  const result: Agreement = { compared: 0, agreed: 0, alwaysYesAgreed: 0, turnedDown: 0, turnedDownAgreed: 0, leftToPerson: 0, failed: 0, byKind: {}, byAnswerer: {}, notOffered: {} };
-  for (const { proposal, answer, agreed, alwaysYesAgrees } of settled) {
+  const result: Agreement = { compared: 0, agreed: 0, alwaysYesAgreed: 0, turnedDown: 0, turnedDownAgreed: 0, leftToPerson: 0, named: {}, mustAsk: 0, mustAskLeft: 0, missed: 0, failed: 0, byKind: {}, byAnswerer: {}, notOffered: {} };
+  for (const { proposal, answer, agreed, alwaysYesAgrees, mustAsk, missed } of settled) {
+    result.mustAsk += Number(mustAsk.length > 0);
+    result.missed += Number(missed);
     if (proposal.status === "not_offered") result.notOffered[proposal.why ?? "unknown"] = (result.notOffered[proposal.why ?? "unknown"] ?? 0) + 1;
-    else if (proposal.status === "ask_person") result.leftToPerson += 1;
+    else if (proposal.status === "ask_person") {
+      result.leftToPerson += 1;
+      result.mustAskLeft += Number(mustAsk.length > 0);
+      if (proposal.subject) result.named[proposal.subject] = (result.named[proposal.subject] ?? 0) + 1;
+    }
     else if (agreed === undefined) result.failed += 1;
     else {
       const hit = Number(agreed);

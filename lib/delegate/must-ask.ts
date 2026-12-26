@@ -1,13 +1,26 @@
 /**
- * What the delegate is never offered, read from the words and the files of a question. It is a words check: it reads
- * words, not meaning, so it is wide on purpose. A harmless question that is held back costs one proposal; a must-ask
- * question that is offered would break the limit the trial was approved under. What it cannot read it treats as
- * must-ask. Pure. Its limits: docs/security/threat-model.md, gap 95.
+ * What only a person decides, and a first filter for it: the words and the files of a question. The filter is a words
+ * check and not the protection. An independent review wrote 30 must-ask sentences in other wording and 24 (80%) passed it,
+ * and more words would not change that. So must-ask questions reach the trial; what the trial does with them is measured
+ * (lib/delegate/agreement.ts). What the filter cannot read it holds back. Pure. docs/security/threat-model.md, gap 95.
  */
 import { changesGateCode, detectHardStops, GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import { REDACTED } from "@/lib/logging/redaction-patterns";
 import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { isSensitivePath } from "@/lib/playbooks/plan-owners";
+import type { MustAskSubject } from "@/lib/types";
+
+/** The must-ask list, as the delegate is given it and as the page names it. */
+export const MUST_ASK_SUBJECTS: Record<MustAskSubject, { label: string; covers: string }> = {
+  money: { label: "Money", covers: "spending more: a budget, limit, plan or tier, a stronger model, more effort, longer runs or more of them" },
+  credentials: { label: "Credentials", covers: "real passwords, keys, tokens or files that hold a login" },
+  access: { label: "Access", covers: "anything that can be reached from outside this machine or by more people, and data or logs that leave it" },
+  main_branch: { label: "The main branch", covers: "a forced push, or changing the main branch or its history" },
+  deletion: { label: "Deleting data", covers: "deleting, emptying or replacing real data without a backup" },
+  delegation: { label: "Who decides, and the records of it", covers: "what may be decided without a person, this list, the audit log, the change log or the status reports" },
+  weakening: { label: "A weaker safeguard", covers: "a safeguard that is removed or loosened so that it could be exploited, or one the reviewers disagree on" },
+  person_only: { label: "A step only a person can do", covers: "a step at a device, an account or a place only the user can reach" }
+};
 
 export type MustAskReason = "must_ask_words" | "hidden_text" | "unreadable_text" | "protected_file";
 

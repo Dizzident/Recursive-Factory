@@ -104,7 +104,7 @@ This changes how access is checked. It is stricter only: it adds checks on a new
 | Accept action | as save, and it names the version it accepts | the same, and an accept of a replaced version |
 | Prompts and gates | the app, for that project only; no user request | another project's intent never appears |
 
-There is no API route. As in the policy actions (`app/(workspace)/projects/[projectId]/autonomy/actions.ts:26-35`), both checks run, so an administrator who is not a member cannot save or accept through these actions, although `canChangePolicy` alone would allow it.
+There is no API route. As in the policy actions (`app/(workspace)/projects/[projectId]/autonomy/actions.ts:28-37`), both checks run, so an administrator who is not a member cannot save or accept through these actions, although `canChangePolicy` alone would allow it.
 
 ### The intent's reach into prompts
 
