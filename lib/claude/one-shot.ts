@@ -3,12 +3,13 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 
 import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
+import { isModelRefusal, modelRefusedSentence, reportedAnother } from "@/lib/claude/models";
 import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSystemSettings, recordClaudeUsage } from "@/lib/mock-db";
 import { makeProjectDirectory } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
-import type { ClaudeTokenUsage, ClaudeUsageSource } from "@/lib/types";
+import type { ClaudeTokenUsage, ClaudeUsageSource, PlaybookEffort } from "@/lib/types";
 
 const logger = getLogger("claude.one-shot");
 
@@ -43,7 +44,9 @@ export interface ClaudeOneShotInput {
   /** Model alias or id (`claude --model`), e.g. "sonnet" or "haiku". */
   model?: string;
   /** Reasoning effort (`claude --effort`). */
-  effort?: "low" | "medium" | "high" | "xhigh" | "max";
+  effort?: PlaybookEffort;
+  /** Where a person sets this run's model, named in the message when Claude refuses it. */
+  modelSetting?: string;
   /** Where the spend is booked in the cost ledger. Defaults to "other". */
   usageSource?: ClaudeUsageSource;
   /** Id of the record the run belongs to (playbook run, investigation, ...), stored with the ledger entry. */
@@ -54,13 +57,13 @@ export interface ClaudeOneShotInput {
   noSessionPersistence?: boolean;
 }
 
-export type ClaudeOneShotFailureCode = "auth_unavailable" | "timeout" | "process_error" | "claude_error" | "invalid_output";
+export type ClaudeOneShotFailureCode = "auth_unavailable" | "timeout" | "process_error" | "claude_error" | "invalid_output" | "model_refused";
 
 /** Why a run was cut short: spend cap, turn limit or wall-clock timeout. */
 export type ClaudeOneShotStopReason = "budget" | "turns" | "timeout";
 
 export type ClaudeOneShotResult =
-  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number; usage?: ClaudeTokenUsage; numTurns?: number }
+  | { ok: true; text: string; claudeSessionId?: string; costUsd?: number; usage?: ClaudeTokenUsage; numTurns?: number; /** The models the CLI reports it used. */ models?: string[] }
   | {
       ok: false;
       code: ClaudeOneShotFailureCode;
@@ -269,7 +272,8 @@ export function parseOneShotOutput(stdout: string): ClaudeOneShotResult {
     claudeSessionId: typeof result.session_id === "string" ? result.session_id : undefined,
     costUsd: typeof result.total_cost_usd === "number" ? result.total_cost_usd : undefined,
     usage: parseResultUsage(result),
-    numTurns: typeof result.num_turns === "number" ? result.num_turns : undefined
+    numTurns: typeof result.num_turns === "number" ? result.num_turns : undefined,
+    ...(result.modelUsage && typeof result.modelUsage === "object" ? { models: Object.keys(result.modelUsage) } : {})
   };
 }
 
@@ -312,7 +316,8 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     maxTurns: input.maxTurns ?? DEFAULT_MAX_TURNS,
     timeoutMs,
     maxBudgetUsd: input.maxBudgetUsd,
-    model: input.model
+    model: input.model,
+    effort: input.effort
   });
 
   return new Promise<ClaudeOneShotResult>((resolve) => {
@@ -320,11 +325,18 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     let stdout = "";
     let stderr = "";
 
-    const finish = (result: ClaudeOneShotResult) => {
+    const finish = (outcome: ClaudeOneShotResult) => {
       if (settled) {
         return;
       }
       settled = true;
+      const refused = !outcome.ok && !outcome.stopReason && (outcome.code === "claude_error" || outcome.code === "process_error") && isModelRefusal(outcome.reason);
+      const result: ClaudeOneShotResult = refused
+        ? { ...outcome, code: "model_refused", reason: modelRefusedSentence(input.model?.trim(), input.modelSetting ?? "this kind of run in the app's code") }
+        : outcome;
+      if (result.ok && reportedAnother(input.model, result.models ?? [])) {
+        logger.warn("claude used another model than the one asked for", { ...context, model: input.model, reported: result.models });
+      }
       clearTimeout(timer);
       const durationMs = Date.now() - startedAt;
       if (typeof result.costUsd === "number" && result.costUsd > 0) {
@@ -335,7 +347,8 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
             costUsd: result.costUsd,
             usage: result.usage,
             refId: input.usageRefId,
-            model: input.model?.trim() || undefined
+            model: input.model?.trim() || undefined,
+            effort: input.effort
           });
         } catch (error) {
           logger.warn("usage record failed", { ...context, error: serializeError(error) });

@@ -109,6 +109,15 @@ describe("gates", () => {
     expect(proposalRaisesSpend({ field: "promptTemplate", value: "x" }, current)).toBe(false);
   });
 
+  it("counts every change of a playbook's model or effort as one that raises spend, back to the default included", () => {
+    const current = { budgetMaxUsd: 1, maxTurns: 10, timeoutMinutes: 10, trigger: { kind: "manual" as const } };
+    expect(proposalRaisesSpend({ field: "model", value: "claude-opus-5-6" }, current)).toBe(true);
+    expect(proposalRaisesSpend({ field: "model", value: "haiku" }, current)).toBe(true);
+    expect(proposalRaisesSpend({ field: "model", value: null }, current)).toBe(true);
+    expect(proposalRaisesSpend({ field: "effort", value: "low" }, current)).toBe(true);
+    expect(proposalRaisesSpend({ field: "effort", value: null }, current)).toBe(true);
+  });
+
   it("merge and deploy follow their setting", () => {
     expect(decideMergeOrDeploy(balanced, "merge_to_default_branch").outcome).toBe("ask");
     expect(decideMergeOrDeploy(autonomous, "deploy").outcome).toBe("auto");

@@ -17,7 +17,7 @@
 - 1.2.2. Administrator invites new users by email.
 - 1.2.3. Administrator assigns appropriate roles to new users.
 - 1.2.4. Administrator can deactivate users or revoke access.
-- 1.2.5. Administrator manages global system settings (e.g., storage paths, default AI models).
+- 1.2.5. Administrator manages global system settings (e.g., storage paths).
 
 #### 1.3. New User Onboarding (Automatic)
 
@@ -682,7 +682,7 @@ Interface for Administrators to manage users and system settings.
   * List of Users: Email, Role, Status (Active/Inactive), Created At.
   * Actions per user: Edit Role, Deactivate.
 * **System Settings Tab:**
-  * Form fields: Default AI Model, Storage Path Configuration, GitHub App Settings.
+  * Form fields: Storage Path Configuration, GitHub App Settings. (Models are set per role under Playbooks, "Models and Effort".)
   * "Save Settings" button.
 
 **Interactions:**
