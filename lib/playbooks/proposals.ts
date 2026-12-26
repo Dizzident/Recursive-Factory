@@ -226,10 +226,10 @@ function refused(problems: string[]): DecisionResult {
   return { ok: false, error: problems.join(" "), ...(problems.length > 1 ? { errors: problems } : {}) };
 }
 
-/** True when the proposal would raise its playbook's budget (money, turns or time) from what it is now. */
-export function proposalRaisesBudget(proposal: PlaybookProposal): boolean {
+/** True when the app's rule says the proposal makes its playbook cost more than it does now (`proposalRaisesSpend`). */
+export function proposalRaisesCost(proposal: PlaybookProposal): boolean {
   const playbook = getPlaybook(proposal.playbookId);
-  if (!playbook || proposal.change.field !== "budget") return false;
+  if (!playbook) return false;
   const { maxBudgetUsd, maxTurns, timeoutMinutes } = playbook.budget;
   return proposalRaisesSpend(proposal.change, { budgetMaxUsd: maxBudgetUsd, maxTurns, timeoutMinutes, trigger: playbook.trigger });
 }
@@ -241,8 +241,8 @@ export function approveProposal(proposalId: string, userId: string): DecisionRes
   if (proposal.status !== "pending") return { ok: false, error: `This proposal was already ${proposal.status}.` };
   const playbook = getPlaybook(proposal.playbookId);
   if (!playbook) return { ok: false, error: "The playbook no longer exists." };
-  // Checked again here: the budget may have been lowered since the question was answered, and scripts call this directly.
-  if (isNonPersonAccount(userId) && proposalRaisesBudget(proposal)) return { ok: false, error: "Only a person can raise a playbook's budget." };
+  // Checked again here: the playbook may have changed since the question was answered, and scripts call this directly.
+  if (isNonPersonAccount(userId) && proposalRaisesCost(proposal)) return { ok: false, error: "Only a person can make a playbook cost more." };
   const problems = validateProposedChange(playbook, proposal.change);
   if (problems.length) return refused(problems);
   const config = applyChangeToConfig(snapshotPlaybook(playbook), proposal.change);

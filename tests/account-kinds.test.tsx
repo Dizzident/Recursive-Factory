@@ -73,7 +73,7 @@ import {
 } from "@/lib/mock-db";
 import { createAuthorizationCode, exchangeAuthorizationCode, getUserFromAccessToken, introspectAccessToken, refreshAccessToken } from "@/lib/oauth";
 import { approveProposal } from "@/lib/playbooks/proposals";
-import type { AttentionItem, DecisionAction, PlaybookChange, User } from "@/lib/types";
+import type { AttentionItem, DecisionAction, PlaybookChange, PlaybookTrigger, User } from "@/lib/types";
 import { ask } from "@/lib/workflows/steps/generic";
 
 import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
@@ -450,8 +450,8 @@ describe("spending is for people only", () => {
     join(user.id);
     return user;
   }
-  function proposal(change: PlaybookChange, projectId = FACTORY) {
-    const playbook = makePlaybook({ projectId });
+  function proposal(change: PlaybookChange, trigger: PlaybookTrigger = { kind: "manual" }) {
+    const playbook = makePlaybook({ projectId: FACTORY, trigger });
     return createPlaybookProposal({
       playbookId: playbook.id,
       sourceRunId: "r",
@@ -463,7 +463,8 @@ describe("spending is for people only", () => {
     })!.proposal;
   }
   const budget = (maxBudgetUsd: number, maxTurns = 5, timeoutMinutes = 5): PlaybookChange => ({ field: "budget", value: { maxBudgetUsd, maxTurns, timeoutMinutes } });
-  const applying = (change: PlaybookChange) => decision({ type: "apply_proposal", proposalId: proposal(change).id }, { ruleId: "playbook_proposal_apply" });
+  const schedule = (value: PlaybookTrigger): PlaybookChange => ({ field: "schedule", value });
+  const applying = (change: PlaybookChange, trigger?: PlaybookTrigger) => decision({ type: "apply_proposal", proposalId: proposal(change, trigger).id }, { ruleId: "playbook_proposal_apply" });
 
   it.each(["approve", "reject"])("refuses the operator's %s to starting work over the budget, and keeps the question for the owner", async (optionId) => {
     const work = task();
@@ -500,8 +501,9 @@ describe("spending is for people only", () => {
   it.each([
     ["money", budget(0.6)],
     ["turns", budget(0.5, 6)],
-    ["time", budget(0.1, 1, 6)]
-  ])("refuses the operator's answer to a playbook change that raises the budget (%s)", async (_what, change) => {
+    ["time", budget(0.1, 1, 6)],
+    ["a manual playbook on a frequent schedule", schedule({ kind: "cron", cron: "0 * * * *" })]
+  ])("refuses the operator's answer to a playbook change that costs more (%s)", async (_what, change) => {
     const item = applying(change);
     for (const optionId of ["approve", "reject"]) {
       expect(await answerDecision({ itemId: item.id, user: operator, optionId, text: "no" })).toEqual(forbidden);
@@ -514,15 +516,18 @@ describe("spending is for people only", () => {
   it.each([
     ["other instructions", { field: "instructions", value: "Be briefer." } as PlaybookChange],
     ["a smaller budget", budget(0.4, 4, 4)],
-    ["a schedule that runs more often", { field: "schedule", value: { kind: "cron", cron: "0 * * * *" } } as PlaybookChange]
-  ])("lets the operator apply %s", async (_what, change) => {
-    const item = applying(change);
+    ["a schedule that runs less often", schedule({ kind: "cron", cron: "0 6 * * 1" }), { kind: "cron", cron: "0 6 * * *" } as PlaybookTrigger]
+  ])("lets the operator apply %s", async (_what, change, trigger?: PlaybookTrigger) => {
+    const item = applying(change, trigger);
     expect(await answerDecision({ itemId: item.id, user: operator, optionId: "approve" })).toMatchObject({ ok: true, outcome: "Applied as a new playbook version." });
   });
 
-  it("refuses a raise the operator applies without a question, but not a person's", () => {
-    const { id } = proposal(budget(0.6));
-    expect(approveProposal(id, OPERATOR)).toEqual({ ok: false, error: "Only a person can raise a playbook's budget." });
+  it.each([
+    ["budget", budget(0.6)],
+    ["schedule", schedule({ kind: "cron", cron: "0 * * * *" })]
+  ])("refuses a raise the operator applies without a question, but not a person's (%s)", (_what, change) => {
+    const { id } = proposal(change);
+    expect(approveProposal(id, OPERATOR)).toEqual({ ok: false, error: "Only a person can make a playbook cost more." });
     expect(listPlaybookProposals({ projectId: FACTORY, status: "pending" }).map((entry) => entry.id)).toEqual([id]);
     expect(approveProposal(id, "u-admin")).toMatchObject({ ok: true });
   });
