@@ -502,7 +502,9 @@ describe("spending is for people only", () => {
     ["money", budget(0.6)],
     ["turns", budget(0.5, 6)],
     ["time", budget(0.1, 1, 6)],
-    ["a manual playbook on a frequent schedule", schedule({ kind: "cron", cron: "0 * * * *" })]
+    ["a manual playbook on a frequent schedule", schedule({ kind: "cron", cron: "0 * * * *" })],
+    ["a model", { field: "model", value: "claude-opus-5-6" } as PlaybookChange],
+    ["more effort", { field: "effort", value: "high" } as PlaybookChange]
   ])("refuses the operator's answer to a playbook change that costs more (%s)", async (_what, change) => {
     const item = applying(change);
     for (const optionId of ["approve", "reject"]) {
@@ -524,7 +526,9 @@ describe("spending is for people only", () => {
 
   it.each([
     ["budget", budget(0.6)],
-    ["schedule", schedule({ kind: "cron", cron: "0 * * * *" })]
+    ["schedule", schedule({ kind: "cron", cron: "0 * * * *" })],
+    ["model", { field: "model", value: "claude-opus-5-6" } as PlaybookChange],
+    ["effort", { field: "effort", value: "high" } as PlaybookChange]
   ])("refuses a raise the operator applies without a question, but not a person's (%s)", (_what, change) => {
     const { id } = proposal(change);
     expect(approveProposal(id, OPERATOR)).toEqual({ ok: false, error: "Only a person can make a playbook cost more." });

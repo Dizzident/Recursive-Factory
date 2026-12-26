@@ -20,6 +20,7 @@ import { describeRelatedWork, gatherRelatedWork } from "@/lib/related-work";
 import { makeProjectDirectory } from "@/lib/project-files";
 import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
 import { prepareSessionWorkspace } from "@/lib/session-workspace";
+import { ModelRefusedError } from "@/lib/role-models";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { noteAgentWorking } from "@/lib/autonomy/turns";
 
@@ -31,7 +32,7 @@ export const BACKGROUND_TAB_ID = "autopilot";
 
 export type BackgroundStart =
   | { ok: true; runtimeSessionId: string; alreadyRunning: boolean }
-  | { ok: false; reason: string; authUnavailable?: boolean; hostUnreachable?: boolean };
+  | { ok: false; reason: string; authUnavailable?: boolean; hostUnreachable?: boolean; modelRefused?: boolean };
 
 export interface BackgroundRuntimeDeps {
   resolveAuth?: typeof resolveClaudeRuntimeAuth;
@@ -142,6 +143,10 @@ export async function startAgentInBackground(
       noteHostUnreachable();
       logger.warn("background start refused: agent host unavailable", { ...context, reason: error.message });
       return { ok: false, reason: error.message, hostUnreachable: true };
+    }
+    if (error instanceof ModelRefusedError) {
+      logger.warn("background start refused: the builder's model was refused before", { ...context });
+      return { ok: false, reason: error.message, modelRefused: true };
     }
     const reason = error instanceof HostRequestError ? error.message : "The agent host could not start the conversation.";
     logger.error("background start failed", { ...context, reason, error: serializeError(error) });

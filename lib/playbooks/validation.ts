@@ -1,9 +1,9 @@
+import { modelChoiceErrors } from "@/lib/claude/models";
 import { validateCron } from "@/lib/cron";
 import { parsePatterns } from "@/lib/playbooks/ownership";
 import {
   PLAYBOOK_CATEGORIES,
   PLAYBOOK_COLLECTOR_IDS,
-  PLAYBOOK_EFFORTS,
   SUPERVISED_STEPS,
   type Playbook,
   type PlaybookCollectorId
@@ -99,12 +99,7 @@ export function validatePlaybookInput(input: PlaybookInput): string[] {
   } else if (input.supervises?.length && input.owner !== true) {
     errors.push("Supervising steps needs the owner option.");
   }
-  if (input.effort !== undefined && !(PLAYBOOK_EFFORTS as readonly string[]).includes(input.effort)) {
-    errors.push("Unknown effort level.");
-  }
-  if (input.model !== undefined && !/^[A-Za-z0-9._:\-[\]]{1,64}$/.test(input.model)) {
-    errors.push("Model may only contain letters, digits and . _ : - [ ].");
-  }
+  errors.push(...modelChoiceErrors(input));
   return errors;
 }
 

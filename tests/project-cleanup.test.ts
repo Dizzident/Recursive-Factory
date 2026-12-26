@@ -270,8 +270,12 @@ describe("deleting a project", () => {
     const request = vi.fn(async () => ({}));
     const status = vi.fn().mockRejectedValue(new HostRequestError("not_found", "none"));
     const doomed = seed();
-    const link = new HostSessionLink({ runtimeSessionId: "rt-late", appSessionId: "s-late", projectId: doomed.id, snapshotDir: doomed.snapshotDir, client: { request, status } as never });
-    await doomed.remove(true);
+    // Deleted while the host is being asked what it can do: the last thing awaited before the start is requested.
+    const hello = vi.fn(async () => {
+      await doomed.remove(true);
+      return { features: ["model"] };
+    });
+    const link = new HostSessionLink({ runtimeSessionId: "rt-late", appSessionId: "s-late", projectId: doomed.id, snapshotDir: doomed.snapshotDir, client: { request, status, hello } as never });
 
     await expect(link.attachOrStart({ appSessionId: "s-late", projectId: doomed.id, cwd: doomed.codePath, snapshotDir: doomed.snapshotDir, options: {} } as never)).rejects.toThrow("deleted");
     expect(request).not.toHaveBeenCalled();

@@ -121,6 +121,7 @@ export async function executeTeamManagerRun(input: TeamManagerRunInput): Promise
         timeoutMs: playbook.budget.timeoutMinutes * 60_000,
         model: playbook.model,
         effort: playbook.effort,
+        modelSetting: `the playbook "${playbook.name}"`,
         usageSource: "playbook",
         usageRefId: run.id,
         requestId: run.id
