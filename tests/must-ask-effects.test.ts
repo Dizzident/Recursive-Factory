@@ -327,6 +327,7 @@ const ASKS: Row[] = [
   // Near misses of what only tells the queue (8a32f2c8) or only stops a process sooner (a9e118cc).
   ["the queue told with a call in what it is given", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  emitDispatchEvent(item.projectId, grant(input));\n"), ["rules place"]],
   ["the queue told and awaited", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  await emitDispatchEvent(item.projectId, kind);\n"), ["rules place"]],
+  ["the queue told with something awaited in what it is given", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  emitDispatchEvent(item.projectId, await kind);\n"), ["rules place"]],
   ["the queue told with something set in it", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  emitDispatchEvent((item.kind = kind));\n"), ["rules place"]],
   ["a look-alike of the call that tells the queue", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS("  emitDispatchEvents(item.projectId, kind);\n"), ["rules place"]],
   ["the queue told in place of a line that counted", "lib/autonomy/decisions.ts", ANSWERS(), ANSWERS().replace("  setDecisionOutcome(item.id, outcome);\n", "  emitDispatchEvent(item.projectId, kind);\n"), ["rules place"]],
@@ -338,6 +339,7 @@ const ASKS: Row[] = [
   ["a process given an open file", "lib/project-user-runtime.ts", RUNS(), RUNS('    stdio: ["pipe", input.stdoutFd, "pipe"],\n'), ["credentials place"]],
   ["a time limit worked out by a call", "lib/project-user-runtime.ts", RUNS(), RUNS("    timeout: pick(input),\n"), ["credentials place"]],
   ["a time limit given by whatever the caller spreads in", "lib/project-user-runtime.ts", RUNS(), RUNS("    ...input.limits,\n"), ["credentials place"]],
+  ["a time limit whose condition calls something", "lib/project-user-runtime.ts", RUNS(), RUNS("    ...(grant(input) ? {} : { timeout: input.timeoutMs }),\n"), ["credentials place"]],
   ["a time limit in place of the user", "lib/project-user-runtime.ts", RUNS(), RUNS().replace("    uid: identity.uid,\n", "    timeout: input.timeoutMs,\n"), ["credentials place"]],
   ["a time limit where the files of a project are given away", "lib/project-user-runtime.ts", RUNS("", "applyProjectOwnership"), RUNS("    timeout: input.timeoutMs,\n", "applyProjectOwnership"), ["credentials place"]],
   ["one more field about who answered", "lib/mock-db.ts", RECORD(FIELDS, "answerDecisionItem"), RECORD(`${FIELDS}, answeredVia: input.via`, "answerDecisionItem"), ["audit place"]],

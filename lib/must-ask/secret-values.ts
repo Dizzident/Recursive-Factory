@@ -43,10 +43,16 @@ const id = (value: string) => createHash("sha256").update(`must-ask:${value}`).d
 /** The text without what joins a key over lines or strings. */
 const randomPart = (text: string) => text.replace(/\\[nr]|[\s"'+,]/g, "");
 
+/** Up to this length a word that says a value is made up makes it one. */
+const MADE_UP_WORDS_UP_TO = 120;
+
 /** Whether a text looks drawn at random: many different characters, no runs like `aaaa` or `abcd`, no words that say it is made up. */
 export function looksRandom(text: string): boolean {
   const value = randomPart(text);
-  if (value.length < 12 || /example|dummy|fake|sample|placeholder|not[-_]?a?[-_]?real|redacted|xxxx|0{6}|secret|token|passw(?:or|0r)d|test/i.test(value)) return false;
+  if (value.length < 12) return false;
+  // In a long random text such a word turns up by chance (about one RSA key in a hundred holds "test" in some case), and
+  // a long made-up value does not pass the rest anyway.
+  if (value.length < MADE_UP_WORDS_UP_TO && /example|dummy|fake|sample|placeholder|not[-_]?a?[-_]?real|redacted|xxxx|0{6}|secret|token|passw(?:or|0r)d|test/i.test(value)) return false;
   const counts = new Map<string, number>();
   for (const char of value) counts.set(char, (counts.get(char) ?? 0) + 1);
   const entropy = [...counts.values()].reduce((sum, count) => sum - (count / value.length) * Math.log2(count / value.length), 0);

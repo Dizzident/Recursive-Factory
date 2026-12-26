@@ -17,7 +17,7 @@ What counts is what a change does, not which file it is in or which words it use
 ## Who decides
 
 - **A person** decides everything on the list. Only an answer from a person's account counts, and only for the very effect the question showed, wherever that effect comes up again unchanged. Text an agent writes (a plan, a report, a commit message, a change-log line) can add a question and never takes one away.
-- **The operator**, or a later delegate, may send such work back, stop it or have it undone, and answers the project's other questions, except those named in `policy.md` section 6.
+- **The operator** may send such work back, stop it or have it undone. A later delegate may send it back or stop it, and answers nothing about work that waits before `main`. Both answer the project's other questions, except those named in `policy.md` section 6.
 - **The app and the owners of the playbooks** decide the rest, as `policy.md` section 1 sets out.
 
 ## How the questions come

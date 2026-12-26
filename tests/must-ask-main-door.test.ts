@@ -13,7 +13,7 @@ vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<objec
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, createSession, getAttentionItem, listAttentionItems, listAutopilotAudit, OPERATOR_USER_ID, patchSession } from "@/lib/mock-db";
+import { answerDecisionItem, createSession, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, OPERATOR_USER_ID, patchSession } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
@@ -435,6 +435,15 @@ describe("one question a day for everything that waits", () => {
     const [again] = mainDoorQuestions();
     expect(again.detail).toMatch(/1\. [\s\S]*Owners: all 2 owners asked approved the work it came with, without asking for you\. Suggested answer: allow it/);
     expect(again.detail).toMatch(/2\. [\s\S]*Owners: not every owner approved/);
+    // No owner named as asked, or a merge held for a person: no answer is suggested.
+    for (const [patch, day] of [[{ reviewRecord: { ...getSessionById(money.id)!.reviewRecord!, ownerIds: [] } }, "2026-12-29"], [{ reviewRecord: getSessionById(money.id)!.reviewRecord, integrationState: { ...getSessionById(money.id)!.integrationState!, personMustAccept: true } }, "2026-12-30"]] as const) {
+      patchSession(money.id, patch as never);
+      withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
+      await ask(new Date(`${day}T09:00:00.000Z`));
+      const [first] = mainDoorQuestions().map(({ detail }) => detail.split(/\n2\. /)[0]);
+      expect(first, day).toMatch(/Owners: not every owner approved/);
+      expect(first, day).not.toMatch(/Suggested answer: allow/);
+    }
   });
 
   it("names no owners for a step the app did not record", async () => {

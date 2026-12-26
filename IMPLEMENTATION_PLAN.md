@@ -1272,7 +1272,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] A playbook schedule that runs more often counts as spending more whatever cron fields it uses.
 - [ ] A spending limit for scheduled playbook runs: not built; the project owner decides (threat-model gap 105).
 - [x] All owners together, Security included, may settle a change that only makes one of six approval rules stricter or changes no decision; each one is on a daily list (`lib/must-ask/settle.ts`).
-- [x] The operator may accept work once after its merge was held; a second hold, a hard stop or the list takes a person (`mayReaccept`, `lib/must-ask/gate.ts`).
+- [x] The operator may accept work once after its merge was held; a second hold, a hard stop or the list takes a person (`mayReaccept`, `lib/must-ask/gate.ts`). Replaced on 2026-12-26 at the join with batch 1 by decision 0053: only a person lifts a hold.
 - [ ] Held work that changes protected files combined on the owners' approval alone: not built; the project owner decides.
 - [ ] A real review with the new `placeVerdicts` field in the verdict schemas: not run, a person runs it (`npm run smoke:reviewer-schemas`).
 ## Models and effort per role (built directly, 2026-12-25)
@@ -1398,6 +1398,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] The owners settle a loosening Security judges not exploitable when no owner disagrees, recorded and on the day's list (`docs/security/policy.md` section 7)
 - [ ] Person: accept or reject how B8 and B9 are built, and the weakenings named in `docs/security/change-log.md` for 2026-12-26 (operator, B8 and B9)
 - [ ] The updates builder passes `main` as read from GitHub, and moves `main` only to a commit the door allows
+- [x] One question a day for everything that waits before `main`: "Allow all" and "Undo <n> only, allow the rest" (a person's), "Undo all" (also the operator's; a delegate answers none); `.github/` and scripts other than `scripts/ci-local.sh` wait before `main` (`lib/must-ask/when.ts`)
+- [x] Fewer false hits: a statement that only tells the queue, and time limits added to a started process, ask no more (gap 117); the owners settle only `stricter`, `changes_no_decision` is built but off (`NO_EFFECT_SETTLES`)
+- [x] Joined with batch 1 (7e67b062) and `rf/integration` (af6013bb); my gaps are 100 to 117
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 

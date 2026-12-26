@@ -262,20 +262,20 @@ export async function answerDecision(input: {
     return { ok: false, error: "invalid_option" };
   }
   const kind = getUserById(input.user.id)?.kind;
-  if (kind !== "person" && needsPersonToChoose(item, option.id, kind)) {
-    return { ok: false, error: "forbidden" };
-  }
-  if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
-    return { ok: false, error: "forbidden" };
-  }
   // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
-  // nothing, so other accounts than a person's may still do that.
-  const person = getUserById(input.user.id)?.kind === "person";
+  // nothing, so other accounts than a person's may still do that. First, because it says why.
+  const person = kind === "person";
   const states = item.decision.action.type === "integration_review" && option.id === MERGED_BY_HAND;
   const why = person ? undefined : states ? "It records a person's own statement that the work was merged by hand." : option.id === "accept" ? whyPersonAccepts(item.decision) : undefined;
   if (why) {
     logger.info("an answer was refused: only a person may give it", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
     return { ok: false, error: "needs_person", why };
+  }
+  if (kind !== "person" && needsPersonToChoose(item, option.id, kind)) {
+    return { ok: false, error: "forbidden" };
+  }
+  if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
+    return { ok: false, error: "forbidden" };
   }
   // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.
   const redacted = input.text ? redactText(input.text.trim()) : undefined;

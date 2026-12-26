@@ -459,6 +459,20 @@ describe("whose acceptance counts at the merge", () => {
     expect(asked).toBeGreaterThan(0);
   });
 
+  it("holds a protected file a person accepted while the commit was reviewed again, although every owner approves the merge", async () => {
+    setupRepo();
+    branchWith("rf/session-a", GUARDED);
+    const { id } = executingSession();
+    const record = recordFor("rf/session-a", { ownersApproved: true, ownerIds: ownerIds(), acceptedDuringRecheck: true, personAccepted: true });
+    patchSession(id, { branchName: "rf/session-a", reviewRecord: record });
+    transitionSessionStatus(id, "completed", { decisionId: answered(id, record.commit, "u-admin").id });
+    enqueueIntegration(id);
+    const { result, asked } = await merge();
+    expect(result).toBe("held");
+    expect(asked).toBeGreaterThan(0);
+    expect(openReviews()[0].detail).toContain("protected files");
+  });
+
   it("counts a person's yes as before, for a protected file too", async () => {
     const { id } = await accepted("u-admin", GUARDED);
     expect(getSessionById(id)!.reviewRecord).toMatchObject({ personAccepted: true });
