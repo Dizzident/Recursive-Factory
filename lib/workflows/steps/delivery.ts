@@ -108,7 +108,7 @@ export const approval = guarded(async (context, bag) => {
   if (state.ref?.decisionId) {
     const decision = getAttentionItem(state.ref.decisionId);
     if (decision?.decision?.answer?.optionId === "approve" || session.status !== "approved") {
-      return { status: "done", outcome: "pass", summary: "A person approved the plan." };
+      return { status: "done", outcome: "pass", summary: decision?.decision?.answer?.answeredByKind === "person" ? "A person approved the plan." : "The plan was approved." };
     }
     return waiting(context);
   }

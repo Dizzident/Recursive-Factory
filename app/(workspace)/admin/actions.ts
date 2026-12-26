@@ -50,7 +50,10 @@ export async function editUserRoleAction(formData: FormData) {
       redirect("/admin?tab=userManagement&error=invalid_role_update");
     }
 
-    updateUserRole(userId, role);
+    // The operator's access is fixed: the store leaves it as it is.
+    if (!updateUserRole(userId, role)) {
+      redirect("/admin?tab=userManagement&error=invalid_role_update");
+    }
     setMeta({ targetUserId: userId, role });
     redirect("/admin?tab=userManagement&toast=role_updated");
   });

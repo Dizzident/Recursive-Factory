@@ -9,7 +9,7 @@
 
 - `docker-compose.yml` and the `Dockerfile` hold no `security_opt`, seccomp or capability entry. Whether Docker's default seccomp profile blocks Chromium's sandbox is unverified; a person can check on the server.
 - A one-shot review sends its prompt to Claude as text on stdin (`lib/claude/one-shot.ts:412`).
-- The seed data and invited users have fixed passwords (`lib/mock-db.ts:1052`, `:1063`, `:1074`, `:4376`).
+- The seed data and invited users have fixed passwords (`lib/mock-db.ts:1057`, `:1069`, `:1081`, `:4444`).
 - A hard stop or a weakening is a person's decision (`../security/policy.md` §1 and §7).
 
 **Decision.** Nothing that renders is built in this step: no browser or Playwright dependency, no container, volume, image stage, seccomp file, login, key, review, merge or gate change, and no deploy or CI change. `lib/screenshots/switch.ts:6` holds `screenshotsAvailable()`, which returns `false` and has no caller in the app.

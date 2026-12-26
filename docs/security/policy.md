@@ -86,6 +86,8 @@ Detection reads words, not meaning (`lib/autonomy/hard-stops.ts`): a mention is 
 ## 6. Access control
 
 - Sign-in: signed, `httpOnly`, `sameSite=lax` cookie, 12 hours; deactivated users are rejected (`lib/auth.ts`).
+- An account is a person's, the operator's (an AI that runs the factory for the project owner) or a delegate's. Only a person's account signs in: for the others the app accepts no password, login cookie, authorization code or token, and stores no GitHub connection (`isNonPersonAccount`, `lib/mock-db.ts`; `lib/auth.ts`; `lib/oauth.ts`). No screen or action changes a kind, or the role of an account that is not a person's.
+- The operator (`u-operator`) has the role `standard` and is a member of the factory's own project only. It answers that project's decisions except policy changes, workflow changes and tool permissions. Who answered is read from the stored account (`canAnswerDecision`, `lib/autonomy/decisions.ts`). The kind of account is recorded with each answer and audit entry; no rule depends on it yet, and code inside the app's container can still name any account (threat-model gap 88).
 - Every server action and API route does its own check: `requireSessionUser`, `requireRole`, `requireProjectAccess`, `getSessionUser` plus `hasProjectAccess`. Server actions are public POST endpoints. There is no middleware that does it for them.
 - Admin pages require `admin`; agent and playbook management require `admin` or `power_user`; deleting a project requires membership and `admin` or `power_user`; deleting a repository requires membership and `admin`.
 - The session stream and message routes also require that the session belongs to the caller.

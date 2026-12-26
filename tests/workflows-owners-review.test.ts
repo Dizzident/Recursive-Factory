@@ -25,6 +25,7 @@ import {
   deletePlaybook,
   getImprovementTask,
   getPlaybookRun,
+  inviteUser,
   listAttentionItems,
   listImprovementTasks,
   listOwnersChatMessages,
@@ -526,8 +527,9 @@ describe("a disagreement that involves a hard stop", () => {
     // A chat message is not an answer.
     postOwnersChat({ projectId: PROJECT, authorType: "person", authorName: "dev", text: "Do them as proposed" });
     expect(decision().status).toBe("open");
-    expect(canAnswerDecision({ id: "u-outsider", role: "admin" }, decision())).toBe(false);
-    expect(await answerDecision({ itemId: decision().id, user: { id: "u-outsider", role: "admin" }, optionId: "apply" })).toEqual({ ok: false, error: "forbidden" });
+    const outsider = inviteUser("outsider@t.invalid", "admin");
+    expect(canAnswerDecision(outsider, decision())).toBe(false);
+    expect(await answerDecision({ itemId: decision().id, user: outsider, optionId: "apply" })).toEqual({ ok: false, error: "forbidden" });
 
     const item = decision();
     await answerDecision({ itemId: item.id, user: { id: "u-standard", role: "standard" as UserRole }, optionId: "apply" });
