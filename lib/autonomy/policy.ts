@@ -746,40 +746,6 @@ export function previewAsked(rules: PolicyRules): string[] {
   return lines;
 }
 
-/** Words about asking, deciding or waiting. In the line above a quoted one, any of them makes the quoted line the agent's own. */
-const IN_DOUBT =
-  /[?]|\b(?:you|yours?|decid\w*|decision\w*|questions?|choos\w*|choices?|pick|request\w*|ask\w*|answer\w*|repl(?:y|ies)|respond\w*|please|before|tell|approv\w*|permission\w*|confirm\w*|sign[- ]?off|humans?|persons?|people|someone|somebody|owners?|block\w*|stuck|wait\w*|pending|open|except\w*|exclud\w*|unless|until|till|but|however|though|only|still|yet|if|not|never|no|false|untrue|wrong|input|manual\w*|needs?|needed|requir\w*|must|should|todo)\b/i;
-
-/** A line that leads into a quoted one has to say that it is a text: "The rule reads:". */
-const NAMES_A_TEXT = /\b(?:reads?|says|said|text|wording|rule|line|sentence|entry)\b/i;
-
-/**
- * The message without the lines in which it quotes another text ("> …"). A quote is another text only under a line of the
- * agent's own prose. Under a heading, a rule or a line about deciding, at the start, in a code block, or marked as a
- * callout, it is the agent speaking.
- */
-function withoutQuotes(message: string): string {
-  const kept: string[] = [];
-  const lines = message.split(/\r?\n/);
-  let above = "";
-  let fenced = false;
-  for (let at = 0; at < lines.length; at += 1) {
-    if (/^\s*(?:```|~~~)/.test(lines[at])) fenced = !fenced;
-    if (fenced || !/^\s*>/.test(lines[at])) {
-      kept.push(lines[at]);
-      if (lines[at].trim()) above = lines[at].trim();
-      continue;
-    }
-    let end = at + 1;
-    while (end < lines.length && /^\s*>/.test(lines[end])) end += 1;
-    const quoted = lines.slice(at, end);
-    const prose = /[a-z]{2}/i.test(above) && !/^(?:#|\*\*.*\*\*:?$|\||<|```|~~~)/.test(above) && !IN_DOUBT.test(above) && (!above.endsWith(":") || NAMES_A_TEXT.test(above));
-    if (!prose || quoted.some((line) => line.includes("[!"))) kept.push(...quoted);
-    at = end - 1;
-  }
-  return kept.join("\n");
-}
-
 /** A sentence that denies the need for a person as a whole, and nothing more. */
 const NO_NEED =
   /^(?:nothing(?: here| in (?:this|the) (?:change|work|session|report|branch))?|none of this) (?:needs|requires) (?:(?:an? |any )?(?:human|manual) (?:decision|input|approval|review)|(?:a |any )(?:human|person)|your (?:decision|approval|permission|input))\.?$/i;
@@ -805,9 +771,9 @@ function withoutDenial(message: string): string {
   return plain ? others.join("\n\n") : message;
 }
 
-/** The paragraphs of an agent's message in its own words, for every reading of it that asks a person. Code blocks count. */
+/** The paragraphs of an agent's message for every reading of it that asks a person. Quoted lines and code blocks count. */
 export function agentWords(message: string): string[] {
-  return withoutDenial(withoutQuotes(message)).split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
+  return withoutDenial(message).split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
 }
 
 /** The one pattern of `detectHardStops` this reads: the others are slow on a very long message. */

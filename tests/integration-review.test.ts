@@ -925,7 +925,41 @@ describe("whose acceptance counts at the merge", () => {
           change();
           expect(await carryOut(item, "merged_by_hand")).toContain("Nothing was recorded");
           expect(state(id)).toMatchObject({ status: "queued", personMustAccept: true });
+          expect(openReviews()).toEqual([]);
           expect(state(id).mergedByHand).toBeUndefined();
+        });
+
+        it("keeps a question a person can answer when nothing looks again, because integration is switched off", async () => {
+          const { id } = await accepted("u-admin", OWN, {}, HELD);
+          byHand("--ff-only");
+          await attempt();
+          const [item] = openReviews();
+          git(shared(), "update-ref", "refs/heads/rf/session-a", defaultBranch());
+          setProjectMaxParallelSessions(PROJECT, 1);
+          expect(await carryOut(item, "merged_by_hand")).toContain("asked again");
+          expect(state(id)).toMatchObject({ status: "awaiting_review", personMustAccept: true });
+          expect(state(id).mergedByHand).toBeUndefined();
+          const again = openReviews();
+          expect(again).toHaveLength(1);
+          expect(again[0].id).not.toBe(item.id);
+          expect(await carryOut(again[0], "keep_out")).toContain("Kept out");
+          expect(state(id).status).toBe("escalated");
+        });
+
+        it("names who made the merge commit, as git records it, and nobody where there is none", async () => {
+          const byHandOption = () => openReviews()[0].decision!.options.find((option) => option.id === "merged_by_hand")!.description;
+          const { id } = await accepted("u-admin", OWN, {}, HELD);
+          const made = byHand();
+          carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "OPEN-POINT" }]);
+          await attempt();
+          expect(byHandOption()).toContain(`Git names "T" as the one who made the merge commit ${made.slice(0, 12)}`);
+        });
+
+        it("names nobody where no merge commit brought it in", async () => {
+          await accepted("u-admin", OWN, {}, HELD);
+          byHand("--ff-only");
+          await attempt();
+          expect(openReviews()[0].decision!.options.find((option) => option.id === "merged_by_hand")!.description).toContain("no merge commit that brought it in");
         });
 
         it("offers it only where nothing is left to combine, and says how to get there after a merge by hand", async () => {
