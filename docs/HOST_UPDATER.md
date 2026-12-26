@@ -14,12 +14,13 @@ Compose's project directory becomes `~/rf-deploy`, but nothing the containers re
 
 This is the riskiest update: it is done by hand, once, by the operator. Today the app runs from the compose project in `/home/josh/Recursive-Factory`. Nothing below needs root.
 
-1. **Wait for `main`.** The commit with this updater (call it `C`) is on `main` and GitHub CI passed on it. The server needs `bash`, `git`, `flock`, `timeout`, `python3`, `curl`, `df`, systemd user services and Docker with the compose plugin.
+1. **Wait for `main`.** The commit with this updater (call it `C`) is on `main`, and GitHub CI passed on the commit `main` is at now (call it `M`; it contains `C`). The deploy scripts build only the commit `main` is at on GitHub (`scripts/check-deploy-commit.sh`, from the main-door work), so the first deploy is of `M`, not of an older `C`. The server needs `bash`, `git`, `flock`, `timeout`, `python3`, `curl`, `df`, systemd user services and Docker with the compose plugin.
 2. **Find the compose project name:** `docker compose ls`. The row whose config file is `/home/josh/Recursive-Factory/docker-compose.yml` gives the name (without `COMPOSE_PROJECT_NAME` in `.env` it is `recursive-factory`). Call it `P`. The same name keeps the named volumes, and with them the database.
 3. **The updater's own checkout:**
    ```bash
    git clone https://github.com/<owner>/Recursive-Factory.git ~/rf-deploy
-   git -C ~/rf-deploy checkout --detach C
+   git -C ~/rf-deploy checkout --detach origin/main
+   git -C ~/rf-deploy rev-parse HEAD                          # this is M
    ln -s /home/josh/Recursive-Factory/.env ~/rf-deploy/.env   # one .env, unchanged; compose reads it through the link
    stat -c '%U %a' /home/josh/Recursive-Factory/.env         # must be your account, and not writable by group or others
    chmod go-w ~/rf-deploy ~/rf-deploy/.git
@@ -29,7 +30,7 @@ This is the riskiest update: it is done by hand, once, by the operator. Today th
    rmdir /home/josh/Recursive-Factory/.data/updater-status
    install -d -m 700 /home/josh/Recursive-Factory/.data/updater-status
    ```
-5. **Deploy `C` by hand from `~/rf-deploy`**, with the same project name, the live folders and the live lock, so that the image is built from exactly `C`:
+5. **Deploy `M` by hand from `~/rf-deploy`**, with the same project name, the live folders and the live lock, so that the image is built from exactly `M`. The deploy scripts stop unless the checkout is clean (the `.env` link is ignored by git, so it does not count) and `HEAD` is the commit `main` is at on GitHub; if `main` moved since step 3, run `git -C ~/rf-deploy fetch origin && git -C ~/rf-deploy checkout --detach origin/main` and use the new `M` below:
    ```bash
    cd ~/rf-deploy
    export COMPOSE_PROJECT_NAME=P RF_DEPLOY_LOCK=/home/josh/Recursive-Factory/.data/deploy.lock \
@@ -37,7 +38,7 @@ This is the riskiest update: it is done by hand, once, by the operator. Today th
    scripts/deploy-web.sh
    scripts/deploy-agent-host.sh      # only if the agent host's code changed since the running version
    ```
-   `docker compose ps` must then show both containers running, and the login page must answer on `http://127.0.0.1:3100/login` and on `http://10.67.67.251:3100/login`. Do not skip this step: the image running today has no `hold-for-rollback`, and versions before `C` ignore `--hold-all`; the updater starts an earlier version only after its script printed `HOLD-ALL-OK`, so going back from the first update would start the newer version on hold instead. The same holds for a later deploy by hand of a commit older than `C`.
+   `docker compose ps` must then show both containers running, and the login page must answer on `http://127.0.0.1:3100/login` and on `http://10.67.67.251:3100/login`. Do not skip this step: the image running today has no `hold-for-rollback`, and versions before `C` ignore `--hold-all`; the updater starts an earlier version only after its script printed `HOLD-ALL-OK`, so going back from the first update would start the newer version on hold instead. The same holds for a later deploy by hand of a commit older than `C`. A later deploy by hand of an earlier commit than `main`'s tip (going back, or the earlier commit the updater took) needs `RF_DEPLOY_ROLLBACK=<that commit's full id>`, which the deploy scripts accept only for an ancestor of GitHub's `main`. The updater itself never runs the deploy scripts: it builds and starts with `docker build` and `docker compose` directly, so their commit check does not apply to it, and it deploys only commits that contain the recorded one on `main`'s line.
 6. **Install the copy, the config and the timer:**
    ```bash
    loginctl enable-linger "$USER"     # the timer runs without a login
@@ -57,7 +58,7 @@ This is the riskiest update: it is done by hand, once, by the operator. Today th
    Write the two systemd units below, then:
    ```bash
    systemctl --user daemon-reload
-   ~/.local/lib/recursive-factory/recursive-factory-updater --record-deployed C
+   ~/.local/lib/recursive-factory/recursive-factory-updater --record-deployed M
    systemctl --user enable --now recursive-factory-updater.timer
    ```
 7. **Switch it on in the app:** on the factory project's Autonomy page set **Deploying** to Automatically. Until then every pass reports `policy_off` and does nothing. **Merging to the main branch** set to Automatically lets the app move `main` itself (`lib/auto-update/main-move.ts`); without it the updater still works, but `main` only moves by hand.
