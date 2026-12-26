@@ -2,7 +2,7 @@
  * The work of the delegate's trial: for each open routine question it asks Claude for the answer it would give and
  * stores that as a proposal. Of the store it uses only read functions and the two that write and delete its own
  * proposals (tests/delegate-trial.test.ts lists every import). The one-shot itself books the call's cost and, as for any
- * call, may tell the project once that its stored Claude login is not used.
+ * call, refuses to run when the project's stored Claude login is not the one the app recorded, and tells the project once.
  */
 import { estimateSessionCostUsd, projectSpend } from "@/lib/autonomy/guards";
 import { loadPolicy } from "@/lib/autonomy/policy-store";

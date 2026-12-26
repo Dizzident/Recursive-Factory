@@ -81,14 +81,18 @@ describe("the isolation smoke check", () => {
     const bin = makeTempDir("rf-iso-smoke-bin-");
     const started = join(bin, "started");
     writeFileSync(join(bin, "claude"), `#!/bin/sh\ntouch "${started}"\n`, { mode: 0o755 });
+    const repoRoot = makeTempDir("rf-iso-smoke-repo-");
+    writeFileSync(join(repoRoot, ".env"), "made-up-as-well");
     const outcome = await runSmoke({
       isolationOnly: true,
-      sourceEnv: { PATH: `${bin}:${process.env.PATH}`, CLAUDE_CODE_OAUTH_TOKEN: "made-up", SESSION_SECRET: "made-up-too" },
+      repoRoot,
+      sourceEnv: { PATH: `${bin}:${process.env.PATH}`, CLAUDE_CODE_OAUTH_TOKEN: "made-up", SESSION_SECRET: "made-up-too", APP_ENCRYPTION_KEY: "made-up-too", GITHUB_CLIENT_SECRET: "made-up-too" },
       workDir: makeTempDir("rf-iso-smoke-"),
       report: () => {}
     } as never);
     expect(outcome).toMatchObject({ ok: false, failure: { message: expect.stringContaining("refused: ") } });
-    expect(JSON.stringify(outcome)).toContain("SESSION_SECRET is set");
+    // Every reason, uncut: as root there are more of them, and these come after.
+    for (const reason of ["SESSION_SECRET is set", "APP_ENCRYPTION_KEY is set", "GITHUB_CLIENT_SECRET is set", `${join(repoRoot, ".env")} is readable`]) expect(JSON.stringify(outcome)).toContain(reason);
     expect(JSON.stringify(outcome)).not.toContain("made-up");
     expect(existsSync(started)).toBe(false);
   });

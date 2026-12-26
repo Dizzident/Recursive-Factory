@@ -41,7 +41,7 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0029-live-refresh-change-counters.md` | Open pages poll per-project change counters and refetch when they move |
 | `0030-quality-manager-owner.md` | A Quality Manager tries to break every finished change; its findings need evidence and its approval replaces nobody's |
 | `0031-tool-permission-decisions.md` | A tool permission with no browser attached becomes an owner-only decision that can only deny |
-| `0032-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is sent back or kept out, and since 2026-12-26 a person can state that it was merged by hand |
+| `0032-review-at-integration.md` | The merged change is reviewed before `rf/integration` moves; held work is sent back or kept out. Two ways to end held work as merged without the app's merge were added on 2026-12-26; no person has accepted them |
 | `0033-attention-repeats.md` | Repeats in the attention inbox fold on an identical title and keep the earlier text |
 | `0034-developer-profile.md` | A per-project developer profile limits languages and adds rules; it only adds strictness, and only administrators loosen it |
 | `0035-host-updater-report-only.md` | The script on the server only reports whether a newer version waits; a person still merges and deploys |
@@ -69,6 +69,6 @@ File `NNNN-short-name.md`, numbered in order, with: title, **Status** (`accepted
 | `0057-must-ask-by-effect.md` | The owner's must-ask list is checked by what a change does: refused where the effect happens (pushes, spending limits, upgrades, deploys), else read from the changed code; only a person's yes to that very effect counts, but all owners together may settle a change that only makes one of six approval rules stricter; the operator may accept held work once |
 | `0058-delegate-trial.md` | Proposed and built, off by default, not accepted as a whole: an AI proposes answers to routine questions to measure agreement; it cannot answer; a words check holds back only some must-ask questions, so how it treats them is measured |
 | `0062-must-ask-at-the-door-to-main.md` | Proposed: finished work is not asked about must-ask matters; what takes effect before any deploy holds the merge, the rest waits before `main` (`mayGoToMain`), all of it asked in one question a day; deploys build only `main` as GitHub has it; a person's yes counts for that very effect wherever it comes up; a rejected effect is undone on `rf/integration` by a commit the app makes |
-| `0063-isolated-one-shot-calls.md` | The app's own Claude calls load nothing from the project and run on its login only when the app recorded it; a changed or missing login refuses the call |
-| `0064-limits-on-queued-work.md` | "Hold new tasks", at most a quarter of the starts for work on the factory itself, and five smaller owner tasks a day; none of them is a safety check |
+| `0063-isolated-one-shot-calls.md` | The app's own Claude calls load nothing from the project and run on its login only when the app recorded it; a changed or missing login refuses the call. Proposed and built, accepted by nobody |
+| `0064-limits-on-queued-work.md` | "Hold new tasks", at most a quarter of the starts for work on the factory itself, and five smaller owner tasks a day; none of them is a safety check. Proposed and built; only the five tasks were accepted |
 | `0065-reuse-of-unchanged-reviews.md` | An owner is not asked again about exactly the same finished work |

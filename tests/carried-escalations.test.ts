@@ -29,7 +29,7 @@ import { asksForPerson, classifyAgentMessage, concludeFinishedTurn, evaluateFini
 import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, getAttentionItem, getSessionById, inviteUser, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setDecisionOutcome, setProjectMaxParallelSessions, transitionSessionStatus, withdrawDecisionItem } from "@/lib/mock-db";
+import { answerDecisionItem, createAttentionItem, getAttentionItem, getSessionById, inviteUser, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, resolveAttentionItem, setDecisionOutcome, setProjectMaxParallelSessions, transitionSessionStatus, withdrawDecisionItem } from "@/lib/mock-db";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -1577,7 +1577,7 @@ describe("the stored entries", () => {
 
   it("can be listed before a rollback with the query in the decision record", () => {
     const doc = readFileSync("docs/decisions/0046-marked-reversals-and-commit-match.md", "utf8");
-    const [sql, questionsSql] = [...doc.matchAll(/```sql\n([\s\S]*?)```/g)].map((found) => found[1]);
+    const [sql, questionsSql, othersSql] = [...doc.matchAll(/```sql\n([\s\S]*?)```/g)].map((found) => found[1]);
     const [stored, unfinished, during, byOperator, unaccepted, clean] = Array.from({ length: 6 }, () => executingSession().id);
     carryPoints(stored, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITING" }]);
     const record = { commit, tree: "c".repeat(40), from: "d".repeat(40), ownersApproved: false, ownerIds: [], personAccepted: true };
@@ -1599,6 +1599,22 @@ describe("the stored entries", () => {
     const listed = getDb().prepare(questionsSql).all() as Array<{ id: string; session: string; action: string }>;
     expect(listed.map((row) => row.id)).toEqual(open.map((item) => item.id).sort());
     expect(listed.every((row) => row.session === clean)).toBe(true);
+    // Nor are these open questions: a notice only a person may close, and instructions no person said yes to.
+    const notice = (title: string, personOnly?: boolean) => createAttentionItem({ projectId: PROJECT, severity: "info", title, detail: "d", personOnly }).item;
+    const kept = notice("Kept for a person", true);
+    notice("Anybody's");
+    resolveAttentionItem(notice("Closed", true).id, "dismissed", ADMIN.id);
+    const instructions = (key: string, userId: string, answeredAt: string, optionId = "accept") => {
+      const { id } = asks({ type: "accept_work", sessionId: clean, instructionVersions: ["o:docs/x.md:1"] }, key);
+      answerDecisionItem(id, { optionId, answeredByUserId: userId, answeredAt });
+      return id;
+    };
+    const now = "2030-01-01T00:00:00.000Z";
+    const operators = [instructions("i1", "u-operator", now), instructions("i2", ADMIN.id, "2026-12-26T03:15:59.000Z")];
+    instructions("i3", ADMIN.id, now);
+    instructions("i4", "u-operator", now, "send_back");
+    const others = getDb().prepare(othersSql).all() as Array<{ what: string; id: string }>;
+    expect(others.map((row) => `${row.what} ${row.id}`)).toEqual([...operators.sort().map((id) => `instructions ${id}`), `notice ${kept.id}`]);
   });
 
   it("are written by protected code", () => {

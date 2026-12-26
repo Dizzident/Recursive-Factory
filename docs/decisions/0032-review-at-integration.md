@@ -1,6 +1,6 @@
 # 0032. Review of the merged change at integration
 
-- **Status:** accepted
+- **Status:** accepted, except the changes of 2026-12-26 named below as not accepted
 - **Date:** 2026-12-23
 
 **Context.** Integration ran no review, so a conflict resolution, or work combined with other sessions' work, reached `rf/integration` unseen (amends `0003-worktrees-and-integration-branch.md` and `0005-owner-review-by-area.md`). New sessions start from that branch and sent-back ones merge it.

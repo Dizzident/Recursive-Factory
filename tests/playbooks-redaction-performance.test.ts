@@ -54,7 +54,7 @@ const PLANTED: Array<[string, string, string]> = [
   ["quoted key", '{"api_key":"Zq9xLm2Kd8Pw"}', '{"api_key":[REDACTED]}'],
   ["spaced api key", "api key: Zq9xLm2Kd8Pw", "api key: [REDACTED]"],
   ["authorization header", "Authorization: Bearer abcdefgh12345678;", "Authorization: [REDACTED];"],
-  ["authorization with space inside quotes", 'authorization: "  Zq9xLm2Kd8Pw"', "authorization: [REDACTED]"],
+  ["authorization with space inside quotes", 'authorization: "  Zq9xLm2Kd8Pw";', "authorization: [REDACTED];"],
   ["bare bearer", "Bearer abcdefgh12345678", "Bearer [REDACTED]"],
   ["JWT", "eyJabcdefgh.ijklmnop12.qrstuvwx34", "[REDACTED]"],
   ["GitHub token", `ghp_${"a1".repeat(18)}`, "[REDACTED]"],

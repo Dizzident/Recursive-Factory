@@ -264,7 +264,8 @@ export async function runSmoke(options: IsolationOptions & { isolationOnly: bool
   options.report(costLine(calls));
   // Again here, for whoever loads the bundle without scripts/smoke-reviewer-schemas.mjs. Only a made-up CLI goes without.
   const refusals: string[] = options.runner ? [] : checkHostGuards({ env: options.sourceEnv, repoRoot: options.repoRoot ?? process.cwd() });
-  if (refusals.length) return stop(`refused: ${refusals.join("; ")}.`);
+  // Not through `stop`, which cuts a long text: a person has to see every reason. They name paths and variables only.
+  if (refusals.length) return { ok: false, failure: { kind: "cli_error", message: `refused: ${refusals.join("; ")}.` } };
   if (!hasEnvironmentLogin(env)) {
     return stop("Set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. As in the app, a login that is only in files of the home is not used.");
   }

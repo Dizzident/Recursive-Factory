@@ -35,7 +35,7 @@ Trivial acceptance runs only after the weakening check and the hard stops of pol
 
 The host safety list holds rules, not a list of files. So the set is this fixed list, spelled out in the level code. A change to any of them asks a person.
 
-- Every path `diffHardStopPaths` returns (`lib/playbooks/owner-review.ts:190-205`): `GATE_CODE_FILES` (`lib/autonomy/policy.ts:419-467`), `docs/security/policy.md`, `docs/security/host-safety-list.md`, `lib/autonomy/policy-store.ts`, `lib/autonomy/policy-intent.ts`, `lib/autonomy/hard-stops.ts`, `lib/autonomy/dispatcher.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/builder-instructions.ts`, `lib/playbooks/instruction-gate.ts`, `lib/workflows/templates.ts`, `lib/workflows/loosening.ts`, `lib/integration-review.ts`, `screens/**` and any `.gitattributes`.
+- Every path `diffHardStopPaths` returns (`lib/playbooks/owner-review.ts:190-205`): `GATE_CODE_FILES` (`lib/autonomy/policy.ts:419-474`), `docs/security/policy.md`, `docs/security/host-safety-list.md`, `lib/autonomy/policy-store.ts`, `lib/autonomy/policy-intent.ts`, `lib/autonomy/hard-stops.ts`, `lib/autonomy/dispatcher.ts`, `lib/playbooks/owner-review.ts`, `lib/playbooks/builder-instructions.ts`, `lib/playbooks/instruction-gate.ts`, `lib/workflows/templates.ts`, `lib/workflows/loosening.ts`, `lib/integration-review.ts`, `screens/**` and any `.gitattributes`.
 - Session deny rules `lib/claude/claude-session.ts`, and any `.claude/settings*.json` (the repository has none today).
 - Project users `lib/project-user-runtime.ts`.
 - `scripts/container-entrypoint.sh` and `docker-compose.yml`.
