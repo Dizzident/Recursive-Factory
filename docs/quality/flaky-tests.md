@@ -1,6 +1,6 @@
 # Flaky tests
 
-Owner: Quality Manager. Written from the repository on 2026-12-23. The app's stored test records were not read and no test was run to find flakiness.
+Owner: Quality Manager. Written from the repository on 2026-12-23; later entries name their source. No test was run to find flakiness.
 
 ## How suspected flakiness is derived
 
@@ -23,6 +23,7 @@ Owner: Quality Manager. Written from the repository on 2026-12-23. The app's sto
 | `tests/lint-config.test.ts`, first ESLint run | timed out at 10 s in the full suite, passed alone | limit of 60 s | commit f894d68 |
 | Tests that run real git (not named) | took just over 5 s while other checks ran on the host | limit of 20 s | `vitest.config.ts` |
 | The whole suite (no single test) | over the 10-minute check limit on a busy host; three merges failed | limit of 30 minutes | commit 321b56e, `docs/security/change-log.md` |
+| Commit c9b482a7b782 (test not named) | one passed and one failed run, the last at 2026-12-26T01:21Z | cause unknown | finished-work test records, daily pass of 2026-12-26 |
 
 `docs/decisions/0030-quality-manager-owner.md` also says timing tests were flaky on 2026-12-22, without naming them.
 

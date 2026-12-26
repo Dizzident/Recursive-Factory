@@ -44,6 +44,7 @@ The reverse also happens: 14 test files have a `describe.skipIf(process.getuid?.
 ## What nothing checks
 
 - That a new test was seen to fail, or that a test does not depend on timing ([quality rules](quality-rules.md)).
+- That the leftover check still reads each worker's temp folder (`tests/global-setup.ts`): the deliberate leak in `tests/temp-guard.test.ts` lands in the main run's folder (read 2026-12-26).
 - Coverage: no coverage tool is configured.
 - Pages in a real browser: the dependencies include no browser test tool.
 - Real Claude, GitHub or deploy behaviour: tests use fakes; real calls are steps a person runs.
