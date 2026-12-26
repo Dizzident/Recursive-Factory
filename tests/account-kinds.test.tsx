@@ -589,47 +589,58 @@ describe("work the operator accepts is still published", () => {
   /** The last person to save the policy, as the acting account of the project. */
   const policyBy = (userId: string) => saveInterventionPolicy({ ...ensureInterventionPolicy(FACTORY), actingUserId: userId, updatedByUserId: userId });
 
-  it("names whose connection was missing", () => {
-    expect(pushSessionWork(executing(), OPERATOR, pushed())).toMatchObject({ status: "skipped", message: `Not pushed: no GitHub connection for ${org()} (looked at: admin).` });
-    join("u-power");
-    policyBy("u-power");
-    expect(pushSessionWork(executing(), OPERATOR, pushed())).toMatchObject({ status: "skipped", message: `Not pushed: no GitHub connection for ${org()} (looked at: power, admin).` });
+  it("names the administrators whose connection was missing", () => {
+    const skipped = (looked: string) => ({ status: "skipped", message: `Not pushed: no active administrator has a GitHub connection for ${org()}${looked}.` });
+    expect(pushSessionWork(executing(), OPERATOR, pushed())).toMatchObject(skipped(" (looked at: admin)"));
+    const other = inviteUser("boss@t.invalid", "admin");
+    policyBy(other.id);
+    expect(pushSessionWork(executing(), OPERATOR, pushed())).toMatchObject(skipped(" (looked at: boss, admin)"));
+    deactivateUser(other.id);
+    deactivateUser("u-admin");
+    expect(pushSessionWork(executing(), OPERATOR, pushed())).toMatchObject(skipped(""));
   });
 
-  it("uses an administrator's connection when the account of the policy has none", () => {
-    join("u-power");
-    policyBy("u-power");
+  it("uses another administrator's connection when the one the policy names has none", () => {
+    policyBy(inviteUser("boss@t.invalid", "admin").id);
     connectGithubForUserOrg({ userId: "u-admin", githubOrg: org(), accessToken: TOKEN });
     const push = pushed();
     expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "pushed" });
     expect(push).toHaveBeenCalledWith(expect.objectContaining({ accessToken: TOKEN }));
   });
 
-  it("never uses the connection of someone who is not a member, or who is switched off", () => {
-    connectGithubForUserOrg({ userId: "u-power", githubOrg: org(), accessToken: TOKEN });
-    policyBy("u-power");
-    const push = pushed();
-    expect(hasProjectAccess("u-power", FACTORY)).toBe(false);
-    expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "skipped" });
-    expect(autopilotActorUserId(FACTORY)).toBe("u-admin");
-
+  it("never uses a member's connection who is not an administrator, though the app's own push does", () => {
     join("u-power");
+    policyBy("u-power");
+    connectGithubForUserOrg({ userId: "u-power", githubOrg: org(), accessToken: TOKEN });
+    const push = pushed();
+    expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "skipped" });
+    expect(push).not.toHaveBeenCalled();
+
     expect(autopilotActorUserId(FACTORY)).toBe("u-power");
+    expect(pushSessionWork(executing(), autopilotActorUserId(FACTORY)!, push)).toMatchObject({ status: "pushed" });
+  });
+
+  it("never uses the connection of an administrator who is switched off", () => {
+    const other = inviteUser("boss@t.invalid", "admin");
+    policyBy(other.id);
+    connectGithubForUserOrg({ userId: other.id, githubOrg: org(), accessToken: TOKEN });
+    const push = pushed();
     expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "pushed" });
     push.mockClear();
-
-    deactivateUser("u-power");
+    deactivateUser(other.id);
     expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "skipped" });
-    expect(autopilotActorUserId(FACTORY)).toBe("u-admin");
     expect(push).not.toHaveBeenCalled();
   });
 
-  it("does not use the connection of a member the policy does not name", () => {
+  it("acts itself only as someone the policy names who is a member or an administrator, else as an administrator", () => {
+    policyBy("u-power");
+    expect(hasProjectAccess("u-power", FACTORY)).toBe(false);
+    expect(autopilotActorUserId(FACTORY)).toBe("u-admin");
     join("u-power");
-    connectGithubForUserOrg({ userId: "u-power", githubOrg: org(), accessToken: TOKEN });
-    const push = pushed();
-    expect(pushSessionWork(executing(), OPERATOR, push)).toMatchObject({ status: "skipped" });
-    expect(push).not.toHaveBeenCalled();
+    expect(autopilotActorUserId(FACTORY)).toBe("u-power");
+    policyBy("u-admin");
+    deactivateUser("u-admin");
+    expect(autopilotActorUserId(FACTORY)).toBeUndefined();
   });
 
   it("keeps the app's own acceptances pushing with the owner's connection, though someone outside saved the policy", () => {
