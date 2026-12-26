@@ -1396,3 +1396,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Second round: every step saved first and safe to repeat, the earlier version starts with the holds in its database, nothing_running, kept copies of failed versions, every pass reports (`scripts/host-updater.sh`; `tests/host-updater-crash.test.ts`, `tests/host-updater-crash-back.test.ts`)
 - [x] Second round: the first installation on the live server, step by step, with its own checkout (`docs/HOST_UPDATER.md`)
 - [ ] Person: decide when to delete the saved copies of failed versions (`failed-*.sqlite`); the updater keeps them and the page shows their size
+
+## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
+
+- [x] it-1019: the sessions collector lists executing sessions with no live process whose last turn finished successfully in their own section, longest wait first, with the time since that turn ended (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The stalled count is unchanged since it-1018
