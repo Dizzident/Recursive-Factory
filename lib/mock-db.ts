@@ -108,6 +108,7 @@ import type {
   PlaybookEffort,
   RoleModelSetting
 } from "@/lib/types";
+import { MAX_ATTENTION_VERSION_CHARS } from "@/lib/types";
 import { allowedTaskActions } from "@/lib/improvement-actions";
 
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
@@ -5373,7 +5374,6 @@ export const RUN_FAILURE_RECOMMENDATION = "Open the run to see what happened; ra
 export const APP_DIGEST_RECOMMENDATION = "Open the run report for the details.";
 
 const MAX_EARLIER_VERSIONS = 10;
-const MAX_VERSION_CHARS = 2000;
 const MAX_VERSION_RECOMMENDATION_CHARS = 500;
 const MAX_SEEN_RUN_IDS = 20;
 
@@ -5392,7 +5392,7 @@ function earlierVersion(item: AttentionItem): AttentionVersion {
   const recommendation = item.recommendation ? cutTo(redact(item.recommendation), MAX_VERSION_RECOMMENDATION_CHARS) : undefined;
   return {
     title,
-    detail: cutTo(redact(item.detail), MAX_VERSION_CHARS - title.length - (recommendation?.length ?? 0)),
+    detail: cutTo(redact(item.detail), MAX_ATTENTION_VERSION_CHARS - title.length - (recommendation?.length ?? 0)),
     ...(recommendation ? { recommendation } : {}),
     severity: item.severity,
     ...(item.link ? { link: item.link } : {}),
@@ -5407,6 +5407,10 @@ function withoutHistory(item: AttentionItem): AttentionItem {
   return rest;
 }
 
+/** A condition key: lowercase words separated by `/`, at most 64 characters, that redaction leaves as it is. */
+const ATTENTION_KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*)+$/;
+const MAX_ATTENTION_KEY_CHARS = 64;
+
 /**
  * Creates an item, or refreshes an open one instead of piling up duplicates. It folds only into an open item of the same
  * project and members-only flag, with an identical title (ignoring case), that is not a decision, and of the same origin:
@@ -5417,8 +5421,13 @@ function withoutHistory(item: AttentionItem): AttentionItem {
  * with such a title folds only into the same playbook's item with equal detail and recommendation; a notice with one
  * only into the same playbook's item.
  *
- * A playbook's refresh shows the newest text and keeps the replaced one in `history`; the app's own alerts (no
+ * A playbook's refresh shows the newest text and keeps the replaced one in `history`; the app's own keyless alerts (no
  * `sourcePlaybookId`) are overwritten as before. `createdAt` stays and severity never drops.
+ *
+ * `key` and `adoptItemId` are for the disk alert (`lib/maintenance/disk-alert.ts`) and are ignored on a playbook's call
+ * or an app notice. A keyed call never folds by title alone: it folds into the open app alert with the same key, or
+ * into the keyless `adoptItemId` item with the same title, and keeps the replaced wording in `history`. A keyless call
+ * never folds into a keyed item.
  */
 export function createAttentionItem(input: {
   projectId: string;
@@ -5432,6 +5441,10 @@ export function createAttentionItem(input: {
   membersOnly?: boolean;
   /** A notice the app raises for a playbook: the digest and a run that did not finish. */
   appNotice?: boolean;
+  /** The condition this alert reports; an invalid key is ignored. */
+  key?: string;
+  /** A keyless item from before keys existed that a keyed call takes over. */
+  adoptItemId?: string;
 }): { item: AttentionItem; created: boolean } {
   const timestamp = new Date().toISOString();
   const rawTitle = input.title.trim();
@@ -5447,16 +5460,29 @@ export function createAttentionItem(input: {
   const sameText = (item: AttentionItem) =>
     wholeTitle ||
     (item.sourcePlaybookId === input.sourcePlaybookId && (Boolean(input.appNotice) || (item.detail === detail && item.recommendation === recommendation)));
-  const duplicate = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).find(
+  const key =
+    !fromPlaybook && !input.appNotice && input.key && input.key.length <= MAX_ATTENTION_KEY_CHARS && ATTENTION_KEY.test(input.key) && redactText(input.key) === input.key
+      ? input.key
+      : undefined;
+  const candidates = listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter(
     (item) =>
       item.status === "open" &&
       item.kind !== "decision" &&
       item.projectId === input.projectId &&
-      item.title.toLowerCase() === title.toLowerCase() &&
-      Boolean(item.membersOnly) === Boolean(input.membersOnly) &&
-      Boolean(item.sourcePlaybookId) === fromPlaybook &&
-      (!fromPlaybook || ((Boolean(input.appNotice) || !isNotice(item)) && sameText(item)))
+      Boolean(item.membersOnly) === Boolean(input.membersOnly)
   );
+  const sameTitle = (item: AttentionItem) => item.title.toLowerCase() === title.toLowerCase();
+  const ownAlert = (item: AttentionItem) => !item.sourcePlaybookId && !isNotice(item);
+  const duplicate = key
+    ? (candidates.find((item) => ownAlert(item) && item.key === key) ??
+      candidates.find((item) => item.id === input.adoptItemId && ownAlert(item) && !item.key && sameTitle(item)))
+    : candidates.find(
+        (item) =>
+          !item.key &&
+          sameTitle(item) &&
+          Boolean(item.sourcePlaybookId) === fromPlaybook &&
+          (!fromPlaybook || ((Boolean(input.appNotice) || !isNotice(item)) && sameText(item)))
+      );
   if (duplicate) {
     const severityRank: Record<AttentionItem["severity"], number> = { info: 0, warning: 1, critical: 2 };
     const severity = severityRank[input.severity] > severityRank[duplicate.severity] ? input.severity : duplicate.severity;
@@ -5470,7 +5496,8 @@ export function createAttentionItem(input: {
       textRedacted: true,
       updatedAt: timestamp
     };
-    if (fromPlaybook) {
+    if (fromPlaybook || key) {
+      if (key) refreshed.key = key;
       if (input.appNotice) refreshed.appNotice = true;
       if (title !== duplicate.title || detail !== duplicate.detail || recommendation !== duplicate.recommendation || severity !== duplicate.severity) {
         refreshed.title = title;
@@ -5478,6 +5505,8 @@ export function createAttentionItem(input: {
         refreshed.versionCount = (duplicate.versionCount ?? 1) + 1;
         refreshed.textUpdatedAt = timestamp;
       }
+    }
+    if (fromPlaybook) {
       const seen = duplicate.seenRunIds ?? (duplicate.sourceRunId ? [duplicate.sourceRunId] : []);
       if (!input.sourceRunId || !seen.includes(input.sourceRunId)) {
         refreshed.seenCount = (duplicate.seenCount ?? 1) + 1;
@@ -5500,6 +5529,7 @@ export function createAttentionItem(input: {
     sourcePlaybookId: input.sourcePlaybookId,
     ...(input.membersOnly ? { membersOnly: true } : {}),
     ...(input.appNotice ? { appNotice: true } : {}),
+    ...(key ? { key } : {}),
     textRedacted: true,
     ...(fromPlaybook && input.sourceRunId ? { seenRunIds: [input.sourceRunId] } : {}),
     status: "open",
