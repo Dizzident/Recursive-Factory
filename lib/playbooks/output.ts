@@ -16,11 +16,12 @@ import { countOwnerTask, FINDING_LEVELS, findingLevel, findLeftOut, leaveOut, mu
 import type { FindingLevel } from "@/lib/playbooks/filing-cap";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
+import { rollUpNotices } from "@/lib/notices/rollup";
 import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
 import { createProposalsFromReport } from "@/lib/playbooks/proposals";
 import { markProfileLooseningsListed, profileLooseningDigestLines } from "@/lib/playbooks/profile-digest";
 import { supervisionDigestLines } from "@/lib/playbooks/supervision-metrics";
-import { redactText } from "@/lib/playbooks/text";
+import { redactText, withAgentText } from "@/lib/playbooks/text";
 import { teamManagerDigestLines } from "@/lib/team-manager/digest";
 import { MAX_NEW_TASKS } from "@/lib/workflows/owners-review/data";
 import { droppedDigestLines } from "@/lib/workflows/owners-review/dropped";
@@ -105,7 +106,6 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   const loosened = isOrchestrator ? profileLooseningDigestLines(playbook.projectId, now) : [];
   const carried = isOrchestrator ? carriedAcceptanceDigestLines(playbook.projectId, now) : [];
   const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now), ...droppedDigestLines(playbook.projectId, now), ...carried] : [];
-  const withMeasures = (detail: string) => (measures.length ? `${detail}\n\n${measures.join("\n")}` : detail);
 
   const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
   for (const finding of attentionFindings.slice(0, MAX_ATTENTION_ITEMS_PER_RUN)) {
@@ -117,12 +117,13 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       projectId: playbook.projectId,
       severity: finding.severity,
       title: isDigest ? digestTitle(now) : finding.title,
-      detail: isDigest ? withMeasures(finding.detail) : finding.detail,
-      recommendation: finding.recommendation,
+      detail: isDigest ? withAgentText(measures, [finding.detail, finding.recommendation && `Advice: ${finding.recommendation}`].filter(Boolean).join("\n\n")) : finding.detail,
+      recommendation: isDigest ? APP_DIGEST_RECOMMENDATION : finding.recommendation,
       link,
       sourceRunId: run.id,
       sourcePlaybookId: playbook.id,
-      appNotice: isDigest
+      appNotice: isDigest,
+      high: finding.high
     });
     digestWritten ||= isDigest;
     applied.attentionItems += 1;
@@ -134,7 +135,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       projectId: playbook.projectId,
       severity: HEALTH_SEVERITY[report.health],
       title: digestTitle(now),
-      detail: withMeasures(`${report.summary}\n\nHealth: ${report.health}. Findings: ${counts.attention ?? 0} need attention, ${counts.improvement ?? 0} improvements, ${counts.info ?? 0} informational.`),
+      detail: withAgentText([...measures, `Health: ${report.health}. Findings: ${counts.attention ?? 0} need attention, ${counts.improvement ?? 0} improvements, ${counts.info ?? 0} informational.`], report.summary),
       recommendation: APP_DIGEST_RECOMMENDATION,
       link,
       sourceRunId: run.id,
@@ -143,6 +144,8 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
     });
     applied.attentionItems += 1;
   }
+
+  rollUpNotices(playbook.projectId, playbook.id, now);
 
   // Only once a digest that lists them has been written.
   if (loosened.length) markProfileLooseningsListed(playbook.projectId, now);
@@ -263,14 +266,17 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   return applied;
 }
 
-/** A failed or stopped run must not go unnoticed: raise one attention item (the orchestrator's takes the digest's place). */
-export function raiseRunFailure(playbook: Playbook, run: PlaybookRun, message: string, now: Date = new Date()): void {
+/**
+ * A failed or stopped run must not go unnoticed: raise one attention item (the orchestrator's takes the digest's place,
+ * with the digest's `appLines`). The message can quote what the model answered.
+ */
+export function raiseRunFailure(playbook: Playbook, run: PlaybookRun, message: string, now: Date = new Date(), appLines: readonly string[] = []): void {
   const isOrchestrator = playbook.category === "orchestrator";
   createAttentionItem({
     projectId: playbook.projectId,
     severity: "warning",
     title: isOrchestrator ? digestTitle(now) : `Playbook run did not finish: ${playbook.name}`,
-    detail: isOrchestrator ? `The daily orchestrator did not produce a digest. ${message}` : message,
+    detail: withAgentText([...appLines, isOrchestrator ? "The daily orchestrator did not produce a digest." : "The run did not finish."], message),
     recommendation: "Open the run to see what happened. If it was cut off, a person decides whether to raise the budget, timeout or turn limit.",
     link: runLink(playbook, run),
     sourceRunId: run.id,

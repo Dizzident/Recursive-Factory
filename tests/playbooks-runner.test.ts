@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import {
+  APP_DIGEST_RECOMMENDATION,
   getPlaybookRun,
   listAttentionItems,
   listImprovementTasks,
@@ -56,13 +57,13 @@ describe("report parsing", () => {
     expect(parsePlaybookReport(`Here: ${JSON.stringify(REPORT)} done`)?.findings).toHaveLength(3);
   });
 
-  it("lets owners rate a finding high, and reads a rating it does not know as high for them only", () => {
+  it("lets owners rate a finding high, reads a rating it does not know as high for them only, and marks another playbook's \"high\" for its notice only", () => {
     const parse = (severity: unknown, owner: boolean) => parsePlaybookReport(JSON.stringify({ summary: "s", health: "ok", findings: [{ title: "T", severity, kind: "improvement" }] }), { ownedPaths: [], owner })!.findings[0]!;
     // The severity is what it was before owners could say "high": it decides the task's priority.
     for (const severity of ["high", "High", " HIGH ", "weird", "low", "", undefined, null, 3]) {
       expect(parse(severity, true)).toMatchObject({ severity: String(severity).trim().toLowerCase() === "high" ? "warning" : "info", high: true });
       expect(parse(severity, false)).toMatchObject({ severity: "info" });
-      expect(parse(severity, false).high).toBeUndefined();
+      expect(parse(severity, false).high).toBe(String(severity).trim().toLowerCase() === "high" ? true : undefined);
     }
     for (const severity of ["info", "warning", "critical"]) expect(parse(severity, true)).toEqual(parse(severity, false));
     for (const [severity, read] of [["medium", "warning"], ["Medium", "warning"], ["WARNING", "warning"], ["Info", "info"], ["Critical", "critical"]]) {
@@ -246,7 +247,7 @@ describe("running a playbook", () => {
     for (const [index, result] of stops.entries()) {
       const { run, item } = await runStopped(result, { name: `stop ${index}`, collectors: ["app_logs"] });
       expect(run.error).toBe(result.ok ? "" : result.reason);
-      expect(item.detail).toBe(run.error);
+      expect(item.detail).toContain(`;> ${run.error}\n`);
     }
   });
 
@@ -295,7 +296,8 @@ describe("running a playbook", () => {
       const playbook = makePlaybook({ name: `limit ${maxTurns}`, promptTemplate: "x", budget: { maxBudgetUsd: 0.4, maxTurns, timeoutMinutes: 3 } });
       startPlaybookRun(playbook.id, { trigger: "schedule" }, {
         oneShot: async (input) => {
-          prompts.push(`${input.systemPrompt}\n${input.prompt}`);
+          // The second run is also shown the notice the first one raised.
+          prompts.push(`${input.systemPrompt}\n${input.prompt.split("\n\n## Open notices from your earlier reports")[0]}`);
           return okResult();
         }
       });
@@ -361,7 +363,9 @@ describe("output mapping", () => {
     expect(applyPlaybookReport(playbook, run, report, now)).toEqual({ attentionItems: 1, improvementTasks: 0 });
     const items = listAttentionItems();
     expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ title: digestTitle(now), detail: "Everything is calm.", recommendation: "Approve it-501" });
+    expect(items[0]).toMatchObject({ title: digestTitle(now), recommendation: APP_DIGEST_RECOMMENDATION });
+    // What the agent wrote, its advice too, stands marked below the app's own lines.
+    expect(items[0]!.detail).toMatch(/^Only you can do these: nothing now\.[^;]*\nAn agent wrote what follows, [^\n]*\n;> Everything is calm\.\n;> \n;> Advice: Approve it-501\n;> \(end of quoted text\)$/);
     expect(digestTitle(now)).toBe("Daily digest — 2026-12-21");
   });
 

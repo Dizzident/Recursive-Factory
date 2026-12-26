@@ -1,6 +1,6 @@
 /**
- * Repeats in the attention inbox: an identical title folds a playbook finding into its open item and keeps the earlier
- * wording; nothing else folds. No Claude call is made.
+ * Repeats in the attention inbox: a playbook's finding with the title of its own open item is added to that item's history
+ * and never changes the text shown (decision 0059); nothing else folds. No Claude call is made.
  */
 import { describe, expect, it, vi } from "vitest";
 
@@ -62,19 +62,31 @@ const at = <T>(time: string, work: () => T): T => {
 };
 
 describe("a repeat with an identical title", () => {
-  it("shows the newest text, keeps every earlier one, the first date and the count", () => {
-    at("2026-12-01T10:00:00Z", () => raise({ title: "Volume is filling", detail: "93% full", recommendation: "prune" }, playbook(), "run-a"));
+  it("keeps the text shown, adds every later one with its source, and counts the runs", () => {
+    at("2026-12-01T10:00:00Z", () => raise({ title: "Volume is filling", detail: "93% full on disk/one.img", recommendation: "prune", severity: "info" }, playbook(), "run-a"));
     const first = only();
-    at("2026-12-02T10:00:00Z", () => raise({ title: "volume is filling", detail: "94% full", recommendation: "prune now" }, playbook({ id: "pb-b" }), "run-b"));
-    at("2026-12-03T10:00:00Z", () => raise({ title: "Volume is filling", detail: "95% full", severity: "critical" }, playbook(), "run-c"));
+    at("2026-12-02T10:00:00Z", () => raise({ title: "volume is filling", detail: "94% full on disk/one.img", recommendation: "prune now", severity: "info" }, playbook(), "run-b"));
+    at("2026-12-03T10:00:00Z", () => raise({ title: "Volume is filling", detail: "95% full on disk/one.img", severity: "warning" }, playbook(), "run-c"));
     const item = only();
-    expect(item).toMatchObject({ id: first.id, createdAt: first.createdAt, detail: "95% full", severity: "critical", seenCount: 3, versionCount: 3 });
+    expect(item).toMatchObject({ id: first.id, createdAt: first.createdAt, title: "Volume is filling", detail: "93% full on disk/one.img", recommendation: "prune", sourceRunId: "run-a", link: "/playbooks/pb-a?run=run-a", severity: "warning", seenCount: 3, versionCount: 3 });
     expect(item.lastSeenAt).toBe("2026-12-03T10:00:00.000Z");
     expect(item.textUpdatedAt).toBe("2026-12-03T10:00:00.000Z");
     expect(item.history).toMatchObject([
-      { title: "Volume is filling", detail: "93% full", recommendation: "prune", severity: "warning", sourceRunId: "run-a", date: "2026-12-01T10:00:00.000Z", link: "/playbooks/pb-a?run=run-a" },
-      { title: "volume is filling", detail: "94% full", recommendation: "prune now", sourceRunId: "run-b", date: "2026-12-02T10:00:00.000Z" }
+      { title: "volume is filling", detail: "94% full on disk/one.img", recommendation: "prune now", severity: "info", sourceRunId: "run-b", date: "2026-12-02T10:00:00.000Z", link: "/playbooks/pb-a?run=run-b", joined: true },
+      { title: "Volume is filling", detail: "95% full on disk/one.img", severity: "warning", sourceRunId: "run-c", date: "2026-12-03T10:00:00.000Z", joined: true }
     ]);
+  });
+
+  it("folds other words under the title, and keeps both texts", () => {
+    raise({ title: "Same", detail: "one" });
+    raise({ title: "Same", detail: "two" });
+    expect(only()).toMatchObject({ detail: "one", seenCount: 2, history: [{ detail: "two", joined: true }] });
+  });
+
+  it("does not fold the finding of another playbook", () => {
+    raise({ title: "Same" });
+    raise({ title: "Same" }, playbook({ id: "pb-b" }));
+    expect(open()).toHaveLength(2);
   });
 
   it("adds no version for the same text, and counts one run once", () => {
@@ -96,15 +108,15 @@ describe("a repeat with an identical title", () => {
     expect(only().history).toBeUndefined();
   });
 
-  it("sorts an item whose text changed as newly changed, on every page and in the full list", () => {
-    at("2026-12-01T10:00:00Z", () => raise({ title: "Old", detail: "one" }));
+  it("sorts an item with a new report as newly changed, on every page and in the full list", () => {
+    at("2026-12-01T10:00:00Z", () => raise({ title: "Old", detail: "lib/a.ts one" }));
     at("2026-12-02T10:00:00Z", () => raise({ title: "Newer" }));
     const titles = () => [
       open().map((item) => item.title),
       pageAttentionItems(attentionScopeForUser("u-admin"), { status: "open" }, {}).items.map((item) => item.title)
     ];
     expect(titles()).toEqual([["Newer", "Old"], ["Newer", "Old"]]);
-    at("2026-12-03T10:00:00Z", () => raise({ title: "Old", detail: "two" }));
+    at("2026-12-03T10:00:00Z", () => raise({ title: "Old", detail: "lib/a.ts two" }));
     expect(titles()).toEqual([["Old", "Newer"], ["Old", "Newer"]]);
     const scope = attentionScopeForUser("u-admin");
     const page = pageAttentionItems(scope, { status: "open" }, { limit: 1 });
@@ -113,16 +125,16 @@ describe("a repeat with an identical title", () => {
 });
 
 describe("retention", () => {
-  it("keeps at most 10 earlier versions", () => {
-    for (let index = 0; index <= 12; index += 1) raise({ title: "Same", detail: `text ${index}` });
+  it("keeps at most 10 later reports", () => {
+    for (let index = 0; index <= 12; index += 1) raise({ title: "Same", detail: `lib/a.ts ${index}` });
     const item = only();
     expect(item.versionCount).toBe(13);
-    expect(item.history?.map((version) => version.detail)).toEqual(Array.from({ length: 10 }, (_, index) => `text ${index + 2}`));
+    expect(item.history?.map((version) => version.detail)).toEqual(Array.from({ length: 10 }, (_, index) => `lib/a.ts ${index + 3}`));
   });
 
-  it("caps each earlier version at 2,000 characters", () => {
-    raise({ title: "Same", detail: "d ".repeat(3000), recommendation: "r ".repeat(3000) });
-    raise({ title: "Same", detail: "short" });
+  it("caps each report at 2,000 characters", () => {
+    raise({ title: "Same", detail: "lib/a.ts" });
+    raise({ title: "Same", detail: `lib/a.ts ${"d ".repeat(1500)}`, recommendation: "r ".repeat(1500) });
     const [version] = only().history!;
     expect(version!.title.length + version!.detail.length + version!.recommendation!.length).toBe(2000);
     expect(version!.detail.endsWith("…")).toBe(true);
@@ -134,7 +146,14 @@ describe("retention", () => {
     // As a record stored before this change would be.
     const { textRedacted: _flag, ...stored } = only();
     getDb().prepare("UPDATE records SET json = ? WHERE type = 'attention_item' AND id = ?").run(JSON.stringify({ ...stored, detail: `old ${TOKEN}` }), stored.id);
-    raise({ title: "Same", detail: "new" });
+    raise({ title: "Same", detail: `new ${TOKEN}` });
+    expect(only().history).toHaveLength(1);
+    expect(JSON.stringify(only().history)).not.toContain(TOKEN);
+    for (const item of open()) resolveAttentionItem(item.id, "dismissed", "u-admin");
+    const alert = () => createAttentionItem({ projectId: PROJECT, severity: "info", title: "Alert", detail: "new", key: "test/one" }).item;
+    const { textRedacted: _old, ...unmarked } = alert();
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'attention_item' AND id = ?").run(JSON.stringify({ ...unmarked, detail: `old ${TOKEN}` }), unmarked.id);
+    alert();
     expect(only().history).toHaveLength(1);
     expect(JSON.stringify(only())).not.toContain(TOKEN);
     raise({ title: `Leak of ${TOKEN}` });
@@ -144,13 +163,12 @@ describe("retention", () => {
   it.each([
     ["acknowledged", (id: string) => resolveAttentionItem(id, "acknowledged", "u-admin")],
     ["dismissed", (id: string) => resolveAttentionItem(id, "dismissed", "u-admin")]
-  ])("drops the history when the item is %s", (status, close) => {
-    raise({ title: "Same", detail: "one" });
-    raise({ title: "Same", detail: "two" });
+  ])("drops the runs seen but not the reports when the item is %s", (status, close) => {
+    raise({ title: "Same", detail: "lib/a.ts one" });
+    raise({ title: "Same", detail: "lib/a.ts two" });
     const { id } = only();
     close(id);
-    expect(getAttentionItem(id)).toMatchObject({ status, detail: "two", seenCount: 2 });
-    expect(getAttentionItem(id)!.history).toBeUndefined();
+    expect(getAttentionItem(id)).toMatchObject({ status, detail: "lib/a.ts one", seenCount: 2, history: [{ detail: "lib/a.ts two", joined: true }] });
     expect(getAttentionItem(id)!.seenRunIds).toBeUndefined();
     raise({ title: "Same", detail: "three" });
     expect(only().id).not.toBe(id);
@@ -180,7 +198,7 @@ describe("retention", () => {
 
 describe("what never folds", () => {
   it.each([
-    ["Volume is 93% full", "Volume is 94% full"],
+    ["Step s-93 failed", "Step s-94 failed"],
     ["Stored secret unreadable", "Stored secret is unreadable"],
     ["Git push failed", "Git push failed."],
     ["Disk usage high on data", "Disk usage high on code"]
@@ -268,8 +286,8 @@ describe("what never folds", () => {
     ["a title that spells the mark", "Access asked by a@example.com", "Access asked by [REDACTED]"],
     ["two words after a secret key", "Stored secret: unreadable", "Stored secret: rotated"]
   ])("changed text under a title only redaction made equal: %s", (_name, first, second) => {
-    raise({ title: first, detail: "one" });
-    raise({ title: second, detail: "two" });
+    raise({ title: first, detail: "lib/a.ts one" });
+    raise({ title: second, detail: "lib/a.ts two" });
     expect(open()).toHaveLength(2);
   });
 
@@ -288,13 +306,14 @@ describe("titles that redaction changes", () => {
     resolveAttentionItem(only().id, "dismissed", "u-admin");
     raiseRunFailure(playbook({ name: "Secret: rotation" }), run("run-a"), "one");
     raiseRunFailure(playbook({ name: "Secret: rotation" }), run("run-b"), "two");
-    expect(only()).toMatchObject({ detail: "two", seenCount: 2 });
+    expect(only()).toMatchObject({ detail: expect.stringContaining(";> two"), seenCount: 2 });
   });
 
   it("keeps in the history exactly the text that was shown", () => {
-    raise({ title: "Same", detail: "Authorization: Bearer abcdefgh12345 rejected repeatedly yesterday" });
+    const alert = (detail: string) => createAttentionItem({ projectId: PROJECT, severity: "info", title: "Alert", detail, key: "test/one" });
+    alert("Authorization: Bearer abcdefgh12345 rejected repeatedly yesterday");
     const shown = only().detail;
-    raise({ title: "Same", detail: "new" });
+    alert("new");
     expect(only().history![0]!.detail).toBe(shown);
   });
 

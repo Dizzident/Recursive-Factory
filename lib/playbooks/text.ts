@@ -120,10 +120,44 @@ export function oneLine(text: string, maxChars: number): string {
   return flat.length > maxChars ? `${flat.slice(0, maxChars)}…` : flat;
 }
 
+const LINE_ENDS = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/;
+
 /**
  * Every line marked, so text from a session or a review cannot pose as a heading or an instruction outside its block.
  * The material is redacted again as a whole, so the mark starts with `;`: no redaction value runs through it, or a
  * `token:` ending one line would replace the next line's mark, or the first words after the block.
  */
 export const quote = (text: string) =>
-  [...text.split(/\r\n|[\n\v\f\r\u0085\u2028\u2029]/).map((line) => `;> ${line}`), ";> (end of quoted text)"].join("\n");
+  [...text.split(LINE_ENDS).map((line) => `;> ${line}`), ";> (end of quoted text)"].join("\n");
+
+// Characters that show nothing or turn the reading order: format characters, fillers and controls other than line ends.
+const UNSEEN = /\u034f|\p{Variation_Selector}|[\p{Cf}\u115f\u1160\u2800\u3164\uffa0\u0000-\u0008\u000e-\u001f\u007f-\u0084\u0086-\u009f]/gu;
+/** Text without characters a reader cannot see, and with at most two marks stacked on a letter. */
+export const visibleText = (text: string) => text.replace(UNSEEN, "").replace(/(\p{M}{2})\p{M}+/gu, "$1");
+
+/** Between the app's own lines and what an agent wrote. Only the app writes it as a line: every line of an agent is marked. */
+export const AGENT_TEXT_HEADING = "An agent wrote what follows, or part of it. The app has not checked it:";
+
+/** Words of an agent inside a line of the app: nothing unseen, on one line, and no other quotation mark that looks like the end of the quote. */
+export const inQuotes = (text: string, max: number) => `"${oneLine(visibleText(text).replace(/\s+/g, " "), max).replace(/["\u00ab\u00bb\u02ba\u02dd\u05f4\u201c-\u201f\u2033\u2036\u275d\u275e\u301d-\u301f\uff02]|['\u2018\u2019]{2,}/g, "'")}"`;
+
+/**
+ * The app's own lines first, then the heading, then the agent's text with every line marked. Each part is redacted on its
+ * own: over the whole, a title that ends in "password:" would take the heading and a mark with it.
+ */
+export function withAgentText(appLines: readonly string[], text: string): string {
+  const own = appLines.map((line) => redactText(visibleText(line).split(LINE_ENDS).join(" ")));
+  return [...own, ...(own.length ? [""] : []), AGENT_TEXT_HEADING, quote(redactText(visibleText(text)))].join("\n");
+}
+
+/** Redacts each line on its own, for a text `withAgentText` made: what spans lines in the agent's part is already gone. */
+export const redactLines = (text: string) => text.split("\n").map(redactText).join("\n");
+
+/** Takes the two parts apart again, for a page that shows them apart; undefined without an agent's part. */
+export function splitAgentText(detail: string): { app: string; agent: string } | undefined {
+  const lines = detail.split("\n");
+  const at = lines.indexOf(AGENT_TEXT_HEADING);
+  if (at < 0) return undefined;
+  const agent = lines.slice(at + 1).map((line) => line.replace(/^;> ?/, ""));
+  return { app: lines.slice(0, at).join("\n").trim(), agent: agent.filter((line, index) => index < agent.length - 1 || line !== "(end of quoted text)").join("\n") };
+}

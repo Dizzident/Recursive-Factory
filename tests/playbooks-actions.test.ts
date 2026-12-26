@@ -34,6 +34,7 @@ import {
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { createAttentionItem, createProject, getAttentionItem, getPlaybook, hasProjectAccess, listPlaybooks } from "@/lib/mock-db";
+import { rollUpNotices } from "@/lib/notices/rollup";
 import { startPlaybookRun } from "@/lib/playbooks/runner";
 import { listRegisteredJobKeys } from "@/lib/scheduler";
 import { makeFactoryProject, makePlaybook } from "./playbooks-helpers";
@@ -196,6 +197,17 @@ describe("attention actions", () => {
     await signInAs("admin");
     await redirectOf(acknowledgeAttentionAction(form({ itemId: foreign.id })));
     expect(getAttentionItem(foreign.id)?.status).toBe("acknowledged");
+  });
+
+  it("gives the place of a closed notice to the next one that is listed only in the rollup", async () => {
+    const playbook = makePlaybook({ projectId: "p-recursive-core" });
+    const items = Array.from({ length: 11 }, (_, index) => createAttentionItem({ projectId: "p-recursive-core", severity: index ? "warning" : "info", title: `Page p${index} is slow`, detail: "", sourcePlaybookId: playbook.id }).item);
+    rollUpNotices("p-recursive-core", playbook.id, new Date());
+    expect(getAttentionItem(items[0]!.id)!.rollupId).toBeTruthy();
+    await signInAs("admin");
+    await redirectOf(acknowledgeAttentionAction(form({ itemId: items[5]!.id })));
+    expect(getAttentionItem(items[0]!.id)).toMatchObject({ status: "open" });
+    expect(getAttentionItem(items[0]!.id)!.rollupId).toBeUndefined();
   });
 
   it("let only project members acknowledge or dismiss members-only items, administrators included", async () => {

@@ -15,14 +15,14 @@ function numberedInOrder(names: string[]): boolean {
 }
 
 describe("threat model known gaps", () => {
-  it("keeps the gaps numbered before 2026-12-26 as files 001 to 099, none skipped", () => {
+  it("keeps the gaps numbered before 2026-12-26 as files 001 to 100, none skipped", () => {
     const names = gapFiles();
     expect(numberedInOrder(names)).toBe(true);
-    expect(names.filter((name) => /^\d{3}\.md$/.test(name)).length).toBeGreaterThanOrEqual(99);
+    expect(names.filter((name) => /^\d{3}\.md$/.test(name)).length).toBeGreaterThanOrEqual(100);
   });
 
   it("keeps each numbered gap's own number as the start of its text", () => {
-    for (const name of gapFiles().filter((file) => /^\d{3}\.md$/.test(file) && Number(file.slice(0, 3)) <= 99)) {
+    for (const name of gapFiles().filter((file) => /^\d{3}\.md$/.test(file) && Number(file.slice(0, 3)) <= 100)) {
       expect(readFileSync(join(FOLDER, name), "utf8")).toMatch(new RegExp(`^${Number(name.slice(0, 3))}\\. \\*\\*`));
     }
   });

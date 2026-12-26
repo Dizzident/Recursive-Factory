@@ -102,4 +102,5 @@
 - [97](097.md): Must-ask questions reach the delegate's trial, and its proposals can be read by those who read the database
 - [98](098.md): Some files that hold safeguards are not protected
 - [99](099.md): Held work can end as merged without a merge of the app's
+- [100](100.md): A finding can stand under another notice of its playbook, agents' text reaches more prompts, and an app test can close a notice too early
 - [op-20261226-1](op-20261226-1.md): The app's change log is only as complete as its records and its record commit

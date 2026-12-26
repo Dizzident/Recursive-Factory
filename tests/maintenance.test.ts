@@ -500,7 +500,8 @@ describe("disk alert", () => {
   it("does not take over an open alert naming none of the filesystem's volumes", () => {
     const before = legacy("logs: 90% used");
     checkDiskUsage(volumes({ data: 1, code: 2, logs: 3 }, { data: 90 }));
-    expect(getAttentionItem(before.id)).toEqual(before);
+    // The logs volume reads 0% here, so the alert is only marked as over once; its text and key are untouched.
+    expect(getAttentionItem(before.id)).toEqual({ ...before, clearSince: expect.any(String) });
     expect(openItems()).toHaveLength(2);
   });
 

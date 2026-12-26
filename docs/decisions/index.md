@@ -60,4 +60,5 @@
 - [0055-session-end-reason](0055-session-end-reason.md): Why a failed session ended is stored apart from \`closedReason\`
 - [0056-change-log-words](0056-change-log-words.md): Security's verdict can clear a change-log line that says weaken or loosen
 - [0058-delegate-trial](0058-delegate-trial.md): The delegate runs as a trial that only proposes
+- [0059-notices-by-condition](0059-notices-by-condition.md): A notice belongs to a condition, and the app closes what it can test
 - [0060-app-writes-its-records](0060-app-writes-its-records.md): The app writes its own records; agents no longer do

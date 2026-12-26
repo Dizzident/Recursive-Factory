@@ -20,7 +20,7 @@ stopped_timeout`), the version number it ran with, turns used, an optional grade
 error, the Claude session id. History is kept and shown on the playbook page.
 
 **AttentionItem** (the inbox): raised by runs for things a human should look at. Severity `info | warning | critical`,
-title, detail, recommendation, link to the run report, status `open | acknowledged | dismissed`. The top navigation shows
+title, detail, recommendation, link to the run report, status `open | acknowledged | dismissed | cleared` (closed by the app, because its own test shows the condition is over). The top navigation shows
 the open count (admins: all projects; others: projects they are a member of) and the dashboard has a "Needs your
 attention" panel with acknowledge / dismiss. In-app only for now.
 
@@ -183,9 +183,12 @@ orphaned by a restart are failed at boot.
 
 ### Output mapping
 
-- `attention` findings become attention items, de-duplicated by project + title (case-insensitive) while open, across
-  all of the project's playbooks: a repeated finding refreshes the open item instead of piling up, and never lowers its
-  severity.
+- `attention` findings become attention items. A repeat by the same playbook, with the same title apart from
+  free-standing numbers, is added to its open item, whose text stays, and never lowers its severity. Its text is shown
+  below, unless it is word for word the same. The prompt lists the playbook's open notices that a finding can join; a
+  finding under another title may name one (`sameNotice`), and the app decides. Everything else is a new item. At most
+  10 open items of a playbook, and all critical and high ones, stand on their own; one notice of the app lists the rest
+  (`decisions/0059-notices-by-condition.md`).
 - `improvement` findings become queued improvement tasks (the same records the reflection path creates; source session
   `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
   orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.
@@ -193,8 +196,8 @@ orphaned by a restart are failed at boot.
   that number never keeps a high or critical finding from its task, and what a limit leaves out is offered to the owner's next
   runs until one that finished has judged it (`architecture/flows.md`).
 - `info` findings stay in the stored report.
-- The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the agent's digest finding when present,
-  otherwise a generated one from the summary and health.
+- The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the app's own lines, then the agent's digest
+  finding with every line marked, or its summary when there is none.
 
 ## Context collectors
 
