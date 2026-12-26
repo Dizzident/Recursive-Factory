@@ -90,12 +90,12 @@ export function resolveOneShotLogin(projectId: string, identity: ProjectUnixIden
 
 /**
  * Tells whether a call made now would run on the same login and with the same environment as another one; its private home
- * and the variables that isolate every call are left out. Undefined when it could not run. Keyed, so it gives no secret away.
+ * and the variables that isolate every call are left out. The login is one of the variables. Undefined when it could not run. Keyed, so it gives no secret away.
  */
 export function oneShotCallFingerprint(projectId: string, identity: ProjectUnixIdentity): string | undefined {
   const { env, auth } = chooseLogin(projectId, identity);
   if (auth.mode === "unavailable") return undefined;
-  return keyedFingerprint("one-shot-call", JSON.stringify([auth.mode, Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1))]));
+  return keyedFingerprint("one-shot-call", JSON.stringify(Object.entries(env).sort(([a], [b]) => (a < b ? -1 : 1))));
 }
 
 function chooseLogin(projectId: string, identity: ProjectUnixIdentity): CallLogin & { why?: NotUsed; deployment: boolean } {

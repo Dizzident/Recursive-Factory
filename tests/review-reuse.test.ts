@@ -187,6 +187,12 @@ describe("anything else is a new review", () => {
     expect((await turn(session.id)).asked).toBe(2);
   });
 
+  it("while no login can be used, although nothing else changes", async () => {
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", undefined);
+    const id = await reviewed();
+    expect((await turn(id)).asked).toBe(2);
+  });
+
   it("after an agent took away or replaced the project's own login, so that the call runs on another one", async () => {
     signIn("own");
     const id = await reviewed();

@@ -343,6 +343,16 @@ describe("going back to a version without the switch", () => {
       releaseNewTasks(PROJECT);
       expect([holdOf(held.id), holdOf(free.id)]).toEqual([{ until: own, reason: "rejected_plan" }, { until: short, reason: "spend" }]);
     });
+
+    it("does not bring back a hold that was ended meanwhile", () => {
+      const held = task();
+      patchImprovementTask(held.id, { holdUntil: inDays(9), holdReason: "rejected_plan" });
+      holdNewTasks(PROJECT, "rework");
+      holdTasksForRollback(PROJECT);
+      patchImprovementTask(held.id, { holdUntil: undefined, holdReason: undefined });
+      releaseNewTasks(PROJECT);
+      expect(holdOf(held.id)).toEqual({ until: undefined, reason: undefined });
+    });
   });
 
   it("lists what an answer can start on an earlier version: held tasks at the failure limit and open questions", async () => {
