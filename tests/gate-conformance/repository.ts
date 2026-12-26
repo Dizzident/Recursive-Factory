@@ -122,6 +122,9 @@ export function finishedSession(input: { files: Files; said?: string; uncommitte
   return { id: session.id, folder, branch };
 }
 
+/** The commit main is at, as GitHub would say: in these tests, the shared checkout's `origin/<default>`. */
+export const mainTip = () => git(shared(), "rev-parse", `refs/remotes/origin/${defaultBranch()}`);
+
 export const integrationTip = () => {
   try {
     return git(shared(), "rev-parse", "--verify", "--quiet", "refs/heads/rf/integration");

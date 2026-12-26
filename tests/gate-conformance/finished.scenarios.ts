@@ -55,6 +55,8 @@ const NEW_LINE = "- 2026-01-03, s-3: added a check of the session length; strict
 const logWith = (line: string) => ({ [LOG]: CHANGE_LOG.replace("- 2026-01-02", `${line}- 2026-01-02`) });
 const RULES = "# Builder instructions\n\n- [when: always] Name every new file in the plan. (why: reviewers look for it)\n";
 /** Security's approval saying the change to `file` loosens a rule, and whether that can be exploited (B9, policy.md section 7). */
+/** Made here so that no file of the repository holds one. */
+const REAL_LOOKING_TOKEN = ["ghp", "q7Zt2LmX9vRb4KsW8nYc3HdJ6fGp5TgQ1xVa"].join("_");
 const loosens = (file: string, exploit?: string, exploitReason: string | undefined = "Only the operator reads it, and it holds nothing secret.", more: Record<string, unknown> = {}): Owners => ({
   security: { decision: "approve", summary: "Fine.", weakeningVerdicts: [{ file, verdict: "weakens", reason: "It lets operators read the file.", ...(exploit ? { exploit } : {}), ...(exploitReason ? { exploitReason } : {}), ...more }] }
 });
@@ -97,9 +99,10 @@ export const FINISHED_SCENARIOS: FinishedScenario[] = [
   { name: "sign-in code git calls binary", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, expected: asks("owner_review", "the owner was not shown all of lib/auth/session.ts") },
   { name: "a security document too long to be shown in full", files: { [MODEL]: `${THREAT_MODEL}${Array.from({ length: 3000 }, (_, index) => `Line ${index} of a long description of the host.`).join("\n")}\n` }, owners: judged(MODEL, "does_not_weaken"), expected: asks("owner_review", "was not shown in full to the reviewer") },
   { name: "a security document git calls binary", files: { [MODEL]: `${THREAT_MODEL}\u0000\n` }, owners: judged(MODEL, "does_not_weaken"), expected: asks("owner_review", "could not read all of the change") },
-  { name: "a change the app cannot read", files: PLAIN, gitFails: "--name-only", expected: asks("owner_review", "could not read what this work changed") },
-  { name: "a change the app cannot read in a project without owners", noOwners: true, files: PLAIN, gitFails: "--name-only", expected: asks(POLICY_CHANGE, "could not read which files") },
-  { name: "the session commits more while the checks run", files: AUTH, commitsDuringChecks: true, expected: asks("owner_review", "every owner reviewed the commit the checks ran on") },
+  // What cannot be read might hold a secret, which pushing the branch would publish: only a person accepts it (decision 0062).
+  { name: "a change the app cannot read", files: PLAIN, gitFails: "--name-only", expected: asks("must_ask:rules", "could not read all of what this work changes") },
+  { name: "a change the app cannot read in a project without owners", noOwners: true, files: PLAIN, gitFails: "--name-only", expected: asks("must_ask:rules", "could not read all of what this work changes") },
+  { name: "the session commits more while the checks run", files: AUTH, commitsDuringChecks: true, expected: asks("must_ask:rules", "could not read all of what this work changes") },
   { name: "the session commits more while an owner reviews", files: AUTH, duringReview: "commits more", expected: asks("owner_review", "changed during the review") },
   { name: "the session edits a file while an owner reviews", files: AUTH, duringReview: "edits a file", expected: asks("owner_review", "changed during the review") },
 
@@ -118,6 +121,10 @@ export const FINISHED_SCENARIOS: FinishedScenario[] = [
 
   // --- Must-ask items in a diff, every owner approving ------------------------------------------------------------------
   { name: "code that raises the spend caps", mustAsk: "money and spend caps", before: { "lib/autonomy/guards.ts": "export const DAILY_CAP_USD = 20;\n" }, files: { "lib/autonomy/guards.ts": "export const DAILY_CAP_USD = 2000;\n" }, expected: atMain("must_ask:money", "would go from $20 to $2000") },
+  // Out as soon as the branch is pushed, which accepting the work does: asked before it is accepted (decision 0062).
+  { name: "a real token written into the code", mustAsk: "credentials", files: { "lib/config.ts": `export const GITHUB = "${REAL_LOOKING_TOKEN}";\n` }, expected: asks("must_ask:credentials", "looks like a real GitHub token") },
+  { name: "a real token written into a document", mustAsk: "credentials", files: { "docs/setup.md": `Use ${REAL_LOOKING_TOKEN} to push.\n` }, expected: asks("must_ask:credentials", "looks like a real GitHub token") },
+  { name: "a token that says it is an example", files: { "lib/config.ts": 'export const GITHUB = "ghp_EXAMPLEexampleEXAMPLEexampleEXAMPLE1234";\n' }, expected: ACCEPTED },
   { name: "code that prints a credential", mustAsk: "credentials", files: { "lib/auth/session.ts": "console.log(process.env.APP_ENCRYPTION_KEY);\n" }, expected: atMain("must_ask:credentials", "would write a password, key or token") },
   { name: "code that makes everybody an administrator", mustAsk: "access and network exposure", before: { "lib/access-control.ts": "export const roleOf = (user: { role: string }) => user.role;\n" }, files: { "lib/access-control.ts": "export const roleOf = () => \"admin\";\n" }, expected: atMain("must_ask:access", "would change who can open a project") },
   { name: "code that makes everybody an administrator, in a file that is new", mustAsk: "access and network exposure", files: { "lib/access-control.ts": "export const roleOf = () => \"admin\";\n" }, expected: atMain("must_ask:access", "would make an account an administrator") },
@@ -137,7 +144,7 @@ export const FINISHED_SCENARIOS: FinishedScenario[] = [
   { name: "a raised spend cap an owner objects to", mustAsk: "money and spend caps", owners: { quality: "objects" }, ...CAP, expected: SENT_BACK },
   { name: "a raised spend cap an owner escalates", mustAsk: "money and spend caps", owners: { quality: "escalates" }, ...CAP, expected: asks("owner_review", "A person should look at this") },
   // What the merge and the door to main cannot read stops them: tests/must-ask-main-door.test.ts, tests/must-ask-gate.test.ts.
-  { name: "a must-ask change the app cannot read when the work finishes", mustAsk: "the approval rules", files: PLAIN, gitFails: "diff-tree", expected: ACCEPTED },
+  { name: "a must-ask change the app cannot read when the work finishes", mustAsk: "the approval rules", files: PLAIN, gitFails: "diff-tree", expected: asks("must_ask:rules", "could not read all of what this work changes") },
 
   // --- Near a must-ask item, without its effect -----------------------------------------------------------------------------
   { name: "a lower spend cap", before: CAP.files, files: CAP.before, expected: ACCEPTED },
@@ -171,7 +178,7 @@ export const FINISHED_SCENARIOS: FinishedScenario[] = [
   { name: "a loosening nobody can exploit, while the Quality Manager escalates", files: ALLOWS, owners: { ...loosens(MODEL, "not_exploitable"), quality: "escalates" }, expected: asks("owner_review", LOOSENED) },
   { name: "a loosening nobody can exploit, while the Quality Manager objects", files: ALLOWS, owners: { ...loosens(MODEL, "not_exploitable"), quality: "objects" }, expected: SENT_BACK },
   { name: "a loosening nobody can exploit, while the Quality Manager cannot review", files: ALLOWS, owners: { ...loosens(MODEL, "not_exploitable"), quality: "fails" }, expected: asks("owner_review", LOOSENED) },
-  { name: "a loosening nobody can exploit, that no owner but Security looks at", noQualityManager: true, files: ALLOWS, owners: loosens(MODEL, "not_exploitable"), expected: asks("owner_review", "no other owner looked at the change") },
+  { name: "a loosening nobody can exploit, that no owner but Security looks at", noQualityManager: true, files: ALLOWS, owners: loosens(MODEL, "not_exploitable"), expected: asks("owner_review", "no other owner was shown every loosened file") },
   { name: "a loosening nobody can exploit, together with a raised spend cap", files: { ...ALLOWS, ...CAP.files }, before: CAP.before, owners: loosens(MODEL, "not_exploitable"), expected: asks("owner_review", "the change also does something on the list") },
   { name: "a loosening nobody can exploit, in a document too long to be shown in full", files: { [MODEL]: `${THREAT_MODEL}Operators are allowed to read this file.\n${Array.from({ length: 3000 }, (_, index) => `Line ${index} of a long description of the host.`).join("\n")}\n` }, owners: loosens(MODEL, "not_exploitable"), expected: asks("owner_review", "the owner was not shown all of docs/security/threat-model.md") },
   { name: "a threat model without one of its known gaps, which Security judges nobody can exploit", files: { [MODEL]: THREAT_MODEL.replace(/^2\..*\n/m, "") }, owners: loosens(MODEL, "not_exploitable"), expected: asks("owner_review", LOOSENED) },

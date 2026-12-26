@@ -25,7 +25,7 @@ import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
 import type { FakeOwners } from "./owners";
-import { QUALITY_MANAGER_ID, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, moveIntegration, repository, runner, shared, write } from "./repository";
+import { QUALITY_MANAGER_ID, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, mainTip, moveIntegration, repository, runner, shared, write } from "./repository";
 
 const startAgent = vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false }));
 
@@ -51,7 +51,7 @@ async function beyond(sessionId: string, owners: FakeOwners, gitFails?: string):
   const state = getSessionById(sessionId)!.integrationState;
   if (state?.status === "merged") {
     const tip = integrationTip()!;
-    const verdict = await mayGoToMain({ projectId: PROJECT, commit: tip }, { mode: "real" });
+    const verdict = await mayGoToMain({ projectId: PROJECT, commit: tip, main: mainTip() }, { mode: "real" });
     if (verdict.allowed) return { outcome: "accepted automatically" };
     await raiseMainDoorQuestions(new Date(), { mode: "real" });
     const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "record_only");

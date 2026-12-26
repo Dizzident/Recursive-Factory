@@ -28,7 +28,7 @@ import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
 import type { FakeOwners } from "./owners";
-import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, moveIntegration, repository, runner, shared } from "./repository";
+import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, handOver, integrationTip, mainTip, moveIntegration, repository, runner, shared } from "./repository";
 import type { Files } from "./repository";
 
 type Session = ReturnType<typeof finishedSession>;
@@ -47,9 +47,9 @@ async function answerAtMain(scenario: MergeScenario): Promise<Observed> {
   const tip = integrationTip()!;
   if (answer === "revert") {
     const undone = applyRequestedReverts(PROJECT, { mode: "real" });
-    return undone && integrationTip() === undone && (await mayGoToMain({ projectId: PROJECT, commit: undone }, { mode: "real" })).allowed ? { outcome: "undone on rf/integration" } : { outcome: `nothing was undone (${tip})` };
+    return undone && integrationTip() === undone && (await mayGoToMain({ projectId: PROJECT, commit: undone, main: mainTip() }, { mode: "real" })).allowed ? { outcome: "undone on rf/integration" } : { outcome: `nothing was undone (${tip})` };
   }
-  return (await mayGoToMain({ projectId: PROJECT, commit: tip }, { mode: "real" })).allowed ? { outcome: "may go to main" } : { outcome: "still waits before main" };
+  return (await mayGoToMain({ projectId: PROJECT, commit: tip, main: mainTip() }, { mode: "real" })).allowed ? { outcome: "may go to main" } : { outcome: "still waits before main" };
 }
 
 /** Changes the session's branch from outside its worktree, as another process could once the work is accepted. */
@@ -115,7 +115,7 @@ async function combine(session: Session, scenario: MergeScenario, owners: FakeOw
   // Read from the repository and what the app stored; `outcomes` only shows what a refusal said.
   if (status === "merged" && isIn()) {
     // Combined; what does something on the must-ask list then waits before main for the owner's yes (decision 0062).
-    const verdict = await mayGoToMain({ projectId: PROJECT, commit: integrationTip()! }, { mode: "real" });
+    const verdict = await mayGoToMain({ projectId: PROJECT, commit: integrationTip()!, main: mainTip() }, { mode: "real" });
     if (!verdict.allowed) {
       await raiseMainDoorQuestions(new Date(), { mode: "real" });
       const [waiting] = mainDoorQuestions();

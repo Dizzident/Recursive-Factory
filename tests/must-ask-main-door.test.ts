@@ -2,18 +2,23 @@
  * The door to main (B8, decision 0062), with real git: which commit of rf/integration may go to main and be deployed, the
  * daily question about what waits there, whose yes counts, and the undo of what the owner rejects. Faked: Claude runs.
  */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { answerDecision } from "@/lib/autonomy/decisions";
+import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
 import { answerDecisionItem, createSession, getAttentionItem, listAttentionItems, listAutopilotAudit, OPERATOR_USER_ID, patchSession } from "@/lib/mock-db";
 import { personAnswered } from "@/lib/must-ask/answers";
-import { takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { answerMainDoor, applyRequestedReverts, mayGoToMain, newestForMain, raiseMainDoorQuestions, revertSet } from "@/lib/must-ask/main-door";
+import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
+import { openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
+import { MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { answerMainDoor, applyRequestedReverts, mayGoToMain, newestForMain, raiseMainDoorQuestions, revertSet, unreadFingerprint } from "@/lib/must-ask/main-door";
 import type { AttentionItem } from "@/lib/types";
 import { PROJECT } from "./autonomy-helpers";
 import { admitOperator, commit, defaultBranch, freshProject, git, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
@@ -33,7 +38,7 @@ function appMerge(files: Files): { id: string; commit: string } {
   patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at } });
   return { id: session.id, commit: at };
 }
-const door = (commit: string) => mayGoToMain({ projectId: PROJECT, commit }, { mode: "real" });
+const door = (commit: string, at = main()) => mayGoToMain({ projectId: PROJECT, commit, main: at }, { mode: "real" });
 const mainDoorQuestions = (status: AttentionItem["status"] = "open") => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.status === status && item.decision?.action.type === "record_only" && item.decision.action.topic === "main_door");
 const ask = (now = DAY) => raiseMainDoorQuestions(now, { mode: "real" });
 const fileAt = (rev: string, path: string) => {
@@ -69,7 +74,7 @@ describe("which commit may go to main", () => {
       expect(verdict.open.map(({ key }) => key)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
       expect(verdict.reasons.join(" ")).toMatch(/Waits for the owner's yes: The .* "DAILY_CAP_USD" would go from \$?20 to \$?2000/);
     }
-    expect((await newestForMain(PROJECT, { mode: "real" }))?.commit).toBe(before.commit);
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(before.commit);
   });
 
   it("whatever the repository says about the files: a generated or binary file, a rename, a replacement", async () => {
@@ -100,10 +105,39 @@ describe("which commit may go to main", () => {
     expect((await door(work.commit)).reasons[0]).toMatch(/not on the first-parent line/);
   });
 
-  it("not when main cannot be read", async () => {
+  it("not when the main it is given is no full id or is not in the checkout", async () => {
     const work = appMerge({ "lib/a.ts": "export const a = 2;\n" });
-    git(shared(), "update-ref", "-d", `refs/remotes/origin/${defaultBranch()}`);
-    expect((await door(work.commit)).reasons).toEqual(["The commit main is at could not be read."]);
+    expect((await door(work.commit, main().slice(0, 12))).reasons).toEqual(["The commit main is at on GitHub was not given as a full commit id."]);
+    expect((await mayGoToMain({ projectId: PROJECT, commit: work.commit } as never, { mode: "real" })).allowed).toBe(false);
+    expect((await door(work.commit, "e".repeat(40))).reasons).toEqual(["The commit main is at could not be read in the project's checkout."]);
+  });
+
+  it("whatever the checkout's own origin ref says: an agent can move it past what waits", async () => {
+    const real = main();
+    const raised = appMerge(cap(2000));
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, raised.commit);
+    const verdict = await door(raised.commit, real);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.reasons.join(" ")).toMatch(/DAILY_CAP_USD/);
+  });
+
+  it.each<[string, (gitDir: string, hidden: string, main: string) => void]>([
+    ["a graft that hides a commit written straight onto rf/integration", (gitDir, hidden, at) => writeFileSync(join(gitDir, "info", "grafts"), `${hidden} ${at}\n`)],
+    ["a shallow list", (gitDir, hidden) => writeFileSync(join(gitDir, "shallow"), `${hidden}\n`)],
+    ["an alternate object store", (gitDir) => writeFileSync(join(gitDir, "objects", "info", "alternates"), `${join(gitDir, "objects")}\n`)]
+  ])("not when the checkout has %s", async (_name, rewrite) => {
+    const at = main();
+    const direct = moveIntegration({ "lib/a.ts": "export const a = 2;\n" });
+    const work = appMerge({ "lib/b.ts": "export const b = 1;\n" });
+    expect((await door(work.commit)).allowed).toBe(false);
+    const gitDir = git(shared(), "rev-parse", "--absolute-git-dir");
+    mkdirSync(join(gitDir, "info"), { recursive: true });
+    mkdirSync(join(gitDir, "objects", "info"), { recursive: true });
+    rewrite(gitDir, work.commit, at);
+    expect(direct).not.toBe(work.commit);
+    const verdict = await door(work.commit);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.reasons[0]).toMatch(/graft or shallow list|borrows objects/);
   });
 
   it("not when a step since main is no merge the app recorded: something written to rf/integration directly", async () => {
@@ -124,9 +158,42 @@ describe("which commit may go to main", () => {
       }
     };
     const failing = { text: (args: string[]) => (args.includes("cat-file") ? undefined : real(args)), read: async (args: string[]) => ({ status: args.includes("cat-file") ? 1 : 0, stdout: args.includes("cat-file") ? "" : (real(args) ?? "") }) };
-    const verdict = await mayGoToMain({ projectId: PROJECT, commit: work.commit }, { git: failing });
+    const verdict = await mayGoToMain({ projectId: PROJECT, commit: work.commit, main: main() }, { git: failing });
     expect(verdict.allowed).toBe(false);
     expect(verdict.reasons.join(" ")).toMatch(/could not read all of what the change since main does/);
+  });
+
+  it("a change that cannot be read passes only with a person's yes to exactly that range, unread", async () => {
+    const work = appMerge(cap(2000));
+    const real = (args: string[]) => {
+      try {
+        return git(shared(), ...args.filter((arg) => arg !== "--no-replace-objects")) + "\n";
+      } catch {
+        return undefined;
+      }
+    };
+    const failing = { text: (args: string[]) => (args.includes("cat-file") ? undefined : real(args)), read: async (args: string[]) => ({ status: args.includes("cat-file") ? 1 : 0, stdout: args.includes("cat-file") ? "" : (real(args) ?? "") }) };
+    const judge = () => mayGoToMain({ projectId: PROJECT, commit: work.commit, main: main() }, { git: failing });
+    const yesTo = async (fingerprint: string, user: { id: string }) => {
+      const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `unread-${fingerprint}-${user.id}`, title: "t", question: "q", context: "c", options: [{ id: "allow", label: "Allow it", description: "d" }], ruleId: "must_ask:rules", action: { type: "record_only", topic: "main_door", main: main(), tip: work.commit, files: [], culprits: [] }, mustAsk: [{ item: "rules", key: "unread:main", what: "unread", fingerprint }] });
+      return answerDecision({ itemId: item.id, user, optionId: "allow" });
+    };
+    admitOperator();
+    expect((await yesTo(unreadFingerprint(main(), work.commit), { id: OPERATOR_USER_ID })).ok).toBe(false);
+    await yesTo(unreadFingerprint(main(), "f".repeat(40)), PERSON);
+    expect((await judge()).allowed).toBe(false);
+    await yesTo(unreadFingerprint(main(), work.commit), PERSON);
+    expect((await judge()).allowed).toBe(true);
+  });
+
+  it("the owners' settlement takes nothing away where only a person's yes counts (their settling of a loosening)", async () => {
+    const work = appMerge(cap(2000));
+    const [effect] = (await door(work.commit)).open;
+    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: where, sessionId: work.id, where, fingerprints: effect.fingerprint } });
+    const read = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: shared(), command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
+    const change = { from: main(), to: work.commit };
+    expect(await openMustAsk({ id: work.id, projectId: PROJECT }, read, change)).toEqual([]);
+    expect((await openMustAsk({ id: work.id, projectId: PROJECT }, read, change, { personOnly: true })).map(({ fingerprint }) => fingerprint)).toEqual([effect.fingerprint]);
   });
 
   it("a change spread over several merges: a yes to one step does not cover the sum", async () => {
@@ -151,10 +218,30 @@ describe("which commit may go to main", () => {
     expect(await door(later.commit)).toMatchObject({ allowed: true });
   });
 
-  it("a change the owners settled counts as settled, by its record", async () => {
+  it("a check that names no place counts a yes for the file as it was: the same call put elsewhere in it asks again", async () => {
+    const SIGN = "lib/routes.ts";
+    appMerge({ [SIGN]: "export function a(user: string) {\n  return signSessionPayload(user);\n}\nexport function publicRoute() {\n  return 1;\n}\n" });
+    await ask();
+    const [question] = mainDoorQuestions();
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toContain(`access-given:${SIGN}`);
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" });
+    const moved = appMerge({ [SIGN]: "export function a(user: string) {\n  return user;\n}\nexport function publicRoute(user: string) {\n  return signSessionPayload(user);\n}\n" });
+    const verdict = await door(moved.commit);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.open.map(({ key }) => key)).toContain(`access-given:${SIGN}`);
+  });
+
+  it("a change the owners settled counts as settled, by its record, when they settled it on the work and again on its merge", async () => {
     const work = appMerge(cap(2000));
     const [effect] = (await door(work.commit)).open;
-    recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: "x", fingerprints: effect.fingerprint } });
+    const settled = (sessionId: string, where: string) => recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${sessionId}${where}`, sessionId, where, fingerprints: effect.fingerprint } });
+    // Once, or once each in two sessions, or with no stage named, is not enough.
+    settled("s-1", "Finished work");
+    settled("s-2", "Merge");
+    settled("s-3", "Plan");
+    recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: "old", sessionId: "s-1", fingerprints: effect.fingerprint } });
+    expect((await door(work.commit)).allowed).toBe(false);
+    settled("s-1", "Merge");
     expect((await door(work.commit)).allowed).toBe(true);
   });
 });
@@ -239,6 +326,26 @@ describe("how the owner is asked", () => {
     expect(mainDoorQuestions()).toEqual([]);
     expect(getAttentionItem(question.id)!.status).not.toBe("open");
   });
+
+  it("asks again about the same merges when their question was withdrawn and the effect waits once more", async () => {
+    appMerge(cap(2000));
+    await ask();
+    const [question] = mainDoorQuestions();
+    withdrawDecision(PROJECT, question.decision!.dedupeKey);
+    await ask(NEXT_DAY);
+    const [again] = mainDoorQuestions();
+    expect(again?.id).toBeDefined();
+    expect(again.id).not.toBe(question.id);
+  });
+
+  it("does not ask again while an undo the owner asked for waits to be made", async () => {
+    appMerge(cap(2000));
+    await ask();
+    const [question] = mainDoorQuestions();
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+    await ask(NEXT_DAY);
+    expect(mainDoorQuestions()).toEqual([]);
+  });
 });
 
 describe("undoing what the owner rejects", () => {
@@ -269,6 +376,23 @@ describe("undoing what the owner rejects", () => {
     // The undo is a step the app made, and what it leaves may go live.
     expect(await door(undone)).toMatchObject({ allowed: true });
     expect(raised.commit).not.toBe(undone);
+  });
+
+  it("keeps later work on a shared file where git can: only the step that brought it in is reverted", async () => {
+    const lines = (first: string, last: string) => [first, ...Array.from({ length: 20 }, (_, at) => `- line ${at}`), last, ""].join("\n");
+    moveIntegration({ "PLAN.md": lines("- a", "- z") });
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
+    const raised = appMerge({ ...cap(2000), "PLAN.md": lines("- a, raised", "- z") });
+    const later = appMerge({ "PLAN.md": lines("- a, raised", "- z, later") });
+    await ask();
+    const [question] = mainDoorQuestions();
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+    const undone = applyRequestedReverts(PROJECT, { mode: "real" })!;
+    expect(fileAt(undone, CAPS)).toBe(fileAt(main(), CAPS));
+    expect(fileAt(undone, "PLAN.md")).toBe(lines("- a", "- z, later").trimEnd());
+    expect(git(shared(), "log", "-1", "--format=%B", undone)).toContain(`Undone: ${raised.commit.slice(0, 12)} (${raised.id})`);
+    expect(git(shared(), "log", "-1", "--format=%B", undone)).not.toContain(later.id);
+    expect(await door(undone)).toMatchObject({ allowed: true });
   });
 
   it("is open to the operator, which may send work back", async () => {
@@ -379,6 +503,12 @@ describe("what stops the merge itself", () => {
     ["lib/AGENTS.ts", false],
     ["lib/scripts/run.ts", false]
   ])("%s: %s", (path, atMerge) => {
-    expect(takesEffectAtMerge({ path })).toBe(atMerge);
+    expect(takesEffectAtMerge({ path, key: `place:${path}` })).toBe(atMerge);
+  });
+
+  it("a secret in the code, and a file that could not be read, wherever they are: pushing rf/integration publishes them", () => {
+    for (const key of ["secret:lib/config.ts", "unread:lib/a.ts", "unread:change"]) expect(takesEffectAtMerge({ path: "lib/config.ts", key })).toBe(true);
+    // Look-alikes of the keys.
+    for (const key of ["secrets:lib/config.ts", "place:lib/secret.ts", "limit:lib/unread.ts"]) expect(takesEffectAtMerge({ path: "lib/config.ts", key })).toBe(false);
   });
 });

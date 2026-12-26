@@ -10,16 +10,20 @@
  * judged as only stricter or deciding the same. Anything that cannot be read or judged means no.
  */
 import { createHash } from "node:crypto";
+import { lstatSync } from "node:fs";
+import { resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
-import { runGit } from "@/lib/git-runtime";
+import { findMergeOverrides, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createAttentionItem,
+  getAttentionItem,
   getParentRepositoryByProjectId,
   getSystemSettings,
   listAllProjects,
@@ -36,7 +40,7 @@ import type { AttentionItem, DecisionAction } from "@/lib/types";
 
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
-import { answeredFingerprints, describeMustAsk, mustAskRule, ownSecrets } from "./gate";
+import { allowedFingerprints, answeredFingerprints, describeMustAsk, mustAskRule, ownSecrets } from "./gate";
 import { MUST_ASK_ITEMS } from "./items";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
 import type { ReadGit } from "./read";
@@ -127,6 +131,31 @@ async function openEffects(projectId: string, git: Git, from: string, to: string
   }
 }
 
+/**
+ * Why the checkout's history cannot be trusted, or undefined when it can: a graft or shallow list changes which parents
+ * git reports, and an alternate object store can lend it objects the app never wrote. The app writes none of them.
+ * In the mock mode git is not run at all.
+ */
+function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?: Git }): string | undefined {
+  if (deps.git || resolveGitMode(deps.mode) === "mock") return undefined;
+  const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
+  const found = findMergeOverrides({ projectId, cwd, mode: deps.mode });
+  if (!found.ok) return `The project's checkout could not be checked for rewritten history: ${found.reason}.`;
+  if (found.found.some((path) => /(?:^|\/)(?:info\/grafts|shallow)$/.test(path))) return "The project's checkout has a graft or shallow list, which changes the history git reports.";
+  const alternates = runGit({ projectId, cwd, args: ["rev-parse", "--git-path", "objects/info/alternates"], mode: deps.mode, timeoutMs: GIT_TIMEOUT_MS });
+  if (!alternates.ok) return "The project's checkout could not be checked for borrowed objects.";
+  try {
+    const file = lstatSync(resolve(cwd, alternates.value.stdout.replace(/\n$/, "")));
+    if (!file.isFile() || file.size > 0) return "The project's checkout borrows objects from another store, which the app did not write.";
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "The project's checkout could not be checked for borrowed objects.";
+  }
+  return undefined;
+}
+
+/** What a yes to a change from `main` to `tip` that could not be read is for: exactly that range. */
+export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
+
 /** Merge commits the app made into rf/integration, and the reverts it made there. */
 function madeByApp(projectId: string): Set<string> {
   const made = new Set(listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.status === "merged" && session.integrationState.mergedCommit ? [session.integrationState.mergedCommit] : [])));
@@ -135,20 +164,26 @@ function madeByApp(projectId: string): Set<string> {
 }
 
 /**
- * Whether `main` may be moved to `commit`, for the updates builder (B11), and why not. All of these must hold: the commit
- * is a full id that exists, on rf/integration, with `main` on its first-parent line within MAX_STEPS (so the move is a
- * fast-forward and never forced); every step on that line is a merge the app made or a revert it made; and the change
- * from `main` to it does nothing on the must-ask list that no person allowed. Anything that cannot be read or judged
- * means no. It does not look at the checks or GitHub's CI: the caller does.
+ * Whether `main` may be moved to `commit`, for the updates builder (B11), and why not. `main` is the commit main is at on
+ * GitHub, as the caller read it from GitHub itself: the shared checkout's `origin/<default>` is a ref the project's agents
+ * can write, and a later one there would take steps out of what is judged. All of these must hold: the commit is a full
+ * id that exists, on rf/integration, with `main` on its first-parent line within MAX_STEPS (so the move is a fast-forward
+ * and never forced); the checkout has no grafts, shallow list or alternate object store, which could hide or forge steps;
+ * every step on that line is a merge the app made or a revert it made; and the change from `main` to it does nothing on
+ * the must-ask list that no person allowed. Anything that cannot be read or judged means no. It does not look at the
+ * checks or GitHub's CI: the caller does.
  */
-export async function mayGoToMain(input: { projectId: string; commit: string; main?: string }, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict> {
+export async function mayGoToMain(input: { projectId: string; commit: string; main: string }, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict> {
   const { projectId, commit } = input;
   const no = (reason: string, main?: string): MainDoorVerdict => ({ allowed: false, reasons: [reason], open: [], commit, ...(main ? { main } : {}) });
   try {
     if (!OBJECT_ID.test(commit)) return no("It is not a full commit id.");
+    if (typeof input.main !== "string" || !OBJECT_ID.test(input.main)) return no("The commit main is at on GitHub was not given as a full commit id.");
     const git = deps.git ?? gitFor(projectId, deps.mode);
-    const main = input.main === undefined ? mainOf(projectId, git) : OBJECT_ID.test(input.main) ? objectId(git, input.main) : undefined;
-    if (!main) return no("The commit main is at could not be read.");
+    const main = objectId(git, input.main);
+    if (main !== input.main) return no("The commit main is at could not be read in the project's checkout.");
+    const rewritten = historyRewrites(projectId, deps);
+    if (rewritten) return no(rewritten, main);
     if (objectId(git, commit) !== commit) return no("The commit is not in the project's checkout.", main);
     if (commit === main) return { allowed: true, reasons: [], open: [], commit, main };
     const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
@@ -159,7 +194,11 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const strange = steps.filter((step) => !made.has(step));
     const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge or revert the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
     const open = await openEffects(projectId, git, main, commit);
-    if (!open) return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
+    if (!open) {
+      // Only a person's yes to exactly this range, unread, lets it pass.
+      if (allowedFingerprints(projectId).has(unreadFingerprint(main, commit))) return { allowed: reasons.length === 0, reasons, open: [], commit, main };
+      return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
+    }
     reasons.push(...[...new Set(open.map(({ what }) => redactText(what)))].map((what) => `Waits for the owner's yes: ${what}`));
     return { allowed: reasons.length === 0, reasons, open, commit, main };
   } catch (error) {
@@ -168,10 +207,12 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
   }
 }
 
-/** The newest commit on rf/integration's first-parent line that may go to `main`; undefined when there is none beyond `main`. */
-export async function newestForMain(projectId: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
+/**
+ * The newest commit on rf/integration's first-parent line that may go to `main` (as read from GitHub, see `mayGoToMain`);
+ * undefined when there is none beyond it.
+ */
+export async function newestForMain(projectId: string, main: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
   const git = deps.git ?? gitFor(projectId, deps.mode);
-  const main = mainOf(projectId, git);
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   const steps = main && tip ? firstParentSteps(git, main, tip) : undefined;
   for (const step of [...(steps ?? [])].reverse()) {
@@ -247,8 +288,8 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   const unread = !steps || !files || !open;
   const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[] }>();
   if (unread) {
-    const fingerprint = createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
-    groups.set("unread", { culprits: [], effects: [{ item: "rules", key: "unread:main", what: `The app could not read all of what ${INTEGRATION_BRANCH} changes since main, so it cannot tell whether it does something that needs you.`, fingerprint }] });
+    // Which merge brought it in is not known: an undo takes out all of them.
+    groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: "unread:main", what: `The app could not read all of what ${INTEGRATION_BRANCH} changes since main (up to ${tip.slice(0, 12)}), so it cannot tell whether it does something that needs you.`, fingerprint: unreadFingerprint(main, tip) }] });
   } else {
     for (const effect of open) {
       const culprits = steps.filter((step) => (effect.path ? files.get(step)!.includes(effect.path) : true));
@@ -259,12 +300,19 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
     }
   }
   const keys = new Set<string>();
+  // An undo the owner asked for comes first: what it is for is not asked about again meanwhile.
+  const pending = new Set(readReverts(projectId).flatMap(({ decisionId }) => (getAttentionItem(decisionId)?.decision?.mustAsk ?? []).map(({ fingerprint }) => fingerprint)));
   for (const { effects, culprits } of groups.values()) {
+    if (effects.some(({ fingerprint }) => pending.has(fingerprint))) continue;
     // The merges are part of it: the same effect brought in again, after an undo, is asked about again.
-    const key = `must-ask:main:${createHash("sha256").update(JSON.stringify([effects.map(({ fingerprint }) => fingerprint).sort(), culprits])).digest("hex").slice(0, 32)}`;
+    const base = `must-ask:main:${createHash("sha256").update(JSON.stringify([effects.map(({ fingerprint }) => fingerprint).sort(), culprits])).digest("hex").slice(0, 32)}`;
+    // The same group again after its question was withdrawn or answered is a new question, never none.
+    const { latest, nextKey } = latestQuestion(projectId, base);
+    const key = latest?.status === "open" ? latest.decision!.dedupeKey : nextKey;
     keys.add(key);
     const sessions = sessionsOf(projectId, culprits);
-    const undo = !unread && files ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
+    const found = files ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
+    const undo = found?.steps.length ? found : undefined;
     const later = undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [];
     const refused = refusedBefore(projectId, effects);
     const brought = culprits.length ? `Brought in by ${culprits.map((step) => { const id = sessionsOf(projectId, [step])[0]; return id ? `${id} (merge ${step.slice(0, 12)})` : `commit ${step.slice(0, 12)}`; }).join(", ")}.` : "";
@@ -273,7 +321,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
       dedupeKey: key,
       title: `Needs your yes before it goes live (${MUST_ASK_ITEMS[effects[0].item]}): ${sessions.length ? sessions.join(", ") : "combined work"}`,
       question: `Work combined into ${INTEGRATION_BRANCH} would do something you asked to decide yourself. It waits there: neither it nor anything combined after it goes to main or live until you answer. Should it go live?`,
-      context: [describeMustAsk(effects), brought, refused, later.length ? `Undoing it also takes out later work that changed the same files: ${later.join(", ")}. That work can be done again.` : "", "You are asked about this once a day, with everything that waits then."].filter(Boolean).join("\n\n"),
+      context: [describeMustAsk(effects), brought, refused, later.length ? `Undoing it also takes out later work that changed the same files, where git cannot keep that work: ${later.join(", ")}. That work can be done again.` : "", "You are asked about this once a day, with everything that waits then."].filter(Boolean).join("\n\n"),
       options: [
         { id: "allow", label: "Allow it", description: "It may go to main and live. A later change of the same thing asks again." },
         ...(undo ? [{ id: "revert", label: "Undo it", description: `The app reverts this on ${INTEGRATION_BRANCH} with a commit of its own${later.length ? ", with the later work named above" : ""}.` }] : [])
@@ -375,21 +423,40 @@ function revertOne(projectId: string, git: Git, request: RevertRequest): { ok: t
   const steps = tip === main ? [] : firstParentSteps(git, main, tip);
   const files = steps && filesOfSteps(git, steps);
   if (!steps || !files) return { ok: false, reason: `The steps of ${INTEGRATION_BRANCH} since main could not be read.` };
-  const undo = revertSet(steps, files, { files: request.files, culprits: request.culprits.filter((step) => steps.includes(step)) });
-  if (!undo.steps.length) {
+  const culprits = request.culprits.filter((step) => steps.includes(step));
+  const closure = revertSet(steps, files, { files: request.files, culprits });
+  if (!closure.steps.length) {
     logger.info("nothing left to undo", { projectId, decisionId: request.decisionId });
     return { ok: true };
   }
-  const changes = new Map<string, Entry | null>();
-  for (const [file, step] of undo.files) {
-    const listed = git.text(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", `${step}^1`, "--", file]);
-    if (listed === undefined) return { ok: false, reason: `A file of the undone work could not be read: ${redactText(file)}.` };
-    const entry = parseEntries(listed).find(({ name }) => name === file);
-    changes.set(file, entry ?? null);
-  }
   const before = git.text(["rev-parse", "--verify", `${tip}^{tree}`])?.trim();
-  const tree = before && rebuild(git, before, "", changes);
-  if (!tree) return { ok: false, reason: "The undone tree could not be written." };
+  if (!before) return { ok: false, reason: `${INTEGRATION_BRANCH} could not be read.` };
+  // First as git reverts: only the steps that brought the effect in, later work kept where it does not clash.
+  const direct = steps.filter((step) => culprits.includes(step) || (files.get(step) ?? []).some((file) => request.files.includes(file)));
+  const narrow = revertedInPlace(projectId, git, tip, direct, main, request.files);
+  let undo: { steps: string[] };
+  let tree: string | undefined;
+  if (narrow) {
+    undo = { steps: direct };
+    tree = narrow;
+  } else {
+    undo = closure;
+    const changes = new Map<string, Entry | null>();
+    for (const [file, step] of closure.files) {
+      const listed = git.text(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", `${step}^1`, "--", file]);
+      if (listed === undefined) return { ok: false, reason: `A file of the undone work could not be read: ${redactText(file)}.` };
+      const entry = parseEntries(listed).find(({ name }) => name === file);
+      changes.set(file, entry ?? null);
+    }
+    tree = rebuild(git, before, "", changes);
+    if (!tree) return { ok: false, reason: "The undone tree could not be written." };
+    // Every file put back is as it was before the first undone step that changed it, nothing lost on the way.
+    for (const [file, entry] of changes) {
+      const listed = git.text(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", tree, "--", file]);
+      const now = listed === undefined ? undefined : (parseEntries(listed).find(({ name }) => name === file) ?? null);
+      if (now === undefined || (now?.id ?? null) !== (entry?.id ?? null) || (now?.mode ?? null) !== (entry?.mode ?? null)) return { ok: false, reason: `The undo would not have put ${redactText(file)} back.` };
+    }
+  }
   // The undone steps left nothing behind, as when a later one took the change back.
   if (tree === before) return { ok: true };
   const sessions = sessionsOf(projectId, undo.steps);
@@ -414,7 +481,7 @@ function revertOne(projectId: string, git: Git, request: RevertRequest): { ok: t
       projectId,
       severity: "info",
       title: `Work taken out of ${INTEGRATION_BRANCH}: ${sessions.join(", ")}`,
-      detail: `You said something should not go live, so the app reverted it on ${INTEGRATION_BRANCH} (commit ${commit.slice(0, 12)}), together with later work that changed the same files. The sessions' own branches are unchanged.`,
+      detail: `You said something should not go live, so the app reverted it on ${INTEGRATION_BRANCH} (commit ${commit.slice(0, 12)})${undo.steps.length > direct.length ? ", together with later work that changed the same files" : ""}. The sessions' own branches are unchanged.`,
       recommendation: "File the later work again if it is still wanted."
     });
   }
@@ -437,6 +504,29 @@ function parseEntries(listed: string): Entry[] {
       const match = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40,64})\t(.+)$/s.exec(line);
       return match ? [{ mode: match[1], type: match[2], id: match[3], name: match[4] }] : [];
     });
+}
+
+/**
+ * The tree of `tip` with each of `steps` reverted as git does it, newest first, by a three-way merge of its change taken
+ * back; undefined when one clashes with later work, git failed, the checkout has settings that change how files combine,
+ * or the rejected files would not be as on `main` afterwards. Then the whole files are put back instead.
+ */
+function revertedInPlace(projectId: string, git: Git, tip: string, steps: readonly string[], main: string, rejected: readonly string[]): string | undefined {
+  if (!steps.length) return undefined;
+  const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
+  const overrides = findMergeOverrides({ projectId, cwd });
+  if (!overrides.ok || overrides.found.length) return undefined;
+  let at = tip;
+  let tree: string | undefined;
+  for (const step of [...steps].reverse()) {
+    const merged = git.text(["-c", "merge.renames=false", "merge-tree", "--write-tree", "--no-messages", `--merge-base=${step}`, at, `${step}^1`]);
+    tree = merged?.split("\n")[0]?.trim();
+    if (!tree || !OBJECT_ID.test(tree)) return undefined;
+    at = git.text([...IDENTITY, "commit-tree", "--no-gpg-sign", tree, "-p", at, "-m", "undo step"])?.trim() ?? "";
+    if (!OBJECT_ID.test(at)) return undefined;
+  }
+  const still = rejected.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", main, at, "--", ...rejected]) : "";
+  return still === "" ? tree : undefined;
 }
 
 /** `tree` with the files in `changes` (paths below `prefix`) set to an entry or removed. Undefined when git failed. */

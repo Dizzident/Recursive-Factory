@@ -16,7 +16,9 @@ import type { ProfileItem } from "@/lib/developer-profile";
 import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, isHandedBack } from "@/lib/integration-state";
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
-import { openMustAsk } from "@/lib/must-ask/gate";
+import type { MustAskEffect } from "@/lib/must-ask/effects";
+import { allowedFingerprints, describeMustAsk, mustAskRule, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, ownersToSettle, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
@@ -808,7 +810,7 @@ export async function concludeFinishedTurn(
   /** `fromPoints`: the reason only repeats what the owners said. */
   /** Work whose files cannot be told counts. */
   const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
-  const askForDecision = async (reason: string, ruleId: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
+  const askForDecision = async (reason: string, ruleId: string, more: string, fromPoints = false, mustAsk: MustAskEffect[] = []): Promise<FinishedWorkResult> => {
     const reviewed = await record();
     if (!reviewed) return moveOn();
     takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
@@ -822,9 +824,10 @@ export async function concludeFinishedTurn(
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
-      title: `Review finished work: ${title}`,
-      question: "The agent says it has finished. Do you want to accept its work?",
-      context,
+      title: mustAsk.length ? `Needs your yes (${MUST_ASK_ITEMS[mustAsk[0].item]}): ${title}` : `Review finished work: ${title}`,
+      question: mustAsk.length ? "Accepting this finished work publishes its branch on GitHub, and it holds something you asked to decide yourself. Should it go ahead?" : "The agent says it has finished. Do you want to accept its work?",
+      ...(mustAsk.length ? { mustAsk } : {}),
+      context: mustAsk.length ? `${describeMustAsk(mustAsk)}\n\n${context}` : context,
       options: acceptOptions(),
       ruleId,
       link,
@@ -866,8 +869,10 @@ export async function concludeFinishedTurn(
     }
   }
 
-  // What it does on the must-ask list is asked at the merge or at the door to main (B8, decision 0062), never here.
-  if (inspection.commitsAhead > 0 && review.status === "approved") await settleMustAsk(getSessionById(sessionId)!, inspection, review, deps);
+  // What it does on the must-ask list is asked at the merge or at the door to main (B8, decision 0062), except what is out
+  // once its branch is pushed, which accepting it does: a secret in the code, or a file that could not be read.
+  const published = inspection.commitsAhead > 0 && review.status !== "changes_requested" ? await mustAskBeforeAcceptance(getSessionById(sessionId)!, inspection, review, deps) : [];
+  if (published.length) return askForDecision("It holds something that is out as soon as its branch is pushed to GitHub, which accepting it does.", mustAskRule(published), review.status === "none" ? "" : describeOwnerDecisions(review.decisions), false, published);
   profile = await checkDeveloperProfile(getSessionById(sessionId)!, inspection, deps);
 
   let ownerNote = "";
@@ -1109,23 +1114,34 @@ export async function concludeFinishedTurn(
 }
 
 /**
- * The owners may settle a change to an approval rule on the commit they judged (decision 0057, settle.ts): it is then on the
- * day's list, and counts as settled wherever the very same effect comes up, at the merge or at the door to main. Nothing
- * is asked here either way. Measured on the commit the checks ran on.
+ * What on the must-ask list this work does that is out as soon as its branch is pushed (`takesEffectWhenPushed`), with no
+ * person's yes: it is asked now, before the work can be accepted. Everything else is asked at the merge or at the door
+ * to main. The owners may also settle a change to an approval rule here, on the commit they judged (decision 0057,
+ * settle.ts); that counts once they settle it again on the exact merge. Measured on the commit the checks ran on; any
+ * other counts as a change that cannot be read.
  */
-async function settleMustAsk(session: Session, inspection: CheckoutInspection, review: Extract<OwnerGateResult, { status: "approved" }>, deps: FinishedWorkDeps): Promise<void> {
+async function mustAskBeforeAcceptance(session: Session, inspection: CheckoutInspection, review: OwnerGateResult, deps: FinishedWorkDeps): Promise<MustAskEffect[]> {
   const runner = deps.runner ?? defaultCheckoutRunner;
+  let judged = review.status === "none" ? undefined : review.judged;
   try {
-    const judged = review.judged ?? (await readJudgedChange(session.id, runner));
-    if (!judged || judged.commit !== inspection.commit) return;
-    const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
-    const change = { from: judged.from, to: judged.commit };
-    const mustAsk = await openMustAsk(session, git, change);
-    const question = mustAsk.length ? await settleQuestion(session, git, change) : undefined;
-    if (question) leftForOwner({ session, mustAsk, question, owners: ownersToSettle(session.projectId, question.files), decisions: review.decisions, where: "Finished work" });
+    judged ??= await readJudgedChange(session.id, runner);
   } catch (error) {
-    logger.warn("could not let the owners settle a change to an approval rule", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    logger.warn("could not tell which commits finished work consists of", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
   }
+  const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
+  const change = judged && judged.commit === inspection.commit ? { from: judged.from, to: judged.commit } : undefined;
+  const mustAsk = await openMustAsk(session, git, change);
+  if (mustAsk.length && change && review.status === "approved") {
+    try {
+      const question = await settleQuestion(session, git, change);
+      if (question) leftForOwner({ session, mustAsk, question, owners: ownersToSettle(session.projectId, question.files), decisions: review.decisions, where: "Finished work" });
+    } catch (error) {
+      logger.warn("could not let the owners settle a change to an approval rule", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    }
+  }
+  // Only a person's yes counts for these.
+  const answered = allowedFingerprints(session.projectId);
+  return mustAsk.filter((effect) => takesEffectWhenPushed(effect) && !answered.has(effect.fingerprint));
 }
 
 /** Whether an earlier acceptance of this session counts for this turn's commit; undefined when there is none. */

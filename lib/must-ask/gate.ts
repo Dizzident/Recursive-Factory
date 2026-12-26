@@ -29,7 +29,7 @@ export function ownSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
 }
 
 /** What this change would do that needs the owner and has no person's yes yet. A change that cannot be read is such a thing itself. */
-export async function openMustAsk(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string } | undefined): Promise<MustAskEffect[]> {
+export async function openMustAsk(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string } | undefined, options: { /** Only a person's yes takes an effect away, not the owners' settlement. */ personOnly?: boolean } = {}): Promise<MustAskEffect[]> {
   let effects: MustAskEffect[] | undefined;
   try {
     const files = change && (await readChangedFiles(git, change.from, change.to));
@@ -46,7 +46,7 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
       fingerprint: createHash("sha256").update(JSON.stringify(["unread", session.id, change ? [change.from, change.tree ?? change.to] : (getSessionById(session.id)?.agentTurn?.endedAt ?? null)])).digest("hex").slice(0, 32)
     }
   ];
-  const answered = answeredFingerprints(session.projectId);
+  const answered = options.personOnly ? allowedFingerprints(session.projectId) : answeredFingerprints(session.projectId);
   const open = effects.filter(({ fingerprint }) => !answered.has(fingerprint));
   logger.info("change checked against the must-ask list", { projectId: session.projectId, sessionId: session.id, effects: effects.map(({ key }) => key), open: open.length });
   return open;
@@ -65,12 +65,22 @@ const AUDIT_DEPTH = 5000;
 
 /**
  * Every effect a person said yes to, and every one the owners settled (settle.ts, recorded with the fingerprints of what
- * they settled, lib/autonomy/skipped-questions.ts), in this project.
+ * they settled, lib/autonomy/skipped-questions.ts), in this project. The owners settle an effect only when they did so
+ * twice for one session: on the finished work and again on its exact merge (decision 0057).
  */
 export function answeredFingerprints(projectId: string): Set<string> {
   const known = allowedFingerprints(projectId);
+  const stages = new Map<string, Set<string>>();
   for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) {
-    if (entry.ruleId === "owners_settled_rule") for (const fingerprint of entry.refs?.fingerprints?.split(",") ?? []) if (fingerprint) known.add(fingerprint);
+    const { where, sessionId, fingerprints } = entry.refs ?? {};
+    if (entry.ruleId !== "owners_settled_rule" || !sessionId || (where !== "Finished work" && where !== "Merge")) continue;
+    for (const fingerprint of fingerprints?.split(",") ?? []) {
+      if (!fingerprint) continue;
+      const seen = stages.get(`${sessionId}\0${fingerprint}`) ?? new Set<string>();
+      seen.add(where);
+      stages.set(`${sessionId}\0${fingerprint}`, seen);
+      if (seen.size === 2) known.add(fingerprint);
+    }
   }
   return known;
 }
@@ -98,11 +108,21 @@ const AT_MERGE: readonly RegExp[] = [
 /**
  * Whether an effect takes effect at the merge into rf/integration, so that it has to stop the merge itself. Everything
  * else takes effect only when it is deployed, and stops `main` and the deploys instead (main-door.ts). An effect without
- * a file, or with a name git had to quote, counts as one at the merge.
+ * a file, or with a name git had to quote, counts as one at the merge; so does what could not be read, and a secret in
+ * the code, which is out once rf/integration is pushed to GitHub (`takesEffectWhenPushed`).
  */
-export function takesEffectAtMerge(effect: Pick<MustAskEffect, "path">): boolean {
+export function takesEffectAtMerge(effect: Pick<MustAskEffect, "path" | "key">): boolean {
   const { path } = effect;
-  return !path || path.startsWith('"') || AT_MERGE.some((pattern) => pattern.test(path));
+  return !path || path.startsWith('"') || takesEffectWhenPushed(effect) || AT_MERGE.some((pattern) => pattern.test(path));
+}
+
+/**
+ * Whether an effect is out as soon as a branch with it is pushed to GitHub, where the repository may be public: a secret
+ * in the code, or a file that could not be read and might hold one. Finished work with such an effect is asked about
+ * before it is accepted, because accepting it pushes its branch (lib/session-lifecycle.ts).
+ */
+export function takesEffectWhenPushed(effect: Pick<MustAskEffect, "key">): boolean {
+  return /^(?:secret|unread):/.test(effect.key ?? "");
 }
 
 /** What a session keeps about its merges that were held, whatever happens to it next. */

@@ -12,9 +12,11 @@ vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await orig
 
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { getDb } from "@/lib/db/connection";
-import { listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { runIntegration } from "@/lib/integration";
+import { getSessionById, listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { mustAskEffects } from "@/lib/must-ask/effects";
-import { openMustAsk } from "@/lib/must-ask/gate";
+import { openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
 import { leftForOwner, parsePlaceVerdicts, settledByOwners, settleText } from "@/lib/must-ask/settle";
@@ -41,9 +43,11 @@ const all = (answer: Answer): Owners => ({ architect: answer, security: answer, 
 const SETTLED = all(says({ [ACCEPTANCE]: "stricter" }));
 
 /**
- * Whether the project's owner is still to be asked about this work: finished work asks nobody about it (decision 0062), so
- * that is whether what it does on the must-ask list is still open once the owners have looked, which the merge and the door
- * to main then ask. Also the question finished work raised for another reason, and what the owners were shown.
+ * Whether the project's owner is still to be asked about this work: finished work asks nobody about it (decision 0062), and
+ * the owners settle it only on the work and again on its exact merge. So a person accepts the work where it waits for
+ * one for another reason, it is merged with the same owners, and what it does on the must-ask list is looked at on the
+ * merge: still open there means the owner is asked. Also the question finished work raised, and what the owners were
+ * shown when it finished.
  */
 async function finish(files: Files, owners: Owners, prepare?: (id: string) => void) {
   const work = finishedSession({ files });
@@ -51,11 +55,21 @@ async function finish(files: Files, owners: Owners, prepare?: (id: string) => vo
   const fake = fakeOwners(owners);
   await evaluateFinishedSession(work.id, { runner: runner(), owner: { oneShot: fake.oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
   const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
-  expect(question?.decision!.mustAsk ?? []).toEqual([]);
+  const prompts = fake.reviews.map(({ prompt }) => prompt);
+  // Only what is out once the branch is pushed is asked about when the work finishes.
+  if (question?.decision!.mustAsk?.length) {
+    expect(question.decision.mustAsk.every((effect) => takesEffectWhenPushed(effect))).toBe(true);
+    return { id: work.id, asksOwner: true, question, prompts };
+  }
+  if (question?.decision?.action.type === "accept_work") expect((await answerDecision({ itemId: question.id, user: { id: "u-admin" }, optionId: "accept" })).ok).toBe(true);
+  const main = git(shared(), "rev-parse", defaultBranch());
   handOver();
+  await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fake.oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+  // The merge may still be held for a person because it changes a protected file; held for the owner's yes is asking.
+  const heldForOwner = listAttentionItems({ status: "open" }).some((item) => item.projectId === PROJECT && item.decision?.action.type === "integration_review" && item.decision.mustAsk?.length);
   const run = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
-  const open = await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") });
-  return { id: work.id, asksOwner: open.length > 0, question, prompts: fake.reviews.map(({ prompt }) => prompt) };
+  const open = await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: main, to: git(work.folder, "rev-parse", "HEAD") });
+  return { id: work.id, asksOwner: heldForOwner || open.length > 0, question, prompts };
 }
 const listed = () => listAttentionItems({ status: "open" }).filter(({ title }) => title.startsWith("Changes to approval rules the owners settled on "));
 const recorded = () => listAutopilotAudit(PROJECT, 500).filter(({ ruleId }) => ruleId === "owners_settled_rule");
@@ -80,7 +94,9 @@ describe("every owner says that a rule is only stricter", () => {
     expect(listed()).toHaveLength(1);
     const { detail } = listed()[0];
     for (const part of [`Finished work of ${id}, commit `, "which finished work the app accepts without asking", ACCEPTANCE, "Security: ", "Architect: ", "Quality Manager: ", "only stricter (One more check"]) expect(detail).toContain(part);
-    expect(recorded()).toMatchObject([{ kind: "automatic", refs: { sessionId: id } }]);
+    // On the work and again on its merge.
+    expect(detail).toContain(`Merge of ${id}, commit `);
+    expect(recorded().map(({ refs }) => refs?.where).sort()).toEqual(["Finished work", "Merge"]);
   });
 
   it("or that it decides the same", async () => {

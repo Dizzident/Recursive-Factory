@@ -14,6 +14,7 @@ import { getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mo
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import { settleWeakeningByOwners } from "@/lib/playbooks/owner-review";
 import { decideWeakening, onlyForOwners } from "@/lib/playbooks/weakening-clearance";
+import { ownerAnswered } from "@/lib/workflows/steps/delivery";
 import type { DocumentFinding, WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
@@ -195,5 +196,21 @@ describe("from the agent's last message to the owner's daily list, with real git
     const id = await finish(loosening("exploitable"));
     expect(getSessionById(id)!.status).toBe("executing");
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).some(({ title }) => title.startsWith("Loosened rules the owners settled on "))).toBe(false);
+  });
+});
+
+describe("an owner who did not answer", () => {
+  it.each<[string, Parameters<typeof ownerAnswered>[0], boolean]>([
+    ["a review that gave its answer", { status: "done", outcome: "pass" }, true],
+    ["a review that was not needed", { status: "skipped", skip: "not_needed" }, true],
+    ["an owner the project does not have", { status: "skipped", skip: "unavailable" }, true],
+    ["a review that was blocked", { status: "skipped", skip: "blocked" }, false],
+    ["a review that was cancelled", { status: "skipped", skip: "cancelled" }, false],
+    ["a review that failed", { status: "done", outcome: "failed" }, false],
+    ["a review still running", { status: "running" }, false],
+    ["a review still waiting", { status: "waiting" }, false],
+    ["no state at all", undefined, false]
+  ])("%s: %s", (_name, state, answered) => {
+    expect(ownerAnswered(state)).toBe(answered);
   });
 });

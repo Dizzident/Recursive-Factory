@@ -101,7 +101,10 @@ export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readon
   return files.flatMap((file) =>
     checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone.flat()).map(({ rule, item, about, what, state, fingerprint, settle }) => {
       const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
-      return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
+      // A check that names no place in the file says only what was added: the whole file stands for where it was added,
+      // so that a yes does not count for the same lines put elsewhere in it (decision 0062).
+      const where = about ? [] : [file.after?.id ?? file.after?.text ?? null];
+      return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state, ...where])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
     })
   );
 }

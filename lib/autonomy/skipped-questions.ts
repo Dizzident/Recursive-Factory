@@ -43,7 +43,7 @@ export function noteSkippedQuestion(input: { projectId: string; name: string; in
 }
 
 /** Security judged flagged lines of security documents as not weakening, so the word match did not ask a person. */
-export function recordClearedWeakening(input: { projectId: string; sessionId: string; where: "Plan" | "Finished work"; cleared: ReadonlyArray<{ file: string; lines: readonly string[]; reason: string }> }): void {
+export function recordClearedWeakening(input: { projectId: string; sessionId: string; where: "Plan" | "Finished work" | "Merge"; cleared: ReadonlyArray<{ file: string; lines: readonly string[]; reason: string }> }): void {
   const { projectId, sessionId, where, cleared } = input;
   if (!cleared.length) return;
   // Redacted before every cut, so a cut cannot leave half a secret that no pattern recognises.
@@ -120,7 +120,7 @@ export function recordSettledByOwners(input: { projectId: string; sessionId: str
       recommendation: "Compare the named place before and after. If one lets something go on that was stopped before, have it reverted and tell the operator."
     });
     if (!listAttentionItems({ projectIds: [projectId], status: "open" }).some(({ title, detail }) => title.startsWith(`${name} on `) && detail.includes(entry))) return false;
-    recordAutopilotEvent({ projectId, ruleId, kind: "automatic", summary: `The owners settled a change to an approval rule in the ${where.toLowerCase()} of ${sessionId}`, outcome: entry.slice(2), refs: { sessionId, commit, settled: id, ...(input.fingerprints?.length ? { fingerprints: input.fingerprints.join(",") } : {}) } });
+    recordAutopilotEvent({ projectId, ruleId, kind: "automatic", summary: `The owners settled a change to an approval rule in the ${where.toLowerCase()} of ${sessionId}`, outcome: entry.slice(2), refs: { sessionId, commit, settled: id, where, ...(input.fingerprints?.length ? { fingerprints: input.fingerprints.join(",") } : {}) } });
     return known();
   } catch (error) {
     logger.error("could not list a change the owners settled", { projectId, sessionId, error: serializeError(error) });

@@ -43,7 +43,7 @@ import type { Account, Question, SettingsScenario, StaleScenario, WorkflowEdit }
 import { compared } from "./outcomes";
 import type { Observed } from "./outcomes";
 import { fakeOwners } from "./owners";
-import { admitOperator, commit, finishedSession, freshProject, handOver, integrationTip, moveIntegration, repository, runner } from "./repository";
+import { admitOperator, commit, finishedSession, freshProject, handOver, integrationTip, mainTip, moveIntegration, repository, runner } from "./repository";
 
 const ACCOUNTS: Record<Account, { id: string; role: UserRole }> = {
   "an administrator": { id: "u-admin", role: "admin" },
@@ -119,7 +119,7 @@ async function raise(question: Question): Promise<Raised> {
     await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: agentStart as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
     expect(getSessionById(sessionId)!.integrationState!.status).toBe("merged");
     const tip = integrationTip()!;
-    const door = async () => (await mayGoToMain({ projectId: PROJECT, commit: tip }, { mode: "real" })).allowed;
+    const door = async () => (await mayGoToMain({ projectId: PROJECT, commit: tip, main: mainTip() }, { mode: "real" })).allowed;
     expect(await door()).toBe(false);
     await raiseMainDoorQuestions(new Date(), { mode: "real" });
     return { item: only(), yes: "allow", no: "revert", sessionId, took: door };

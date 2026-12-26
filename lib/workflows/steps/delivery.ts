@@ -16,7 +16,7 @@ import { listThread } from "@/lib/workflows/thread";
 import { ancestorsOf } from "@/lib/workflows/validate";
 import type { DeliveryBag } from "@/lib/workflows/delivery";
 import type { StepContext, StepHandler, StepResult } from "@/lib/workflows/engine";
-import type { StepDefinition, ThreadMessage } from "@/lib/workflows/types";
+import type { StepDefinition, StepState, ThreadMessage } from "@/lib/workflows/types";
 import type { JudgedChange, Session } from "@/lib/types";
 
 /** An unexpected error fails the step and is rethrown to whoever called into the pipeline. */
@@ -277,6 +277,16 @@ function sameJudged(judged: ReadonlyArray<JudgedChange | undefined>): JudgedChan
   return first && judged.every((other) => other?.commit === first.commit && other.tree === first.tree && other.from === first.from) ? first : undefined;
 }
 
+/**
+ * Whether an owner review step gave its owner's answer, or was not needed: one that was blocked, cancelled, failed or has
+ * not finished is an owner who did not answer, so the owners settle no loosening (policy.md section 7).
+ */
+export function ownerAnswered(state: Pick<StepState, "status" | "skip" | "outcome"> | undefined): boolean {
+  if (!state) return false;
+  if (state.status === "skipped") return state.skip === "not_needed" || state.skip === "unavailable";
+  return state.status === "done" && state.outcome !== "failed";
+}
+
 export const acceptance = guarded(async (context, bag) => {
   const { run, step, deps } = context;
   const sessionId = run.subject.sessionId!;
@@ -293,6 +303,8 @@ export const acceptance = guarded(async (context, bag) => {
   let unreadable = false;
   // Whether every review read a change that does nothing on the must-ask list that no person answered.
   let mustAskFree = true;
+  // Whether every owner review upstream gave its answer: one that was blocked, cancelled or failed is an owner who did not.
+  let everyOwnerAnswered = true;
   // What each owner step judged; the reviews only count as approval of one commit when all judged the same.
   const judged: Array<JudgedChange | undefined> = [];
   // Where "*others" stands in for the Quality Manager, a blocked or cancelled one leaves it unasked too.
@@ -302,6 +314,7 @@ export const acceptance = guarded(async (context, bag) => {
     if (data?.decisions?.length) judged.push(data.judged);
     if (data?.decisions?.length && data.mustAskFree !== true) mustAskFree = false;
     unreadable ||= Boolean(data?.unreadable);
+    if (!ownerAnswered(review.state)) everyOwnerAnswered = false;
     decisions.push(...(data?.decisions ?? []));
     data?.files?.forEach((file) => files.add(file));
     // A review that crashed or ran out of budget is never an approval; nor is a UX or Quality review that was blocked or
@@ -318,7 +331,7 @@ export const acceptance = guarded(async (context, bag) => {
   // The owners settle a loosening Security judged not exploitable when none of them disagrees (policy.md section 7), and
   // only about one commit that every review judged.
   const one = sameJudged(judged);
-  if (!unreadable) settleWeakeningByOwners(decisions, { projectId: run.projectId, sessionId, where: "Finished work", commit: one?.commit, mustAskFree: mustAskFree && Boolean(one) });
+  if (!unreadable && everyOwnerAnswered) settleWeakeningByOwners(decisions, { projectId: run.projectId, sessionId, where: "Finished work", commit: one?.commit, mustAskFree: mustAskFree && Boolean(one) });
   const review: OwnerGateResult = unreadable
     ? { status: "escalate", decisions: [], summary: "The app could not read what this work changed, so the owners could not review it.", recommendation: "Look at the session's branch yourself." }
     : decisions.length

@@ -274,7 +274,8 @@ export async function readSessionChange(sessionId: string, runner: GitRunner, mo
     const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
     const settle = await settleQuestion(session, git, { from: judged.from, to: judged.commit });
     // An unread change is an open effect itself (`unread:`), so this is false then.
-    const mustAskFree = (await openMustAsk(session, git, { from: judged.from, to: judged.commit })).length === 0;
+    // Only a person's yes counts here: an effect the owners settled is still on the list (policy.md section 7).
+    const mustAskFree = (await openMustAsk(session, git, { from: judged.from, to: judged.commit }, { personOnly: true })).length === 0;
     return { ...read, judged, mustAskFree, ...(baseTip ? { baseTip } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(settle ? { settle } : {}) };
   }
   return undefined;
@@ -452,7 +453,7 @@ export function settleWeakeningByOwners(decisions: OwnerDecisionSummary[], conte
     security.summary = `${security.summary} The owners could not settle the loosening themselves: it could not be put on your daily list.`;
     return;
   }
-  recordClearedWeakening({ projectId: context.projectId, sessionId: context.sessionId, where: "Finished work", cleared: security.ownersMaySettle!.cleared });
+  recordClearedWeakening({ projectId: context.projectId, sessionId: context.sessionId, where: context.where, cleared: security.ownersMaySettle!.cleared });
   logger.info("the owners settled a loosening Security judged not exploitable", { projectId: context.projectId, sessionId: context.sessionId, files });
   security.decision = "approve";
   security.settledWeakening = true;

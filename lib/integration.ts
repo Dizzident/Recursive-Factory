@@ -913,12 +913,14 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     const atMerge = mustAsk.filter((effect) => takesEffectAtMerge(effect));
     // The owners may settle some changes to the approval rules, and then on this very merge.
     const settle = mustAsk.length ? await settleQuestion(session, readMerge, { from: before, to: mergedCommit }) : undefined;
+    // For the owners' settling of a loosening only a person's yes counts, not their own settlement (policy.md section 7).
+    const mustAskFree = mustAsk.length === 0 && (await openMustAsk(session, readMerge, { from: before, to: mergedCommit, tree }, { personOnly: true })).length === 0;
     let review: MergeReview = { verdict: "pass" };
     try {
       if (!atMerge.length || settle || getSessionById(session.id)?.integrationState?.reacceptanceRequired) review = await reviewMergedChange({
         session,
         settle,
-        mustAskFree: mustAsk.length === 0,
+        mustAskFree,
         path,
         before,
         merged: mergedCommit,
