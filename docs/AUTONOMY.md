@@ -84,7 +84,7 @@ The scheduler job `ci_watch` queues a priority-95 task when GitHub CI fails on `
 - A failed start of an approved session is retried with the same delays.
 - A Claude usage-limit error (`lib/dispatch/usage-limit.ts`) pauses planning and starts until the stated reset time, else 30 minutes, and does not count against any task.
 
-**Rejected plans** (from a decision or the session page): the session is closed as failed with the reason, so it stops holding its areas; no reflection and no failure count. Its tasks return to the queue, held for 24 hours.
+**Rejected plans** (from a decision or the session page): the session is closed as failed with the reason, so it stops holding its areas; no reflection and no failure count. A rejection by a person reads "Rejected" (not "Failed") in the sessions list and on the session page. Its tasks return to the queue, held for 24 hours.
 
 **Waiting plans.** A plan that has waited more than 2 hours to start while it holds back more urgent work raises "Let it give way?" (`release_plan`). Nothing is closed without a yes; on a yes the session reads "Closed" and its tasks are queued again behind the urgent work (`decisions/0040-waiting-plans-give-way-on-yes.md`).
 

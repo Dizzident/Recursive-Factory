@@ -92,6 +92,7 @@ push      { "v":1, "id":"<subscribe id>", "push":"event", "offset":12, "at":"…
 | `subscribe` | replay the log from `fromOffset`, then push live events and state changes on the same connection |
 | `unsubscribe` | end a subscription |
 | `drain` / `undrain` | refuse new work and pause everything / cancel that |
+| `remove_temp` | delete the temp folders of a conversation that is not running or paused: runtime session id and project id, never a path |
 
 Errors have a `code` (`not_found`, `already_running`, `not_running`, `draining`, `execution_prompt_refused`,
 `pause_failed`, `invalid_request`, `protocol_mismatch`, …); the client maps them to `HostRequestError`.
@@ -138,6 +139,28 @@ log's length from `status`, subscribes from there and first sends a `history` fr
 total cost, auth mode label) on a heartbeat. "Load earlier messages" reconnects with a window 1000 events larger.
 Without `tail` the replay starts at 0. The route's sign-in, project and session ownership checks come before any of
 this. Replayed `exit` events are informational: only the frame with `final: true` ends the stream.
+
+## Private temp folders
+
+`lib/agent-host/temp-folders.ts`; decision `decisions/0054-private-temp-folders.md`. Each conversation's process gets
+`TMPDIR` set to its own folder, `/run/rft/<32 random hex>` (mode 0700, the project's user). `/run/rft` is 0711 and the
+host's own (root): project users pass through it and cannot list or change it. No compose volume is mounted at `/run`,
+so the folders are in the agent host container's own layer and the web app cannot see them (read from
+`docker-compose.yml`, not checked on a server). If the root is not as described, the record cannot be saved or the folder
+cannot be made, the conversation starts without `TMPDIR` and the host logs a warning.
+
+The host records each folder in `state.json` before making it, and reuses it when the conversation starts or resumes
+again. After each reconcile pass with a reachable host that is not draining, the app (`temp-cleanup.ts`) sends
+`remove_temp` for a conversation the host reports `exited` whose app session's row says completed or failed. A row that
+is missing or cannot be read keeps the folder, and the app logs it (a missing row once per folder per app process).
+`status` lists the recorded folders by ids (`tempFolders`); a host without the
+feature lists none, so an older host is never asked. The host refuses an unknown conversation, another project and a
+running or paused conversation; it removes in the background, one removal per folder at a time. The contents are deleted
+as the project's user (never uid or gid 0, which is refused); only the emptied folder is removed by the host itself, as
+root, with a non-recursive `rmdir`. After a failure it waits 10 minutes.
+
+After the host update, the operator checks that `/run/rft` in the agent host container is `drwx--x--x root` and that a
+finished session's folder disappears.
 
 ## Socket security
 
@@ -230,7 +253,7 @@ deploy script exists.
 
 Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access). The host updater (`HOST_UPDATER.md`) runs neither: it only reports that a newer version waits.
 
-**Both scripts** first run `scripts/exposure-guard.mjs`: a deploy that would open the app to more places than the owner approved stops before anything is built, and the app asks the owner (`decisions/0054-must-ask-by-effect.md`). It is given the very words the script then starts the containers with. It runs on the server and needs `node` there.
+**Both scripts** first run `scripts/exposure-guard.mjs`: a deploy that would open the app to more places than the owner approved stops before anything is built, and the app asks the owner (`decisions/0056-must-ask-by-effect.md`). It is given the very words the script then starts the containers with. It runs on the server and needs `node` there.
 
 **Web only** — `scripts/deploy-web.sh`: build, `docker compose up -d --no-deps --force-recreate app`, wait for the port,
 print the host status as the new app sees it. The host and every conversation keep running; the new app reconnects to

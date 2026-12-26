@@ -1238,6 +1238,16 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] it-960: added a regression test that the app's disk alert keeps one open item at 85, 95 and 96 percent (`tests/maintenance.test.ts`); the disk-alert prompt rule was not built, so playbooks can still raise duplicate disk items
 
+## it-925: rejected and stopped sessions are not "Failed" (s-1569, 2026-12-26)
+
+- [x] it-925: a plan a person rejected reads "Rejected" and a Stop from a question reads "Stopped" (badge, banner, Status filter), naming nobody; failure counts unchanged (`tests/session-end-reason.test.tsx`).
+- [ ] it-925 later (needs a person's approval, gate code): labels for owners' send-backs and interrupted planning with their backfill (`lib/autonomy/dispatcher.ts`), the two "Stop this work" descriptions in `lib/autonomy/finished-work.ts`, and the workflow summaries in `lib/workflows/steps/delivery.ts`.
+## it-865: private temp folder per agent conversation (s-1576, 2026-12-25)
+
+- [x] it-865 (1): `/run/rft` in the agent host and a private `TMPDIR` per conversation; accepted by the project owner at plan approval, 2026-12-25 19:09 UTC
+- [x] it-865 (2): removal after the session ends (its row says completed or failed; a missing or unreadable row keeps the folder), one removal per folder at a time and 10 minutes between a failure and the next try; accepted in the same approval
+- [ ] it-865, person (operator): update the agent host (`scripts/deploy-agent-host.sh`, then `scripts/deploy-web.sh`), then check on the server that `/run/rft` is `drwx--x--x root` and that a finished session's folder disappears. Not done by s-1576
+- [ ] it-865, not checked: the folder-ownership test that needs root (`it.skipIf(!isRoot)` in `tests/agent-host-temp-folders.test.ts`) and a real Claude CLI with this `TMPDIR`
 ## Account kinds and the operator's own account (built directly, 2026-12-25)
 
 - [x] Accounts are a person's, the operator's or a delegate's; `u-operator` cannot sign in and answers no question about going over the budget, changing the policy, or giving a playbook a larger budget or a more frequent schedule, and each decision answer and audit entry records the kind of account (data schema 33, `docs/decisions/0053-account-kinds.md`).
@@ -1245,10 +1255,13 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 ## The must-ask list, checked by effect (built directly, 2026-12-25)
 
-- [x] Finished work and merges that would do something on `docs/security/must-ask.md` wait for a person's yes; pushes, spending limits, data upgrades and deploys refuse it where it happens (`lib/must-ask/`, `scripts/exposure-guard.mjs`, decision 0054). The operator's yes never counts as a person's at the merge.
+- [x] Finished work and merges that would do something on `docs/security/must-ask.md` wait for a person's yes; pushes, spending limits, data upgrades and deploys refuse it where it happens (`lib/must-ask/`, `scripts/exposure-guard.mjs`, decision 0056). The operator's yes never counts as a person's at the merge.
 - [x] A playbook schedule that runs more often counts as spending more whatever cron fields it uses.
-- [ ] A spending limit for scheduled playbook runs: not built; the project owner decides (threat-model gap 98).
-- [ ] Asking a person less often when every reviewer approves: a later change, not built.
+- [ ] A spending limit for scheduled playbook runs: not built; the project owner decides (threat-model gap 101).
+- [x] All owners together, Security included, may settle a change that only makes one of six approval rules stricter or changes no decision; each one is on a daily list (`lib/must-ask/settle.ts`).
+- [x] The operator may accept work once after its merge was held; a second hold, a hard stop or the list takes a person (`mayReaccept`, `lib/must-ask/gate.ts`).
+- [ ] Held work that changes protected files combined on the owners' approval alone: not built; the project owner decides.
+- [ ] A real review with the new `placeVerdicts` field in the verdict schemas: not run, a person runs it (`npm run smoke:reviewer-schemas`).
 ## Models and effort per role (built directly, 2026-12-25)
 
 - [x] `/playbooks/models` shows every role with its model and effort and sets the planner's and builder's; only a person can change them, a refused model holds the role with a clear message, and each run records what it used (`tests/role-models.test.tsx`)

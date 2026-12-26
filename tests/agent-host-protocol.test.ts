@@ -34,7 +34,7 @@ describe("agent host protocol", () => {
   });
 
   it("knows every operation the app uses", () => {
-    expect([...HOST_OPS].sort()).toEqual(["drain", "hello", "interrupt", "pause", "permission", "resume", "send", "start", "status", "stop", "subscribe", "undrain", "unsubscribe"]);
+    expect([...HOST_OPS].sort()).toEqual(["drain", "hello", "interrupt", "pause", "permission", "remove_temp", "resume", "send", "start", "status", "stop", "subscribe", "undrain", "unsubscribe"]);
   });
 
   it("rejects a frame of another protocol version and says which", () => {

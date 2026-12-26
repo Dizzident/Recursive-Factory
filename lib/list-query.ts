@@ -39,7 +39,7 @@ interface ListSpec {
 
 export const LIST_SPECS = {
   tasks: { statuses: ["queued", "testing", "approved", "deployed", "rejected"], types: ["scaffolding_update", "application_update", "playbook_update", "documentation_update"] },
-  sessions: { statuses: ["refining", "approved", "executing", "completed", "failed", "closed"], types: ["user_driven", "self_reflective", "improvement", "security", "bug_fix"] },
+  sessions: { statuses: ["refining", "approved", "executing", "completed", "failed", "closed", "rejected", "stopped"], types: ["user_driven", "self_reflective", "improvement", "security", "bug_fix"] },
   audit: { types: ["automatic", "decision_requested", "decision_answered", "blocked", "recorded"] },
   playbookRuns: { statuses: ["queued", "running", "completed", "failed", "stopped_budget", "stopped_timeout"], types: ["schedule", "manual", "event"] },
   workflowRuns: { statuses: ["running", "waiting", "completed", "failed", "cancelled"], types: /^[a-z0-9-]{1,60}$/ },

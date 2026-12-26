@@ -169,6 +169,49 @@ describe("the step line", () => {
     expect(await header()).toContain("No step in progress: the session failed.");
   });
 
+  describe.each([
+    ["rejected", "No step in progress: the plan was rejected."],
+    ["stopped", "No step in progress: the session was stopped."]
+  ] as const)("a %s session", (endReason, sentence) => {
+    const end = () => transitionSessionStatus(sessionId, "failed", { endReason });
+    const neutral = async () => {
+      expect(await header()).toContain(sentence);
+      const text = await page();
+      expect(text).not.toContain("the session failed");
+      expect(text).not.toContain("u-admin");
+    };
+
+    it("is not said to have failed while a step still runs", async () => {
+      at([step("develop")]);
+      end();
+      await neutral();
+    });
+
+    it.each(["completed", "failed", "cancelled"] as const)("is not said to have failed after a %s run", async (status) => {
+      at([], status);
+      end();
+      await neutral();
+    });
+
+    it("is not said to have failed without a run", async () => {
+      const other = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Fresh" });
+      transitionSessionStatus(other.id, "failed", { endReason });
+      const text = await page(other.id);
+      expect(text).toContain(sentence);
+      expect(text).not.toContain("the session failed");
+    });
+
+    it("shows an open question first", async () => {
+      at([step("approval", asked(ask(`q:${endReason}`)))]);
+      end();
+      const text = await header();
+      expect(text).toContain("Plan approval: waiting for an answer. The question is on the Dashboard.");
+      expect(text).not.toContain("No step in progress");
+      withdrawDecision(PROJECT, `q:${endReason}`);
+      await neutral();
+    });
+  });
+
   it("says when there is no run", async () => {
     const other = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Fresh" });
     expect(await page(other.id)).toContain("No workflow step recorded.");

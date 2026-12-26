@@ -36,6 +36,8 @@ Used on sessions, users, playbooks and the autonomy rules: full width, left alig
 
 - [SessionStatusBadge](../../components/status-badge.tsx) and [PlaybookRunStatusBadge](../../components/playbook-status-badge.tsx): bordered, 20% fill, uppercase `text-[10px]`. No mockup for this shape.
 - A session the app closed before it started shows a grey "Closed" badge (`border-neutral-700`, `muted` text, no fill), not the red "Failed" one. Its page has a matching grey left-bar banner with one sentence on why ([session-status.ts](../../lib/session-status.ts)). No mockup.
+- A failed session that a person rejected or stopped shows a grey "Rejected" or "Stopped" badge in the same style, and a grey left-bar banner with one fixed sentence that names nobody and a neutral "Retry Session" button ([session-status.ts](../../lib/session-status.ts)). "Mark Failed" and its input are not shown. No mockup.
+- After a Stop answered on the Dashboard: "Stopped" is a bordered success message; a session that had already failed or completed, or is closed, gets a bordered warning that says so. No mockup.
 - Project and repository status badges are solid fills written inline (ProjectListScreen).
 - A new status reuses these shapes, and its label comes from one place (no mockup).
 - A plan the app closed before it started (gave way, or split) reads "Closed", not "Failed": a grey `neutral-700` border, `muted` text and no fill, with a matching banner of one sentence and its own Status filter option. Labels and sentences are in [session-status.ts](../../lib/session-status.ts). No mockup.

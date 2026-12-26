@@ -1,7 +1,8 @@
-import { sessionLabel } from "@/lib/session-status";
+import { sessionLabel, shownEndReason } from "@/lib/session-status";
 import type { Session } from "@/lib/types";
 
-export function SessionStatusBadge({ status, closedReason }: { status: Session["status"]; closedReason?: Session["closedReason"] }) {
+export function SessionStatusBadge({ status, closedReason, endReason }: Pick<Session, "status" | "closedReason" | "endReason">) {
+  const neutral = Boolean(closedReason) || Boolean(shownEndReason({ status, closedReason, endReason }));
   const styleMap: Record<Session["status"], string> = {
     refining: "border border-accentAlt bg-accentAlt/20 text-accentAlt",
     approved: "border border-accent bg-accent/20 text-accent",
@@ -11,8 +12,8 @@ export function SessionStatusBadge({ status, closedReason }: { status: Session["
   };
 
   return (
-    <span className={`px-3 py-1 text-[10px] font-bold uppercase tracking-wider ${closedReason ? "border border-neutral-700 text-muted" : styleMap[status]}`}>
-      {sessionLabel({ status, closedReason })}
+    <span className={`px-3 py-1 text-[10px] font-bold uppercase tracking-wider ${neutral ? "border border-neutral-700 text-muted" : styleMap[status]}`}>
+      {sessionLabel({ status, closedReason, endReason })}
     </span>
   );
 }

@@ -18,7 +18,7 @@ import { emitWorkflowSignal } from "@/lib/workflows/signals";
 export function transitionSession(
   sessionId: string,
   status: Session["status"],
-  options?: { errorSummary?: string; actorUserId?: string }
+  options?: { errorSummary?: string; actorUserId?: string; endReason?: Session["endReason"] }
 ): Session | undefined {
   const updated = transitionSessionStatus(sessionId, status, options);
   // Instruction versions the owners accepted with this work take effect now.
