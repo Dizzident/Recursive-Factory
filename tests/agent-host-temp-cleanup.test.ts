@@ -18,6 +18,7 @@ vi.mock("@/lib/logging/logger", async (original) => {
   };
 });
 
+import { HostUnreachable } from "@/lib/agent-host/client";
 import type { HostClient } from "@/lib/agent-host/client";
 import type { HostSessionInfo, HostTempFolder } from "@/lib/agent-host/protocol";
 import { reconcileHost } from "@/lib/agent-host/reconcile";
@@ -442,6 +443,28 @@ describe("app: deciding that a session ended", () => {
 });
 
 describe("reconcile", () => {
+  it.each([
+    ["the host is unreachable", new HostUnreachable("down")],
+    ["reading the host fails in another way", new Error("broken")]
+  ])("asks for no removal when %s", async (_name, error) => {
+    const removeTemp = vi.fn();
+    const client = { status: vi.fn(async () => Promise.reject(error)), removeTemp } as unknown as HostClient;
+    await reconcileHost({ client }).catch(() => undefined);
+    expect(removeTemp).not.toHaveBeenCalled();
+  });
+
+  it("removes nothing when the host cannot read its state file", async () => {
+    const session = executingSession();
+    const { host, root, path } = await endedConversation({}, { appSessionId: session.id });
+    transitionSessionStatus(session.id, "completed");
+    await host.close();
+    writeFileSync(host.statePath, "{");
+    const next = await startTestHost({ dir: host.dir, tempRoot: root });
+    await reconcileHost({ client: next.client });
+    expect((await next.client.status()).tempFolders).toEqual([]);
+    expect(existsSync(path)).toBe(true);
+  });
+
   it("removes an ended session's folder, but not while the host drains", async () => {
     const session = executingSession();
     const { host, path } = await endedConversation({}, { appSessionId: session.id });
