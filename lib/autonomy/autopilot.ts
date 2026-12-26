@@ -4,7 +4,7 @@ import { scanFinishedSessions } from "@/lib/autonomy/finished-work";
 import { routePendingProposals } from "@/lib/autonomy/proposals";
 import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { noteUnreadFindings } from "@/lib/playbooks/left-out-notice";
+import { noteUnjudgedFindings } from "@/lib/playbooks/left-out-notice";
 import { resumeIntegrations } from "@/lib/integration";
 import { raiseDeployQuestion } from "@/lib/must-ask/deploy-request";
 import { raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
@@ -56,7 +56,7 @@ export function runAutopilotScan(): Promise<ScanSummary | undefined> {
     await raiseMainDoorQuestions().catch((error) => logger.error("could not ask about work that waits before main", { error: serializeError(error) }));
     // Workflow runs waiting for something whose signal was lost (or that a restart interrupted).
     await tickWorkflows();
-    noteUnreadFindings();
+    noteUnjudgedFindings();
     const cleaned = sweepFinishedWorktrees();
     if (cleaned.length) {
       logger.info("finished worktrees removed", { sessionIds: cleaned });

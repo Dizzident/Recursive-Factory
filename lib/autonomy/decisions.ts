@@ -5,6 +5,7 @@ import { answerMayBeInProgress, latestQuestion } from "@/lib/autonomy/decision-k
 import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildRecommendation } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
+import { MERGED_BY_HAND, whyPersonAccepts } from "@/lib/autonomy/who-accepted";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
 import { offerToDelegate } from "@/lib/delegate/trial";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
@@ -232,7 +233,9 @@ function isOwnRequest(userId: string, action: DecisionAction): boolean {
 
 export type AnswerResult =
   | { ok: true; alreadyAnswered: boolean; item: AttentionItem; outcome?: string }
-  | { ok: false; error: "not_found" | "forbidden" | "invalid_option" | "text_required" };
+  | { ok: false; error: "not_found" | "forbidden" | "invalid_option" | "text_required" }
+  /** Only a person may give this answer; the question stays open. */
+  | { ok: false; error: "needs_person"; why: string };
 
 /**
  * Answers a decision and continues the flow it was blocking. Safe to call twice: the first answer wins and the second
@@ -264,6 +267,15 @@ export async function answerDecision(input: {
   }
   if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
     return { ok: false, error: "forbidden" };
+  }
+  // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
+  // nothing, so other accounts than a person's may still do that.
+  const person = getUserById(input.user.id)?.kind === "person";
+  const states = item.decision.action.type === "integration_review" && option.id === MERGED_BY_HAND;
+  const why = person ? undefined : states ? "It records a person's own statement that the work was merged by hand." : option.id === "accept" ? whyPersonAccepts(item.decision) : undefined;
+  if (why) {
+    logger.info("an answer was refused: only a person may give it", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
+    return { ok: false, error: "needs_person", why };
   }
   // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.
   const redacted = input.text ? redactText(input.text.trim()) : undefined;

@@ -1,7 +1,7 @@
 import { releaseHostConversations } from "@/lib/agent-host/release";
 import { dropPermissionRequestsForAppSession } from "@/lib/claude/permission-requests";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
-import { reportUnansweredEscalations } from "@/lib/autonomy/carried-escalations";
+import { carryAgentQuestions, carryRequestOfTurn, reportUnansweredEscalations } from "@/lib/autonomy/carried-escalations";
 import { onSessionAccepted, onSessionFailed } from "@/lib/autonomy/dispatcher";
 import { raiseSessionHeldFiles } from "@/lib/held-files-decision";
 import { pushSessionWork, transitionSessionStatus } from "@/lib/mock-db";
@@ -19,7 +19,7 @@ import { emitWorkflowSignal } from "@/lib/workflows/signals";
 export function transitionSession(
   sessionId: string,
   status: Session["status"],
-  options?: { errorSummary?: string; actorUserId?: string; endReason?: Session["endReason"] }
+  options?: { errorSummary?: string; actorUserId?: string; endReason?: Session["endReason"]; /** The answered question that completes the session. */ decisionId?: string }
 ): Session | undefined {
   const updated = transitionSessionStatus(sessionId, status, options);
   // Instruction versions the owners accepted with this work take effect now.
@@ -36,6 +36,11 @@ export function transitionSession(
     releaseHostConversations(sessionId);
     // The branch is kept; the session's own checkout goes once its work is published (or the session failed).
     cleanupSessionWorktree(sessionId);
+  }
+  if (updated && (status === "completed" || status === "failed")) {
+    carryRequestOfTurn(sessionId);
+    // An answer that completed it has kept what it did not show already (`settleOtherQuestions`).
+    if (!options?.decisionId) carryAgentQuestions(sessionId);
   }
   // Accepted work is combined with the other accepted sessions' work, one branch at a time, in rf/integration.
   const queued = Boolean(updated) && status === "completed" && enqueueIntegration(sessionId);

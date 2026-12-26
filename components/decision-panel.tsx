@@ -7,6 +7,7 @@ import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
 import { EmptyState } from "@/components/empty-state";
 import { describeRule } from "@/lib/autonomy/labels";
 import { shownAdvice } from "@/lib/autonomy/recommendation";
+import { whyPersonAccepts } from "@/lib/autonomy/who-accepted";
 import type { AttentionItem } from "@/lib/types";
 
 /** Groups decisions of a project that were batched together, newest batch first. */
@@ -19,6 +20,12 @@ export function groupDecisionBatches(items: AttentionItem[]): Array<{ batchId: s
     batches.set(batchId, batch);
   }
   return [...batches.values()].sort((a, b) => (b.items[0]?.createdAt ?? "").localeCompare(a.items[0]?.createdAt ?? ""));
+}
+
+/** Finished work that `answerDecision` lets only a person accept, and why. */
+function WaitsForPerson({ item }: { item: AttentionItem }) {
+  const why = whyPersonAccepts(item.decision);
+  return why ? <p className="mt-1 text-xs text-warning">Waits for a person, who alone can accept this work. {why}</p> : null;
 }
 
 /**
@@ -67,6 +74,7 @@ export function DecisionPanel({
                     <p className="mt-2 font-medium text-text">{item.decision?.question}</p>
                     <p className="mt-2 whitespace-pre-line text-muted">{item.detail.slice((item.decision?.question ?? "").length).trim()}</p>
                     <p className="mt-2 text-[10px] uppercase tracking-wider text-muted">Asked because: {describeRule(item.decision?.ruleId ?? "")}</p>
+                    <WaitsForPerson item={item} />
                     {/* Boxed, so text quoted above (agent or owner words) cannot pass for the app's advice. */}
                     <div className="mt-3 border border-muted/60 p-3">
                       <p className="text-[10px] uppercase tracking-wider text-muted">Advice</p>

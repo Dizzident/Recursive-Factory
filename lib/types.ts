@@ -191,6 +191,8 @@ export interface Session {
   /** Where the session's accepted branch is in the integration flow. */
   integrationState?: IntegrationState;
   reviewRecord?: SessionReviewRecord;
+  /** The question about finished work whose "accept" completed the session; null when none did. Absent on sessions completed by older code. */
+  completedByDecisionId?: string | null;
   /** Owners' questions for a person that went back to the agent with other owners' requests, until a person is asked. */
   carriedEscalations?: CarriedEscalation[];
   /** The last `npm ci` the app ran in the session's worktree. */
@@ -241,8 +243,20 @@ export interface SessionReviewRecord extends JudgedChange {
   /** Every owner the finished-work review asked approved exactly this commit; `ownerIds` names them. */
   ownersApproved: boolean;
   ownerIds: string[];
-  /** A person answered "accept" on the finished-work decision while the branch was still at `commit`. */
+  /**
+   * How the owners' reviews were made (`REVIEW_METHOD`, lib/playbooks/review-reuse.ts). Where it is not this version's, or
+   * absent (stored by older code), no owner's approval here spares that owner at the merge.
+   */
+  method?: number;
+  /** The owners that approved exactly this commit and saw all of it, also where another owner did not approve. */
+  approvedBy?: string[];
+  /**
+   * A person answered "accept" on the finished-work decision while the branch was still at `commit`. Older records say so
+   * for any account: read it through `acceptedBy` (lib/autonomy/who-accepted.ts).
+   */
   personAccepted: boolean;
+  /** The same, by the operator's account: it overrides only what `ownersOperatorAnswered` (same file) says, and is never a person's acceptance. */
+  operatorAccepted?: boolean;
   /** This commit is being reviewed again and that review has not been concluded: until then the record spares no owner at the merge. */
   recheck?: true;
   /**
@@ -250,8 +264,6 @@ export interface SessionReviewRecord extends JudgedChange {
    * show: at the merge the acceptance spares the owners only when no protected file is changed.
    */
   acceptedDuringRecheck?: true;
-  /** The same, by an account that is not a person's (the operator, a delegate). It skips no review; the merge is reviewed under stricter rules. */
-  operatorAccepted?: boolean;
 }
 
 /**
@@ -272,11 +284,15 @@ export interface CarriedEscalation {
   text: string;
   /** The commit that review was about, when it could be told. */
   commit?: string;
+  /** Only a person's answer settles it: the owner found a hard stop or a weakened security policy, or the question itself needed a person. */
+  needsPerson?: true;
+  /** The owner itself asked for a person, was shown everything, and nothing in it needs one: the operator's answer to it counts at the merge. */
+  ownQuestion?: true;
   at: string;
 }
 
 /** One thing an owner said that is not an approval, as a question shows it. */
-export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit">;
+export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "ownQuestion">;
 
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
@@ -286,15 +302,13 @@ export interface IntegrationState {
   personMustAccept?: boolean;
   /**
    * A person kept the work out, or it could not be sent back to the agent: it is held, whatever owners answer on a retry,
-   * until it is accepted again as finished work: by a person, or once by the operator (`mayReaccept`, lib/must-ask/gate.ts).
+   * until it is accepted again as finished work, by a person (`mayReaccept`, lib/must-ask/gate.ts).
    */
   reacceptanceRequired?: boolean;
   /** How often a merge of this session was held; absent on work held before this was counted. Never starts again. */
   holds?: number;
-  /** The owners who did not approve when it was held: without their yes on the exact merge only a person's acceptance counts. */
+  /** The owners who did not approve when it was held. Kept for the record; only a person's acceptance lifts a hold. */
   objectedOwnerIds?: string[];
-  /** The operator accepted the work after a hold, which it may do once in a session. */
-  operatorReaccepted?: boolean;
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
@@ -305,8 +319,12 @@ export interface IntegrationState {
   updatedAt: string;
   /** Plain-language detail: what conflicted or which check failed. */
   message?: string;
-  /** Commit on rf/integration after a clean merge. */
+  /** Commit on rf/integration after a clean merge. Absent where the app combined nothing and no merge of this work was found. */
   mergedCommit?: string;
+  /** Held work the app found in rf/integration already: the commit a person accepted, which is not always the one `mergedCommit` brought in. */
+  acceptedCommit?: string;
+  /** A person stated that this commit was merged by hand, when the app could not tell. The statement is all there is. */
+  mergedByHand?: { commit: string; integration: string; statedByUserId: string; statedAt: string; decisionId: string };
   /** The rf/integration commit named in the last hand-back message; the finished branch must contain it while it is still on rf/integration. */
   integrationCommit?: string;
   /** Files a trial merge at that commit reports as conflicting (cleaned, capped); absent when not looked for or unknown. */
@@ -334,7 +352,9 @@ export interface AgentTurnState {
   endedAt?: string;
   /** "success" or the CLI's error subtype of the last result. */
   subtype?: string;
-  /** The agent's final message of its last turn (truncated). */
+  /** The turn ended by itself while the session was executing, so its work is looked at. Absent on older turns. */
+  finished?: true;
+  /** The agent's final message of its last turn (truncated; a request for a person in the part cut off is kept before it). */
   lastText?: string;
   /** The end of the same message, redacted before it was cut. What reviewers are shown; absent on older turns. */
   replyText?: string;
@@ -558,7 +578,7 @@ export interface ImprovementTask {
    * that record is merged, each slice becomes its own task. Also set by the label "design-first".
    */
   designFirst?: boolean;
-  /** For a slice task: the merged design record it builds part of, and the earlier slices a person let it go on without. */
+  /** For a slice task: the merged design record it builds part of, and the earlier slices the answer to a question let it go on without. */
   design?: { record: string; fromTaskId: string; slice: number; title: string; goOnWithout?: SkippedSlice[] };
   /** For a design-first task whose design was accepted: the slice tasks created once it was merged, or why none were. */
   designSlices?: { taskIds: string[]; record?: string; problem?: string; at: string };
@@ -1195,10 +1215,11 @@ export type DecisionAction =
    * `escalations`: the ids of the carried escalations this question shows; only an answer to it settles those. `points`:
    * everything the owners' review behind it left open, all of which its text shows.
    */
-  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true }
+  | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true; /** The agent itself asked for a person, in `otherReason`: only a person's answer settles that. */ agentAsked?: true; /** Its request, whole and redacted: settled only when the question's text shows it. */ request?: string }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
-  | { type: "integration_review"; sessionId: string; tree: string }
-  | { type: "agent_question"; sessionId: string }
+  | { type: "integration_review"; sessionId: string; tree: string; /** Nothing was left to combine: the branch's commit, and the rf/integration commit that has it. Only then a person can state that it was merged by hand. */ present?: { commit: string; integration: string } }
+  /** `request`: the agent's own request for a person, whole and redacted; absent for a plain question. */
+  | { type: "agent_question"; sessionId: string; request?: string }
   | { type: "resume_session"; sessionId: string }
   | { type: "dispatch_tasks"; taskIds: string[] }
   /** Is the task already fixed by an earlier one? A person closes or keeps it. */
@@ -1265,7 +1286,7 @@ export interface DecisionRecord {
   /** Decisions of one project and delivery window share a batch so they are shown together. */
   batchId: string;
   action: DecisionAction;
-  /** The question this one repeats, because the answer to that one could not be carried out. */
+  /** The question this one repeats, because the answer to that one could not be carried out. For the record: no code reads it. */
   reopens?: string;
   /** For a question about starting tasks: identifies what each asked for then (lib/autonomy/start-approval.ts). */
   taskTexts?: Record<string, string>;
@@ -1296,6 +1317,8 @@ export interface AttentionItem {
   sourcePlaybookId?: string;
   /** Shown only to members of the project, not to other administrators. */
   membersOnly?: boolean;
+  /** Only a person's account may acknowledge or dismiss it (`resolveAttentionItem`, lib/mock-db.ts). */
+  personOnly?: boolean;
   status: "open" | "acknowledged" | "dismissed" | "answered";
   acknowledgedByUserId?: string;
   /** A notice the app raises for a playbook (digest, run that did not finish); ordinary findings never fold into it. */

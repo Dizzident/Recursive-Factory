@@ -24,6 +24,7 @@ import {
   answerDecisionItem,
   createDecisionRule,
   createProject,
+  DELEGATE_NOT_ISOLATED,
   deleteProjectWithOptions,
   getAttentionItem,
   getProjectById,
@@ -541,7 +542,7 @@ describe("it only proposes", () => {
       "node:child_process": ["spawn"],
       "node:fs": ["chmodSync", "chownSync", "lstatSync", "mkdtempSync", "readdirSync", "rmSync", "rmdirSync"],
       "node:path": ["join", "relative"],
-      "@/lib/mock-db": ["deleteDelegateProposal", "getAttentionItem", "getImprovementTask", "getPlaybook", "getProjectById", "getSessionById", "improvementTaskProjectId", "listActiveDecisionRules", "listAllProjects", "listAttentionItems", "listClaudeUsage", "listDelegateProposals", "listPlaybookRunsForProject", "listSessionsForProject", "saveDelegateProposal"],
+      "@/lib/mock-db": ["deleteDelegateProposal", "getAttentionItem", "getImprovementTask", "getPlaybook", "getProjectById", "getSessionById", "improvementTaskProjectId", "listActiveDecisionRules", "listAllProjects", "listAttentionItems", "listClaudeUsage", "listDelegateProposals", "listPlaybookRunsForProject", "listSessionsForProject", "saveDelegateProposal", "setDelegateIsolationCheck"],
       "@/lib/autonomy/decision-keys": ["isQuestionKey"],
       "@/lib/autonomy/guards": ["estimateSessionCostUsd", "projectSpend"],
       "@/lib/autonomy/policy": ["GATE_CODE_FILES", "changesGateCode", "detectHardStops"],
@@ -704,8 +705,21 @@ describe("a call must be cut off from what agents can write", () => {
     expect(await scanProject(PROJECT, { runner })).toEqual({ calls: 0, held: "not_isolated" });
     expect(asked).toEqual([]);
     expect(stored(item)).toBeUndefined();
+    // Nor can anyone switch it on, whichever way they come; it can always be stopped.
+    expect(setDelegateTrial(PROJECT, false, "u-admin").ok).toBe(true);
+    expect(setDelegateTrial(PROJECT, true, "u-admin")).toEqual({ ok: false, error: DELEGATE_NOT_ISOLATED });
+    expect(isDelegateTrialOn(PROJECT)).toBe(false);
     Object.assign(oneShot, { flags: ISOLATED, isolation: ISOLATION });
     expect(isolationMissing()).toEqual([]);
+    on();
+  });
+
+  it("cannot be switched on where nothing has said whether the call is cut off", async () => {
+    vi.resetModules();
+    const store = await import("@/lib/mock-db");
+    expect(store.setDelegateTrial(PROJECT, true, "u-admin")).toEqual({ ok: false, error: DELEGATE_NOT_ISOLATED });
+    await import("@/lib/delegate/isolation");
+    expect(store.setDelegateTrial(PROJECT, true, "u-admin").ok).toBe(true);
   });
 
   const projectHome = () => resolveProjectUnixIdentity(PROJECT).homeDir;

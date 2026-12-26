@@ -15,6 +15,7 @@ import {
   dispatchApprovedTasks,
   dispatchProject,
   GIVE_WAY_AFTER_MS,
+  holdAfterFailedLaunch,
   holdTasksForBudget,
   launchBatch,
   onSessionFailed,
@@ -27,6 +28,7 @@ import {
 import { failureCount } from "@/lib/autonomy/guards";
 import { areNewTasksHeld, holdNewTasks, holdTasksForRollback, releaseNewTasks, ROLLBACK_HOLD_UNTIL } from "@/lib/dispatch/pause";
 import { runProjectPass } from "@/lib/dispatch/pass";
+import { rollbackQuestions } from "@/lib/dispatch/rollback-questions";
 import {
   createDocumentationTask,
   createImprovementTaskFromPlaybook,
@@ -272,6 +274,115 @@ describe("going back to a version without the switch", () => {
     expect([holdOf(changed.id), holdOf(ended.id)]).toEqual([{ until: other, reason: "failure" }, { until: undefined, reason: undefined }]);
   });
 
+  describe("a hold that is set while the rollback's is on", () => {
+    const hour = 3_600_000;
+    /** A task being planned at the rollback step: it carries the rollback's hold into the session its plan becomes. */
+    const planned = (own?: string) => {
+      const queued = task();
+      patchImprovementTask(queued.id, { dispatchState: "planning", ...(own ? { holdUntil: own, holdReason: "spend" } : {}) });
+      holdNewTasks(PROJECT, "rework");
+      holdTasksForRollback(PROJECT);
+      patchImprovementTask(queued.id, { dispatchState: undefined });
+      return { id: queued.id, session: approvedSession([queued.id]) };
+    };
+    const expectHold = (id: string, reason: string, hours: number) => {
+      expect(holdOf(id).until).toBe(ROLLBACK_HOLD_UNTIL);
+      releaseNewTasks(PROJECT);
+      const { until, reason: why } = holdOf(id);
+      expect(why).toBe(reason);
+      expect(Math.abs(Date.parse(until!) - Date.now() - hours * hour)).toBeLessThan(hour);
+    };
+
+    it("counts from the release on when a person rejected the plan", () => {
+      const { id, session } = planned();
+      expect(releaseRejectedSession(session, "u-admin")).toBe(true);
+      expectHold(id, "rejected_plan", 24);
+    });
+
+    it("counts from the release on when the session failed", () => {
+      const { id, session } = planned();
+      transitionSessionStatus(session, "executing");
+      transitionSessionStatus(session, "failed", { errorSummary: "Build broke" });
+      onSessionFailed(session);
+      const { until } = holdOf(id);
+      expect(until).toBe(ROLLBACK_HOLD_UNTIL);
+      releaseNewTasks(PROJECT);
+      expect(holdOf(id)).toEqual({ until: expect.stringMatching(/^2\d{3}-/), reason: "failure" });
+    });
+
+    it("gives way to the task's own earlier hold when that one ends later", () => {
+      const own = inDays(9);
+      const { id, session } = planned(own);
+      releaseRejectedSession(session, "u-admin");
+      releaseNewTasks(PROJECT);
+      expect(holdOf(id)).toEqual({ until: own, reason: "spend" });
+    });
+
+    it("counts a failed launch once, and holds its task after the release", () => {
+      const queued = task();
+      holdNewTasks(PROJECT, "rework");
+      holdTasksForRollback(PROJECT);
+      holdAfterFailedLaunch([queued.id]);
+      expect(getImprovementTask(queued.id)!.dispatchAttempts).toBe(1);
+      // The hold it now has of its own stops a second count, as without the rollback step.
+      holdAfterFailedLaunch([queued.id]);
+      expect(getImprovementTask(queued.id)!.dispatchAttempts).toBe(1);
+      expect(holdOf(queued.id).until).toBe(ROLLBACK_HOLD_UNTIL);
+      releaseNewTasks(PROJECT);
+      expect(holdOf(queued.id)).toEqual({ until: expect.stringMatching(/^2\d{3}-/), reason: "failure" });
+    });
+
+    it("does not shorten the task's own hold when an earlier version wrote a shorter one over the rollback's", () => {
+      const [held, free] = [task(), task()];
+      const own = inDays(9);
+      patchImprovementTask(held.id, { holdUntil: own, holdReason: "rejected_plan" });
+      holdNewTasks(PROJECT, "rework");
+      holdTasksForRollback(PROJECT);
+      const short = inDays(1);
+      for (const { id } of [held, free]) patchImprovementTask(id, { holdUntil: short, holdReason: "spend" });
+      releaseNewTasks(PROJECT);
+      expect([holdOf(held.id), holdOf(free.id)]).toEqual([{ until: own, reason: "rejected_plan" }, { until: short, reason: "spend" }]);
+    });
+
+    it("keeps the longest hold when the rollback step runs again after an earlier version wrote a shorter one", () => {
+      const [held, ended] = [task(), task()];
+      const own = inDays(9);
+      for (const { id } of [held, ended]) patchImprovementTask(id, { holdUntil: own, holdReason: "rejected_plan" });
+      holdNewTasks(PROJECT, "rework");
+      holdTasksForRollback(PROJECT);
+      patchImprovementTask(held.id, { holdUntil: inDays(1), holdReason: "failure" });
+      patchImprovementTask(ended.id, { holdUntil: undefined, holdReason: undefined });
+      holdTasksForRollback(PROJECT);
+      releaseNewTasks(PROJECT);
+      expect([holdOf(held.id), holdOf(ended.id)]).toEqual([{ until: own, reason: "rejected_plan" }, { until: undefined, reason: undefined }]);
+    });
+
+    it("does not bring back a hold that was ended meanwhile", () => {
+      const held = task();
+      patchImprovementTask(held.id, { holdUntil: inDays(9), holdReason: "rejected_plan" });
+      holdNewTasks(PROJECT, "rework");
+      holdTasksForRollback(PROJECT);
+      patchImprovementTask(held.id, { holdUntil: undefined, holdReason: undefined });
+      releaseNewTasks(PROJECT);
+      expect(holdOf(held.id)).toEqual({ until: undefined, reason: undefined });
+    });
+  });
+
+  it("lists what an answer can start on an earlier version: held tasks at the failure limit and open questions", async () => {
+    const [failed, blocked, fresh] = [task(), task(), task()];
+    patchImprovementTask(failed.id, { dispatchAttempts: 9 });
+    patchImprovementTask(blocked.id, { dispatchAttempts: 9, dispatchState: "blocked" });
+    const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `escalate:task:${blocked.id}`, title: "Work keeps failing", question: "?", context: "", options: [{ id: "approve", label: "Try again", description: "" }], ruleId: "escalation", action: { type: "dispatch_tasks", taskIds: [blocked.id] } });
+    holdNewTasks(PROJECT, "rework");
+    holdTasksForRollback(PROJECT);
+    expect(rollbackQuestions(PROJECT)).toEqual({ atFailureLimit: [failed.id], open: [item.id] });
+    // Why the list matters: without the switch the failed one is asked about although it is held, and the free one is not.
+    const backAgain = await withoutTheSwitch();
+    backAgain();
+    const about = (id: string) => listAttentionItems({ projectIds: [PROJECT] }).some((entry) => entry.status === "open" && entry.decision?.action.type === "dispatch_tasks" && entry.decision.action.taskIds.includes(id));
+    expect([about(failed.id), about(fresh.id)]).toEqual([true, false]);
+  });
+
   it("changes nothing while the switch is off", () => {
     const free = task();
     expect(holdTasksForRollback(PROJECT)).toBeUndefined();
@@ -303,6 +414,11 @@ describe("going back to a version without the switch", () => {
       expect(holdOf(free.id).until).toBeUndefined();
       holdNewTasks(PROJECT, "rework");
       expect(run()).toMatchObject({ status: 0, stdout: expect.stringContaining(`${PROJECT}: 1 queued task(s) held.`) });
+      patchImprovementTask(free.id, { dispatchAttempts: 9 });
+      const { stdout } = run();
+      expect(stdout).toContain(`1 held task(s) at the failure limit: ${free.id}.`);
+      expect(stdout).toContain("the operator account answers none of these questions");
+      expect(stdout).not.toContain(free.description);
       expect(holdOf(free.id).until).toBe(ROLLBACK_HOLD_UNTIL);
       patchImprovementTask(free.id, { dispatchState: "planning" });
       expect(run()).toMatchObject({ status: 2, stdout: expect.stringContaining("NOT YET: 1 task(s) have a plan") });

@@ -265,40 +265,37 @@ describe("whose yes counts, and for what", () => {
 describe("who may accept work again after its merge was held", () => {
   const state = (patch: object) => ({ integrationState: { status: "awaiting_review" as const, attempts: 0, queuedAt: "", updatedAt: "", personMustAccept: true, reacceptanceRequired: true, ...patch } });
 
-  it("the operator once, and a person always", () => {
+  it("a person only: the operator's yes does not lift a hold (decision 0053)", () => {
     const may = (patch: object, ...kind: [Parameters<typeof mayReaccept>[1]?]) => mayReaccept(state(patch), kind.length ? kind[0] : "operator");
-    expect(may({ holds: 1 })).toBe(true);
-    // Another hold, or work that was held before holds were counted.
-    expect(may({ holds: 2 })).toBe(false);
-    expect(may({})).toBe(false);
-    // Taken back again after the operator's yes, without another hold.
-    expect(may({ holds: 1, operatorReaccepted: true })).toBe(false);
-    for (const kind of ["delegate", "app", "unknown", undefined] as const) expect(may({ holds: 1 }, kind), String(kind)).toBe(false);
-    for (const patch of [{ holds: 1 }, { holds: 2 }, {}, { holds: 1, operatorReaccepted: true }]) expect(may(patch, "person")).toBe(true);
-    expect(mayReaccept({ ...state({ holds: 1 }), agentTurn: { state: "idle", endedAt: "", lastText: "This needs a human decision before it goes on." } as never }, "operator")).toBe(false);
+    for (const patch of [{ holds: 1 }, { holds: 2 }, {}, { reacceptanceRequired: undefined }, { personMustAccept: undefined }]) {
+      for (const kind of ["operator", "delegate", "app", "unknown", undefined] as const) expect(may(patch, kind), `${JSON.stringify(patch)} ${String(kind)}`).toBe(false);
+      expect(may(patch, "person")).toBe(true);
+    }
+    // Work that was never held: any account's acceptance is its usual one.
     expect(mayReaccept({}, "operator")).toBe(true);
+    expect(may({ personMustAccept: undefined, reacceptanceRequired: undefined })).toBe(true);
   });
 
   it("holds add up, with the owners who objected, and are kept when the work is queued again", () => {
     const first = heldAgain(undefined, ["a"]);
     expect(first).toEqual({ holds: 1, objectedOwnerIds: ["a"] });
-    expect(heldAgain({ ...state({ operatorReaccepted: true }).integrationState, ...first }, ["b", "a"])).toEqual({ holds: 2, objectedOwnerIds: ["a", "b"] });
+    expect(heldAgain({ ...state({}).integrationState, ...first }, ["b", "a"])).toEqual({ holds: 2, objectedOwnerIds: ["a", "b"] });
     expect(heldAgain(state({}).integrationState)).toEqual({ objectedOwnerIds: [] });
-    expect(keptHolds(state({ holds: 1, objectedOwnerIds: ["a"], operatorReaccepted: true, message: "x" }).integrationState)).toEqual({ holds: 1, objectedOwnerIds: ["a"], operatorReaccepted: true });
+    expect(keptHolds(state({ holds: 1, objectedOwnerIds: ["a"], message: "x" }).integrationState)).toEqual({ holds: 1, objectedOwnerIds: ["a"] });
     expect(keptHolds(undefined)).toEqual({});
   });
 
-  it("not the operator where the question is about a hard stop or the list", () => {
+  it("not the operator where the work was held, nor where the question is about the list", () => {
     const { id } = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
     patchSession(id, state({ holds: 1 }));
     const needs = (decision: object, kind: "operator" | "person" = "operator", option = "accept") => needsPersonToChoose({ decision: { action: { type: "accept_work", sessionId: id }, ruleId: "owner_review", ...decision } as never }, option, kind);
-    expect(needs({})).toBe(false);
-    expect(needs({ ruleId: "hard_stop:policy_change" })).toBe(true);
-    expect(needs({ mustAsk: [{ key: "a" }] })).toBe(true);
-    expect(needs({ ruleId: "hard_stop:policy_change" }, "operator", "keep_going")).toBe(false);
-    patchSession(id, state({ holds: 2 }));
     expect(needs({})).toBe(true);
+    expect(needs({ ruleId: "hard_stop:policy_change" })).toBe(true);
+    expect(needs({}, "person")).toBe(false);
+    expect(needs({ ruleId: "hard_stop:policy_change" }, "operator", "keep_going")).toBe(false);
     patchSession(id, { integrationState: undefined });
+    expect(needs({})).toBe(false);
+    expect(needs({ mustAsk: [{ key: "a" }] })).toBe(true);
     expect(needs({ ruleId: "hard_stop:policy_change" })).toBe(false);
   });
 });

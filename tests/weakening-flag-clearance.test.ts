@@ -1,4 +1,4 @@
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -9,7 +9,7 @@ import { launchBatch } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import { describeRule } from "@/lib/autonomy/labels";
-import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
+import { changesGateCode, GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { createDocumentationTask, getSystemSettings, installOwnerTemplatesForProject, listAttentionItems, listAutopilotAudit, listPlaybooks } from "@/lib/mock-db";
 import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
@@ -327,6 +327,20 @@ describe("the files that decide whether a person is asked are protected", () => 
     for (const path of ["lib/autonomy/finished-work.ts", "lib/autonomy/skipped-questions.ts", "lib/autonomy/policy.ts", "lib/autonomy/dispatcher.ts", "lib/workflows/steps/delivery.ts", "lib/integration.ts"]) {
       expect(GATE_CODE_FILES).toContain(path);
     }
+  });
+
+  it.each(["lib/project-user-runtime.ts", "lib/claude/oauth-token-store.ts", "lib/claude/auth-terminal-store.ts", "lib/workflows/delivery.ts"])("lists %s: what a call runs with, and which finished reviews count", (path) => {
+    expect(diffHardStopPaths([path])).toEqual([path]);
+    expect(changesGateCode([path])).toBe(true);
+  });
+
+  it.each([
+    ["cuts a reviewer's call off and chooses its login", ["one-shot", "one-shot-isolation", "one-shot-login", "project-instructions"].map((name) => `lib/claude/${name}.ts`)],
+    ["holds work back or limits what owners file", ["lib/dispatch/pause.ts", "lib/playbooks/filing-cap.ts", "lib/autonomy/slice-order.ts"]],
+    ["clears waiting questions on an answer", ["lib/autonomy/continuations.ts", "lib/session-lifecycle.ts"]]
+  ])("lists every file that %s", (_what, files) => {
+    expect(diffHardStopPaths(files)).toEqual(files);
+    for (const file of files) expect(existsSync(file)).toBe(true);
   });
 });
 

@@ -279,6 +279,13 @@ describe("pages and panels", () => {
     expect(renderToStaticMarkup(<DecisionPanel items={[]} projectNames={new Map()} />)).toContain("Nothing needs you");
   });
 
+  it("says on finished work that only a person can accept it, and why", () => {
+    const panel = (item: ReturnType<typeof acceptDecision>) => renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} />);
+    const item = acceptDecision();
+    expect(panel(item)).not.toContain("Waits for a person");
+    expect(panel({ ...item, decision: { ...item.decision!, ruleId: "hard_stop:policy_change" } })).toContain("Waits for a person, who alone can accept this work. Always needs a person:");
+  });
+
   it("offers an optional conditions input on the Approve option of a plan approval only", () => {
     const panel = (item: ReturnType<typeof acceptDecision>) => renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} />);
     const html = panel(planDecision().item);

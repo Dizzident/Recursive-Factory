@@ -88,8 +88,8 @@ export function answeredFingerprints(projectId: string): Set<string> {
 
 /** What a session keeps about its merges that were held, whatever happens to it next. */
 export function keptHolds(state: IntegrationState | undefined): Partial<IntegrationState> {
-  const { holds, objectedOwnerIds, operatorReaccepted } = state ?? {};
-  return { ...(holds === undefined ? {} : { holds }), ...(objectedOwnerIds ? { objectedOwnerIds } : {}), ...(operatorReaccepted ? { operatorReaccepted } : {}) };
+  const { holds, objectedOwnerIds } = state ?? {};
+  return { ...(holds === undefined ? {} : { holds }), ...(objectedOwnerIds ? { objectedOwnerIds } : {}) };
 }
 
 /** One more hold of a session's merge, and the owners who did not approve it. */
@@ -100,17 +100,14 @@ export function heldAgain(state: IntegrationState | undefined, objected: readonl
 }
 
 /**
- * Whether this account may accept finished work of the session after its merge was held. The operator may once, after one
- * hold; after a second one, or for any other account that is not a person's, only a person may. The merge is then
- * reviewed under the rules of `reviewMergedChange` for work a person did not accept.
+ * Whether this account may accept finished work of the session after its merge was held: only a person may (decision
+ * 0053: the operator's yes overrides an owner's own ordinary question and nothing else, not work held before). The
+ * merge is then reviewed under the rules of `reviewMergedChange` for work a person did not accept.
  */
-export function mayReaccept(session: Pick<Session, "integrationState" | "agentTurn"> | undefined, kind: ActorKind | undefined): boolean {
+export function mayReaccept(session: Pick<Session, "integrationState"> | undefined, kind: ActorKind | undefined): boolean {
   if (kind === "person") return true;
   const state = session?.integrationState;
-  if (!state?.personMustAccept && !state?.reacceptanceRequired) return true;
-  // The agent itself asked for a person, which another question can stand before.
-  if (detectHardStops(session?.agentTurn?.lastText ?? "").includes("agent_requested")) return false;
-  return kind === "operator" && state.holds === 1 && !(state.reacceptanceRequired && state.operatorReaccepted);
+  return !state?.personMustAccept && !state?.reacceptanceRequired;
 }
 
 /**

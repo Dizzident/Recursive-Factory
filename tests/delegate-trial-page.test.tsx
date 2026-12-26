@@ -135,7 +135,9 @@ describe("the assistant trial", () => {
     expect(await post("on")).toBe(`${base}?error=trial_not_isolated`);
     expect(await page({ error: "trial_not_isolated" })).toContain("The assistant trial was not started");
     expect(isDelegateTrialOn(PROJECT)).toBe(false);
+    session.isolated = true;
     setDelegateTrial(PROJECT, true, "u-admin");
+    session.isolated = false;
     expect(await page()).toContain("Stop the trial");
     expect(await post("off")).toBe(`${base}?trialSaved=1`);
     expect(isDelegateTrialOn(PROJECT)).toBe(false);

@@ -8,8 +8,9 @@ import type { AttentionItem, DecisionAction, ImprovementTask, IntegrationState, 
 
 /**
  * The order of a design's slices: each is built on the ones before it, so it starts only once their work is merged. When
- * an earlier slice cannot be shown to be merged and no longer will be by itself, the later ones stay where they are and a
- * person is asked once: go on without it, or drop them. Nothing here starts a slice.
+ * an earlier slice cannot be shown to be merged and no longer will be by itself, the later ones stay where they are and
+ * one question is asked: go on without it, or drop them. An administrator, a power user of the project or its operator
+ * account, which is an AI's, may answer it (`canAnswerDecision`, lib/autonomy/decisions.ts). Nothing here starts a slice.
  */
 
 const SENT_BACK = new Set<string | undefined>(["conflict", "checks_failed", "changes_requested"] satisfies Array<IntegrationState["status"]>);
@@ -74,7 +75,7 @@ function earlierSlices(task: ImprovementTask): Array<{ number: number; ids: stri
   });
 }
 
-/** Whether a person said to go on without this slice, for the very state it is in now. */
+/** Whether the answer was to go on without this slice, for the very state it is in now. */
 const isSkipped = (task: ImprovementTask, number: number, why: string) => Boolean(task.design?.goOnWithout?.some((skip) => skip.slice === number && skip.why === why));
 
 /** The earlier slices that hold this one back and will not be merged by themselves. */
@@ -83,13 +84,13 @@ const lostSlices = (task: ImprovementTask): SkippedSlice[] =>
 
 /**
  * Why a slice cannot start yet: all slices before it must be merged. "deployed" is not enough, because a task has that
- * status once its work is accepted. Only a person can let it go on without an earlier one (`syncSliceQuestions`), and only
- * without the one they were asked about. Undefined for a first slice and any other task.
+ * status once its work is accepted. Only an answer to the question about it lets it go on without an earlier one
+ * (`syncSliceQuestions`), and only without the one the question named. Undefined for a first slice and any other task.
  */
 export function waitsForEarlierSlice(task: ImprovementTask): string | undefined {
   for (const { number, ids, now } of earlierSlices(task)) {
     if (now === "coming") return `Waiting for slice ${number} of the same design (${ids.join(", ")}): a slice starts only after the slices before it are merged.`;
-    if (!isSkipped(task, number, now.lost)) return `Waiting for slice ${number} of the same design, which will not be merged by itself: ${now.lost}. A person is asked whether to go on without it.`;
+    if (!isSkipped(task, number, now.lost)) return `Waiting for slice ${number} of the same design, which will not be merged by itself: ${now.lost}. An open question asks whether to go on without it.`;
   }
   return undefined;
 }
@@ -151,7 +152,7 @@ export function syncSliceQuestions(projectId: string): void {
         link: `/improvement-pipeline?taskId=${taskIds[0]}`,
         // The design's session, so that the answer counts as one about this design and about no other session.
         action: { type: "record_only", topic: "earlier_slice", sessionId: waiting[0].sourceSessionId, fromTaskId, skip, taskIds },
-        basis: { reason: "A slice is built on the slices before it, and only a person can say whether the rest still makes sense without one of them." }
+        basis: { reason: "A slice is built on the slices before it, and the app cannot tell whether the rest still makes sense without one of them." }
       },
       { mayBeInProgress: true }
     );

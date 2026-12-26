@@ -238,7 +238,7 @@ describe("the order of a design's slices", () => {
       expect(item.detail).toContain(said);
       expect(item.detail).toContain(`- ${two}: `);
       expect(item.detail).toContain(`- ${three}: `);
-      expect(waitsForEarlierSlice(getImprovementTask(two)!)).toContain("A person is asked");
+      expect(waitsForEarlierSlice(getImprovementTask(two)!)).toContain("An open question asks");
     });
 
     it.each([
@@ -284,6 +284,17 @@ describe("the order of a design's slices", () => {
       setPolicy("autonomous");
       await dispatchProject(PROJECT, deps);
       expect([two, three].map(isStarted)).toEqual([true, false]);
+      const brief = getSessionById(getImprovementTask(two)!.dispatchSessionId!)!.initialPrompt;
+      expect(brief).toContain(`Not merged: slice 1 (${one} was closed without being built).`);
+      expect(brief).not.toContain("Earlier slices are merged.");
+    });
+
+    it("tells the planner of a slice with nothing left out that the earlier ones are merged", async () => {
+      const [one] = threeSlices();
+      await dispatchProject(PROJECT, deps);
+      const brief = getSessionById(getImprovementTask(one)!.dispatchSessionId!)!.initialPrompt;
+      expect(brief).toContain("Earlier slices are merged.");
+      expect(brief).not.toContain("Not merged:");
     });
 
     it("drops the slices that wait, and nothing else", async () => {

@@ -8,7 +8,7 @@ import { CLOSED_SENTENCES } from "@/lib/session-status";
 import { isSlotReserved } from "@/lib/parallel/capacity";
 import { QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { combineOwnerDecisions, hasOwners, ownerMatches, readSessionChange, settleWeakeningByOwners, withIntegrationRequests } from "@/lib/playbooks/owner-review";
-import { reviewUnlessUnchanged } from "@/lib/playbooks/review-reuse";
+import { REVIEW_METHOD, reviewUnlessUnchanged } from "@/lib/playbooks/review-reuse";
 import type { ChangeSet, OwnerDecisionSummary, OwnerGateResult, PreviousRound } from "@/lib/playbooks/owner-review";
 import { claimPlanning, releasePlanningClaims } from "@/lib/workflows/planning-claims";
 import { getRun, updateRun } from "@/lib/workflows/store";
@@ -244,7 +244,7 @@ export const ownerReview = guarded(async (context, bag) => {
   const runner = deps.finishedWork?.runner ?? defaultCheckoutRunner;
   bag.change ??= (deps.finishedWork?.owner?.change ?? ((id: string) => readSessionChange(id, runner, deps.finishedWork?.gitMode)))(sessionId).catch(() => undefined);
   const change: ChangeSet | undefined = await bag.change;
-  if (!change) return { status: "done", outcome: "escalate", summary: "The app could not read what this work changed.", data: { unreadable: true } };
+  if (!change) return { status: "done", outcome: "escalate", summary: "The app could not read what this work changed.", data: { unreadable: true, method: REVIEW_METHOD } };
   // The Architect may only be left out when this run's acceptance waits for a Security review.
   const acceptanceStep = run.steps.find((entry) => entry.uses === "delivery.acceptance");
   const upstream = acceptanceStep ? ancestorsOf(run.steps, acceptanceStep.id) : new Set<string>();
@@ -268,7 +268,7 @@ export const ownerReview = guarded(async (context, bag) => {
     outcome: combined.status === "changes_requested" ? "request_changes" : combined.status === "escalate" ? "escalate" : "pass",
     summary: decisions.map((decision) => `${decision.ownerName} ${decision.decision.replace("_", " ")}: ${decision.summary}`).join("\n"),
     reasons: combined.status === "changes_requested" ? combined.reasons : undefined,
-    data: { decisions, files: change.files, judged: change.judged, mustAskFree: change.mustAskFree === true, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
+    data: { method: REVIEW_METHOD, decisions, files: change.files, judged: change.judged, mustAskFree: change.mustAskFree === true, runIds: decisions.flatMap((decision) => decision.passRunIds ?? decision.runId ?? []) }
   };
 });
 

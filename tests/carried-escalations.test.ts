@@ -6,16 +6,30 @@ import { readFileSync } from "node:fs";
 
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+const crash = vi.hoisted(() => ({ on: false }));
+vi.mock("@/lib/playbooks/review-reuse", async (original) => {
+  const real = await original<typeof import("@/lib/playbooks/review-reuse")>();
+  return {
+    ...real,
+    reviewUnlessUnchanged: (...args: Parameters<typeof real.reviewUnlessUnchanged>) => {
+      if (crash.on && (args[1].playbook as { templateKey?: string }).templateKey === "architect-owner") throw new Error("the step crashed");
+      return real.reviewUnlessUnchanged(...args);
+    }
+  };
+});
+
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 const agentStart = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
-import { carriedEscalations, carryEscalations, carryPoints, closeTakenOver, linesForAgent, takeOverEarlier } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryEscalations, carryPoints, closeTakenOver, linesForAgent, pointsOf, takeOverEarlier } from "@/lib/autonomy/carried-escalations";
+import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
-import { concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { asksForPerson, classifyAgentMessage, concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getDb } from "@/lib/db/connection";
-import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setProjectMaxParallelSessions, transitionSessionStatus, withdrawDecisionItem } from "@/lib/mock-db";
+import { answerDecisionItem, getAttentionItem, getSessionById, inviteUser, listAttentionItems, listAutopilotAudit, listPlaybooks, patchSession, recordAgentTurn, setDecisionOutcome, setProjectMaxParallelSessions, transitionSessionStatus, withdrawDecisionItem } from "@/lib/mock-db";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -39,7 +53,7 @@ let commit = "a".repeat(40);
 /** The agent ends one more turn, and the owners answer. Both owners take lib/mock-db.ts. */
 async function round(sessionId: string, verdicts: Owners, options: { lastText?: string; files?: string[]; unreadable?: boolean; tests?: number; seen?: ClaudeOneShotInput[]; during?: () => Promise<unknown> } = {}) {
   turns += 1;
-  recordAgentTurn(sessionId, { state: "idle", subtype: "success", endedAt: new Date(Date.UTC(2030, 0, 1, 0, 0, turns)).toISOString(), lastText: options.lastText ?? "Done." });
+  recordAgentTurn(sessionId, { state: "idle", subtype: "success", finished: true, endedAt: new Date(Date.UTC(2030, 0, 1, 0, 0, turns)).toISOString(), lastText: options.lastText ?? "Done." });
   const files = options.files ?? ["lib/mock-db.ts"];
   const change = async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files), judged: { commit, tree: "c".repeat(40), from: "d".repeat(40) } });
   const verdict = ownerVerdicts(verdicts, options.seen);
@@ -158,6 +172,48 @@ describe("an owner that could not review", () => {
     commit = "b".repeat(40);
     const item = asked(await round(session.id, { architect: undefined, security: approve }));
     expect(item.detail).toContain("Architect could not review it");
+  });
+
+  it("is asked about at once in the second round running, although another owner still asks for changes", async () => {
+    const session = executingSession();
+    expect(await round(session.id, MISSING)).toMatchObject({ action: "owner_changes_requested" });
+    commit = "b".repeat(40);
+    const item = asked(await round(session.id, MISSING));
+    expect(item.detail).toContain("Architect could not review this work, and a review was missing in the round before too");
+    expect(item.detail).toContain("Use the helper.");
+    expect(agentStart).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["failed and then its step crashed", false],
+    ["had its step crash and then failed", true]
+  ])("is asked about at once when it %s: a crashed step does not say whose review it was", async (_case, crashFirst) => {
+    const session = executingSession();
+    const crashing = async (now: boolean) => {
+      crash.on = now;
+      try {
+        // A crash is thrown on after the steps behind it have run.
+        await round(session.id, MISSING).catch((error: Error) => expect(error.message).toBe("the step crashed"));
+      } finally {
+        crash.on = false;
+      }
+    };
+    await crashing(crashFirst);
+    expect(agentStart).toHaveBeenCalledTimes(1);
+    expect(questions()).toEqual([]);
+    commit = "b".repeat(40);
+    await crashing(!crashFirst);
+    expect(agentStart).toHaveBeenCalledTimes(1);
+    expect(questions()).toMatchObject([{ detail: expect.stringContaining("a review was missing in the round before too") }]);
+  });
+
+  it("may be put off once more after it reviewed in between", async () => {
+    const session = executingSession();
+    await round(session.id, MISSING);
+    commit = "b".repeat(40);
+    expect(await round(session.id, { architect: approve, security: request })).toMatchObject({ action: "owner_changes_requested" });
+    commit = "e".repeat(40);
+    expect(await round(session.id, MISSING)).toMatchObject({ action: "owner_changes_requested" });
   });
 
   it("does not settle another owner's missing review, nor an escalation of its own", async () => {
@@ -508,6 +564,36 @@ describe("only an answer to a question that showed it settles it", () => {
       expect(carriedEscalations(session.id)).toEqual([]);
     });
 
+    // Found by an adversarial review (ADV6): the first of two questions is answered while the session is stopped.
+    it.each<[string, string, string, object, boolean]>([
+      ["a person's accept", "u-admin", "accept", {}, false],
+      ["a person's note that never reached the agent", "u-admin", "keep_going", {}, false],
+      ["the operator's accept of a point that needs a person", "u-operator", "accept", { needsPerson: true }, false],
+      ["the operator's accept of a point that needs a person, although it was carried out", "u-operator", "accept", { needsPerson: true }, true],
+      ["the operator's note about one, although it reached the agent", "u-operator", "keep_going", { needsPerson: true }, true]
+    ])("is not closed by an answer that settled nothing: %s", async (_name, by, optionId, flag, carriedOut) => {
+      const session = executingSession();
+      const [A, B] = ["a".repeat(40), "b".repeat(40)];
+      const point = { ownerId: "o", ownerName: "Security", kind: "escalate" as const, text: "STILL-OPEN", commit: A, ...flag };
+      const options = ["accept", "keep_going"].map((id) => ({ id, label: id, description: "" }));
+      const ask = (key: string, reviewedCommit: string, more: object) =>
+        requestDecision({ projectId: PROJECT, dedupeKey: `accept:${session.id}:${key}`, title: key, question: "?", context: "", options, ruleId: "owner_review", action: { type: "accept_work", sessionId: session.id, reviewedCommit, ...more } }).item;
+      const answeredOne = ask("one", A, { points: [point] });
+      const other = ask("two", A, { points: [point] });
+      transitionSessionStatus(session.id, "failed");
+      const answer = answerDecisionItem(answeredOne.id, { optionId, answeredByUserId: by, answeredAt: new Date().toISOString() })!;
+      const outcome = await runDecisionContinuation(answer, options.find((option) => option.id === optionId)!, "NOTE", { id: by });
+      expect(outcome).toContain("nothing to do");
+      setDecisionOutcome(answeredOne.id, carriedOut ? (optionId === "accept" ? "Work accepted; done." : "Your note was sent to the agent.") : outcome);
+      transitionSessionStatus(session.id, "executing");
+      takeOverEarlier(session.id, B, [], []);
+      expect(carriedEscalations(session.id)).toMatchObject([{ text: "STILL-OPEN", commit: A }]);
+      const newer = ask("three", B, { points: [] });
+      askedInOrder(answeredOne, other, newer);
+      closeTakenOver(getAttentionItem(newer.id)!, session.id);
+      expect(status(other)).toBe("open");
+    });
+
     it("stays open for the same commit until one of them is answered", async () => {
       setPolicy("guided");
       const session = executingSession();
@@ -628,6 +714,603 @@ describe("only an answer to a question that showed it settles it", () => {
   });
 });
 
+describe("what only a person settles", () => {
+  const owner = { ownerId: "o", ownerName: "Security", decision: "escalate" as const, summary: "S" };
+  const flagOf = (more: object) => pointsOf({ status: "escalate", decisions: [{ ...owner, ...more }], summary: "", recommendation: "" } as never)[0].needsPerson;
+
+  it.each<[string, object]>([
+    ["weakens a policy", { weakens: ["docs/security/policy.md"] }],
+    ["weakens one by Security's own check", { security: { ownAnswer: "approve", weakened: ["docs/security/policy.md"] } }],
+    ["does what a hard stop covers", { hardStops: [{ category: "deletion", finding: "acts", reason: "" }] }],
+    ["does so and only makes it stricter", { hardStops: [{ category: "access", finding: "tightens", reason: "" }] }]
+  ])("marks what an owner said about work that %s", (_name, more) => {
+    expect(flagOf(more)).toBe(true);
+  });
+
+  it("marks what is neither, or only mentions it, as anybody's to answer", () => {
+    expect(flagOf({ security: { ownAnswer: "escalate", weakened: [] }, hardStops: [{ category: "access", finding: "mentions_only", reason: "" }] })).toBeUndefined();
+  });
+
+  it("marks an owner's own question, but never beside something that needs a person", () => {
+    const own = (more: object) => pointsOf({ status: "escalate", decisions: [{ ...owner, ownQuestion: true, ...more }], summary: "", recommendation: "" } as never)[0];
+    expect(own({}).ownQuestion).toBe(true);
+    expect(own({ weakens: ["docs/security/policy.md"] })).toMatchObject({ needsPerson: true });
+    expect(own({ weakens: ["docs/security/policy.md"] }).ownQuestion).toBeUndefined();
+  });
+
+  it("stores the owner's own question in what is asked and what waits, and which owners approved the commit", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    carryPoints(session.id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS", commit, ownQuestion: true }]);
+    const { action } = asked(await round(session.id, { architect: () => escalate(), security: approve })).decision!;
+    expect(action).toMatchObject({ points: [{ ownerName: "Architect", ownQuestion: true, commit }], waiting: [{ text: "WAITS", ownQuestion: true }] });
+    const security = listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.name.includes("Security"))!.id;
+    expect(getSessionById(session.id)!.reviewRecord).toMatchObject({ ownersApproved: false, ownerIds: [], approvedBy: [security] });
+  });
+
+  it.each<[string, string[] | undefined, object, object]>([
+    ["is recorded", ["o"], {}, {}],
+    ["is not when the owner did not see all of it", undefined, { unseen: ["lib/util.ts"] }, {}],
+    ["is not when it was about another commit", undefined, { judgedCommit: "b".repeat(40) }, {}],
+    ["is not when the checks failed", undefined, {}, { tests: "failed" }]
+  ])("an owner's approval beside another owner's question %s", async (_name, approvedBy, more, checks) => {
+    const session = executingSession();
+    const turn = getSessionById(session.id)!.agentTurn!;
+    const inspection = { commit, commitsAhead: 2, clean: true, dirtyFiles: [], typecheck: "passed", tests: "passed", lint: "passed", changedFiles: ["lib/util.ts"], ...checks } as unknown as Parameters<typeof concludeFinishedTurn>[2];
+    const decisions = [{ ownerId: "o", ownerName: "Security", decision: "approve" as const, summary: "Fine.", judgedCommit: commit, ...more }, { ...owner, ownerId: "p", judgedCommit: commit }];
+    const review = { status: "escalate" as const, decisions, summary: "S", recommendation: "", judged: { commit, tree: "c".repeat(40), from: "d".repeat(40) } };
+    const result = await concludeFinishedTurn(session.id, { id: turn.id, endedAt: turn.endedAt!, lastText: "A person should decide about the old folder." }, inspection, review, { runner: fakeRunner().runner, startAgent: agentStart as never });
+    expect(result.action).toBe("asked");
+    expect(getSessionById(session.id)!.reviewRecord!.commit).toBe(commit);
+    expect(getSessionById(session.id)!.reviewRecord!.approvedBy).toEqual(approvedBy);
+  });
+
+  it("marks what a question shows as waiting the same way", async () => {
+    setPolicy("guided");
+    const session = executingSession();
+    carryPoints(session.id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS", commit, needsPerson: true }]);
+    expect(asked(await round(session.id, APPROVED)).decision!.action).toMatchObject({ waiting: [{ text: "WAITS", needsPerson: true }] });
+  });
+});
+
+describe("work that only a person may accept", () => {
+  const OPERATOR = { id: "u-operator", role: "admin" as const };
+  const join = (userId: string) =>
+    getDb()
+      .prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES ('project_member', ?, ?, '', '')")
+      .run(`pm-${userId}`, JSON.stringify({ id: `pm-${userId}`, projectId: PROJECT, userId }));
+  beforeEach(() => join(OPERATOR.id));
+
+  const point = { ownerId: "o", ownerName: "Security", kind: "escalate" as const, text: "WORDS", commit };
+  let asks = 0;
+  function ask(sessionId: string, action: object = {}, ruleId = "owner_review") {
+    const options = [{ id: "accept", label: "Accept", description: "" }, { id: "keep_going", label: "Go on", description: "", needsText: true }, { id: "stop", label: "Stop", description: "" }];
+    return requestDecision({ projectId: PROJECT, dedupeKey: `accept:${sessionId}:only-${(asks += 1)}`, title: "t", question: "?", context: "", options, ruleId, action: { type: "accept_work", sessionId, reviewedCommit: commit, points: [], ...action } }).item;
+  }
+  const HELD = { status: "changes_requested" as const, attempts: 1, queuedAt: "2030-01-01T00:00:00.000Z", updatedAt: "2030-01-01T00:00:00.000Z", personMustAccept: true };
+  type Case = [string, (sessionId: string) => ReturnType<typeof ask>, string];
+  const cases: Case[] = [
+    ["a protected file", (id) => ask(id, {}, "hard_stop:policy_change"), "Always needs a person"],
+    ["the agent's own request for one", (id) => ask(id, {}, "hard_stop:agent_requested"), "an agent said it needs a human decision"],
+    ["a weakened security policy", (id) => ask(id, { weakenings: ["docs/security/policy.md"] }), "weakens a security policy"],
+    ["a weakening only Security's review names", (id) => ask(id, { securityReview: [{ weakened: ["a.md"] }] }), "weakens a security policy"],
+    ["changed instructions to planners and builders", (id) => ask(id, { instructionVersions: ["v"] }), "instructions planners and builders follow"],
+    ["an owner's point that needs one", (id) => ask(id, { points: [{ ...point, needsPerson: true }] }), "Security named something"],
+    ["such a point that waits from an earlier round", (id) => ask(id, { waiting: [{ ...point, needsPerson: true }] }), "Security named something"],
+    ["a merge that was held before", (id) => (patchSession(id, { integrationState: HELD }), ask(id)), "held this work or sent it back"],
+    ["something kept on the session that the question does not show", (id) => (carryPoints(id, [{ ...point, needsPerson: true }]), ask(id)), "is not answered yet"],
+    ["another open question that needs one", (id) => (ask(id, {}, "hard_stop:policy_change"), ask(id)), "Another open question"]
+  ];
+
+  it.each(cases)("refuses the operator's yes and a delegate's because of %s, and takes a person's", async (_name, prepare, why) => {
+    const session = executingSession();
+    const item = prepare(session.id);
+    const before = [getAttentionItem(item.id), getSessionById(session.id), listAutopilotAudit(PROJECT).length];
+    const delegate = inviteUser("delegate@t.invalid", "admin");
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.kind', 'delegate') WHERE type = 'user' AND id = ?").run(delegate.id);
+    for (const user of [OPERATOR, { id: delegate.id }]) {
+      expect(await answerDecision({ itemId: item.id, user, optionId: "accept" })).toEqual({ ok: false, error: "needs_person", why: expect.stringContaining(why) });
+    }
+    expect([getAttentionItem(item.id), getSessionById(session.id), listAutopilotAudit(PROJECT).length]).toEqual(before);
+    expect(item.status).toBe("open");
+    expect(await answerDecision({ itemId: item.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true, outcome: expect.stringContaining("Work accepted") });
+    expect(getSessionById(session.id)!.status).toBe("completed");
+  });
+
+  it("lets the operator send such work back or stop it: neither approves anything", async () => {
+    const [back, stopped] = [executingSession(), executingSession()];
+    const note = { itemId: ask(back.id, { points: [{ ...point, needsPerson: true }] }, "hard_stop:policy_change").id, user: OPERATOR, optionId: "keep_going", text: "Go on." };
+    expect(await answerDecision(note)).toMatchObject({ ok: true, outcome: "Your note was sent to the agent." });
+    // What needs a person still waits for one, and stands in the way of the operator's next yes.
+    expect(carriedEscalations(back.id)).toMatchObject([{ text: "WORDS", needsPerson: true }]);
+    expect(await answerDecision({ itemId: ask(back.id).id, user: OPERATOR, optionId: "accept" })).toMatchObject({ error: "needs_person" });
+    expect(await answerDecision({ itemId: ask(stopped.id, {}, "hard_stop:policy_change").id, user: OPERATOR, optionId: "stop" })).toMatchObject({ ok: true });
+    expect(getSessionById(stopped.id)!.status).toBe("failed");
+  });
+
+  it.each<Case>([
+    ["an owner's own ordinary question", (id) => ask(id, { points: [{ ...point, ownQuestion: true }] }), ""],
+    ["a question beside one of another session", (id) => (ask(executingSession().id, {}, "hard_stop:policy_change"), ask(id)), ""],
+    ["a question beside a closed one", (id) => (withdrawDecisionItem(ask(id, {}, "hard_stop:policy_change").id), ask(id)), ""],
+    ["an entry on the session that needs none", (id) => (carryPoints(id, [point]), ask(id)), ""]
+  ])("takes the operator's yes as before to %s", async (_name, prepare) => {
+    const session = executingSession();
+    expect(await answerDecision({ itemId: prepare(session.id).id, user: OPERATOR, optionId: "accept" })).toMatchObject({ ok: true });
+    expect(getSessionById(session.id)!.status).toBe("completed");
+  });
+
+  describe("the agent's own request for a person (ADV7)", () => {
+    const LAST = "Done with the cleanup.\n\nThe old folder may still be in use, so I need your decision on whether to delete it.\n\nAll checks pass.";
+    const rule = (item: ReturnType<typeof asked>) => item.decision!.ruleId;
+
+    it.each<[string, Owners]>([
+      ["alone", APPROVED],
+      ["beside an owner's question", { architect: () => escalate("A person should look at the folder layout."), security: approve }]
+    ])("needs a person when it comes %s", async (_name, verdicts) => {
+      const session = executingSession();
+      const item = asked(await round(session.id, verdicts, { lastText: LAST }));
+      expect(rule(item)).toBe("hard_stop:agent_requested");
+      expect(await answerDecision({ itemId: item.id, user: OPERATOR, optionId: "accept" })).toMatchObject({ error: "needs_person" });
+    });
+
+    it("needs a person when it comes with requests that used up their rounds", async () => {
+      setPolicy("autonomous", { escalation: { maxFailures: 1 } });
+      const ask = async (lastText: string) => {
+        const session = executingSession();
+        expect((await round(session.id, { architect: request, security: approve })).action).toBe("owner_changes_requested");
+        return rule(asked(await round(session.id, { architect: request, security: approve }, { lastText })));
+      };
+      expect(await ask(LAST)).toBe("hard_stop:agent_requested");
+      expect(await ask("Done.")).toBe("owner_review");
+    });
+
+    it("does not replace another hard stop, and leaves an owner's question alone when the agent asked nothing", async () => {
+      expect(rule(asked(await round(executingSession().id, { architect: () => escalate(), security: request }, { lastText: LAST, files: ["lib/mock-db.ts", "lib/autonomy/policy.ts"] })))).toBe("hard_stop:policy_change");
+      expect(rule(asked(await round(executingSession().id, { architect: () => escalate(), security: approve })))).toBe("owner_review");
+    });
+
+    const WORDS = "need your decision on whether to delete it";
+    const kept = (sessionId: string) => carriedEscalations(sessionId).filter((entry) => entry.needsPerson && entry.text.includes(WORDS));
+    const noteBy = (user: { id: string }, item: ReturnType<typeof asked>, optionId = "keep_going") => answerDecision({ itemId: item.id, user, optionId, text: "Go on." });
+
+    it.each<[string, Owners, { files?: string[] }, string]>([
+      ["alone", APPROVED, {}, "hard_stop:agent_requested"],
+      ["beside an owner's question", { architect: () => escalate(), security: approve }, {}, "hard_stop:agent_requested"],
+      ["under another hard stop", APPROVED, { files: ["lib/mock-db.ts", "lib/autonomy/policy.ts"] }, "hard_stop:policy_change"]
+    ])("waits for a person after the operator's note when it came %s, although the agent does not repeat it", async (_name, verdicts, options, ruleId) => {
+      const session = executingSession();
+      const first = asked(await round(session.id, verdicts, { lastText: LAST, ...options }));
+      expect(rule(first)).toBe(ruleId);
+      expect(await noteBy(OPERATOR, first)).toMatchObject({ ok: true, outcome: "Your note was sent to the agent." });
+      expect(sentMessage(agentStart.mock.calls.length - 1)).toBe("Go on.");
+      expect(kept(session.id)).toHaveLength(1);
+      commit = "b".repeat(40);
+      // Every owner approves and the policy accepts everything else alone.
+      const second = asked(await round(session.id, APPROVED));
+      expect(second.detail).toContain(WORDS);
+      expect(second.detail).not.toContain("An owner asked for a person");
+      expect(await answerDecision({ itemId: second.id, user: OPERATOR, optionId: "accept" })).toMatchObject({ error: "needs_person" });
+      await noteBy(OPERATOR, second);
+      expect(kept(session.id)).toHaveLength(1);
+      const third = asked(await round(session.id, APPROVED));
+      expect(await answerDecision({ itemId: third.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
+      expect(carriedEscalations(session.id)).toEqual([]);
+    });
+
+    /** The question's text as some later cut would leave it. */
+    const cutTo = (item: { id: string }, detail: string) => void getDb().prepare("UPDATE records SET json = json_set(json, '$.detail', ?) WHERE id = ?").run(detail, item.id);
+    const LONG = "The helper was moved and its callers were updated. ".repeat(40);
+
+    describe("is shown whole before an answer can settle it", () => {
+      const ABOVE = `The old table: I ${WORDS}.\n\n${LONG}\n\nShould I also rename the helper?`;
+
+      it("in a question of the agent whose message goes on long after it", async () => {
+        const s = executingSession();
+        const item = asked(await round(s.id, APPROVED, { lastText: ABOVE }));
+        expect(item.detail).toContain(`Where it asks:\n"The old table: I ${WORDS}."`);
+        expect(item.detail).toContain(ABOVE);
+        expect(await noteBy(ADMIN, item, "answer")).toMatchObject({ ok: true });
+        expect(carriedEscalations(s.id)).toEqual([]);
+      });
+
+      it("in the agent's own words where it is stuck and says why first", async () => {
+        const s = executingSession();
+        const item = asked(await round(s.id, APPROVED, { lastText: `I'm blocked on the FIRST-WORDS token.\n\n${LONG}\n\n${LONG}\n\nNothing else to report.` }));
+        expect(item.detail).toContain("FIRST-WORDS");
+      });
+
+      it.each<[string, Owners, { files?: string[]; tests?: number }]>([
+        ["alone", APPROVED, {}],
+        ["when the checks failed too", APPROVED, { tests: 1 }],
+        ["beside an owner's question", { architect: () => escalate(), security: approve }, {}],
+        ["under another hard stop", APPROVED, { files: ["lib/mock-db.ts", "lib/autonomy/policy.ts"] }]
+      ])("in a question about finished work, %s", async (_name, verdicts, options) => {
+        const s = executingSession();
+        const item = asked(await round(s.id, verdicts, { lastText: `${LAST}\n\n${LONG}`, ...options }));
+        expect(item.detail).toContain(`Where it asks:\n"The old folder may still be in use, so I ${WORDS}."`);
+        expect(item.detail).toContain(`What the agent said, which asks for a person:\n"${LAST}\n\n${LONG.trim()}"`);
+        await noteBy(ADMIN, item);
+        expect(carriedEscalations(s.id)).toEqual([]);
+      });
+
+      it("in the question that is asked because an owner and a report of leftovers both name a person", async () => {
+        const s = executingSession();
+        const text = "Done.\n\nLeftovers: /home/x/tmp.abc could not be removed because rm is denied.\n\nAll checks pass.";
+        const item = asked(await round(s.id, BOTH, { lastText: text }));
+        expect(item.decision!.ruleId).toBe("hard_stop:agent_requested");
+        expect(item.detail).toContain(text);
+        expect(item.decision!.action).toMatchObject({ agentAsked: true, request: text });
+        expect(await noteBy(ADMIN, item, "accept")).toMatchObject({ ok: true });
+        expect(getSessionById(s.id)!.status).toBe("completed");
+        expect(carriedEscalations(s.id)).toEqual([]);
+      });
+
+      it.each([
+        ["a heading", "## I need your decision\n\nDropping it DELETES-DATA."],
+        ["a list with blank lines", "I need your decision on:\n\n- keep the name\n\n- DELETES-DATA"],
+        ["a bold line", "**I need your decision on:**\n\n- DELETES-DATA"],
+        ["words after what it is about", "Dropping it DELETES-DATA.\n\nI need your approval for that."],
+        ["two requests with a line between", "I need your decision on one.\n\nIt DELETES-DATA.\n\nI need your approval for two."],
+        ["Windows line ends", "I need your decision.\r\n\r\n\r\nIt DELETES-DATA."]
+      ])("with all that it is about, also on the way through the agent's own question: %s", async (_name, words) => {
+        const s = executingSession();
+        const text = `Done.\n\n${words}\n\nAll checks pass.`;
+        const work = asked(await round(s.id, APPROVED, { lastText: text }));
+        expect(work.detail).toContain("DELETES-DATA");
+        await noteBy(OPERATOR, work);
+        expect(carriedEscalations(s.id)).toMatchObject([{ text: expect.stringContaining("DELETES-DATA") }]);
+        const own = asked(await round(s.id, APPROVED, { lastText: `Done.\n\n${words}\n\nShould I go on?` }));
+        expect(own.detail).toContain("DELETES-DATA");
+        expect(await noteBy(ADMIN, own, "answer")).toMatchObject({ ok: true });
+        expect(carriedEscalations(s.id)).toHaveLength(1);
+        await noteBy(ADMIN, asked(await round(s.id, APPROVED)));
+        expect(carriedEscalations(s.id)).toEqual([]);
+      });
+
+      it.each<[string, string, string, string]>([
+        ["the agent's question", ABOVE, "answer", "Should I also rename the helper?"],
+        ["a question about finished work", LAST, "keep_going", "Every check passed."],
+        ["an accepted question about finished work", LAST, "accept", "Every check passed."]
+      ])("and otherwise stays, whoever answers: %s cut short", async (_name, lastText, option, left) => {
+        for (const stored of ["the request", "no request, as in older code"]) {
+          const s = executingSession();
+          const item = asked(await round(s.id, APPROVED, { lastText }));
+          cutTo(item, left);
+          if (stored !== "the request") getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.action.request') WHERE id = ?").run(item.id);
+          expect(await noteBy(ADMIN, item, option)).toMatchObject({ ok: true, ...(option === "accept" ? { outcome: expect.stringContaining("Something in it needs a person") } : {}) });
+          expect(kept(s.id)).toHaveLength(1);
+        }
+      });
+
+      it("and otherwise stays where a later question about the work was cut short", async () => {
+        const s = executingSession();
+        await noteBy(OPERATOR, asked(await round(s.id, APPROVED, { lastText: LAST })));
+        const later = asked(await round(s.id, APPROVED));
+        expect(later.detail).toContain(WORDS);
+        cutTo(later, "Every check passed.");
+        await noteBy(ADMIN, later);
+        expect(kept(s.id)).toHaveLength(1);
+      });
+
+      it("and otherwise stays where another question with the same reason was about another request", async () => {
+        const s = executingSession();
+        const [first, second] = ["ONE-THING", "OTHER-THING"].map((request) => ask(s.id, { agentAsked: true, otherReason: WORDS, request }));
+        cutTo(first, "ONE-THING");
+        cutTo(second, "OTHER-THING");
+        expect(await answerDecision({ itemId: second.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
+        expect(kept(s.id)).toHaveLength(1);
+        expect(getAttentionItem(first.id)!.status).toBe("open");
+      });
+
+      it("and otherwise stays where another question with the same words was cut short", async () => {
+        const s = executingSession();
+        const action = { agentAsked: true, otherReason: WORDS, request: WORDS };
+        const [first, second] = [ask(s.id, action), ask(s.id, action)];
+        cutTo(first, WORDS);
+        expect(await answerDecision({ itemId: second.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
+        expect(getAttentionItem(first.id)!.status).toBe("open");
+        expect(kept(s.id).length).toBeGreaterThan(0);
+      });
+
+      it.each([
+        ["asks", `I ${WORDS}. LAST-WORD`],
+        ["is stuck", "Blocked on the LAST-WORD."],
+        ["asks in words the redaction takes", 'LAST-WORD password="need your approval"']
+      ])("in a message longer than what the app keeps of others: %s", async (_name, words) => {
+        const s = executingSession();
+        const text = `${words}\n\n${LONG.repeat(3)}\n\nAll checks pass.`;
+        noteAgentTurnEnded(s.id, { subtype: "success", text });
+        const { lastText } = getSessionById(s.id)!.agentTurn!;
+        const item = asked(await round(s.id, APPROVED, { lastText }));
+        expect(item.detail).toContain("LAST-WORD");
+        expect(item.decision!.action).toMatchObject({ request: expect.stringContaining("LAST-WORD") });
+        await noteBy(ADMIN, item, item.decision!.action.type === "agent_question" ? "answer" : "keep_going");
+        expect(kept(s.id)).toEqual([]);
+        const plain = executingSession();
+        noteAgentTurnEnded(plain.id, { subtype: "success", text: `LAST-WORD\n\n${LONG.repeat(3)}` });
+        expect(getSessionById(plain.id)!.agentTurn!.lastText).toHaveLength(4000);
+      });
+    });
+
+    describe("is not passed over by a yes to an older question", () => {
+      const ASKS = `Dropping the table DELETES-DATA. I ${WORDS}.`;
+      /** An owner asks something about one turn; in the next the agent asks for a person. */
+      const older = async () => {
+        const s = executingSession();
+        const first = asked(await round(s.id, { architect: () => escalate("Is the name fine?"), security: approve }));
+        const own = asked(await round(s.id, APPROVED, { lastText: ASKS }));
+        expect(own.decision!.action.type).toBe("agent_question");
+        return { s, first, own };
+      };
+
+      it("which the operator may not give", async () => {
+        const { s, first } = await older();
+        expect(await noteBy(OPERATOR, first, "accept")).toMatchObject({ ok: false, error: "needs_person" });
+        expect(getSessionById(s.id)!.status).toBe("executing");
+        // Nor while the agent works on and only the open question tells it.
+        noteAgentWorking(s.id);
+        patchSession(s.id, { carriedEscalations: undefined });
+        expect(await noteBy(OPERATOR, first, "accept")).toMatchObject({ ok: false, error: "needs_person" });
+      });
+
+      it("nor by a person's, who did not see it, until the person answers it", async () => {
+        const { s, first, own } = await older();
+        expect(await noteBy(ADMIN, first, "accept")).toMatchObject({ ok: true });
+        expect(getSessionById(s.id)!.status).toBe("completed");
+        expect(carriedEscalations(s.id)).toMatchObject([{ text: ASKS, needsPerson: true }]);
+        await noteBy(ADMIN, own, "answer");
+        expect(carriedEscalations(s.id)).toEqual([]);
+      });
+
+      it("nor by a completion on the session's page", async () => {
+        const { s } = await older();
+        transitionSession(s.id, "completed", { actorUserId: ADMIN.id });
+        expect(carriedEscalations(s.id)).toMatchObject([{ text: ASKS, needsPerson: true }]);
+      });
+
+      it("but is by a person's yes to a question that shows it", async () => {
+        const { s } = await older();
+        const last = asked(await round(s.id, APPROVED));
+        expect(last.detail).toContain(ASKS);
+        await noteBy(ADMIN, last, "accept");
+        expect(getSessionById(s.id)!.status).toBe("completed");
+        expect(carriedEscalations(s.id).filter((entry) => entry.needsPerson)).toEqual([]);
+      });
+
+      it.each(["accept", "keep_going"])("nor by a question of older code about the same turn that does not show it: %s", async (option) => {
+        const s = executingSession();
+        const item = asked(await round(s.id, { architect: () => escalate("Is the name fine?"), security: approve }, { lastText: `Done.\n\n${ASKS}\n\nAll checks pass.` }));
+        cutTo(item, "Is the name fine?");
+        getDb().prepare("UPDATE records SET json = json_remove(json_set(json, '$.decision.ruleId', 'owner_review', '$.decision.action.otherReason', ''), '$.decision.action.request', '$.decision.action.agentAsked') WHERE id = ?").run(item.id);
+        expect(await noteBy(OPERATOR, item, "accept")).toMatchObject({ ok: false, error: "needs_person" });
+        expect(await noteBy(ADMIN, item, option)).toMatchObject({ ok: true });
+        if (option === "keep_going") noteAgentWorking(s.id);
+        expect(carriedEscalations(s.id)).toMatchObject([{ text: expect.stringContaining("DELETES-DATA"), needsPerson: true }]);
+      });
+    });
+
+    describe("what an independent review got past", () => {
+      const BLOCK = "I cannot proceed without you: I need your decision on whether to delete it.";
+      const showQ = () => questions().map((q) => [q.decision!.ruleId, q.status]);
+      it("asks again after a new turn while its question is open", async () => {
+        const s = executingSession();
+        asked(await round(s.id, APPROVED, { lastText: LAST }));
+        commit = "b".repeat(40);
+        const r = await round(s.id, APPROVED);
+        expect(r.action).toBe("asked");
+      });
+      it("asks again after a new turn while the agent's own question is open", async () => {
+        const s = executingSession();
+        asked(await round(s.id, APPROVED, { lastText: BLOCK }));
+        const r = await round(s.id, APPROVED);
+        expect(r.action).toBe("asked");
+      });
+      it("keeps a request that stands above a closing question", async () => {
+        const s = executingSession();
+        const item = asked(await round(s.id, APPROVED, { lastText: "The first part is built.\n\nThe old table: I need your decision on whether to delete it.\n\nShould I also rename the helper?" }));
+        await noteBy(OPERATOR, item, "answer");
+        const r = await round(s.id, APPROVED);
+        expect(r.action).toBe("asked");
+      });
+      it("keeps the request of a newer question when a person accepts an older one that does not show it", async () => {
+        setPolicy("guided");
+        const s = executingSession();
+        const older = asked(await round(s.id, { architect: () => escalate(), security: approve }));
+        const newer = asked(await round(s.id, APPROVED, { lastText: LAST }));
+        getDb().prepare("UPDATE records SET json = json_set(json, '$.createdAt', ?) WHERE id = ?").run("2020-01-01T00:00:00.000Z", older.id);
+        const a = await answerDecision({ itemId: older.id, user: ADMIN, optionId: "accept" });
+        expect(kept(s.id)).toHaveLength(1);
+      });
+      it("needs one answer of a person only, to whichever of the two questions comes first", async () => {
+        for (const first of ["older", "newer"]) {
+          const s = executingSession();
+          const older = asked(await round(s.id, APPROVED, { lastText: LAST }));
+          commit = "b".repeat(40);
+          const newer = asked(await round(s.id, APPROVED));
+          expect(newer.detail).toContain(WORDS);
+          expect(kept(s.id)).toHaveLength(1);
+          expect(await answerDecision({ itemId: (first === "older" ? older : newer).id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
+          expect(carriedEscalations(s.id)).toEqual([]);
+          commit = "a".repeat(40);
+        }
+      });
+      it("does not keep the request of another question that gave the very same reason", async () => {
+        const s = executingSession();
+        const action = { agentAsked: true, otherReason: "The same words.", request: "The same words." };
+        const [first, second] = [ask(s.id, action), ask(s.id, action)];
+        cutTo(second, "The same words.");
+        expect(await answerDecision({ itemId: second.id, user: ADMIN, optionId: "accept" })).toMatchObject({ ok: true });
+        expect(getAttentionItem(first.id)!.status).toBe("dismissed");
+        expect(carriedEscalations(s.id)).toEqual([]);
+      });
+      it.each<[string, "completed" | "failed", number, number]>([
+        ["accepted and its merge comes", "completed", 2, 0],
+        ["accepted and nothing will be combined", "completed", 1, 1],
+        ["stopped", "failed", 2, 1]
+      ])("keeps the request of a turn whose session was %s during the review, and tells a person where nothing asks later", async (_name, status, sessions, told) => {
+        setProjectMaxParallelSessions(PROJECT, sessions);
+        const s = executingSession();
+        patchSession(s.id, { branchName: `rf/session-${s.id}` });
+        const notices = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.title.startsWith(`${s.id} ended before`)).length;
+        const during = async () => {
+          if (getSessionById(s.id)!.status !== "executing") return;
+          transitionSession(s.id, status);
+        };
+        const r = await round(s.id, APPROVED, { lastText: LAST, during });
+        expect(r.action).toBe("skipped");
+        expect(kept(s.id)).toHaveLength(1);
+        expect(notices()).toBe(told);
+      });
+      it("keeps the request of a turn that goes on before anything looked at it, and only then", () => {
+        const [quick, answered, planning, repeated] = [0, 1, 2, 3].map(() => executingSession());
+        for (const s of [quick, answered]) noteAgentTurnEnded(s.id, { subtype: "success", text: LAST });
+        const { endedAt } = getSessionById(answered.id)!.agentTurn!;
+        requestDecision({ projectId: PROJECT, dedupeKey: `accept:${answered.id}:${endedAt}`, title: "t", question: "?", context: LAST, options: [], ruleId: "hard_stop:agent_requested", action: { type: "accept_work", sessionId: answered.id, points: [] } });
+        // What it said while the plan was made was answered by the plan's approval.
+        transitionSession(planning.id, "refining");
+        noteAgentTurnEnded(planning.id, { subtype: "success", text: LAST });
+        transitionSession(planning.id, "executing");
+        noteAgentTurnEnded(repeated.id, { subtype: "success", text: "Done." });
+        for (const s of [quick, answered, planning, repeated]) noteAgentWorking(s.id);
+        expect([quick, answered, planning, repeated].map((s) => kept(s.id).length)).toEqual([1, 0, 0, 0]);
+      });
+      it("keeps a request that stands before the part of a long message the app stores", async () => {
+        const s = executingSession();
+        const secret = `ghp_${"A1".repeat(18)}`;
+        const end = `${"All of it was checked. ".repeat(250)}\n\nAll checks pass.`;
+        noteAgentTurnEnded(s.id, { subtype: "success", text: `Done with the cleanup.\n\n${"x ".repeat(465)}${secret} so I ${WORDS}.\n\n${LAST}\n\n${end}` });
+        const { lastText } = getSessionById(s.id)!.agentTurn!;
+        expect(lastText).toContain(WORDS);
+        expect(lastText!.endsWith(end.slice(-4000))).toBe(true);
+        expect(lastText).not.toContain("ghp_");
+        expect(classifyAgentMessage(lastText)).toBe("done");
+        expect(rule(asked(await round(s.id, APPROVED, { lastText })))).toBe("hard_stop:agent_requested");
+        // One far into a line is not lost either; a message without any stays the plain end.
+        noteAgentTurnEnded(s.id, { subtype: "success", text: `${"x ".repeat(600)}I need your decision on this.\n\n${end}` });
+        expect(asksForPerson(getSessionById(s.id)!.agentTurn!.lastText!)).toBe(true);
+        noteAgentTurnEnded(s.id, { subtype: "success", text: `Nothing.\n\n${end}` });
+        expect(getSessionById(s.id)!.agentTurn!.lastText).toBe(end.slice(-4000));
+      });
+      it("keeps the request of a turn that moved on during the review", async () => {
+        const s = executingSession();
+        const r1 = await round(s.id, APPROVED, { lastText: LAST, during: async () => noteAgentWorking(s.id) });
+        const r = await round(s.id, APPROVED);
+        expect(r.action).toBe("asked");
+      });
+      it("keeps the request after the operator's note on an older question", async () => {
+        setPolicy("guided");
+        const s = executingSession();
+        const older = asked(await round(s.id, { architect: () => escalate(), security: approve }));
+        asked(await round(s.id, APPROVED, { lastText: LAST }));
+        setPolicy("autonomous");
+        await noteBy(OPERATOR, older);
+        commit = "b".repeat(40);
+        const r = await round(s.id, APPROVED);
+        expect(r.action).toBe("asked");
+      });
+    });
+
+    it("is settled by a person's note", async () => {
+      const session = executingSession();
+      await noteBy(ADMIN, asked(await round(session.id, APPROVED, { lastText: LAST })));
+      expect(carriedEscalations(session.id)).toEqual([]);
+      commit = "b".repeat(40);
+      expect((await round(session.id, APPROVED)).action).toBe("accepted");
+    });
+
+    it("stays when the operator stops the work, and a person is told", async () => {
+      const session = executingSession();
+      const item = asked(await round(session.id, APPROVED, { lastText: LAST }));
+      expect(await noteBy(OPERATOR, item, "stop")).toMatchObject({ ok: true });
+      expect(getSessionById(session.id)!.status).toBe("failed");
+      expect(kept(session.id)).toHaveLength(1);
+      expect(notices(session.id)[0].detail).toContain(WORDS);
+    });
+
+    it("stays when the work goes back for an owner's request first", async () => {
+      const session = executingSession();
+      expect(await round(session.id, { architect: request, security: approve }, { lastText: LAST })).toMatchObject({ action: "owner_changes_requested" });
+      expect(sentMessage(0)).toContain("Do not answer it yourself");
+      commit = "b".repeat(40);
+      expect(asked(await round(session.id, APPROVED)).detail).toContain(WORDS);
+    });
+
+    it("needs a person too when the app could not check the work", async () => {
+      const session = executingSession({ lastText: LAST });
+      const { runner } = fakeRunner({ throwOn: "git rev-parse" });
+      const item = asked((await evaluateFinishedSession(session.id, { runner, hasScript: () => true })) as never);
+      expect(item.detail).toContain(WORDS);
+      expect(await answerDecision({ itemId: item.id, user: OPERATOR, optionId: "accept" })).toMatchObject({ error: "needs_person" });
+      await noteBy(OPERATOR, item);
+      expect(kept(session.id)).toHaveLength(1);
+      await noteBy(ADMIN, asked(await round(session.id, APPROVED)));
+      expect(carriedEscalations(session.id)).toEqual([]);
+    });
+
+    it("stays when the agent is only told again to update onto rf/integration", async () => {
+      const session = executingSession({ lastText: LAST });
+      patchSession(session.id, { integrationState: { ...HELD, status: "conflict" } });
+      const runner = async () => ({ status: 1, stdout: "", stderr: "", timedOut: false });
+      expect((await evaluateFinishedSession(session.id, { runner, startAgent: agentStart as never })).action).toBe("integration_update_requested");
+      expect(kept(session.id)).toHaveLength(1);
+    });
+
+    describe("when it is all the agent says", () => {
+      const BLOCKED = "I cannot proceed without you: I need your decision on whether to delete it.";
+      const blocked = async (sessionId: string, lastText = BLOCKED) => asked(await round(sessionId, APPROVED, { lastText }));
+
+      it("waits for a person after the operator's answer, which still reaches the agent", async () => {
+        const session = executingSession();
+        expect(await noteBy(OPERATOR, await blocked(session.id), "answer")).toMatchObject({ ok: true, outcome: "Your answer was sent to the agent." });
+        expect(sentMessage(0)).toBe("Go on.");
+        const item = asked(await round(session.id, APPROVED));
+        expect(item.detail).toContain(WORDS);
+        expect(await answerDecision({ itemId: item.id, user: OPERATOR, optionId: "accept" })).toMatchObject({ error: "needs_person" });
+        await answerDecision({ itemId: item.id, user: ADMIN, optionId: "accept" });
+        expect(getSessionById(session.id)!.status).toBe("completed");
+        expect(carriedEscalations(session.id)).toEqual([]);
+      });
+
+      it("stays when the operator stops the work, and a person is told", async () => {
+        const session = executingSession();
+        await noteBy(OPERATOR, await blocked(session.id), "stop");
+        expect(notices(session.id)[0].detail).toContain(WORDS);
+      });
+
+      it("is settled by a person's answer, also after the operator answered the same words before", async () => {
+        const session = executingSession();
+        await noteBy(ADMIN, await blocked(session.id), "answer");
+        expect(carriedEscalations(session.id)).toEqual([]);
+        await noteBy(OPERATOR, await blocked(session.id), "answer");
+        await noteBy(OPERATOR, await blocked(session.id), "answer");
+        expect(kept(session.id)).toHaveLength(1);
+        await noteBy(ADMIN, await blocked(session.id), "answer");
+        expect(carriedEscalations(session.id)).toEqual([]);
+        expect((await round(session.id, APPROVED)).action).toBe("accepted");
+      });
+
+      it("is kept from a question of older code, which does not hold the agent's words apart", async () => {
+        const session = executingSession();
+        const item = await blocked(session.id);
+        getDb().prepare("UPDATE records SET json = json_remove(json, '$.decision.action.request') WHERE id = ?").run(item.id);
+        await noteBy(OPERATOR, item, "answer");
+        expect(kept(session.id)).toHaveLength(1);
+      });
+
+      it("keeps nothing when the note did not reach the agent, or for a plain question", async () => {
+        const session = executingSession();
+        const item = await blocked(session.id);
+        agentStart.mockResolvedValueOnce(refused);
+        await noteBy(OPERATOR, item, "answer");
+        expect(carriedEscalations(session.id)).toEqual([]);
+        const other = executingSession();
+        await noteBy(OPERATOR, await blocked(other.id, "Which of the two folders should I use?"), "answer");
+        expect(carriedEscalations(other.id)).toEqual([]);
+      });
+    });
+  });
+});
+
 describe("the stored entries", () => {
   it("drops a request once that owner reviewed a later round, and sends it on without calling it a person's", async () => {
     const session = executingSession();
@@ -671,6 +1354,6 @@ describe("the stored entries", () => {
   });
 
   it("are written by protected code", () => {
-    expect(GATE_CODE_FILES).toEqual(expect.arrayContaining(["lib/autonomy/carried-escalations.ts", "lib/playbooks/review-reuse.ts"]));
+    expect(GATE_CODE_FILES).toEqual(expect.arrayContaining(["lib/autonomy/carried-escalations.ts", "lib/autonomy/who-accepted.ts", "lib/playbooks/review-reuse.ts"]));
   });
 });

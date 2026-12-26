@@ -190,7 +190,8 @@ orphaned by a restart are failed at boot.
   `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
   orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.
   Owner playbooks' runs that nobody started by hand share 5 new tasks a day per project (`RF_OWNER_TASKS_PER_DAY`);
-  high and critical findings are always filed, and what is left out is offered once to the owner's next run (`architecture/flows.md`).
+  that number never keeps a high or critical finding from its task, and what a limit leaves out is offered to the owner's next
+  runs until one that finished has judged it (`architecture/flows.md`).
 - `info` findings stay in the stored report.
 - The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the agent's digest finding when present,
   otherwise a generated one from the summary and health.

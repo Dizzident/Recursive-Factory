@@ -7,6 +7,7 @@ import type { DispatchDeps, DispatchResult } from "@/lib/autonomy/dispatcher";
 import { MAX_TEXT } from "@/lib/autonomy/turns";
 import type { CheckoutInspection, FinishedTurn, FinishedWorkDeps, FinishedWorkResult } from "@/lib/autonomy/finished-work";
 import { getAttentionItem, findDecisionByKey, getSessionById, listAllProjects, listSessionsForProject } from "@/lib/mock-db";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import { redactText } from "@/lib/playbooks/text";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { advanceRun, isAdvancing, resetFrom, startRun } from "@/lib/workflows/engine";
@@ -100,13 +101,15 @@ export async function evaluateDeliveryTurn(sessionId: string, turn: FinishedTurn
   if (isAdvancing(found.id)) return { action: "skipped", reason: "already being checked" };
 
   const newTurn = found.states.checks?.data?.turn !== turn.endedAt;
-  // The same turn again after an interruption: reviews that already finished are kept, not paid for twice.
+  // The same turn again after an interruption: reviews that already finished are kept, not paid for twice. Not one made in
+  // an earlier way: it runs once more and then carries the present one, however often the app stops after that.
   const resume = !newTurn && found.states.acceptance.status !== "done";
+  const outdated = (state: StepState) => state.data !== undefined && state.data.method !== REVIEW_METHOD;
   if (resume) {
     updateRun(found.id, (run) => {
       for (const step of run.steps) {
         const state = run.states[step.id];
-        if (step.id === "checks" || step.id === "acceptance" || state.skip === "blocked" || (step.uses === "delivery.owner_review" && state.status !== "done")) {
+        if (step.id === "checks" || step.id === "acceptance" || state.skip === "blocked" || (step.uses === "delivery.owner_review" && (state.status !== "done" || outdated(state)))) {
           run.states[step.id] = { status: "waiting", attempts: state.attempts, rounds: state.rounds, data: step.id === "checks" ? state.data : undefined };
         }
       }

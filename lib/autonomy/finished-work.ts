@@ -3,11 +3,11 @@ import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verif
 import type { Comparison } from "@/lib/autonomy/acceptance-carry";
 import { isHostDraining } from "@/lib/agent-host/backoff";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
-import { carriedEscalations, carryEscalations, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
+import { carriedEscalations, carryAgentRequest, carryEscalations, carryOpenRequests, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, pointsOf, reportUnansweredEscalations, requestOfMessage, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
-import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
-import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
+import { agentWords, decideSessionAcceptance, detectHardStops, personRequest } from "@/lib/autonomy/policy";
+import type { AcceptanceChecks, GateOutcome, HardStopCategory } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { recordCarriedAcceptance } from "@/lib/autonomy/skipped-questions";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
@@ -25,9 +25,10 @@ import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, o
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import { recordTestRun } from "@/lib/playbooks/test-reruns";
 import { describeInstructionCandidates, instructionVersionKey } from "@/lib/playbooks/builder-instructions";
-import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getPlaybook, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { quote, redactText } from "@/lib/playbooks/text";
@@ -256,10 +257,7 @@ export function classifyAgentMessage(text: string | undefined): AgentMessageKind
   // A blocker is said up front or at the end. The body of a long final report describes the work and the app ("a release
   // needs a person's approval"), which matched as a blocker four times on finished sessions; quoted lines are not the
   // agent speaking either.
-  const paragraphs = message
-    .split(/\n\s*\n/)
-    .map((paragraph) => paragraph.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n").trim())
-    .filter(Boolean);
+  const paragraphs = agentWords(message).map((paragraph) => paragraph.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n").trim()).filter(Boolean);
   const lastParagraph = paragraphs[paragraphs.length - 1] ?? message;
   const spoken = paragraphs.length > 2 ? `${paragraphs[0]}\n\n${lastParagraph}` : paragraphs.join("\n\n");
   if (BLOCKER_PATTERN.test(spoken) || detectHardStops(spoken).includes("agent_requested")) {
@@ -446,8 +444,17 @@ async function isAtApprovedCommit(session: Session, deps: FinishedWorkDeps): Pro
 /** What an accept question shows of the owners' questions that still wait, and the ids its answer settles. */
 function waitingEscalations(sessionId: string): { note: string; action: { escalations?: string[]; waiting?: ReviewPoint[] } } {
   const entries = carriedEscalations(sessionId);
-  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}) })) } } : { note: "", action: {} };
+  return entries.length ? { note: `\n\n${escalationNote(entries)}`, action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, ownQuestion }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(ownQuestion ? { ownQuestion } : {}) })) } } : { note: "", action: {} };
 }
+
+/** The agent's own request for a person, anywhere in its last message: a hard stop. */
+const agentRequestedPerson = (turn: FinishedTurn): boolean => personRequest(turn.lastText) !== undefined;
+
+/** Points a reader of a long message at the part that asks; the whole message follows it. */
+const whereItAsks = (message: string): string => {
+  const part = message.length > 1200 ? personRequest(message) : undefined;
+  return part ? `Where it asks:\n"${part}"\n\n` : "";
+};
 
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
 
@@ -455,16 +462,19 @@ export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proce
 export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, deps: FinishedWorkDeps = {}): Promise<TurnCheck> {
   const { session, projectId, title, link, log } = turnContext(sessionId, turn);
   const messageKind = classifyAgentMessage(turn.lastText);
+  carryOpenRequests(sessionId, turn.endedAt);
   // What was approved for an earlier turn holds for one commit only. While the agent just reports again on that very
   // commit it stays, so a person who answers the earlier question meanwhile is not asked again, unless this check finds
   // something that question did not show (`moveOn`). Until it ends, the merge asks the owners. Work resumed after its
   // acceptance starts over.
   if (session.reviewRecord) {
-    if (messageKind !== "done" || session.reviewRecord.personAccepted || !(await isAtApprovedCommit(session, deps))) forgetApproval(sessionId);
+    if (messageKind !== "done" || session.reviewRecord.personAccepted || session.reviewRecord.operatorAccepted || !(await isAtApprovedCommit(session, deps))) forgetApproval(sessionId);
     else noteRecheck(sessionId, true);
   }
   if (messageKind !== "done") {
-    const excerpt = redactText((turn.lastText ?? "").trim()).slice(-1200);
+    // A request for a person above a closing question counts too. Then the message is shown whole, however long it is.
+    const stuck = messageKind === "blocker" || agentRequestedPerson(turn);
+    const said = requestOfMessage(turn.lastText ?? "");
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `agent_question:${sessionId}:${turn.endedAt}`,
@@ -473,14 +483,14 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         messageKind === "question"
           ? "The agent working on this stopped to ask you something. What should it do?"
           : "The agent working on this says it cannot continue without a person. What should it do?",
-      context: `What the agent said:\n"${excerpt}"\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
+      context: `${stuck ? whereItAsks(said) : ""}What the agent said:\n"${stuck ? said : said.slice(-1200)}"\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
       options: [
         { id: "answer", label: "Answer the agent", description: "Send your answer and let the agent continue.", needsText: true },
         { id: "stop", label: "Stop this work", description: "Mark the session as failed. Nothing is published." }
       ],
-      ruleId: messageKind === "blocker" ? "hard_stop:agent_requested" : "agent_question",
+      ruleId: stuck ? "hard_stop:agent_requested" : "agent_question",
       link,
-      action: { type: "agent_question", sessionId }
+      action: { type: "agent_question", sessionId, ...(stuck ? { request: said } : {}) }
     });
     log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
@@ -496,6 +506,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     if (!(await containsIntegration(session, deps))) {
       if (hasMovedOn(sessionId, turn)) return { proceed: false, result: MOVED_ON };
       forgetApproval(sessionId);
+      if (agentRequestedPerson(turn)) carryAgentRequest(sessionId, turn.lastText!);
       const attempts = recordFailure("integration_update", sessionId);
       const detail = handBackDetail(session);
       // A session a person retried is resumed only within the spend budget; over it, a person is asked.
@@ -544,6 +555,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     log.error("checkout inspection failed", { error: serializeError(error) });
     if (hasMovedOn(sessionId, turn)) return { proceed: false, result: MOVED_ON };
     forgetApproval(sessionId);
+    if (agentRequestedPerson(turn)) carryAgentRequest(sessionId, turn.lastText!);
     const waiting = waitingEscalations(sessionId);
     const { item, created } = requestDecision({
       projectId,
@@ -620,7 +632,8 @@ const PERSON_NEEDED_PATTERN =
 
 /** Whether the agent's last message asks for a person anywhere in it, so unfinished work goes to a person, not back. */
 export function asksForPerson(lastText: string): boolean {
-  return BLOCKER_PATTERN.test(lastText) || PERSON_NEEDED_PATTERN.test(lastText) || detectHardStops(lastText).includes("agent_requested");
+  const own = agentWords(lastText).join("\n\n");
+  return BLOCKER_PATTERN.test(own) || PERSON_NEEDED_PATTERN.test(own) || detectHardStops(own).includes("agent_requested");
 }
 
 /** Only work that passes its checks goes to the owners. */
@@ -760,6 +773,12 @@ export async function concludeFinishedTurn(
   const policy = loadPolicy(projectId);
   // An owner that could not review an earlier round and has reviewed this one leaves nothing for a person.
   if (review.status !== "none") settleMissingReviews(sessionId, review.decisions);
+  // One that could not review then and cannot now: its entry of the earlier round is still there. A review step that crashed
+  // is listed under the step's id, which does not say whose review it was, so it counts as anyone's.
+  const missedBefore = carriedEscalations(sessionId).filter((entry) => entry.kind === "unavailable");
+  const missedAgain = (review.status === "none" ? [] : review.decisions).filter(
+    (decision) => decision.decision === "unavailable" && missedBefore.some((entry) => entry.ownerId === decision.ownerId || !getPlaybook(entry.ownerId) || !getPlaybook(decision.ownerId))
+  );
   // Instruction versions a person must accept: only a yes on a decision that shows one activates it.
   const instructions = (getSessionById(sessionId)?.instructionCandidates ?? []).filter(
     (candidate) => candidate.needsPerson && (inspection.changedFiles?.includes(candidate.path) ?? true)
@@ -807,12 +826,19 @@ export async function concludeFinishedTurn(
     const text = redactText([reason, agent, checks, profile.note, instructionNote].filter(Boolean).join("\n").trim());
     return text ? { otherReason: text } : {};
   };
-  /** `fromPoints`: the reason only repeats what the owners said. */
   /** Work whose files cannot be told counts. */
   const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
   /** What accepting this work would publish that needs a person's yes; every question about it carries these. */
   let published: MustAskEffect[] = [];
-  const askForDecision = async (reason: string, ruleId: string, more: string, fromPoints = false, mustAsk: MustAskEffect[] = published): Promise<FinishedWorkResult> => {
+  /** The agent's own request for a person: a hard stop, also where what an owner said is why the question is asked now. */
+  const agentStops: HardStopCategory[] = agentRequestedPerson(turn) ? ["agent_requested"] : [];
+  const request = agentStops.length ? requestOfMessage(turn.lastText ?? "") : undefined;
+  const noteOf = (words: string | undefined) => (words ? `\n\n${whereItAsks(words)}What the agent said, which asks for a person:\n"${words}"` : "");
+  /** `fromPoints`: the reason only repeats what the owners said. */
+  const askForDecision = async (reason: string, rule: string, more: string, fromPoints = false, mustAsk: MustAskEffect[] = published): Promise<FinishedWorkResult> => {
+    const ruleId = agentStops.length && !rule.startsWith("hard_stop:") ? "hard_stop:agent_requested" : rule;
+    // Also a report of leftovers beside an owner's question, which is no hard stop alone.
+    const asks = ruleId === "hard_stop:agent_requested" ? requestOfMessage(turn.lastText ?? "") : request;
     const reviewed = await record();
     if (!reviewed) return moveOn();
     takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
@@ -820,7 +846,7 @@ export async function concludeFinishedTurn(
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
     const heldNote = touchesProtected() && getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
-    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
+    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${noteOf(asks)}${shown ? `\n\n${shown}` : ""}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
     // An answer settles everything the review left open, so everything is there to read.
     const context = `${text}${unshownNote(text, review)}`;
     const { item, created } = requestDecision({
@@ -833,7 +859,7 @@ export async function concludeFinishedTurn(
       options: acceptOptions(),
       ruleId,
       link,
-      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason) },
+      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason), ...(asks ? { agentAsked: true as const, request: asks } : {}) },
       // Every caller asks because something other than the policy holds the work: no answer is suggested.
       basis: { owners: ownerAdvice, reason }
     });
@@ -896,7 +922,10 @@ export async function concludeFinishedTurn(
     }
     if (review.status === "changes_requested") {
       const escalated = escalationsOf(review.decisions);
-      // The Quality Manager takes every change, so its send-back must not put off a question the app would ask without it.
+      // The Quality Manager takes every change. When only it asks for changes, what the app itself would ask about without
+      // it is asked at once (below). Another owner's escalation or missing review is put off by its requests as by any
+      // owner's: by at most `maxFailures` rounds of requests, or one round for a missing review, and MAX_UNFINISHED_HANDBACKS
+      // rounds of unfinished work (gap 77 in docs/security/threat-model.md).
       const onlyQuality = review.decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
       const reasons = `${review.reasons.join("\n")}${ownerNote}`;
       // As the merge would: a protected file, or files that cannot be read, is not put off by a request for changes when
@@ -909,19 +938,24 @@ export async function concludeFinishedTurn(
       if (escalated.length && asksForPerson(turn.lastText ?? "")) {
         return askForDecision("The agent said it needs a person, and so did the review.", "hard_stop:agent_requested", reasons);
       }
+      // Not sent back past the same missing review twice, whoever asks for changes.
+      if (missedAgain.length) {
+        return askForDecision(`${missedAgain.map((decision) => decision.ownerName).join(" and ")} could not review this work, and a review was missing in the round before too, so nobody has looked at it for ${missedAgain.length === 1 ? "that owner" : "them"}.`, "owner_review", reasons, true);
+      }
       if (onlyQuality) {
         if (ownerHardStop || diffHardStopPaths(inspection.changedFiles ?? []).length > 0) return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", reasons);
         if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.decisions.every((decision) => decision.reviewsEverything)) {
           return askForDecision(UNREADABLE_FILES, "hard_stop:policy_change", reasons);
         }
         if (instructions.length) return askForDecision(CHANGED_INSTRUCTIONS, "owner_review", reasons);
-        const without = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
+        const without = decideSessionAcceptance(policy.rules, inspection, { hardStops: agentStops });
         if (without.outcome !== "auto" || !autopilotActorUserId(projectId)) {
           return askForDecision(without.outcome === "auto" ? "The app has no user to publish the branch as." : without.reason, without.ruleId, reasons);
         }
       }
       // Requests go first; what another owner left for a person travels with them. It is stored before the agent starts,
-      // so nothing that happens to the session loses it, and every later question shows it.
+      // so nothing that happens to the session loses it, and every later question shows it. So does the agent's own request.
+      if (agentStops.length) carryAgentRequest(sessionId, turn.lastText!);
       const sent = [...review.reasons, ...linesForAgent(carryEscalations(sessionId, escalated))];
       const attempts = recordFailure("owner_review", sessionId);
       if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
@@ -972,12 +1006,15 @@ export async function concludeFinishedTurn(
     return await askForDecision("This work was sent back after the review of the merge, so a person accepts it.", "owner_review", ownerNote);
   }
 
-  const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
+  const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: agentStops });
   const actor = autopilotActorUserId(projectId);
 
   // Whatever the owners say now: an earlier "ask a person" is asked, not settled by a later approval.
   if (gate.outcome === "auto" && carriedEscalations(sessionId).length) {
-    return await askForDecision("An owner asked for a person in an earlier round. The work went back for other requests first, and the question is now yours.", "owner_review", ownerNote, true);
+    const why = carriedEscalations(sessionId).some((entry) => entry.ownerId !== "app" && entry.ownerId !== "agent")
+      ? "An owner asked for a person in an earlier round. The work went back for other requests first, and the question is now yours."
+      : "A person was asked for in an earlier round, and no person has answered. The question is now yours.";
+    return await askForDecision(why, "owner_review", ownerNote, true);
   }
 
   if (gate.outcome === "auto" && actor && timedOutThisTurn) {
@@ -1068,7 +1105,7 @@ export async function concludeFinishedTurn(
   }
   // A timed-out check's output is only the timeout report, which the list of checks already holds.
   const printed = (name: CheckName, output: string | undefined) => Boolean(output) && inspection[name] === "failed" && !inspection.timedOut?.includes(name);
-  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
+  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${noteOf(request)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
       printed("tests", inspection.testsOutput) ? `\n\nTest output:\n${inspection.testsOutput}` : ""
     }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${waiting.note}${profile.note ? `\n\n${profile.note}` : ""}`;
   const { item, created } = requestDecision({
@@ -1088,7 +1125,8 @@ export async function concludeFinishedTurn(
       ...waiting.action,
       points,
       // Any answer about the same commit is the one a policy of "ask" wants.
-      ...otherReason(gate.ruleId === "session_acceptance" && policy.rules.sessionAcceptance === "ask" ? "" : reason)
+      ...otherReason(gate.ruleId === "session_acceptance" && policy.rules.sessionAcceptance === "ask" ? "" : reason),
+      ...(request ? { agentAsked: true as const, request } : {})
     },
     basis: {
       owners: ownerAdvice,
@@ -1196,7 +1234,9 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   if (!judged || judged.commit !== inspection.commit) return undefined;
   // An approval of a change the owner was not shown in full does not spare the review at integration.
   const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && judgedTheCheckedCommit(decisions, inspection.commit) && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
-  return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
+  const approvedBy = isReviewable(inspection) ? decisions.filter((decision) => decision.decision === "approve" && !decision.unseen?.length && decision.judgedCommit === inspection.commit).map((decision) => decision.ownerId) : [];
+  // Reviews made in an earlier way were run again before this (`evaluateDeliveryTurn`, lib/workflows/delivery.ts).
+  return { ...judged, method: REVIEW_METHOD, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), personAccepted: false };
 }
 
 const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";

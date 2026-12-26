@@ -23,6 +23,7 @@ import {
   clearFailures,
   clearSpendAllowance,
   estimateSessionCostUsd,
+  failedTooOften,
   failureCount,
   findOpenSpendQuestion,
   hasSpendAllowance,
@@ -60,7 +61,7 @@ import { MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
 import { areasFromPaths, cappedAreas, changedPathsFromPlanText, firstConflict, firstOverlap, isExclusive, MAX_BATCH_AREAS, predictAreas, SHAREABLE_AREAS, sharesArea } from "@/lib/dispatch/areas";
 import type { ReasonCode } from "@/lib/dispatch/cadence";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
-import { NEW_TASKS_HELD_REASON, PAUSED_WAIT_REASON, areNewTasksHeld, isDispatchPaused } from "@/lib/dispatch/pause";
+import { NEW_TASKS_HELD_REASON, PAUSED_WAIT_REASON, ROLLBACK_HOLD_UNTIL, areNewTasksHeld, isDispatchPaused, keepUnderRollback, ownHold } from "@/lib/dispatch/pause";
 import { isProjectLocked, withProjectLock } from "@/lib/dispatch/lock";
 import { backoffMs, clearStartFailure, noteStartFailure, startNotBefore } from "@/lib/dispatch/start-backoff";
 import { roleModelHold } from "@/lib/role-models";
@@ -1419,7 +1420,7 @@ function giveWayBlocks(projectId: string, queued: readonly ImprovementTask[], no
   const policy = loadPolicy(projectId);
   const max = policy.rules.escalation.maxFailures;
   const ready = groupTasks(
-    queued.filter((task) => (task.dispatchAttempts ?? 0) < max && failureCount("task", task.id) < max && !isHeld(task, now) && startGate(policy, task).outcome === "auto")
+    queued.filter((task) => !failedTooOften(task, max) && !isHeld(task, now) && startGate(policy, task).outcome === "auto")
   );
   if (!ready.length) return [];
   const yielding = new Set(plansWaitingForArea(projectId).filter((session) => backfillCount(session.id) < BACKFILLS_PER_WAITING_PLAN).map((session) => session.id));
@@ -1734,7 +1735,7 @@ export function holdAfterFailedLaunch(taskIds: string[], now: Date = new Date(),
   if (usageLimitedUntil() || (projectId && roleModelHold(projectId, "planner"))) return;
   for (const id of taskIds) {
     const task = getImprovementTask(id);
-    if (task?.status !== "queued" || task.dispatchSessionId || isHeld(task, now)) continue;
+    if (task?.status !== "queued" || task.dispatchSessionId || isHeld(ownHold(improvementTaskProjectId(task) ?? "", task), now)) continue;
     const attempts = (task.dispatchAttempts ?? 0) + 1;
     patchImprovementTask(id, { dispatchAttempts: attempts, ...longerHold(id, new Date(now.getTime() + backoffMs(attempts)).toISOString(), "failure") });
     recordFailure("task", id);
@@ -1948,7 +1949,7 @@ export async function dispatchProject(projectId: string, deps: DispatchDeps = {}
   const delayed: WaitingBatch[] = [];
   const delay = (task: ImprovementTask, reason: string) => delayed.push({ taskIds: [task.id], title: titleOfBatch([task]), areas: batchAreas([task]), reason });
   for (const task of queued) {
-    if ((task.dispatchAttempts ?? 0) >= max || failureCount("task", task.id) >= max) {
+    if (failedTooOften(task, max)) {
       // Every earlier question about it was answered or withdrawn, or the task would not be here: it is blocked anew. It is
       // marked after asking, so it cannot be blocked without a question.
       const { item } = requestDecisionAgain({
@@ -2138,9 +2139,14 @@ export function isHeld(task: Pick<ImprovementTask, "holdUntil">, now: Date = new
 
 type Hold = Pick<ImprovementTask, "holdUntil" | "holdReason">;
 
-/** The hold to store when the app sets a new one: the longer of it and the stored one, which a person may have set. */
+/**
+ * The hold to store when the app sets a new one: the longer of it and the stored one, which a person may have set. Under
+ * the rollback's hold, which outlasts every other, the new one is also kept for the release (lib/dispatch/pause.ts).
+ */
 function longerHold(taskId: string, holdUntil: string, holdReason: ImprovementTask["holdReason"]): Hold {
   const stored = getImprovementTask(taskId);
+  const projectId = stored?.holdUntil === ROLLBACK_HOLD_UNTIL ? improvementTaskProjectId(stored) : undefined;
+  if (projectId) keepUnderRollback(projectId, taskId, { holdUntil, holdReason });
   return stored?.holdUntil && stored.holdUntil > holdUntil ? { holdUntil: stored.holdUntil, holdReason: stored.holdReason } : { holdUntil, holdReason };
 }
 

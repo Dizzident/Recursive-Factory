@@ -409,9 +409,11 @@ export const OWNER_CLEARABLE_STOPS: ReadonlySet<HardStopCategory> = new Set<Hard
 export const OWNER_TIGHTENING_STOPS: ReadonlySet<HardStopCategory> = new Set<HardStopCategory>(["credentials", "access", "policy_change"]);
 
 /**
- * The code that decides whether a person is asked. A plan that changes it may call itself stricter, but a plan cannot show
- * that, so `tightens` does not clear a stop for such a plan (`mentions_only` still may). Every one of these files is also
- * a protected file (`diffHardStopPaths`): a change to it asks a person, and a plan that lists it is never cleared.
+ * The code that decides whether a person is asked, holds work back or cuts a reviewer's call off from what agents can
+ * write, sets the environment and login a call gets, or says which finished reviews count after a restart. A plan that
+ * changes it may call itself stricter, but a plan cannot show that, so `tightens` does not clear a stop for such a plan
+ * (`mentions_only` still may). Every one of these files is also a protected file
+ * (`diffHardStopPaths`): a change to it asks a person, and a plan that lists it is never cleared.
  */
 export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "lib/autonomy/hard-stops.ts",
@@ -419,6 +421,11 @@ export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "lib/autonomy/dispatcher.ts",
   "lib/autonomy/finished-work.ts",
   "lib/autonomy/carried-escalations.ts",
+  "lib/autonomy/continuations.ts",
+  "lib/autonomy/slice-order.ts",
+  "lib/session-lifecycle.ts",
+  "lib/dispatch/pause.ts",
+  "lib/autonomy/who-accepted.ts",
   "lib/developer-profile.ts",
   "lib/autonomy/decisions.ts",
   "lib/autonomy/decision-rules.ts",
@@ -431,6 +438,14 @@ export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "lib/playbooks/policy-diff.ts",
   "lib/playbooks/weakening-clearance.ts",
   "lib/playbooks/verdict-schema.ts",
+  "lib/playbooks/filing-cap.ts",
+  "lib/claude/one-shot.ts",
+  "lib/claude/one-shot-isolation.ts",
+  "lib/claude/one-shot-login.ts",
+  "lib/claude/project-instructions.ts",
+  "lib/claude/oauth-token-store.ts",
+  "lib/claude/auth-terminal-store.ts",
+  "lib/project-user-runtime.ts",
   "lib/autonomy/acceptance-carry.ts",
   "lib/autonomy/skipped-questions.ts",
   "lib/autonomy/policy.ts",
@@ -441,6 +456,7 @@ export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "lib/delegate/shadow.ts",
   "lib/delegate/agreement.ts",
   "lib/integration.ts",
+  "lib/workflows/delivery.ts",
   "lib/workflows/steps/delivery.ts"
 ]);
 
@@ -718,4 +734,43 @@ export function previewAsked(rules: PolicyRules): string[] {
   lines.push(`Work that fails ${rules.escalation.maxFailures} times in a row`);
   lines.push("Always: " + Object.values(HARD_STOPS).join("; "));
   return lines;
+}
+
+/** A sentence that denies the need for a person as a whole, and nothing more. */
+const NO_NEED =
+  /^(?:nothing(?: here| in (?:this|the) (?:change|work|session|report|branch))?|none of this) (?:needs|requires) (?:(?:an? |any )?(?:human|manual) (?:decision|input|approval|review)|(?:a |any )(?:human|person)|your (?:decision|approval|permission|input))\.?$/i;
+/**
+ * The sentences that may stand beside it, without a place for free words: a list of what might ask, or take the denial
+ * back, cannot be complete ("Josh has to run the migration first", "I removed the previous sentence").
+ */
+const REPORTS = [
+  /^(?:done|finished|all done|(?:the |this )?(?:work|task|change|cleanup|build) is (?:done|finished|complete|committed)|everything is (?:done|finished|committed)|all (?:of it|changes|files) (?:is|are|was|were) (?:committed|checked))\.?$/i,
+  /^(?:all |every |the |both )?(?:\d[\d,]* )?(?:checks?|tests?|lint|type ?check|full suite|test suite)(?:(?:,| and|, and) (?:the )?(?:checks?|tests?|lint|type ?check|full suite))* (?:pass|passes|passed|succeeded|(?:is|are) green)\.?$/i,
+  /^(?:#{1,6} )?(?:summary|changes|what changed|files|files changed|tests|checks|result)$/i,
+  /^(?:a|one|two|three|four|five|\d+) (?:new |changed )?(?:test |source |doc )?files?(?: changed)?$/i,
+  /^`?[\w@.-]+(?:\/[\w@.()[\]-]+)+`?$/,
+  /^(?:(?:I|We) (?:have )?)?(?:added|changed|updated|moved|renamed|removed|fixed|replaced|committed|wrote|tested|checked)(?: (?:the|a|an|all|its|one|two|three|four|five|\d+))?(?: (?:new|old|missing))?(?: (?:helpers?|callers?|functions?|imports?|types?|tests?|docs|documentation|comments?|typos?|files?|`?[\w@.()[\]-]+(?:\/[\w@.()[\]-]+)+`?))(?: in `?[\w@.()[\]-]+(?:\/[\w@.()[\]-]+)+`?)?$/i
+];
+
+/** The message without a plain sentence that denies the need, where all the rest is known to ask for nothing. */
+function withoutDenial(message: string): string {
+  const lines = message.split(/\r?\n/).map((line) => line.trim().replace(/^[-*] /, ""));
+  const sentences = lines.flatMap((line) => line.split(/(?<=\.)\s+/)).filter(Boolean);
+  const others = sentences.filter((sentence) => !NO_NEED.test(sentence));
+  const plain = others.length === sentences.length - 1 && others.every((sentence) => REPORTS.some((report) => report.test(sentence.replace(/\.$/, ""))));
+  return plain ? others.join("\n\n") : message;
+}
+
+/** The paragraphs of an agent's message for every reading of it that asks a person. Quoted lines and code blocks count. */
+export function agentWords(message: string): string[] {
+  return withoutDenial(message).split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean);
+}
+
+/** The one pattern of `detectHardStops` this reads: the others are slow on a very long message. */
+const AGENT_REQUESTED = HARD_STOP_PATTERNS.find(({ category }) => category === "agent_requested")!.pattern;
+
+/** Where an agent's message asks for a person: every paragraph that does; undefined without any. The message says what for. */
+export function personRequest(message: string | undefined): string | undefined {
+  const found = agentWords(message ?? "").filter((paragraph) => AGENT_REQUESTED.test(paragraph));
+  return found.length ? found.join("\n\n") : undefined;
 }

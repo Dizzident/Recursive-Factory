@@ -483,9 +483,9 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     const message = redactText(reason).slice(0, 2000);
     const failed = updatePlaybookRun(runId, { status: "failed", error: message, finishedAt: clock().toISOString(), ...extra });
     materials.delete(runId);
-    // Neither a used-up subscription nor a damaged repository is the owner's failure. The log carries a code only: the
-    // reason can quote Claude.
-    if (code !== "usage_limit" && code !== "instructions_unverified") recordFailure("playbook", playbook.id);
+    // Neither a used-up subscription, a missing login nor a damaged repository is the owner's failure. The log carries a
+    // code only: the reason can quote Claude.
+    if (!["usage_limit", "auth_unavailable", "instructions_unverified"].includes(code)) recordFailure("playbook", playbook.id);
     logger.warn("owner run failed", { ...context, failure: code });
     return { ok: false, reason: message, run: failed };
   };

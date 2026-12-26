@@ -13,6 +13,7 @@ import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
 import { failOrphanedPlaybookRuns, installOwnerTemplatesForAllProjects, seedPlaybookTemplates } from "@/lib/mock-db";
 import { failInterruptedPlanJobs } from "@/lib/plan-job";
 import { runPendingProjectCleanups } from "@/lib/project-cleanup";
+import { reportInstructionsWithoutPerson } from "@/lib/playbooks/builder-instructions";
 import { syncPlaybookSchedules } from "@/lib/playbooks/schedule";
 import { ensureSchedulerStarted, registerJob, unregisterJob } from "@/lib/scheduler";
 import { reconcileAllWorktrees } from "@/lib/session-workspace";
@@ -106,6 +107,7 @@ export function ensureApplicationRuntimeStarted(): void {
   if (seededPlaybooks || orphanedPlaybookRuns) {
     logger.info("playbooks initialised", { seededPlaybooks, orphanedPlaybookRuns, ...playbookJobs });
   }
+  reportInstructionsWithoutPerson();
   ensureSchedulerStarted();
 
   // Background Claude jobs live in-process; recover what a restart interrupted.

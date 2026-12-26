@@ -4431,7 +4431,7 @@ export function pushSessionWork(
 export function transitionSessionStatus(
   sessionId: string,
   status: "refining" | "approved" | "executing" | "completed" | "failed",
-  options?: { errorSummary?: string; skipReflection?: boolean; endReason?: Session["endReason"] }
+  options?: { errorSummary?: string; skipReflection?: boolean; endReason?: Session["endReason"]; decisionId?: string }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   // A plan the app closed stays closed: nothing may reopen, complete or fail it again.
@@ -4450,6 +4450,7 @@ export function transitionSessionStatus(
     status,
     // Set when the session first fails; a repeat failure keeps what is there, and any other status clears it.
     endReason: status !== "failed" ? undefined : session.status === "failed" ? session.endReason : options?.endReason,
+    completedByDecisionId: status === "completed" ? (options?.decisionId ?? null) : undefined,
     // Opened again: a check of its last turn that is still running must not conclude it (lib/autonomy/finished-work.ts).
     ...(status === "executing" && (session.status === "completed" || session.status === "failed") && session.agentTurn ? { agentTurn: { ...session.agentTurn, id: randomUUID() } } : {}),
     updatedAt: new Date().toISOString()
@@ -5532,7 +5533,7 @@ const MAX_ATTENTION_KEY_CHARS = 64;
 
 /**
  * Creates an item, or refreshes an open one instead of piling up duplicates. It folds only into an open item of the same
- * project and members-only flag, with an identical title (ignoring case), that is not a decision, and of the same origin:
+ * project and members-only and person-only flags, with an identical title (ignoring case), not a decision, of the same origin:
  * a playbook's call (`sourcePlaybookId`) only into a playbook's item, the app's own only into the app's own. An ordinary
  * finding also never folds into an app notice (`appNotice`).
  *
@@ -5558,6 +5559,8 @@ export function createAttentionItem(input: {
   sourceRunId?: string;
   sourcePlaybookId?: string;
   membersOnly?: boolean;
+  /** Only a person's account may acknowledge or dismiss it (`resolveAttentionItem`). */
+  personOnly?: boolean;
   /** A notice the app raises for a playbook: the digest and a run that did not finish. */
   appNotice?: boolean;
   /** The condition this alert reports; an invalid key is ignored. */
@@ -5588,7 +5591,8 @@ export function createAttentionItem(input: {
       item.status === "open" &&
       item.kind !== "decision" &&
       item.projectId === input.projectId &&
-      Boolean(item.membersOnly) === Boolean(input.membersOnly)
+      Boolean(item.membersOnly) === Boolean(input.membersOnly) &&
+      Boolean(item.personOnly) === Boolean(input.personOnly)
   );
   const sameTitle = (item: AttentionItem) => item.title.toLowerCase() === title.toLowerCase();
   const ownAlert = (item: AttentionItem) => !item.sourcePlaybookId && !isNotice(item);
@@ -5647,6 +5651,7 @@ export function createAttentionItem(input: {
     sourceRunId: input.sourceRunId,
     sourcePlaybookId: input.sourcePlaybookId,
     ...(input.membersOnly ? { membersOnly: true } : {}),
+    ...(input.personOnly ? { personOnly: true } : {}),
     ...(input.appNotice ? { appNotice: true } : {}),
     ...(key ? { key } : {}),
     textRedacted: true,
@@ -5663,6 +5668,9 @@ export function resolveAttentionItem(itemId: string, status: "acknowledged" | "d
   const item = getAttentionItem(itemId);
   // Decision requests are answered (lib/autonomy/decisions.ts), never acknowledged or dismissed away.
   if (!userId || !item || item.kind === "decision") {
+    return undefined;
+  }
+  if (item.personOnly && getUserById(userId)?.kind !== "person") {
     return undefined;
   }
   const updated: AttentionItem = { ...withoutHistory(item), status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
@@ -6968,15 +6976,24 @@ export function pageRepositories(scope: ListScope, projectId: string, filters: L
 const TYPE_DELEGATE_PROPOSAL = "delegate_proposal";
 export const ONLY_PERSON_STARTS_DELEGATE = "Only a person can switch the assistant's trial on.";
 export const WHO_STOPS_DELEGATE = "Only a person or the operator can switch the assistant's trial off.";
+export const DELEGATE_NOT_ISOLATED = "The assistant's trial cannot start: its call would not be cut off from the project's files.";
+
+let delegateCallLacks: (() => readonly string[]) | undefined;
+/** Set by lib/delegate/isolation.ts, which this file cannot import. While nothing has set it, the trial cannot start. */
+export function setDelegateIsolationCheck(missing: () => readonly string[]): void {
+  delegateCallLacks = missing;
+}
 
 /**
- * Switches the trial on or off. It spends money, so only a person may switch it on; the operator may stop it too. The
- * check is here, where every caller passes. Whether the account may change this project's policy is the caller's check.
+ * Switches the trial on or off. It spends money, so only a person may switch it on, and only while its call would be cut
+ * off from what the project's agents can write; the operator may stop it too. The checks are here, where every caller
+ * passes. Whether the account may change this project's policy is the caller's check.
  */
 export function setDelegateTrial(projectId: string, on: boolean, userId: string): { ok: true; project: Project } | { ok: false; error: string } {
   const user = getUserById(userId);
   if (on && !isActivePerson(userId)) return { ok: false, error: ONLY_PERSON_STARTS_DELEGATE };
   if (!user?.active || (user.kind !== "person" && user.kind !== "operator")) return { ok: false, error: WHO_STOPS_DELEGATE };
+  if (on && delegateCallLacks?.().length !== 0) return { ok: false, error: DELEGATE_NOT_ISOLATED };
   const project = getProjectById(projectId);
   if (!project) return { ok: false, error: "Project does not exist." };
   const timestamp = new Date().toISOString();
