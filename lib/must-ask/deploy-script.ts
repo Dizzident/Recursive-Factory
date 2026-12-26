@@ -9,10 +9,14 @@ import { limitWork, plainText, tokenize, worked } from "./source";
 export const DEPLOY = /^scripts\/deploy-[^/]+\.sh$/;
 /** Run by a timer on the server; no deploy script names it. */
 const UPDATER = /^scripts\/host-updater\.sh$/;
+/** The Dockerfile starts it in each container. What it calls is not followed: a data upgrade has a check of its own (upgrade-guard.ts). */
+const ENTRYPOINT = "scripts/container-entrypoint.sh";
 
 const COMMENT = /^\s*(?:#.*)?$/;
-/** Also an `echo` of plain text and settings, on a line of its own. */
-const SAID = /^\s*(?:#.*|echo\s+(?:"(?:[^"`$\\]|\$\w|\$\{[\w[\]@*:-]+\})*"|'[^']*')(?:\s*>&2)?\s*)?$/;
+/** Also an `echo` that can only say something: plain text, `$NAME` and `${NAME}`. Every other `${…}` can set or run something. */
+const SAID = /^\s*(?:#.*|echo\s+(?:"(?:[^"`$\\]|\$[A-Za-z_]\w*|\$\{[A-Za-z_]\w*\})*"|'[^']*')\s*)?$/;
+/** The next line belongs to this one. */
+const GOES_ON = /(?:\\|\||&&)\s*(?:#.*)?$/;
 /** `<<X` hands on the lines after it; `<<< "x"` does not. */
 const HANDS_ON = /(?<!<)<<(?!<)/;
 
@@ -45,7 +49,7 @@ export function countedLines(path: string, text: string): string[] {
     if (inside || (index === 0 && line.startsWith("#!")) || !skipped.test(line)) {
       kept.push(line.trim());
       quote = quoteAfter(line, quote);
-      inside = handsOn || line.endsWith("\\") || quote !== "";
+      inside = handsOn || GOES_ON.test(line) || quote !== "";
     }
   }
   return kept;
@@ -69,10 +73,11 @@ export function scriptsCalled(path: string, text: string, tree: ReadonlySet<stri
   });
 }
 
-/** Every script the deploys and the updater run, and what those call; undefined when one of them cannot be read. */
+/** Every script the deploys and the updater run, what those call, and what starts a container; undefined when one of them cannot be read. */
 export async function serverScripts(tree: ReadonlySet<string>, read: (path: string) => Promise<string | undefined>): Promise<Set<string> | undefined> {
-  const found = new Set([...tree].filter((path) => DEPLOY.test(path) || UPDATER.test(path)));
+  const found = new Set([...tree].filter((path) => DEPLOY.test(path) || UPDATER.test(path) || path === ENTRYPOINT));
   for (const path of found) {
+    if (path === ENTRYPOINT) continue;
     const text = await read(path);
     if (text === undefined) return undefined;
     // Each file has the whole allowance: other checks may have counted since.

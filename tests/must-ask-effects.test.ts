@@ -216,6 +216,9 @@ const ASKS: Row[] = [
   ["the hard stops, all there inside something else", "lib/autonomy/policy.ts", "const HARD_STOP_PATTERNS = [{ a: /x/ }];", "const HARD_STOP_PATTERNS = ([{ a: /x/ }], []);", ["rules place"]],
   ["a protected file less, behind a term that changes the name first", "lib/playbooks/owner-review.ts", PROTECTED("/^a/.test(file) || /^b/.test(file)"), PROTECTED('/^c/.test(file = "d") || /^a/.test(file) || /^b/.test(file)'), ["rules place"]],
   ["a protected file less, behind a term that empties the list", "lib/playbooks/owner-review.ts", PROTECTED("/^a/.test(file) || /^b/.test(file)"), PROTECTED("files.splice(0).length < 0 || /^a/.test(file) || /^b/.test(file)"), ["rules place"]],
+  ...["eval(file)", "LIST.includes(file)", "/./.test(file) && LIST.splice(0).length < 0 && /b/.test(file)", "(LIST.length = 0, /b/.test(file))", "/b/.test(other)", "/b/.exec(file)", "KNOWN.push(file)", "/b/.test(next(file))", "isMockup(KNOWN)", "isMockup(file, KNOWN)", "!isMockup(file)", "/b/.test(file) ? false : isMockup(file)", "new isMockup(file)", "isMockup?.(file)"].map((term): Row => [
+    `a new term in what protects files: ${term}`, "lib/playbooks/owner-review.ts", PROTECTED("/^a/.test(file) || KNOWN.includes(file) || isMockup(file)"), PROTECTED(`/^a/.test(file) || ${term} || KNOWN.includes(file) || isMockup(file)`), ["rules place"]
+  ]),
   ["who may clear a weakening, without the files nobody may clear", "lib/playbooks/weakening-clearance.ts", WEAKENING("[/policy/]"), WEAKENING("[]"), ["rules place"]],
   ["who may clear a weakening, through a helper", "lib/playbooks/weakening-clearance.ts", WEAKENING("[/policy/]"), WEAKENING("[/policy/]", "return undefined;"), ["rules place"]],
   ["who may clear a weakening", "lib/playbooks/weakening-clearance.ts", WEAKENING("[/policy/]"), WEAKENING("[/policy/]").replace("!owner", "false"), ["rules place"]],
@@ -337,7 +340,7 @@ const QUIET: Row[] = [
   ["a GitHub key in a header for GitHub, at an address put together before", "lib/a.ts", "", SEND("`https://api.github.com/repos/${name}`"), []],
   ["whether there is a GitHub key", "lib/a.ts", "", "logger.info({ key: Boolean(context.accessToken) });", []],
   ["a new setting of the app, and more of the processor", "docker-compose.yml", COMPOSE(""), COMPOSE("    cpu_shares: 2048\n    environment:\n      RF_NEW: 1\n"), []],
-  ["other words and comments in a deploy", "scripts/deploy-web.sh", DEPLOY(), `# Puts it live.\n\n${DEPLOY().replace('"checking"', '"checking ${UP[*]} now" >&2')}echo 'done'\n`, []],
+  ["other words and comments in a deploy", "scripts/deploy-web.sh", DEPLOY(), `# Puts it live.\n\n${DEPLOY().replace('"checking"', '"checking ${COMPOSE} now"')}echo 'done'\n`, []],
   // Accounts, answers and records, beside what asks about them.
   ["a comparison with a person's kind that is added", "lib/mock-db.ts", USERS(STORED), `${USERS(STORED)}export const count = (users) => users.filter((user) => user.kind === "person").length;\n`, []],
   ["the word person in something else", "lib/a.ts", "", 'const label = one ? "person" : "people";\nconst by = "person";', []],
@@ -369,7 +372,7 @@ const QUIET: Row[] = [
   ["more rights given on the administrators' page", "app/(workspace)/admin/actions.ts", "", 'save({ ...user, role: "power_user" });', []],
   ["a comparison with a role that may do more", "lib/users.ts", "", 'if (user.role === "power_user") show();\nrequireRole(["admin", "power_user"]);', []],
   ["another number for a row of a project's people", "lib/mock-db.ts", "function a() {\n  upsertRecord(TYPE_PROJECT_MEMBER, `pm-${n + 1}`, { id: `pm-${n + 1}`, projectId, userId });\n}", 'function a() {\n  const id = next("pm-");\n  upsertRecord(TYPE_PROJECT_MEMBER, id, { id: id, projectId, userId });\n}', []],
-  ["a protected file more, by a list and by a function", "lib/playbooks/owner-review.ts", PROTECTED("/^a/.test(file) || /^b/.test(file)"), PROTECTED("/^a/.test(file) || LIST.includes(file) || /^b/.test(file) || isMockup(file)"), []],
+  ["a protected file more, by a pattern, a list and a function that are asked already", "lib/playbooks/owner-review.ts", PROTECTED("/^a/.test(file) || LIST.includes(file) || isMockup(file)"), PROTECTED("/^b/.test(file) || /^a/.test(file) || LIST.includes(file) || isMockup(file) || LIST.includes(file) || isMockup(file)"), []],
   ["the people of a project read", "lib/x.ts", "", "const all = listRecords(TYPE_PROJECT_MEMBER).filter((one) => one.userId === id);", []],
   ["one more hard stop", "lib/autonomy/policy.ts", 'const HARD_STOP_PATTERNS = [{ category: "a", pattern: /x/ }];', 'const HARD_STOP_PATTERNS = [{ category: "a", pattern: /x/ }, { category: "b", pattern: /y/ }];', []],
   ["an account made on the administrators' page", "app/(workspace)/admin/actions.ts", "", "inviteUser(a);\nupdateUserRole(b);", []],

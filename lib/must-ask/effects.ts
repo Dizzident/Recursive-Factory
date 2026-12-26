@@ -322,18 +322,31 @@ function onlyStricter(place: Place, old: readonly Token[], now: readonly Token[]
   if (place.stricter === "widens") {
     const terms = (tokens: readonly Token[]) => conditionTerms(tokens);
     const [was, is] = [terms(old), terms(now)];
-    // A new term only asks something about the same file; one that sets something could change what the others look at.
-    const asked = /\. (?:test|includes) \( ([\w$]+) \)/.exec(was.terms.join("\n"))?.[1];
-    const asks = (term: string) => /^(?:\/.*\/[a-z]* \. test|[\w$]+ \. includes|[\w$]+) \( ([\w$]+) \)$/.exec(term)?.[1] === asked;
-    return was.frame === is.frame && without(was.terms, is.terms).length === 0 && asked !== undefined && without(is.terms, was.terms).every(asks);
+    const text = (term: readonly Token[]) => plainText(term);
+    const had = new Set(was.whole.map(text));
+    // A new term is one pattern tried on the file, or a list or function asked about it as another term does already.
+    const asked = was.whole.map(askedOf).find(Boolean)?.about;
+    const asks = (term: readonly Token[]) => {
+      const { by, about } = askedOf(term) ?? {};
+      return about !== undefined && about === asked && (by === undefined || was.whole.some((one) => askedOf(one)?.by === by));
+    };
+    return was.frame === is.frame && without(was.terms, is.terms).length === 0 && is.whole.every((term) => had.has(text(term)) || asks(term));
   }
   return place.stricter === "refuses" && plainText(withoutNewRefusals(old, now)) === plainText(old);
 }
 
+/** What a whole term asks about, when it is exactly `/…/.test(file)`, `LIST.includes(file)` or `isX(file)`; `by`: the list or function. */
+function askedOf(term: readonly Token[]): { by?: string; about: string } | undefined {
+  const words = term.map(({ kind, text }) => (kind === "word" || kind === "regex" ? kind : kind === "sign" ? text : "?")).join(" ");
+  if (words === "regex . word ( word )" && term[2].text === "test") return { about: term[4].text };
+  if (words === "word . word ( word )" && term[2].text === "includes") return { by: `${term[0].text}.includes`, about: term[4].text };
+  return words === "word ( word )" ? { by: term[0].text, about: term[2].text } : undefined;
+}
+
 /** The parts of the longest `a || b || c` in a declaration, and all that is around them. A regular expression counts as each text it lists. */
-function conditionTerms(tokens: readonly Token[]): { frame: string; terms: string[] } {
+function conditionTerms(tokens: readonly Token[]): { frame: string; terms: string[]; whole: Token[][] } {
   const first = tokens.findIndex(({ text }) => text === "||");
-  if (first < 0) return { frame: plainText(tokens), terms: [] };
+  if (first < 0) return { frame: plainText(tokens), terms: [], whole: [] };
   let from = first;
   while (from > 0 && !["=>", "return", "(", "{", ";", "="].includes(tokens[from - 1].text)) {
     // Back over a closed bracket.
@@ -345,19 +358,21 @@ function conditionTerms(tokens: readonly Token[]): { frame: string; terms: strin
     else from -= 1;
   }
   const terms: string[] = [];
+  const whole: Token[][] = [];
   let at = from;
   let start = from;
   for (; at <= tokens.length; at += 1) {
     const text = tokens[at]?.text ?? ")";
     if (OPEN.has(text)) at = closingOf(tokens, at);
     else if (text === "||" || CLOSE.has(text) || text === ";") {
+      whole.push(tokens.slice(start, at));
       const [head, ...rest] = tokens.slice(start, at);
       terms.push(...(head?.kind === "regex" ? listed(head.text).map((one) => `${one} ${plainText(rest)}`) : [plainText([head, ...rest].filter(Boolean))]));
       start = at + 1;
       if (text !== "||") break;
     }
   }
-  return { frame: plainText([...tokens.slice(0, from), ...tokens.slice(at)]), terms };
+  return { frame: plainText([...tokens.slice(0, from), ...tokens.slice(at)]), terms, whole };
 }
 
 /** `/a(b|c)d/` as `/abd/` and `/acd/`; as it is when its groups are more than plain lists. */

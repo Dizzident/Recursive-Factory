@@ -33,7 +33,26 @@ describe("a deploy script", () => {
     ["one more check", 'if ! $COMPOSE exec -T app test -f dist/agent-host-ctl.js; then\n  echo "ERROR" >&2\n  exit 1\nfi'],
     ["a result", "failed=1"],
     ["a message with a command in it", 'echo "$(id)"'],
-    ["a message to a file", 'echo "x" > x']
+    // Before `if (( failed ))`: the deploy would end well although a check failed.
+    ["a message that sets a result in the number of an entry", 'echo "Summary ${A[failed--]:-}"'],
+    ["a message that sets a result when it is empty", 'echo "${failed:=0}"'],
+    ["the same without the colon", 'echo "${COMPOSE=x}"'],
+    ["a message that counts", 'echo "$((failed=0))"'],
+    ["a message that counts in the older form", 'echo "$[failed=0]"'],
+    ["a message with a command in the older form", 'echo "`id`"'],
+    ["a message that reads a setting by another's name", 'echo "${!COMPOSE}"'],
+    ["a message that runs what a setting holds", 'echo "${COMPOSE@P}"'],
+    ["a message that stops when a setting is missing", 'echo "${COMPOSE:?}"'],
+    ["a part of a setting, with a sum in it", 'echo "${COMPOSE:failed=0}"'],
+    ["a message to a file", 'echo "x" > x'],
+    ["a message to another stream", 'echo "x" >&2'],
+    ["a message and a command", 'echo "x"; id'],
+    ["a message beside a command", 'echo "x" & id'],
+    ["a message to a command", 'echo "x" | sh'],
+    ["a message that goes on", 'echo "x" \\'],
+    ["a message without quotes", "echo *"],
+    ["a message that does not end on its line, so that the next lines are part of it", 'echo "a\\"'],
+    ["a message with a mark before a quote", 'echo "a\\" "$(id)"']
   ])("asks about %s", (_name, line) => {
     expect(put(line)).not.toBe(real);
     expect(rules(real, put(line))).toContain("deploy-script");
@@ -44,7 +63,7 @@ describe("a deploy script", () => {
   });
 
   it("does not ask about a comment, an empty line or a plain message", () => {
-    expect(rules(real, put('# A note.\n\necho "==> Status of $COMPOSE" >&2'))).toEqual([]);
+    expect(rules(real, put('# A note.\n\necho "==> Status of $COMPOSE and ${COMPOSE}; a > b | c & d"\n  echo \'$(as written)\''))).toEqual([]);
   });
 
   it("a line inside a text counts, whatever it looks like", () => {
@@ -54,6 +73,7 @@ describe("a deploy script", () => {
     expect(rules(text(""), text("").replace("B=", "# The app's.\nB="))).toEqual([]);
     expect(rules("cat <<X\na\nX\n", "cat <<X\na\n# b\nX\n")).toEqual(["deploy-script"]);
     expect(rules("a \\\nb\n", "a \\\n# c\nb\n")).toEqual(["deploy-script"]);
+    for (const sign of ["&&", "||", "|", "&& # note"]) expect(rules(`a ${sign}\nb\n`, `a ${sign}\necho "x"\nb\n`), sign).toEqual(["deploy-script"]);
   });
 });
 
@@ -74,9 +94,11 @@ describe("what a deploy or the updater runs", () => {
     "scripts/other.sh": "x\n",
     "lib/read.ts": "x();\n",
     "tools/run": "x\n",
+    "scripts/container-entrypoint.sh": "node /app/scripts/upgrades.mjs\n",
+    "scripts/upgrades.mjs": "x();\n",
     "scripts/exposure-guard.mjs": "x();\n"
   };
-  const all = ["scripts/check.sh", "scripts/ctl.mjs", "scripts/deeper.mjs", WEB, "scripts/exposure-guard.mjs", "scripts/host-updater.sh", "scripts/inside.mjs", "scripts/last.sh", "scripts/look.mjs", "scripts/more.mjs", "scripts/shared.sh", "scripts/state.mjs", "tools/run"];
+  const all = ["scripts/check.sh", "scripts/container-entrypoint.sh", "scripts/ctl.mjs", "scripts/deeper.mjs", WEB, "scripts/exposure-guard.mjs", "scripts/host-updater.sh", "scripts/inside.mjs", "scripts/last.sh", "scripts/look.mjs", "scripts/more.mjs", "scripts/shared.sh", "scripts/state.mjs", "tools/run"];
 
   it("is each script they name, on the server or in the container, and what those call; not one they only say or read", async () => {
     const found = await serverScripts(new Set(Object.keys(tree)), async (path) => tree[path]);
@@ -110,7 +132,7 @@ describe("what a deploy or the updater runs", () => {
     // As the last line of a function it would be the function's answer.
     ["a plain message", 'echo "Done."']
   ])("asks about %s in such a script", (_name, line) => {
-    for (const path of ["scripts/check-agent-host-network.sh", "scripts/host-updater.sh"]) {
+    for (const path of ["scripts/check-agent-host-network.sh", "scripts/host-updater.sh", "scripts/container-entrypoint.sh"]) {
       const real = readFileSync(path, "utf8");
       expect(rules(real, `${real}\n${line}\n`, path, { onServer: true })).toEqual(["deploy-script"]);
       expect(rules(real, `${real}\n# One more note.\n\n`, path, { onServer: true })).toEqual([]);
