@@ -549,7 +549,7 @@ export interface ImprovementTask {
    * that record is merged, each slice becomes its own task. Also set by the label "design-first".
    */
   designFirst?: boolean;
-  /** For a slice task: the merged design record it builds part of, and the earlier slices a person let it go on without. */
+  /** For a slice task: the merged design record it builds part of, and the earlier slices the answer to a question let it go on without. */
   design?: { record: string; fromTaskId: string; slice: number; title: string; goOnWithout?: SkippedSlice[] };
   /** For a design-first task whose design was accepted: the slice tasks created once it was merged, or why none were. */
   designSlices?: { taskIds: string[]; record?: string; problem?: string; at: string };

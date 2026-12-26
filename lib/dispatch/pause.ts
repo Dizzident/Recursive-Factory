@@ -106,7 +106,8 @@ export interface RollbackHold {
 /**
  * For the operator, before going back to a version without the switch, which would start the whole queue: writes the
  * switch as a hold on each queued task, which every version understands, and keeps the hold each had. The switch stays
- * set. Those holds come back only when the switch is released (`restoreHolds`). Undefined while the switch is off.
+ * set. Those holds come back only when the switch is released (`restoreHolds`), or a later one the app set meanwhile
+ * (`keepUnderRollback`). Undefined while the switch is off.
  * Safe to run twice; `scripts/hold-for-rollback.mjs` runs it.
  */
 export function holdTasksForRollback(projectId: string): RollbackHold | undefined {
@@ -125,11 +126,26 @@ export function holdTasksForRollback(projectId: string): RollbackHold | undefine
   return { held, missed: after.length - held, plansOpen: planned.size };
 }
 
-/** Gives each task the hold it had before `holdTasksForRollback`, unless its hold has been changed since. */
+/** The hold a task has of its own: under the rollback's, the one kept for it. */
+export function ownHold(projectId: string, task: Pick<ImprovementTask, "id" | "holdUntil" | "holdReason">): StoredHold {
+  return task.holdUntil === ROLLBACK_HOLD_UNTIL ? (readHolds(projectId)[task.id] ?? {}) : { holdUntil: task.holdUntil, holdReason: task.holdReason };
+}
+
+/** A hold set on a task that carries the rollback's: kept beside it, when it ends later than the kept one, until the release. */
+export function keepUnderRollback(projectId: string, taskId: string, hold: StoredHold): void {
+  const kept = readHolds(projectId);
+  if ((kept[taskId]?.holdUntil ?? "") < (hold.holdUntil ?? "")) writeMetadataValue(holdsBeforeRollbackKey(projectId), JSON.stringify({ ...kept, [taskId]: { holdUntil: hold.holdUntil, holdReason: hold.holdReason } }));
+}
+
+/**
+ * Gives each task its own hold back. Where the rollback's was replaced meanwhile (an earlier version writes a shorter one
+ * over it), the later of the two counts; where a hold was ended, it stays ended.
+ */
 function restoreHolds(projectId: string): void {
   if (!readMetadataValue(holdsBeforeRollbackKey(projectId))) return;
   for (const [id, hold] of Object.entries(readHolds(projectId))) {
-    if (getImprovementTask(id)?.holdUntil === ROLLBACK_HOLD_UNTIL) patchImprovementTask(id, { holdUntil: hold.holdUntil, holdReason: hold.holdReason });
+    const now = getImprovementTask(id)?.holdUntil;
+    if (now === ROLLBACK_HOLD_UNTIL || (now && hold.holdUntil && hold.holdUntil > now)) patchImprovementTask(id, { holdUntil: hold.holdUntil, holdReason: hold.holdReason });
   }
   writeMetadataValue(holdsBeforeRollbackKey(projectId), "");
 }

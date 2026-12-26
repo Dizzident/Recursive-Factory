@@ -39,7 +39,7 @@ A decision may hold `reasonCodes` and `ownersAllApproved`. Both are optional and
 
 An `improvement_task` may hold `planTimeoutHoldUntil`: it equals `holdUntil` while the hold follows a planning timeout. It is optional, so there is no upgrade step, and it is on the task, so project deletion needs no separate cleanup.
 
-Two more optional parts without an upgrade step: `design.goOnWithout` on a slice task (the earlier slices a person said to go on without, each with the state it was in; `lib/autonomy/slice-order.ts`), and the metadata `holds_before_rollback:<projectId>` (the holds queued tasks had before a rollback step; `lib/dispatch/pause.ts`), which is deleted with the project.
+Two more optional parts without an upgrade step: `design.goOnWithout` on a slice task (the earlier slices the answer to a question said to go on without, each with the state it was in; `lib/autonomy/slice-order.ts`), and the metadata `holds_before_rollback:<projectId>` (the holds queued tasks had before a rollback step; `lib/dispatch/pause.ts`), which is deleted with the project.
 
 An item a playbook raised again (`../decisions/0033-attention-repeats.md`) may hold `seenCount`, `lastSeenAt`, `seenRunIds` (the last 20), `textUpdatedAt`, `versionCount` and `history`: at most 10 earlier wordings, each with title, detail and recommendation together at most 2,000 characters, redacted. `history` and `seenRunIds` are removed when the item is acknowledged, dismissed or answered. `sourceRunId` is the newest run, so run quality signals credit the item to that run and do not read `seenRunIds`.
 
