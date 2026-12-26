@@ -22,7 +22,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 const agentStart = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
 
-import { quotedLines, carriedEscalations, carryEscalations, carryPoints, carryUnshown, closeTakenOver, linesForAgent, pointsOf, takeOverEarlier } from "@/lib/autonomy/carried-escalations";
+import { quotedLines, carriedEscalations, carryEscalations, carryPoints, carryUnshown, closeTakenOver, linesForAgent, pointsOf, takeOverEarlier, unansweredPoints } from "@/lib/autonomy/carried-escalations";
 import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { asksForPerson, classifyAgentMessage, concludeFinishedTurn, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
@@ -1471,6 +1471,10 @@ describe("the stored entries", () => {
     expect(getSessionById(session.id)!.status).toBe("completed");
   });
 
+  it("marks every line of the agent's words, whatever ends the line", () => {
+    expect(quotedLines("a\nb\r\nc\rd\u2028e\u2029f\u0085g\vh\fi").split("\n")).toEqual([..."abcdefghi"].map((line) => `> ${line}`));
+  });
+
   describe("that somebody said it needs a person is never lost", () => {
     const own = { ownerId: "o", ownerName: "Security", kind: "escalate" as const, text: "WORDS", commit, ownQuestion: true as const };
     const { ownQuestion: _own, ...bare } = own;
@@ -1505,6 +1509,24 @@ describe("the stored entries", () => {
       expect(await runDecisionContinuation(getAttentionItem(first.id)!, first.decision!.options[0], "Go on.", { id: OPERATOR })).toBe("Your note was sent to the agent.");
       expect(carriedEscalations(session.id)).toMatchObject([{ needsPerson: true }]);
       expect(getAttentionItem(second.id)!.status).toBe("open");
+    });
+
+    it.each(["escalate", "request"] as const)("when the operator's note answered a question that showed the words with it (%s), and they come again without it", async (kind) => {
+      const session = executingSession();
+      const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `accept:${session.id}:marked`, title: "t", question: "?", context: "", options: [{ id: "keep_going", label: "Go on", description: "", needsText: true }], ruleId: "owner_review", action: { type: "accept_work", sessionId: session.id, reviewedCommit: commit, points: [{ ...marked, kind }] } as never });
+      answerDecisionItem(item.id, { optionId: "keep_going", text: "Go on.", answeredByUserId: OPERATOR, answeredAt: new Date().toISOString() });
+      expect(await runDecisionContinuation(getAttentionItem(item.id)!, item.decision!.options[0], "Go on.", { id: OPERATOR })).toBe("Your note was sent to the agent.");
+      setDecisionOutcome(item.id, "Your note was sent to the agent.");
+      expect(unansweredPoints(session.id, [kind === "escalate" ? own : { ...bare, kind }], commit)).toMatchObject([{ text: "WORDS" }]);
+    });
+
+    it("when the operator's note answered a question that showed the words without it, while they wait with it on the session", async () => {
+      const session = executingSession();
+      const [entry] = carryPoints(session.id, [{ ...marked, commit }]);
+      const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `accept:${session.id}:unmarked`, title: "t", question: "?", context: "", options: [{ id: "keep_going", label: "Go on", description: "", needsText: true }], ruleId: "owner_review", action: { type: "accept_work", sessionId: session.id, reviewedCommit: commit, points: [], escalations: [entry.id], waiting: [{ ...own, commit }] } as never });
+      answerDecisionItem(item.id, { optionId: "keep_going", text: "Go on.", answeredByUserId: OPERATOR, answeredAt: new Date().toISOString() });
+      expect(await runDecisionContinuation(getAttentionItem(item.id)!, item.decision!.options[0], "Go on.", { id: OPERATOR })).toBe("Your note was sent to the agent.");
+      expect(carriedEscalations(session.id)).toMatchObject([{ text: "WORDS", needsPerson: true }]);
     });
 
     it("when an older question that says it is taken over by a newer one with the same words", () => {
