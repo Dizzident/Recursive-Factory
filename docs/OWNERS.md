@@ -97,7 +97,7 @@ The **Team Manager** (`team-manager-owner`, `p-recursive-factory` only) is not a
 
 ## What the Security collectors see
 
-They report facts, never secret values. Secrets (`SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`) are "present, N characters, unchanged for D days" (first-seen date kept per length, so a rotation resets the age). The secrets scan reports `file:line` and the pattern name only, over repository files and the two newest log files, and the final collector pass redacts everything again. `npm audit` offline is reported as unknown, never as clean. The host safety list is checked against the Claude Code deny rules: "enforced by a deny rule" or "documented only" (what the app cannot enforce stays policy).
+They report facts, never secret values. Secrets (`SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`) are "present, N characters, unchanged for D days" (first-seen date kept per length, so a rotation resets the age). The secrets scan reports `line N of <file>` and the pattern name only, over repository files and the two newest log files, and the final collector pass redacts everything again. `npm audit` offline is reported as unknown, never as clean. The host safety list is checked against the Claude Code deny rules: "enforced by a deny rule" or "documented only" (what the app cannot enforce stays policy).
 
 ## Limits
 
