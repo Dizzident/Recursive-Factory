@@ -26,8 +26,7 @@ const logger = getLogger("claude.session-plan");
 /** The planner's own run limits, above the one-shot defaults: large plans need them (docs/architecture/flows.md, "Planning"). */
 export const PLAN_TIMEOUT_MS = 600_000;
 export const PLAN_MAX_TURNS = 50;
-/** Spend cap of one planner run. A plan that reaches it ends without a plan and says so. */
-export const PLAN_MAX_BUDGET_USD = 5;
+export const PLAN_MAX_BUDGET_USD = 5; // for one planner run; reaching it ends the run without a plan, and says so
 
 const MAX_STEPS = 30;
 const MAX_LIST_ITEMS = 10;
