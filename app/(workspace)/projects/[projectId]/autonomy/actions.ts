@@ -111,7 +111,7 @@ export async function setDispatchPauseAction(formData: FormData) {
     } else if (intent === "hold") {
       holdNewTasks(projectId, "Set on the Autonomy page.", actor.id);
     } else {
-      releaseNewTasks(projectId);
+      releaseNewTasks(projectId, actor.id);
     }
     setMeta({ intent });
     redirect(`${basePath}?pauseSaved=${intent}`);

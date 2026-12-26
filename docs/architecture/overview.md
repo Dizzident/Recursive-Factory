@@ -37,15 +37,16 @@ Boot: `instrumentation.ts` → `lib/startup.ts` (registers scheduler jobs, insta
 | `lib/mock-db.ts` | the data layer (the name is historical: it is the real SQLite store) |
 | `lib/db/connection.ts` | the SQLite connection |
 | `lib/list-query.ts`, `lib/list-scope.ts` | list filters, page size and cursors; which projects' rows a signed-in user's lists may return |
-| `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals, the possibly-already-done note (`prior-work.ts`) |
-| `lib/dispatch/` | when and what to dispatch: events, areas, cadence, locks, backoff, usage limits |
+| `lib/autonomy/` | intervention policy, hard stops, decisions, dispatcher, finished work, recovery, proposals, the possibly-already-done note (`prior-work.ts`), whose yes counts (`who-accepted.ts`), what owners left for a person (`carried-escalations.ts`), slice order and the share of work on the factory itself |
+| `lib/delegate/` | the delegate's trial: proposes answers to routine questions to measure agreement, never answers, off until a person switches it on (`../decisions/0058-delegate-trial.md`) |
+| `lib/dispatch/` | when and what to dispatch: events, areas, cadence, locks, backoff, usage limits, pause and "Hold new tasks" (`../decisions/0064-limits-on-queued-work.md`) |
 | `lib/parallel/` | session slots and limits |
 | `lib/ci-watch/`, `lib/untrusted-text.ts` | GitHub CI watch; marking of text from outside the app |
 | `lib/team-manager/` | Finds stuck work and runs the closed list of operations that unstick it (`../PLAYBOOKS.md`) |
 | `lib/workflows/` | playbook workflows: definitions, engine, threads, live view |
-| `lib/claude/` | Claude runtime: auth, one-shots, plans, background jobs, recorder, runtime sessions |
+| `lib/claude/` | Claude runtime: auth, one-shots and what cuts them off from the project (`../decisions/0063-isolated-one-shot-calls.md`), plans, background jobs, recorder, runtime sessions |
 | `lib/agent-host/` | host process, protocol, client, reconcile, drain |
-| `lib/playbooks/` | playbooks, owners, collectors, proposals, grading |
+| `lib/playbooks/` | playbooks, owners, collectors, proposals, grading, reuse of an owner's answer for unchanged work (`../decisions/0065-reuse-of-unchanged-reviews.md`), the owners' daily task limit |
 | `lib/developer-profile.ts` | the developer profile's rules: validation, loosening, file matching, judging and prompt text; pure (`../decisions/0034-developer-profile.md`) |
 | `lib/git-runtime.ts`, `git-network.ts`, `git-worktrees.ts`, `git-base.ts`, `git-protected-paths.ts`, `git-derived-records.ts`, `held-files-decision.ts`, `plan-checkout.ts`, `plan-drift.ts`, `session-workspace.ts`, `integration.ts`, `integration-additions.ts`, `integration-handback.ts`, `integration-numbers.ts` | git |
 | `lib/auth.ts`, `access-*.ts`, `oauth.ts`, `security/`, `project-user-runtime.ts` | sign-in, access, encryption, sandbox |

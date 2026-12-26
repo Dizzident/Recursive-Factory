@@ -1,6 +1,6 @@
 /** The smoke check of a one-shot's isolation, against a stand-in for the CLI. No real call is made. */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -77,6 +77,22 @@ const KNOWS_ALL = { binary: SILENT_NAMES };
 const starting = (lines: string[], word: string) => lines.filter((line) => line.startsWith(word));
 
 describe("the isolation smoke check", () => {
+  it("refuses an unsafe host itself, before it starts the CLI, when it is loaded without its script", async () => {
+    const bin = makeTempDir("rf-iso-smoke-bin-");
+    const started = join(bin, "started");
+    writeFileSync(join(bin, "claude"), `#!/bin/sh\ntouch "${started}"\n`, { mode: 0o755 });
+    const outcome = await runSmoke({
+      isolationOnly: true,
+      sourceEnv: { PATH: `${bin}:${process.env.PATH}`, CLAUDE_CODE_OAUTH_TOKEN: "made-up", SESSION_SECRET: "made-up-too" },
+      workDir: makeTempDir("rf-iso-smoke-"),
+      report: () => {}
+    } as never);
+    expect(outcome).toMatchObject({ ok: false, failure: { message: expect.stringContaining("refused: ") } });
+    expect(JSON.stringify(outcome)).toContain("SESSION_SECRET is set");
+    expect(JSON.stringify(outcome)).not.toContain("made-up");
+    expect(existsSync(started)).toBe(false);
+  });
+
   it("states the cost first, makes its calls as production does and reports every check", async () => {
     const { outcome, calls, lines } = await smoke(undefined, KNOWS_ALL);
     expect([outcome, starting(lines, "FAILED"), starting(lines, "NOT")]).toEqual([{ ok: true }, [], []]);

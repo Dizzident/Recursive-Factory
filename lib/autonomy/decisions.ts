@@ -231,6 +231,33 @@ function isOwnRequest(userId: string, action: DecisionAction): boolean {
   return action.type === "workflow_change" && action.requestedByUserId === userId && listUsers().some((user) => user.role === "admin" && user.active && user.id !== userId);
 }
 
+/** Why this account may not give this one answer, where it may answer the question. Read by `answerDecision` and by the page that offers the answers. */
+function whyOptionRefused(userId: string, item: AttentionItem, optionId: string): { error: "forbidden" | "needs_person"; why: string } | undefined {
+  const { action } = item.decision!;
+  if (optionId === "approve" && isOwnRequest(userId, action)) {
+    return { error: "forbidden", why: "You asked for this change, so another administrator decides about it." };
+  }
+  const kind = getUserById(userId)?.kind;
+  if (kind === "person") {
+    return undefined;
+  }
+  // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
+  // nothing, so other accounts than a person's may still do that.
+  const why = action.type === "integration_review" && optionId === MERGED_BY_HAND ? "It records a person's own statement that the work was merged by hand." : optionId === "accept" ? whyPersonAccepts(item.decision) : undefined;
+  if (why) return { error: "needs_person", why };
+  // A yes to something on the owner's must-ask list, or an answer only a person gives (gate.ts).
+  return needsPersonToChoose(item, optionId, kind) ? { error: "forbidden", why: "Only a person may choose this answer." } : undefined;
+}
+
+/** What to say in place of an answer's button when this account may not give the answer; undefined when it may. */
+export function whyCannotAnswer(userId: string, item: AttentionItem, optionId: string): string | undefined {
+  if (!canAnswerDecision({ id: userId }, item)) {
+    return "Your account may not answer this question.";
+  }
+  const refused = whyOptionRefused(userId, item, optionId);
+  return refused && (refused.error === "needs_person" ? `Only a person can give this answer. ${refused.why}` : refused.why);
+}
+
 export type AnswerResult =
   | { ok: true; alreadyAnswered: boolean; item: AttentionItem; outcome?: string }
   | { ok: false; error: "not_found" | "forbidden" | "invalid_option" | "text_required" }
@@ -261,17 +288,12 @@ export async function answerDecision(input: {
   if (!option) {
     return { ok: false, error: "invalid_option" };
   }
-  const kind = getUserById(input.user.id)?.kind;
-  // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
-  // nothing, so other accounts than a person's may still do that. First, because it says why.
-  const person = kind === "person";
-  const states = item.decision.action.type === "integration_review" && option.id === MERGED_BY_HAND;
-  const why = person ? undefined : states ? "It records a person's own statement that the work was merged by hand." : option.id === "accept" ? whyPersonAccepts(item.decision) : undefined;
-  if (why) {
+  const refused = whyOptionRefused(input.user.id, item, option.id);
+  if (refused?.error === "needs_person") {
     logger.info("an answer was refused: only a person may give it", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
-    return { ok: false, error: "needs_person", why };
+    return { ok: false, error: refused.error, why: refused.why };
   }
-  if (kind !== "person" && needsPersonToChoose(item, option.id, kind)) {
+  if (refused) {
     return { ok: false, error: "forbidden" };
   }
   if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {

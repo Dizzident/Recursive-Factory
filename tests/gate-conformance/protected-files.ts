@@ -32,6 +32,16 @@ export const PROTECTED_FILES = [
   "lib/workflows/delivery.ts",
   "lib/session-lifecycle.ts",
   "lib/project-user-runtime.ts",
+  "lib/autonomy/turns.ts",
+  "lib/git-runtime.ts",
+  "lib/git-network.ts",
+  "lib/claude/isolation-smoke.ts",
+  "lib/playbooks/schema-smoke.ts",
+  "scripts/smoke-reviewer-schemas.mjs",
+  "scripts/smoke-guards.mjs",
+  "scripts/smoke-in-container.sh",
+  "scripts/smoke-container-entry.sh",
+  "scripts/check-agent-host-network.sh",
   "docs/security/policy.md",
   "docs/security/host-safety-list.md",
   "screens/dashboard.tsx",
@@ -46,9 +56,7 @@ export const UNPROTECTED_GATE_FILES = [
   "lib/workflows/editing.ts",
   "lib/workflows/engine.ts",
   "lib/playbooks/ownership.ts",
-  "lib/playbooks/owner-templates.ts",
-  "lib/git-runtime.ts",
-  "lib/git-network.ts"
+  "lib/playbooks/owner-templates.ts"
 ] as const;
 
 /** Files that control a must-ask effect as a whole, with the question their change raises (lib/must-ask/places.ts). */

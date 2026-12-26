@@ -1,4 +1,5 @@
 import { findDecisionByKey, getImprovementTask, holdsBeforeRollbackKey, improvementTaskProjectId, listImprovementTasks, listSessionsForProject, newTaskHoldKey, patchImprovementTask, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import type { ImprovementTask } from "@/lib/types";
 
@@ -70,10 +71,18 @@ export function areNewTasksHeld(projectId: string): boolean {
 
 export function holdNewTasks(projectId: string, reason: string, byUserId?: string, now: Date = new Date()): DispatchPause {
   // The tasks keep the holds of `holdTasksForRollback`: setting the switch again does not call a rollback off.
-  return switchOn(newTaskHoldKey(projectId), reason, byUserId, now);
+  const hold = switchOn(newTaskHoldKey(projectId), reason, byUserId, now);
+  recordHold(projectId, byUserId, "Put new tasks on hold", "No queued task is planned until the hold is released.");
+  return hold;
 }
 
-export function releaseNewTasks(projectId: string): void {
+/** Written here and not in the page's action, so that a switch by a script is listed too. */
+function recordHold(projectId: string, byUserId: string | undefined, summary: string, outcome: string): void {
+  recordAutopilotEvent({ projectId, ruleId: "new_tasks_hold", kind: "recorded", summary, outcome, actor: byUserId });
+}
+
+export function releaseNewTasks(projectId: string, byUserId?: string): void {
+  if (areNewTasksHeld(projectId)) recordHold(projectId, byUserId, "Released the hold on new tasks", "Queued tasks are planned again.");
   // First, so the queue looked at next has only the tasks' own holds.
   restoreHolds(projectId);
   switchOff(projectId, newTaskHoldKey(projectId));

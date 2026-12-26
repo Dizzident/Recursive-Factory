@@ -249,7 +249,7 @@ function deliverySummary(session: SummarySession): string {
 
 /**
  * The bounded summary a reflection works from, instead of a fork of the whole conversation: that made its input, and so
- * its cost, as large as the session (138 of 163 runs went over their cap). Redacted before it is cut, and quoted.
+ * its cost, as large as the session (138 of 163 runs cost more than 0.50 USD; docs/decisions/0013-reflect-once-on-a-cheaper-model.md). Redacted before it is cut, and quoted.
  */
 export function sessionSummary(session: SummarySession): string {
   const failure = session.plan

@@ -98,6 +98,30 @@ async function dashboard(query: Record<string, string> = {}) {
   return { card, line: line![2], lineClass: line![1] };
 }
 
+describe("what the Dashboard says after an answer", () => {
+  beforeEach(() => signIn("power"));
+  const said = async (query: Record<string, string>) => renderToStaticMarkup(await DashboardPage({ searchParams: Promise.resolve(query) }));
+
+  it.each([
+    ["needs_person", "only a person can give it, and your account belongs to an AI. The question stays open. Ask a person on the project to answer it."],
+    ["forbidden", "your account may not give it. The question stays open. Ask an administrator"],
+    ["not_found", "this question is gone. Reload the page"],
+    ["invalid_option", "Reload the page and choose one that is listed."],
+    ["text_required", "Write the note in the field beside the button and send it again."],
+    ["toString", "Your answer was not recorded. Reload the page and try again."]
+  ])("names the reason and the next step for %s, not the code", async (decisionError, text) => {
+    const html = await said({ decisionError });
+    expect(html).toContain(text);
+    expect(html).not.toContain(`(${decisionError.replace(/_/g, " ")})`);
+  });
+
+  it("does not say that work goes on while new work waits", async () => {
+    expect(await said({ decision: "answered" })).toContain("the work continues");
+    expect(await said({ decision: "answered_waits" })).toContain("The work starts when new work is no longer paused and new tasks are no longer on hold");
+    expect(await said({ decision: "answered_waits" })).not.toContain("the work continues");
+  });
+});
+
 describe("the Pending Approvals card", () => {
   beforeEach(() => signIn("power"));
 

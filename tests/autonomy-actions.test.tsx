@@ -41,7 +41,9 @@ import { APPROVE_OPTION, REJECT_OPTION, requestDecision } from "@/lib/autonomy/d
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildExecutionPrompt } from "@/lib/claude/session-plan";
-import { getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
+import { getDb } from "@/lib/db/connection";
+import { holdNewTasks, pauseDispatch, releaseNewTasks } from "@/lib/dispatch/pause";
+import { createImprovementTaskFromPlaybook, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
 import { PROJECT, executingSession } from "./autonomy-helpers";
 
 async function signInAs(account: "admin" | "power" | "dev") {
@@ -146,6 +148,30 @@ describe("answerDecisionAction", () => {
     const item = acceptDecision();
     await signInAs("admin");
     expect(await redirectOf(answerDecisionAction(form({ itemId: item.id, optionId: "accept", returnTo: "//evil.example" })))).toBe("/dashboard");
+  });
+});
+
+describe("a yes that starts nothing yet", () => {
+  const codeOf = async (item: { id: string }, optionId: string) => {
+    const error = await answerDecisionAction(form({ itemId: item.id, optionId })).catch((caught: unknown) => caught);
+    return new URL((error as { digest: string }).digest.split(";")[2], "http://x").searchParams.get("decision");
+  };
+  const start = () => {
+    const made = createImprovementTaskFromPlaybook({ projectId: PROJECT, sourceSessionId: "s-x", title: `Tidy ${Math.random()}`, detail: "d", recommendation: "r" })!;
+    return requestDecision({ projectId: PROJECT, dedupeKey: `dispatch:${made.id}`, title: "Start?", question: "Start?", context: "", options: [APPROVE_OPTION, REJECT_OPTION], ruleId: "task_dispatch", action: { type: "dispatch_tasks", taskIds: [made.id] } }).item;
+  };
+
+  it("says so while new tasks are on hold or new work is paused", async () => {
+    await signInAs("admin");
+    holdNewTasks(PROJECT, "rework");
+    expect(await codeOf(start(), "approve")).toBe("answered_waits");
+    expect(await codeOf(start(), "reject")).toBe("answered");
+    // A plan that exists goes on while only new tasks are on hold.
+    expect(await codeOf(planDecision().item, "approve")).toBe("answered");
+    releaseNewTasks(PROJECT);
+    pauseDispatch(PROJECT, "rework");
+    expect(await codeOf(planDecision().item, "approve")).toBe("answered_waits");
+    expect(await codeOf(start(), "approve")).toBe("answered_waits");
   });
 });
 
@@ -269,25 +295,44 @@ describe("pages and panels", () => {
 
   it("shows decisions with their question, options, rule and answer controls", () => {
     const item = acceptDecision();
-    const html = renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} />);
+    const html = renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} viewerId="u-admin" />);
     expect(html).toContain("Needs your decision");
     expect(html).toContain("Accept?");
     expect(html).toContain("Checks passed.");
     expect(html).toContain("Accept the work");
     expect(html).toContain("Asked because: Accepting finished work");
     expect(html).toContain('name="text"');
-    expect(renderToStaticMarkup(<DecisionPanel items={[]} projectNames={new Map()} />)).toContain("Nothing needs you");
+    expect(renderToStaticMarkup(<DecisionPanel items={[]} projectNames={new Map()} viewerId="u-admin" />)).toContain("Nothing needs you");
   });
 
   it("says on finished work that only a person can accept it, and why", () => {
-    const panel = (item: ReturnType<typeof acceptDecision>) => renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} />);
+    const panel = (item: ReturnType<typeof acceptDecision>) => renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} viewerId="u-admin" />);
     const item = acceptDecision();
     expect(panel(item)).not.toContain("Waits for a person");
     expect(panel({ ...item, decision: { ...item.decision!, ruleId: "hard_stop:policy_change" } })).toContain("Waits for a person, who alone can accept this work. Always needs a person:");
   });
 
+  it("offers the operator no answer it may not give, says why, and leaves it the others", () => {
+    getDb().prepare("INSERT INTO records (type, id, json, created_at, updated_at) VALUES ('project_member', 'pm-operator', ?, '', '')").run(JSON.stringify({ id: "pm-operator", projectId: PROJECT, userId: "u-operator" }));
+    const panel = (item: ReturnType<typeof acceptDecision>, viewerId: string) => renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} viewerId={viewerId} />);
+    const buttons = (html: string) => [...html.matchAll(/name="optionId" value="([^"]+)"/g)].map((match) => match[1]);
+    const work = acceptDecision();
+    const needsPerson = { ...work, decision: { ...work.decision!, ruleId: "hard_stop:policy_change" } };
+    expect(buttons(panel(needsPerson, "u-admin"))).toEqual(["accept", "keep_going"]);
+    expect(buttons(panel(needsPerson, "u-operator"))).toEqual(["keep_going"]);
+    expect(panel(needsPerson, "u-operator")).toContain("Accept the work: Only a person can give this answer.");
+    const merge = { ...work, decision: { ...work.decision!, options: [{ id: "send_back", label: "Send it back", description: "d" }, { id: "merged_by_hand", label: "Already merged by hand", description: "d" }], action: { type: "integration_review" as const, sessionId: "s-x", tree: "t" } } };
+    expect(buttons(panel(merge, "u-admin"))).toEqual(["send_back", "merged_by_hand"]);
+    expect(buttons(panel(merge, "u-operator"))).toEqual(["send_back"]);
+    expect(panel(merge, "u-operator")).toContain("Already merged by hand: Only a person can give this answer. It records a person&#x27;s own statement");
+    // A question about spending is for people, whatever the answer.
+    const spend = { ...work, decision: { ...work.decision!, ruleId: "spend" } };
+    expect(buttons(panel(spend, "u-operator"))).toEqual([]);
+    expect(panel(spend, "u-operator")).toContain("Your account may not answer this question.");
+  });
+
   it("offers an optional conditions input on the Approve option of a plan approval only", () => {
-    const panel = (item: ReturnType<typeof acceptDecision>) => renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} />);
+    const panel = (item: ReturnType<typeof acceptDecision>) => renderToStaticMarkup(<DecisionPanel items={[item]} projectNames={new Map([[PROJECT, "Core"]])} viewerId="u-admin" />);
     const html = panel(planDecision().item);
     const [approve, reject] = html.split("<form").slice(1);
     expect(approve).toContain('name="text"');

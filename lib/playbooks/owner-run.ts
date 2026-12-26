@@ -34,11 +34,11 @@ import { isJointKind, JOINT_ROLES, jointBudgetUsd, jointSchema, jointSummary, pa
 import type { JointOutput } from "@/lib/playbooks/joint-review";
 import { postOwnersChat } from "@/lib/owners-chat";
 import { capText, redactText, truncateAtSentence } from "@/lib/playbooks/text";
-import { hasVisibleText, HARD_STOPS } from "@/lib/autonomy/policy";
+import { detectHardStops, hasVisibleText, HARD_STOPS } from "@/lib/autonomy/policy";
 import { parsePlaceVerdicts } from "@/lib/must-ask/settle";
 import { QUALITY_VERDICT_SCHEMA, VERDICT_SCHEMA } from "@/lib/playbooks/verdict-schema";
 import type { WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
-import type { ConsultAnswer, HardStopFinding, InstructionProposalInput, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
+import type { ConsultAnswer, HardStopFinding, InstructionProposalInput, OwnerQuestion, OwnerRunRecord, OwnerVerdict, Playbook, PlaybookCollectorId, PlaybookRun } from "@/lib/types";
 
 const logger = getLogger("playbooks.owner-run");
 
@@ -323,17 +323,49 @@ export function parseVerdict(raw: string): OwnerVerdict | undefined {
   const sinceAcceptance = parseSinceAcceptance(obj.sinceAcceptance);
   const placeVerdicts = parsePlaceVerdicts(obj.placeVerdicts);
   const withStops = <T extends object>(verdict: T) => ({ ...verdict, ...(hardStops ? { hardStops } : {}), ...(weakeningVerdicts ? { weakeningVerdicts } : {}), ...(sinceAcceptance ? { sinceAcceptance } : {}), ...(placeVerdicts ? { placeVerdicts } : {}), ...(ownersChat ? { ownersChat } : {}) });
-  if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary });
+  if (obj.decision === "approve") return withStops({ decision: "approve" as const, summary, ...givenQuestion(obj) });
   if (obj.decision === "request_changes") {
     const all = (Array.isArray(obj.reasons) ? obj.reasons : []).map((reason) => prose(reason, MAX_REASON_CHARS)).filter(Boolean);
     const { reasons, moreReasons } = keepReasons(all, "reasons");
     const instructionProposal = parseInstructionProposal(obj.instructionProposal);
     const reversal = marksReversal(obj, reasons.length ? undefined : obj.summary);
-    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary], ...(moreReasons ? { moreReasons } : {}), ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}) });
+    return withStops({ decision: "request_changes" as const, summary, reasons: reasons.length ? reasons : [summary], ...(moreReasons ? { moreReasons } : {}), ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}), ...givenQuestion(obj) });
   }
-  if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide." });
+  if (obj.decision === "escalate") return withStops({ decision: "escalate" as const, summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide.", question: parseQuestion(obj) });
   return undefined;
 }
+
+/**
+ * `question` beside an approval or a request for changes, where the owner gave one or names a hard stop: another part of
+ * the same review can ask a person, and what it asks is then not ordinary.
+ */
+const givenQuestion = (obj: Record<string, unknown>): { question?: OwnerQuestion } => (obj.question == null && !namesHardStop(obj) ? {} : { question: parseQuestion(obj) });
+const namesHardStop = (obj: Record<string, unknown>) => detectHardStops(textsIn(obj).join("\n")).length > 0;
+
+/**
+ * What an owner that asks for a person said its question is. Strict: anything missing or not understood is not ordinary.
+ * The words are read whole, as the model sent them, before redaction and the cut.
+ */
+function parseQuestion(obj: Record<string, unknown>): OwnerQuestion {
+  const item = (obj.question && typeof obj.question === "object" ? obj.question : {}) as Record<string, unknown>;
+  const listed: unknown[] | undefined = Array.isArray(item.loosenings) ? item.loosenings : undefined;
+  // There, but not in the form that was asked for: what it says is not known, so it is taken as the worse answer.
+  const garbled = obj.question != null && (typeof obj.question !== "object" || Array.isArray(obj.question));
+  const unreadable = (value: unknown) => garbled || (value != null && !Array.isArray(value));
+  const harmless = (entry: unknown) => {
+    const { what, harmless: is, reason } = (entry ?? {}) as Record<string, unknown>;
+    return is === true && typeof what === "string" && hasVisibleText(what) && typeof reason === "string" && hasVisibleText(reason);
+  };
+  const noStops = Array.isArray(item.hardStops) && !item.hardStops.length && !(parseStopFindings(obj.hardStops) ?? []).some(({ finding }) => finding !== "mentions_only");
+  return {
+    ordinary: item.kind === "ordinary" && listed !== undefined && noStops && !namesHardStop(obj),
+    loosening: unreadable(item.loosenings) ? "some" : !listed?.length ? "none" : listed.every(harmless) ? "harmless" : "some",
+    ...(unreadable(item.hardStops) || (Array.isArray(item.hardStops) && item.hardStops.length) ? { namesStop: true as const } : {})
+  };
+}
+
+/** Every text in a value, field names left out. */
+const textsIn = (value: unknown): string[] => (typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : []);
 
 const MAX_FINDINGS_READ = 100;
 const MAX_LINE = 10_000_000;
@@ -366,9 +398,9 @@ export function parseQualityVerdict(raw: string): { verdict: OwnerVerdict & { ow
   const ownersChat = prose(obj.ownersChat, 1000);
   const chat = ownersChat ? { ownersChat } : {};
   const placeVerdicts = parsePlaceVerdicts(obj.placeVerdicts);
-  if (obj.decision === "approve") return { verdict: { decision: "approve", summary, ...(placeVerdicts ? { placeVerdicts } : {}), ...chat }, dropped: 0 };
+  if (obj.decision === "approve") return { verdict: { decision: "approve", summary, ...givenQuestion(obj), ...(placeVerdicts ? { placeVerdicts } : {}), ...chat }, dropped: 0 };
   if (obj.decision === "escalate") {
-    return { verdict: { decision: "escalate", summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide.", ...chat }, dropped: 0 };
+    return { verdict: { decision: "escalate", summary, recommendation: prose(obj.recommendation, 1000) || "Review the change and decide.", question: parseQuestion(obj), ...chat }, dropped: 0 };
   }
   if (obj.decision !== "request_changes") return undefined;
   const entries: unknown[] = Array.isArray(obj.findings) ? obj.findings : [];
@@ -380,6 +412,7 @@ export function parseQualityVerdict(raw: string): { verdict: OwnerVerdict & { ow
         decision: "escalate",
         summary: `It asked for changes but gave no finding with evidence (file, line, input, problem and fix), so nothing was sent back. ${summary}`,
         recommendation: "Look at the work yourself and decide.",
+        ...givenQuestion(obj),
         ...chat
       },
       dropped
@@ -390,7 +423,7 @@ export function parseQualityVerdict(raw: string): { verdict: OwnerVerdict & { ow
   if (unread > 0) (moreReasons ?? reasons).push(`…[${unread} more findings were not read and are kept nowhere: the app reads ${MAX_FINDINGS_READ} of one review. Ask for the review again to see them.]`);
   const instructionProposal = parseInstructionProposal(obj.instructionProposal);
   const reversal = marksReversal(obj);
-  return { verdict: { decision: "request_changes", summary, reasons, ...(moreReasons ? { moreReasons } : {}), ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}), ...chat }, dropped };
+  return { verdict: { decision: "request_changes", summary, reasons, ...(moreReasons ? { moreReasons } : {}), ...(instructionProposal ? { instructionProposal } : {}), ...(reversal ? { reversal } : {}), ...givenQuestion(obj), ...chat }, dropped };
 }
 
 export function ownerLabelsFor(playbook: Pick<Playbook, "templateKey">): string[] | undefined {
@@ -402,12 +435,13 @@ const ROLE_SUFFIX: Record<OwnerRunRecord["kind"], string> = {
   consult:
     "You are being CONSULTED. Read your documents first, then investigate the code read-only (Read, Grep, Glob) to confirm or correct them. Answer the question directly. List every document and code file you relied on in `sources`, and say how confident you are. If the answer means your documents are wrong, missing or stale, set `proposedDocChange` (full new content per file, inside your owned paths) with the reason; otherwise leave it out.",
   review:
-    "You are REVIEWING finished work in your area. Judge the diff against your documents: does it respect the design / policy, does it need your documents updated, is anything unsafe? Decide: approve; request_changes (concrete reasons the agent can act on, it will be sent back to fix them); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
+    "You are REVIEWING finished work in your area. Judge the diff against your documents: does it respect the design / policy, does it need your documents updated, is anything unsafe? Decide: approve; request_changes (concrete reasons the agent can act on, it will be sent back to fix them); or escalate (only when a person must decide, with a plain-language summary and your recommendation). With escalate, answer `question` as well: whether it is an ordinary choice, every loosening in the change and whether it is harmless, and every hard stop it is about. Call it ordinary only when you are sure: the app's operator, an AI, may then settle it once every other owner approves. With approve, answer `question` too when the change makes any check, limit, permission or protection weaker: the approval then counts only if you call each of them harmless and say why.",
   plan_review: [
     "You are REVIEWING a plan before it runs. When your documents include your accepted instructions to planners and builders, check the plan against that checklist first. Judge it against your documents. Decide: approve; request_changes (concrete reasons; the plan is revised); or escalate (only when a person must decide, with a plain-language summary and your recommendation).",
     "When the question lists hard stops, give one `hardStops` entry per listed stop. They were found by a keyword check that reads words, not meaning. Use `acts` when the plan does the thing: it reads, stores, adds, changes, rotates, prints or moves a credential, secret or token, or changes how one is kept or who gets it; it deletes or overwrites data, repositories, projects, branches or files other than its own temporary ones, or changes what deleting does; it changes who has access, a role or a membership, or how access is checked; it changes the intervention policy, its presets or gates, the hard stops or the host safety list, or how any of them is applied. Use `mentions_only` when the plan names the thing only to keep it out, guard, redact, test or document it without changing how it works, or the word means something else (a temporary folder its own tests remove, the Unix user a project runs as). Quote the plan's words in `reason`. If you cannot tell, it `acts`.",
     "Use `tightens` only for credentials, user access or the intervention policy, when the plan does the thing but every effect is stricter than today: it removes access, adds a check or a stop, or keeps a credential out. It is never `tightens` when the plan reads, prints, stores, copies, rotates or moves a credential value (even to check that it is gone), grants anyone access, adds, removes or changes a person's account, membership or role, turns a check off, adds an exception or a switch that turns a protection off, or when any part loosens something: then it `acts`. Name in `reason` what becomes stricter and confirm that nothing becomes allowed.",
-    "Only the Security owner's `mentions_only`, or its `tightens` for credentials, user access and the intervention policy, clears a stop; `mentions_only` also clears deleting things. With every owner approving, the plan then runs without asking a person, and your finding is recorded for the person to check later. Payments, force pushes and an agent asking for a human always reach a person, whatever you find. Other owners: judge the design, and report `acts` only when you see it."
+    "Only the Security owner's `mentions_only`, or its `tightens` for credentials, user access and the intervention policy, clears a stop; `mentions_only` also clears deleting things. With every owner approving, the plan then runs without asking a person, and your finding is recorded for the person to check later. Payments, force pushes and an agent asking for a human always reach a person, whatever you find. Other owners: judge the design, and report `acts` only when you see it.",
+    "When the plan makes any check, limit, permission or protection weaker, list it in `question`, also with approve: the approval then counts only if you call each of them harmless and say why."
   ].join("\n\n"),
   ...JOINT_ROLES
 };

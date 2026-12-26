@@ -108,7 +108,10 @@ describe("projectInstructionsSection", () => {
     git("add", "-A");
     writeFileSync(join(repo, ".git", "message"), Buffer.from("caf\u00e9", "latin1"));
     git("-c", "i18n.commitEncoding=ISO-8859-1", "commit", "-q", "-F", join(repo, ".git", "message"));
-    const text = await section(commit());
+    const written = git("rev-parse", "HEAD").trim();
+    // A later commit hands the files to the project's user where the test runs as root; the one above is what is read.
+    commit();
+    const text = await section(written);
     expect(text).toContain(";> Use tabs.");
     expect(text).toContain(";> Run the caf");
   });

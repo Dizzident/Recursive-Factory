@@ -46,9 +46,13 @@ export async function collectQualitySignals(context: CollectorContext): Promise<
     .sort((a, b) => b.integrationState!.updatedAt.localeCompare(a.integrationState!.updatedAt));
   lines.push(`Merges into rf/integration in the last ${context.playbook.windowHours}h: ${merged.length}${merged.length > MAX_MERGES ? ` (the newest ${MAX_MERGES} follow)` : ""}`);
   for (const session of merged.slice(0, MAX_MERGES)) {
-    const commit = session.integrationState!.mergedCommit ?? "";
+    // Where the app made no merge commit, the files of the commit that was accepted or named are read instead: the work
+    // may have skipped the app's checks of the combined code, so it must not be the one the pass cannot look at.
+    const { mergedCommit, mergedByHand, acceptedCommit } = session.integrationState!;
+    const commit = mergedCommit ?? mergedByHand?.commit ?? acceptedCommit ?? "";
+    const how = mergedCommit ? "" : mergedByHand ? " (a person stated it was merged by hand; the app did not check the combined code)" : commit ? " (its work was in rf/integration already; the app combined nothing)" : "";
     const files = await mergedFiles(context, commit);
-    lines.push(`- ${session.id} at ${session.integrationState!.updatedAt}, commit ${commit.slice(0, 12) || "unknown"}: ${oneLine(session.initialPrompt, 150)}`);
+    lines.push(`- ${session.id} at ${session.integrationState!.updatedAt}, commit ${commit.slice(0, 12) || "unknown"}${how}: ${oneLine(session.initialPrompt, 150)}`);
     lines.push(
       files
         ? `  changed files (${files.length}): ${files.slice(0, MAX_FILES_PER_MERGE).map((file) => oneLine(file, 160)).join(", ")}${files.length > MAX_FILES_PER_MERGE ? `, and ${files.length - MAX_FILES_PER_MERGE} more` : ""}`

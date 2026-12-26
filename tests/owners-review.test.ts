@@ -33,6 +33,7 @@ import { answerDecisionItem, setSessionPlan } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { makeTempDir } from "./temp";
 import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
+import { ORDINARY } from "./workflows-helpers";
 import { REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 
 const hasScript = () => true;
@@ -402,6 +403,22 @@ describe("the change-log follow-up", () => {
       expect(decision.decision).toBe("approve");
       answered(session.id, "x ".repeat(3000), { userId: "u-operator" });
       expect((await review(session.id)).decision).toMatchObject({ decision: "escalate", summary: expect.stringContaining("an approval note of the plan") });
+    });
+
+    it("leaves an owner's question to a person when an approval note was too long to show it whole", async () => {
+      owners();
+      const calledOrdinary = async (sessionId: string) => {
+        const files = ["Dockerfile"];
+        const [match] = ownerMatches(PROJECT, files);
+        const verdict = { decision: "escalate", summary: "Unsure.", recommendation: "Look.", question: ORDINARY };
+        const change = { files, diffs: { Dockerfile: "diff --git a/Dockerfile b/Dockerfile\n@@ -1,1 +1,1 @@\n-FROM a\n+FROM b\n" } };
+        return (await reviewChangeAsOwner(sessionId, match, change, { oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" })).calledOrdinary;
+      };
+      const session = executingSession();
+      answered(session.id, "Keep it small.");
+      expect(await calledOrdinary(session.id)).toBe(true);
+      answered(session.id, "x ".repeat(3000));
+      expect(await calledOrdinary(session.id)).toBeUndefined();
     });
 
     it("redacts a note before cutting it", async () => {

@@ -410,7 +410,8 @@ export const OWNER_TIGHTENING_STOPS: ReadonlySet<HardStopCategory> = new Set<Har
 
 /**
  * The code that decides whether a person is asked, holds work back or cuts a reviewer's call off from what agents can
- * write, sets the environment and login a call gets, or says which finished reviews count after a restart. A plan that
+ * write, sets the environment and login a call gets, says which finished reviews count after a restart, or checks the
+ * isolation on the server. A plan that
  * changes it may call itself stricter, but a plan cannot show that, so `tightens` does not clear a stop for such a plan
  * (`mentions_only` still may). Every one of these files is also a protected file
  * (`diffHardStopPaths`): a change to it asks a person, and a plan that lists it is never cleared.
@@ -448,6 +449,10 @@ export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "lib/project-user-runtime.ts",
   "lib/autonomy/acceptance-carry.ts",
   "lib/autonomy/skipped-questions.ts",
+  "lib/autonomy/turns.ts",
+  // What goes to GitHub and what is read from there (`isOnGitHub`), which held work counts as merged by.
+  "lib/git-runtime.ts",
+  "lib/git-network.ts",
   "lib/autonomy/policy.ts",
   "lib/delegate/must-ask.ts",
   "lib/delegate/eligibility.ts",
@@ -457,7 +462,15 @@ export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "lib/delegate/agreement.ts",
   "lib/integration.ts",
   "lib/workflows/delivery.ts",
-  "lib/workflows/steps/delivery.ts"
+  "lib/workflows/steps/delivery.ts",
+  // What a person runs on the server to check the isolation of paid calls and of the agent host.
+  "lib/claude/isolation-smoke.ts",
+  "lib/playbooks/schema-smoke.ts",
+  "scripts/smoke-reviewer-schemas.mjs",
+  "scripts/smoke-guards.mjs",
+  "scripts/smoke-in-container.sh",
+  "scripts/smoke-container-entry.sh",
+  "scripts/check-agent-host-network.sh"
 ]);
 
 export function changesGateCode(paths: readonly string[]): boolean {
@@ -557,6 +570,8 @@ export function decidePlanApproval(rules: PolicyRules, risk: PlanRisk, context?:
 export interface AcceptanceChecks {
   /** Commits on the session's branch ahead of the default branch. */
   commitsAhead: number;
+  /** They could not be counted. `commitsAhead` is then 0, which says nothing about whether work was saved. */
+  commitsUnknown?: true;
   clean: boolean;
   /** Not "passed" means we cannot vouch for the work. */
   typecheck: "passed" | "failed" | "unavailable";
@@ -568,7 +583,9 @@ export interface AcceptanceChecks {
 
 export function describeAcceptanceProblems(checks: AcceptanceChecks): string[] {
   const problems: string[] = [];
-  if (checks.commitsAhead <= 0) {
+  if (checks.commitsUnknown) {
+    problems.push("its saved changes (commits) could not be counted");
+  } else if (checks.commitsAhead <= 0) {
     problems.push(checks.onDefaultBranch ? "the work was not put on its own branch" : "there are no saved changes (commits) yet");
   }
   if (!checks.clean) {

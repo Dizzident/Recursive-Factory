@@ -11,6 +11,28 @@ export const VERDICT_SCHEMA = {
     summary: { type: "string", description: "Plain language, for a person who cannot read code." },
     reasons: { type: "array", items: { type: "string" }, description: "For request_changes: what must change, concretely." },
     recommendation: { type: "string", description: "For escalate: what you recommend the person decides." },
+    question: {
+      type: "object",
+      description: "With `escalate`: what your question is. Without it, or when you are not sure, only a person can answer. With `approve` or `request_changes`: only when the change or plan makes something weaker or is about a hard stop.",
+      properties: {
+        kind: { type: "string", enum: ["ordinary", "for_a_person"], description: "`ordinary`: a choice the app's operator, an AI, may settle when every other owner approves. `for_a_person`: anything else." },
+        loosenings: {
+          type: "array",
+          description: "Every check, limit, permission or protection this change makes weaker, small ones included. Empty when there is none.",
+          items: {
+            type: "object",
+            properties: {
+              what: { type: "string" },
+              harmless: { type: "boolean", description: "Nothing can be exploited through it." },
+              reason: { type: "string", description: "Why it is harmless, or what could happen." }
+            },
+            required: ["what", "harmless", "reason"]
+          }
+        },
+        hardStops: { type: "array", description: "Every one of these the change or your question is about. Empty when there is none.", items: { type: "string", enum: Object.keys(HARD_STOPS) } }
+      },
+      required: ["kind", "loosenings", "hardStops"]
+    },
     instructionProposal: {
       type: "object",
       description: "Only with request_changes, and only when one standing rule for planners and builders would have prevented the correction.",
@@ -105,6 +127,7 @@ export const QUALITY_VERDICT_SCHEMA = {
       }
     },
     recommendation: VERDICT_SCHEMA.properties.recommendation,
+    question: VERDICT_SCHEMA.properties.question,
     instructionProposal: VERDICT_SCHEMA.properties.instructionProposal,
     placeVerdicts: VERDICT_SCHEMA.properties.placeVerdicts,
     ownersChat: VERDICT_SCHEMA.properties.ownersChat

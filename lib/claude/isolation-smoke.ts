@@ -9,6 +9,8 @@ import { buildOneShotArgs } from "@/lib/claude/one-shot";
 import { hasEnvironmentLogin, missingFlags, SILENT_NAMES } from "@/lib/claude/one-shot-isolation";
 import { buildSmokeCases, buildSmokeChildEnv, callIsolated, failure, LIMITS, parseEvents, readCall, REQUIRED_FLAGS, runSchemaSmoke, spawnRunner, STRUCTURED_OUTPUT_TOOL } from "@/lib/playbooks/schema-smoke";
 import type { Json, SmokeOptions, SmokeOutcome } from "@/lib/playbooks/schema-smoke";
+// @ts-expect-error plain script without type declarations
+import { checkHostGuards } from "../../scripts/smoke-guards.mjs";
 
 /** In the name of everything planted that the CLI would list in its init event. */
 const PLANTED = "rf-planted";
@@ -249,6 +251,8 @@ export async function runIsolationSmoke(options: IsolationOptions): Promise<Smok
 export interface IsolationOptions extends SmokeOptions {
   /** The home of the account that runs this, from the user database, when it is empty and thrown away afterwards. */
   userHome?: string;
+  /** Where a readable `.env` refuses the check; the working folder when it is not given. */
+  repoRoot?: string;
 }
 
 /** The whole check: what costs nothing first, then the isolation calls, then one call per schema unless left out. */
@@ -258,6 +262,9 @@ export async function runSmoke(options: IsolationOptions & { isolationOnly: bool
   const command = options.command ?? "claude";
   const calls = ISOLATION_CALLS + (options.isolationOnly ? 0 : buildSmokeCases().length);
   options.report(costLine(calls));
+  // Again here, for whoever loads the bundle without scripts/smoke-reviewer-schemas.mjs. Only a made-up CLI goes without.
+  const refusals: string[] = options.runner ? [] : checkHostGuards({ env: options.sourceEnv, repoRoot: options.repoRoot ?? process.cwd() });
+  if (refusals.length) return stop(`refused: ${refusals.join("; ")}.`);
   if (!hasEnvironmentLogin(env)) {
     return stop("Set CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY. As in the app, a login that is only in files of the home is not used.");
   }

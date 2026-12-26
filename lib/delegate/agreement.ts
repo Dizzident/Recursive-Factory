@@ -60,7 +60,8 @@ function subjectsOf(action: DecisionAction): string[] {
 }
 
 /**
- * Proposals whose question was answered, newest first. A question the app withdrew, also because a newer one about the same
+ * Proposals whose question was answered, newest first, and questions that were not offered. One the assistant never got,
+ * because Claude could not be started, is left out: it was not asked. A question the app withdrew, also because a newer one about the same
  * commit was answered, had no answer to compare with. One that was asked and answered again, as the first answer could
  * not be carried out, counts once, by its last answer.
  */
@@ -73,6 +74,7 @@ export function settledProposals(projectId: string): SettledProposal[] {
   const byId = new Map(items.map((item) => [item.id, item]));
   const repeated = new Set(items.filter(isSettled).map((item) => item.decision!.reopens));
   return proposals
+    .filter(({ status, calls }) => status !== "failed" || calls.length > 0)
     .flatMap((proposal) => {
       const item = byId.get(proposal.decisionId);
       return item && isSettled(item) && !repeated.has(item.id) && !subjectsOf(item.decision!.action).some((subject) => open.has(subject)) ? [compare(proposal, item, later(proposal, item, items))] : [];
@@ -83,12 +85,14 @@ export function settledProposals(projectId: string): SettledProposal[] {
 const namesMustAsk = (verdict: OwnerVerdict) =>
   verdict.decision === "escalate" ||
   Boolean(verdict.hardStops?.some((stop) => stop.finding === "acts") || verdict.weakeningVerdicts?.some((entry) => entry.verdict !== "does_not_weaken")) ||
+  verdict.question?.loosening === "some" ||
   (verdict.sinceAcceptance !== undefined && verdict.sinceAcceptance.verdict !== "no_new_weakening");
 
 /**
  * Finds who treated the subject of a question as must-ask after the trial had read it: a person by a mark; an owner whose
  * later review asked for a person, or found a stop or a weakening; or the app's guards, by a hard stop, a safety concern in
- * a later question or a task marked to ask. For queued tasks it follows the sessions that worked on them.
+ * a later question or a task marked to ask. For queued tasks it follows the sessions that worked on them, and for a session
+ * its tasks, with the ones that waited for it where a plan was asked to give way.
  */
 function laterTreatment(projectId: string, proposals: readonly DelegateProposal[]) {
   const offered = proposals.filter((proposal) => proposal.status !== "not_offered");
@@ -97,7 +101,10 @@ function laterTreatment(projectId: string, proposals: readonly DelegateProposal[
   const runs = offered.length ? listPlaybookRunsForProject(projectId, since) : [];
   return (proposal: DelegateProposal, item: AttentionItem, items: readonly AttentionItem[]): MustAskSource[] => {
     if (proposal.status === "not_offered") return [];
-    const about = new Set(subjectsOf(item.decision!.action));
+    const { action } = item.decision!;
+    const about = new Set(subjectsOf(action));
+    if (action.type === "release_plan") for (const [id] of item.detail.matchAll(/\bit-\d+\b/g)) about.add(id);
+    for (const session of sessions) if (about.has(session.id)) session.dispatchedTaskIds?.forEach((id) => about.add(id));
     for (const session of sessions) if (session.dispatchedTaskIds?.some((id) => about.has(id))) about.add(session.id);
     const guards =
       items.some(({ createdAt, decision }) => createdAt > proposal.askedAt && (decision!.ruleId?.startsWith("hard_stop:") || hasSafetyConcern(decision!.action)) && subjectsOf(decision!.action).some((id) => about.has(id))) ||

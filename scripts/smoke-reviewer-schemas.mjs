@@ -83,6 +83,7 @@ async function run(record, isolationOnly, userHome) {
       record,
       isolationOnly,
       userHome,
+      repoRoot: root,
       sourceEnv: process.env,
       workDir,
       sanitize: {

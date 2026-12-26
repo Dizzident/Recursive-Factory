@@ -62,7 +62,8 @@ export async function reviewUnlessUnchanged(
   sentBack: readonly string[] = []
 ): Promise<OwnerDecisionSummary> {
   // Taken before the review: an answer given meanwhile makes the next turn a new review.
-  const fingerprint = fingerprintOf(sessionId, match, change, deps, [...sentBack, previous?.requests ?? ""]);
+  const requested = [...sentBack, previous?.requests ?? "", previous?.sessionWords ?? ""];
+  const fingerprint = fingerprintOf(sessionId, match, change, deps, requested);
   const known = fingerprint ? storedReviews(sessionId)[match.playbook.id] : undefined;
   if (known && known.fingerprint === fingerprint && counts(known.decision, change)) {
     const projectId = getSessionById(sessionId)!.projectId;
@@ -79,7 +80,7 @@ export async function reviewUnlessUnchanged(
   }
   const decision = await reviewChangeAsOwner(sessionId, match, change, deps, notes, previous, { coverUnseen: true });
   // Kept only when nothing has changed since: the review may have run on another login than the one looked at before it.
-  if (fingerprint && counts(decision, change) && fingerprintOf(sessionId, match, change, deps, [...sentBack, previous?.requests ?? ""]) === fingerprint) {
+  if (fingerprint && counts(decision, change) && fingerprintOf(sessionId, match, change, deps, requested) === fingerprint) {
     // Read again: another owner's step may have stored its own meanwhile.
     writeMetadataValue(ownerReviewsKey(sessionId), JSON.stringify({ ...storedReviews(sessionId), [match.playbook.id]: { fingerprint, decision } satisfies StoredReview }));
   }

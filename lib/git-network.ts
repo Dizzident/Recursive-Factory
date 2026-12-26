@@ -503,7 +503,48 @@ function session(context: GitNetworkContext) {
     return tip ? defaultBranchHasHeld(offline(path), tip, held) : undefined;
   };
 
+  /**
+   * Whether a branch on GitHub, fetched now, holds a commit: in its history, or in that of the commit the app had made a
+   * filtered push from. That copy leaves protected files out, so it stands for the commit only when the commit has none of
+   * them; whose work a left-out file is, is not told apart. Read in the mirror, which agents cannot write.
+   */
+  const branchHolds = (repository: GitHubRepository, branch: string, commit: string): GitHubHolds => {
+    if (!OBJECT_ID.test(commit)) {
+      throw new GitStepError("Not a commit id.");
+    }
+    const path = fetchBranch(repository, branch);
+    const git = offline(path);
+    const isIn = (id: string, tip: string): boolean => {
+      if (git(["cat-file", "-e", `${id}^{commit}`]).status !== 0) {
+        return false;
+      }
+      const result = git(["merge-base", "--is-ancestor", id, tip]);
+      if (result.status !== 0 && result.status !== 1) {
+        throw new GitStepError("The history of the branch could not be read.");
+      }
+      return result.status === 0;
+    };
+    const differing = (from: string, to: string): string[] => {
+      const result = git(["diff-tree", "-r", "-z", "--no-renames", "--name-only", from, to]);
+      if (result.status !== 0) {
+        throw new GitStepError("The files of the branch could not be compared.");
+      }
+      return result.stdout.split("\0").filter(Boolean);
+    };
+    const missingFrom = (record: { derived: string; source: string }): string[] => {
+      const own = new Set(differing(record.derived, commit));
+      return differing(record.derived, record.source).filter((path) => own.has(path));
+    };
+    const tip = `refs/heads/${branch}`;
+    if (isIn(commit, tip)) return true;
+    const copies = listDerivedRecords(context.projectId, repository).filter((record) => record.branch === branch && isIn(record.derived, tip) && isIn(commit, record.source));
+    // Each push makes another copy; the one that lacks the least counts.
+    const missing = copies.map(missingFrom).sort((a, b) => a.length - b.length)[0];
+    return missing?.length ? { leftOut: missing } : missing !== undefined;
+  };
+
   return {
+    branchHolds,
     mirror,
     checkout,
     assertSafeConfig,
@@ -656,7 +697,7 @@ export function readBranchFromGitHub(
   context: GitNetworkContext,
   input: { repository: GitHubRepository; checkoutPath: string; branch: string }
 ): Outcome<string> {
-  return perform(context, "read_branch", (git) => {
+  return perform(context, "read_tip", (git) => {
     git.assertSafeConfig(input.checkoutPath);
     const mirrorPath = git.fetchBranch(input.repository, input.branch);
     const id = git.mirror(mirrorPath, ["rev-parse", "--verify", "--quiet", `refs/heads/${input.branch}^{commit}`]).trim();
@@ -664,6 +705,14 @@ export function readBranchFromGitHub(
     git.exportToCheckout(mirrorPath, input.checkoutPath, [`refs/heads/${input.branch}`], () => `refs/remotes/origin/${input.branch}`);
     return id;
   });
+}
+
+/** Whether GitHub has a commit; `leftOut`: only a copy of it, without these protected files. */
+export type GitHubHolds = boolean | { leftOut: string[] };
+
+/** Whether a branch on GitHub holds a commit, asked of GitHub now. A failure is not a no: the caller must not take it for one. */
+export function gitHubBranchHolds(context: GitNetworkContext, input: { repository: GitHubRepository; branch: string; commit: string }): Outcome<GitHubHolds> {
+  return perform(context, "read_branch", (git) => git.branchHolds(input.repository, input.branch, input.commit));
 }
 
 /** A target a review push may write: a valid name, not the default branch in any case, and one the caller lists. */

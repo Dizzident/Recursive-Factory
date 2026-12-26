@@ -116,9 +116,22 @@ describe("a person's approval note in the execution prompt", () => {
     expect(noted).toContain(NONE);
     decide({ sessionId: current.id, optionId: "approve", text: "Mine.", answeredAt: "2026-12-27T20:00:00.000Z" });
     const both = buildExecutionPrompt(current);
-    expect(both).toContain(HEADING);
+    // The person's note stands under a neutral heading too, where the operator's is beside it; each names its author.
+    expect(both).not.toContain(HEADING);
+    expect(both).toContain("Approved 2026-12-27 20:00 UTC:\n");
     expect(both).toContain("19:00 UTC by the operator (an AI, not a person):");
     expect(both).not.toContain(NONE);
+  });
+
+  it("never puts another account's words under the heading for a person's, when the person wrote none", () => {
+    const current = session(PLANS[0]);
+    decide({ sessionId: current.id, optionId: "approve" });
+    decide({ sessionId: current.id, optionId: "approve", userId: "u-operator", text: "One table only.", answeredAt: "2026-12-27T19:00:00.000Z" });
+    const prompt = buildExecutionPrompt(current);
+    expect(prompt).not.toContain(HEADING);
+    expect(prompt).toContain("## Conditions from the approval\n");
+    expect(prompt).toContain("by the operator (an AI, not a person):");
+    expect(prompt).not.toContain(NONE);
   });
 
   it("keeps conditions already written into the plan", () => {
