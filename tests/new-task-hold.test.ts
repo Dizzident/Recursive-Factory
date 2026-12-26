@@ -168,7 +168,9 @@ describe("holding new tasks", () => {
   it.each<[string, (id: string) => void, object]>([
     ["\"Not now\"", (id) => void holdTasksForBudget(PROJECT, [id]), { startApproval: undefined }],
     ["a refusal", (id) => declineTasks([id]), { dispatchState: "declined", startApproval: undefined }],
-    ["a yes to other words", (id) => void patchImprovementTask(id, { startApproval: { text: "new", by: "person", unused: true } }), { startApproval: { text: "new", unused: true } }]
+    ["a yes to other words", (id) => void patchImprovementTask(id, { startApproval: { text: "new", by: "person", unused: true } }), { startApproval: { text: "new", unused: true } }],
+    ["the operator's yes to the same words", (id) => void patchImprovementTask(id, { startApproval: { text: "t", by: "operator", unused: true } }), { startApproval: { by: "operator" } }],
+    ["a yes under another policy", (id) => void patchImprovementTask(id, { startApproval: { text: "t", by: "person", policy: "later", unused: true } }), { startApproval: { policy: "later" } }]
   ])("leaves %s that came while its plan waited as it is", async (_name, answer, left) => {
     setBackgroundJobCapsProvider(() => ({ general: 1, plan: 1 }));
     let finish = () => {};

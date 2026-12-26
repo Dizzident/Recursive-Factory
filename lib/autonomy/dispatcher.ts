@@ -547,7 +547,7 @@ export async function launchBatch(
       const task = getImprovementTask(id);
       // Every answer about its start since then, "Not now" included, replaced or removed what was left: that one stands.
       const left = task?.startApproval;
-      const unanswered = left && !left.unused && left.text === startApproval!.text && left.by === startApproval!.by && left.policy === startApproval!.policy;
+      const unanswered = left?.text === startApproval!.text && left.by === startApproval!.by && left.policy === startApproval!.policy;
       if (task?.status === "queued" && unanswered) patchImprovementTask(id, { startApproval });
     }
   }
