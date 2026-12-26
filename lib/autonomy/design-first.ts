@@ -3,6 +3,7 @@ import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
 import { askForRisk } from "@/lib/playbooks/output";
+import { redactText } from "@/lib/playbooks/text";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import type { ImprovementTask, IntegrationState, Session } from "@/lib/types";
 
@@ -215,10 +216,15 @@ interface MissingSlice {
 }
 
 /**
- * Text from a record, quoted for an inbox item. No straight quote stays: after a `token:` in a title, redaction would
- * take everything up to the next one, with the number of the next slice, for a secret value.
+ * One text (a slice's title or the design's description) for an inbox item and `designSlices.problem`, in curly quotes.
+ * It is redacted on its own and before its quotes change: the rule for `password="..."` knows straight quotes only, and
+ * run over several texts at once it could take the next slice's number for part of a value. The quotes added at the end
+ * close a value the text leaves open, for example because its title was cut; what redaction leaves of them is dropped.
  */
-const quoted = (text: string) => `“${text.replace(/"/g, "”").replace(/'/g, "’")}”`;
+function quoted(text: string): string {
+  const redacted = redactText(`${text}'"`).replace(/'?"$/, "");
+  return `“${redacted.replace(/"/g, "”").replace(/'/g, "’")}”`;
+}
 
 /** Tells a person which slices of a merged design have no task, and returns the same as the design's `problem`. */
 function reportMissingSlices(task: ImprovementTask, session: Session, record: string, total: number, missing: MissingSlice[]): string {

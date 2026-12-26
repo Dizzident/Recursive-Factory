@@ -531,6 +531,49 @@ describe("slices that could not be queued", () => {
     expect(detail.match(/because the app queues at most/g)).toHaveLength(2);
   });
 
+  describe("whose title, or the design's description, holds a quoted secret value", () => {
+    // Made-up values. The last two have lost their closing quote, as when a title is cut.
+    const VALUES = [
+      ["double quotes", 'password="violet harbour kettle"'],
+      ["JSON", '{"password": "violet harbour kettle"}'],
+      ["single quotes", "password='violet harbour kettle'"],
+      ["an open double quote", 'password="violet harbour kettle'],
+      ["an open single quote", "password='violet harbour kettle"]
+    ];
+    /** What a person reads and what is stored, for a design with slice 2 taken by an open task and 9 and 10 past the limit. */
+    function report(description: string, title: string) {
+      const { task: design } = acceptedDesign({ title: `${description} ${Math.random()}` });
+      blockSlice(design, 2);
+      createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: `${record(MAX_SLICES)}### Slice 9: ${title}\nDo it.\n### Slice 10: Tell "them"\nDo it.\n` }]) });
+      return { detail: notices(design.id)[0].detail, problem: getImprovementTask(design.id)!.designSlices!.problem! };
+    }
+    function expectHiddenAndWhole(texts: ReturnType<typeof report>) {
+      for (const text of Object.values(texts)) {
+        expect(text).not.toMatch(/violet|harb|kettle/);
+        expect(text).toContain("3 of 10 slices were not queued");
+        expect(text).toMatch(/Slice 2 \(.*was not queued because an open task already has the same title\. Slice 9 \(.*was not queued because the app queues at most 8 slices of one design\. Slice 10 \(“Tell ”them””\) was not queued because the app queues at most 8 slices of one design\.$/);
+      }
+    }
+
+    it.each(VALUES)("hide all of it in a title and keep every number and reason (%s)", (_form, value) => {
+      const texts = report("Tidy the list", `Set ${value}`);
+      expectHiddenAndWhole(texts);
+      for (const text of Object.values(texts)) expect(text).toContain("[REDACTED]");
+    });
+
+    it.each(VALUES)("hide all of it in the description and keep every number and reason (%s)", (_form, value) => {
+      const texts = report(`Tidy with ${value}`, "Sort it");
+      expectHiddenAndWhole(texts);
+      expect(texts.detail).toContain("[REDACTED]");
+    });
+
+    it("hide what is left of it when the title is cut inside it", () => {
+      const texts = report("Tidy the list", `${"Tidy ".repeat(28)}password="violet harbour kettle"`);
+      expectHiddenAndWhole(texts);
+      expect(texts.problem).not.toMatch(/\bhar/);
+    });
+  });
+
   it("are named when a second record the merge added has slices too", () => {
     const { task: design } = acceptedDesign();
     const other = "docs/decisions/0044-other.md";
