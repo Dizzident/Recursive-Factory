@@ -15,14 +15,19 @@ import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import {
   getSessionById,
   getSystemSettings,
+  listAttentionItems,
   listClaudeUsage,
   listImprovementTasks,
   listSessionsAwaitingReflection,
+  listWorkflowMessages,
+  listWorkflowRunsForSession,
   recordSessionReflection,
   updateSessionReflectionStatus
 } from "@/lib/mock-db";
 import type { ReflectionImprovementInput } from "@/lib/mock-db";
 import type { Session } from "@/lib/types";
+import { isDeveloperTurn, isReviewHandBack } from "@/lib/workflows/hand-backs";
+import { CHANGE_DELIVERY } from "@/lib/workflows/templates";
 
 const logger = getLogger("claude.session-reflection");
 const MAX_ITEMS = 8;
@@ -89,6 +94,61 @@ function backlogReason(session: Session): string | undefined {
   return open >= limit
     ? `${open} improvement tasks are still open (${limit} or more), so only every other completed session is reflected on; this one was not.`
     : undefined;
+}
+
+/**
+ * Whether finished work of this session was ever sent back, from the records the app keeps anyway. `unknown` unless
+ * they show exactly one finished developer turn: a correction typed in the chat, and a send-back in an edited workflow
+ * whose acceptance step has no `loop`, leave no hand-back but do leave a second turn.
+ *
+ * Not `sentBackCount` (lib/team-manager/detect.ts): its counts of review and integration send-backs are cleared once the
+ * work passes, so a session that was sent back can read 0, and it also counts failed checks.
+ * Limits: docs/decisions/0013-reflect-once-on-a-cheaper-model.md.
+ */
+function sentBackState(session: Session): "sent back" | "not sent back" | "unknown" {
+  const integration = session.integrationState;
+  // A person's retry sets `attempts` back to 0 and leaves `retried`. A missing count is not a 0.
+  if (integration && (integration.attempts !== 0 || integration.retried)) {
+    return "sent back";
+  }
+  const runs = listWorkflowRunsForSession(CHANGE_DELIVERY, session.id);
+  const threads = runs.map((run) => ({ run, messages: listWorkflowMessages(run.id) }));
+  if (threads.some(({ run, messages }) => messages.some((message) => isReviewHandBack(run.steps, message)))) {
+    return "sent back";
+  }
+  const keptGoing = listAttentionItems({ projectIds: [session.projectId] }).some(
+    ({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === session.id && decision.answer?.optionId === "keep_going"
+  );
+  if (keptGoing) {
+    return "sent back";
+  }
+  // An `upgrade` run was attached to work already in progress: its earlier rounds were not recorded.
+  if (runs.some((run) => run.trigger.kind === "upgrade")) {
+    return "unknown";
+  }
+  // None without a delivery run.
+  const turns = threads.flatMap(({ messages }) => messages.filter(isDeveloperTurn)).length;
+  const turn = session.agentTurn;
+  // Runs come newest first. A later turn that failed or still runs was never evaluated, so the thread does not show it.
+  const latestEvaluated = turn?.state === "idle" && Boolean(turn.endedAt) && runs[0]?.states.checks?.data?.turn === turn.endedAt;
+  return turns === 1 && latestEvaluated ? "not sent back" : "unknown";
+}
+
+/**
+ * A completed session the records show went through in one developer turn and was never sent back. Failed sessions, a
+ * retry a person asked for, unclear records and records that cannot be read are never skipped by this.
+ */
+function cleanReason(session: Session): string | undefined {
+  if (session.status !== "completed" || session.reflectionRequestedByPerson) {
+    return undefined;
+  }
+  try {
+    // The page keeps showing this sentence, also when the work is sent back later.
+    return sentBackState(session) === "not sent back" ? "When this session was completed, nothing had sent its work back, so it was not reflected on." : undefined;
+  } catch (error) {
+    logger.warn("could not tell whether a session was sent back, so it is reflected on", { sessionId: session.id, projectId: session.projectId, error: serializeError(error) });
+    return undefined;
+  }
 }
 
 /** At most `limit` improvements, none of them already open (or filed twice in this reflection). */
@@ -329,7 +389,7 @@ export async function runSessionReflection(sessionId: string, runner: OneShotRun
     return;
   }
 
-  const skip = trivialReason(session) ?? backlogReason(session);
+  const skip = trivialReason(session) ?? backlogReason(session) ?? cleanReason(session);
   if (skip) {
     updateSessionReflectionStatus(sessionId, "skipped", skip);
     logger.info("reflection skipped", { sessionId, projectId: session.projectId });

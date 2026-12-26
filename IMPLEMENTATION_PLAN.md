@@ -1287,3 +1287,10 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 
 - [x] `npm test` runs up to 4 test files at the same time, each with its own database, `RF_*` paths and `TMPDIR` (`vitest.config.ts`, `tests/env-setup-lib.ts`, `tests/env-setup.ts`, `tests/global-setup.ts`; `tests/parallel-isolation.test.ts`); one at a time with `VITEST_MAX_WORKERS=1`, as root, or when an `RF_*` path is already set
 - [ ] The root runs (`scripts/ci-local.sh`, GitHub CI, `docker:test`) still run one file at a time
+
+## it-1006: reflect only on sessions that were sent back, failed or are unclear (s-1601, 2026-12-26)
+
+- [x] it-1006: a completed session whose records show one developer turn and no send-back is not reflected on (`lib/claude/session-reflection.ts`, `lib/workflows/hand-backs.ts`, `docs/decisions/0013-reflect-once-on-a-cheaper-model.md`)
+- [x] it-1006: the cost summary says that runs with no recorded model are no baseline, and which models still have open tasks
+- [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
+- [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started
