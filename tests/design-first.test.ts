@@ -19,6 +19,7 @@ import {
   setProjectMaxParallelSessions,
   transitionSessionStatus
 } from "@/lib/mock-db";
+import * as mockDb from "@/lib/mock-db";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { ImprovementTask } from "@/lib/types";
 import { transitionSession } from "@/lib/session-lifecycle";
@@ -265,7 +266,14 @@ describe("a design's marks that ask a person", () => {
     // Set after the design session started: the task is read when it is sliced.
     patchImprovementTask(design.id, { askBeforeStart: START, askPlanApproval: PLAN });
 
-    expect(createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: recordWith("Tidy the list.") }]) })).toHaveLength(2);
+    const patched = vi.spyOn(mockDb, "patchImprovementTask");
+    try {
+      expect(createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content: recordWith("Tidy the list.") }]) })).toHaveLength(2);
+      // Not patched on afterwards: a pass between the two writes would have started it unasked.
+      expect(patched.mock.calls.map(([id]) => id)).toEqual([design.id]);
+    } finally {
+      patched.mockRestore();
+    }
 
     const slices = slicesOf(design.id);
     expect(slices).toHaveLength(2);
@@ -273,8 +281,6 @@ describe("a design's marks that ask a person", () => {
       expect(slice.askBeforeStart).toMatchObject({ personInfluenced: true, categories: expect.arrayContaining(START.categories) });
       expect(slice.askBeforeStart!.reason.startsWith(START.reason)).toBe(true);
       expect(slice.askPlanApproval).toEqual(PLAN);
-      // Not patched on afterwards: a pass between the two writes would have started it unasked.
-      expect(slice.updatedAt).toBe(slice.createdAt);
     }
   });
 
