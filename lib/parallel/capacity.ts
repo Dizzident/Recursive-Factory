@@ -5,15 +5,24 @@ import type { Session } from "@/lib/types";
 
 // A start is async (worktree, auth): until the session is `executing` its slot is held here, so two starts that run
 // at the same moment cannot both take the last slot. Shared across module copies.
-const globalCapacity = globalThis as typeof globalThis & { __rfReservedSlots?: Set<string> };
+const globalCapacity = globalThis as typeof globalThis & { __rfReservedSlots?: Set<string>; __rfReservedSince?: Map<string, string> };
 const reserved = (globalCapacity.__rfReservedSlots ??= new Set<string>());
+// When each start began, for the Dashboard only; nothing decides on it.
+const reservedSince = (globalCapacity.__rfReservedSince ??= new Map<string, string>());
 
 export function reserveSlot(sessionId: string): void {
   reserved.add(sessionId);
+  if (!reservedSince.has(sessionId)) reservedSince.set(sessionId, new Date().toISOString());
 }
 
 export function releaseSlot(sessionId: string): void {
   reserved.delete(sessionId);
+  reservedSince.delete(sessionId);
+}
+
+/** When the start of this session began, while its slot is held (read by the Dashboard). */
+export function slotReservedSince(sessionId: string): string | undefined {
+  return reserved.has(sessionId) ? reservedSince.get(sessionId) : undefined;
 }
 
 export function isSlotReserved(sessionId: string): boolean {
@@ -41,6 +50,7 @@ export function planningSlotsHeld(projectId: string): number {
 
 export function resetReservedSlotsForTests(): void {
   reserved.clear();
+  reservedSince.clear();
   planning.clear();
 }
 

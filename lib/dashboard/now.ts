@@ -17,6 +17,14 @@ import { printableLine } from "@/lib/untrusted-text";
  */
 export const MERGE_QUIET_LIMIT_MS = 90 * 60_000;
 
+/**
+ * After this long, "is being started" would no longer be known to be true. A start creates the session's worktree and
+ * installs its dependencies, which may take 10 minutes (`INSTALL_TIMEOUT_MS`, lib/git-worktrees.ts), and asks the agent
+ * host to start the agent, 30 seconds a request (lib/agent-host/client.ts). Fetching and `git worktree add` have no time
+ * limit of their own; 10 minutes are added for them and for a slow machine.
+ */
+export const START_QUIET_LIMIT_MS = 20 * 60_000;
+
 /** A run still marked as running this long past its own time limit has most likely been cut off. */
 export const RUN_OVERDUE_GRACE_MS = 10 * 60_000;
 
@@ -90,9 +98,20 @@ export interface NowTasks {
   looksDone: number;
   /** Proposed changes to playbooks: not started as sessions. */
   checkChanges: number;
+  /** Marked as worked on in a session whose record cannot be found. */
+  lost: number;
   /** What the dispatcher's last pass recorded as holding back waiting work (`getWaitingBatches`). */
   recorded: Array<{ title: string; reason: string }>;
 }
+
+export interface NowStart {
+  sessionId: string;
+  /** When the start began (its slot was taken), or the last change of a session marked as running without a turn yet. */
+  since?: string;
+}
+
+/** Claude's usage limit, which holds for every project: until when, or stored but not readable (then treated as reached). */
+export type NowUsageLimit = { until: string } | { unreadable: true };
 
 export interface ProjectNowFacts {
   projectId: string;
@@ -105,6 +124,17 @@ export interface ProjectNowFacts {
   interrupted: string[];
   /** Executing sessions whose agent's last turn has ended, by id. */
   betweenTurns: string[];
+  /** Sessions whose agent is being started (a held slot, or running with no turn and no process yet). */
+  starting?: NowStart[];
+  /** Finished sessions the app looks back at, by whether the job runs, waits in this process, or neither (left from before a restart). */
+  reflections?: { running: string[]; queued: string[]; stale: string[] };
+  /** Plans the autopilot saved that are neither started, set to start nor asked about, and not shown as being written or reviewed. */
+  unfinishedPlans?: string[];
+  /** Finished sessions whose work was sent back to their agent while the session is not running. */
+  sentBackIdle?: string[];
+  /** The viewer may start an approved plan of this project (`hasProjectAccess`). */
+  mayApprovePlans?: boolean;
+  usageLimit?: NowUsageLimit;
   /** Plans being written or revised now. */
   plansBeingWritten: NowPlan[];
   /** Plans a person asked for that wait for their turn to be written. */
@@ -298,7 +328,7 @@ function switchLine(kind: "hold" | "pause", value: NowSwitch, tasks: NowTasks | 
           : held === 1
             ? "1 task waits. It does not start until the hold ends."
             : `${held} tasks wait. None of them starts until the hold ends.`
-      : `${held ? `${count(held, "task waits", "tasks wait")}. ` : ""}No task and no approved plan starts until the pause ends. Work already under way carries on.`;
+      : `${held ? `${count(held, "task waits", "tasks wait")}. ` : ""}No task and no approved plan starts on its own until the pause ends. Work already under way carries on.`;
   const href = `/projects/{project}/autonomy#${kind === "hold" ? "hold-tasks" : "pause"}`;
   if (!value.since) {
     return { tone: "waiting", text: `${subject}: the setting could not be read, so the app treats it as on. ${effect}`, href };
@@ -312,7 +342,7 @@ function taskLines(tasks: NowTasks, switchOn: boolean, now: Date): NowLine[] {
   const lines: NowLine[] = [];
   if (!tasks.visible) {
     // No count for a viewer who may not see the pipeline, but never silence while tasks are queued.
-    const waiting = tasks.looksDone + tasks.checkChanges + (switchOn ? 0 : tasks.ownDate.count + tasks.declined + tasks.blocked);
+    const waiting = tasks.looksDone + tasks.checkChanges + tasks.lost + (switchOn ? 0 : tasks.ownDate.count + tasks.declined + tasks.blocked);
     if (tasks.free || tasks.taken) lines.push({ tone: "waiting", text: "Tasks are queued and not on hold." });
     if (waiting) lines.push({ tone: "waiting", text: "Tasks are queued that wait for a later date or for a person." });
     return lines;
@@ -331,6 +361,7 @@ function taskLines(tasks: NowTasks, switchOn: boolean, now: Date): NowLine[] {
     const n = tasks.blocked;
     lines.push({ tone: "waiting", text: `${also(n, "also waits", "also wait", count(n, "task waits", "tasks wait"))} for a person's answer before ${n === 1 ? "it starts" : "they start"}.` });
   }
+  if (tasks.lost) lines.push({ tone: "waiting", text: `${count(tasks.lost, "task is", "tasks are")} marked as worked on in a session that cannot be found.` });
   if (tasks.taken) lines.push({ tone: "waiting", text: `${count(tasks.taken, "task is", "tasks are")} marked as taken up by a plan or a session.` });
   if (tasks.looksDone) lines.push({ tone: "waiting", text: `${count(tasks.looksDone, "task looks", "tasks look")} already done and ${tasks.looksDone === 1 ? "waits" : "wait"} for a person's answer.` });
   if (tasks.checkChanges) lines.push({ tone: "waiting", text: `${count(tasks.checkChanges, "proposed change to the regular checks is", "proposed changes to the regular checks are")} queued. ${tasks.checkChanges === 1 ? "It is" : "They are"} handled apart from other tasks.` });
@@ -343,6 +374,23 @@ function taskLines(tasks: NowTasks, switchOn: boolean, now: Date): NowLine[] {
   return lines;
 }
 
+/** "s-5 is being started.", or that it has taken unusually long once nothing is known of it for the limit. */
+function startLines(starts: NowStart[], now: Date): NowLine[] {
+  const late = (start: NowStart) => {
+    const at = start.since ? new Date(start.since).getTime() : Number.NaN;
+    return !Number.isNaN(at) && now.getTime() - at > START_QUIET_LIMIT_MS;
+  };
+  const going = starts.filter((start) => !late(start)).map((start) => start.sessionId);
+  const lines: NowLine[] = going.length ? [{ tone: "running", text: `${names(going)} ${going.length === 1 ? "is" : "are"} being started.` }] : [];
+  for (const start of starts.filter(late)) {
+    lines.push({
+      tone: "attention",
+      text: `Starting ${start.sessionId} has taken unusually long: the last sign of it is from ${formatWhen(start.since, now)}, more than ${START_QUIET_LIMIT_MS / 60_000} minutes ago. It may have stopped.`
+    });
+  }
+  return lines;
+}
+
 /** The lines for one project, in the order the panel shows them: what runs, then what waits and why. */
 export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   if (facts.readFailed) return [{ tone: "attention", text: READ_FAILED }];
@@ -351,6 +399,9 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
 
   // What runs.
   if (facts.working) lines.push({ tone: "running", text: `Work is running in ${count(facts.working, "session", "sessions")}.` });
+  lines.push(...startLines(facts.starting ?? [], now));
+  const reflections = facts.reflections;
+  if (reflections?.running.length) lines.push({ tone: "running", text: `The app is looking back at ${names(reflections.running)} to find improvements.` });
   for (const plan of facts.plansBeingWritten.slice(0, MAX_RUN_LINES)) {
     const title = plan.title ? `: ${inline(plan.title)}` : "";
     lines.push({ tone: "running", text: plan.sessionId ? `The plan of ${plan.sessionId} is being written or revised${title}.` : `A plan is being written${title}.` });
@@ -373,7 +424,17 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   const switchOn = Boolean(facts.hold || facts.pause);
   if (facts.hold) lines.push(link(switchLine("hold", facts.hold, facts.tasks, now)));
   if (facts.pause) lines.push(link(switchLine("pause", facts.pause, facts.hold ? undefined : facts.tasks, now)));
-  if (facts.tasks) lines.push(...taskLines(facts.tasks, switchOn, now).map(link));
+  const usage = facts.usageLimit;
+  const waitsToStart = Boolean(facts.tasks?.free || facts.startWaits.length || facts.plansWaitingToBeWritten);
+  if (usage && waitsToStart) {
+    const until = "until" in usage ? formatWhen(usage.until, now) : undefined;
+    lines.push({
+      tone: "waiting",
+      text: until ? `Claude's usage limit is reached; the app tries again after ${until}.` : "Claude's usage limit is recorded, but when it ends cannot be read, so the app treats it as reached."
+    });
+  }
+  // While the usage limit holds, it is why waiting work waits: older recorded reasons are not shown.
+  if (facts.tasks) lines.push(...taskLines(usage ? { ...facts.tasks, recorded: [] } : facts.tasks, switchOn, now).map(link));
   if (facts.mergeAttention) lines.push({ tone: "attention", text: "Something about the shared version needs a person.", quotes: [{ label: "The app's note", text: quoteStored(facts.mergeAttention) }] });
   if (facts.mergeQueue.count) {
     const more = facts.merges.length ? "more " : "";
@@ -383,6 +444,13 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   }
   if (facts.mergeWaitsForPerson) {
     lines.push({ tone: "waiting", text: `${count(facts.mergeWaitsForPerson, "piece of accepted work waits", "pieces of accepted work wait")} for a person before ${facts.mergeWaitsForPerson === 1 ? "it is" : "they are"} added to the shared version.` });
+  }
+  if (facts.sentBackIdle?.length) {
+    const one = facts.sentBackIdle.length === 1;
+    lines.push({
+      tone: "attention",
+      text: `The finished work of ${names(facts.sentBackIdle)} was sent back to ${one ? "its agent" : "their agents"}, but ${one ? "the session is" : "the sessions are"} not running.`
+    });
   }
   if (facts.keptOut) {
     lines.push({ tone: "waiting", text: `${count(facts.keptOut, "piece of finished work is", "pieces of finished work are")} kept out of the shared version until a person accepts ${facts.keptOut === 1 ? "it" : "them"} as finished again.` });
@@ -398,15 +466,32 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
     lines.push({ tone: "waiting", text: `The ${one ? "agent" : "agents"} in ${names(facts.betweenTurns)} ${one ? "is" : "are"} not working right now.` });
   }
   if (facts.plansWaitingToBeWritten) lines.push({ tone: "waiting", text: `${count(facts.plansWaitingToBeWritten, "plan waits", "plans wait")} for ${facts.plansWaitingToBeWritten === 1 ? "its" : "their"} turn to be written.` });
+  if (facts.unfinishedPlans?.length) {
+    const one = facts.unfinishedPlans.length === 1;
+    lines.push({ tone: "waiting", text: `The ${one ? "plan" : "plans"} of ${names(facts.unfinishedPlans)} ${one ? "is" : "are"} not finished yet.` });
+  }
   if (facts.plansToApprove) {
-    lines.push(link({ tone: "waiting", text: `${count(facts.plansToApprove, "approved plan waits", "approved plans wait")} for someone to start ${facts.plansToApprove === 1 ? "it" : "them"} in Sessions.`, href: "/projects/{project}/sessions?status=approved" }));
+    const whose = facts.mayApprovePlans ? "your" : "a person's";
+    lines.push(link({ tone: "waiting", text: `${count(facts.plansToApprove, "plan waits", "plans wait")} for ${whose} approval in Sessions.`, href: "/projects/{project}/sessions?status=approved" }));
   }
   if (facts.unapprovedPlans) {
     lines.push(link({ tone: "waiting", text: `${count(facts.unapprovedPlans, "session is", "sessions are")} in planning: nobody has approved ${facts.unapprovedPlans === 1 ? "its" : "their"} plan yet.`, href: "/projects/{project}/sessions?status=refining" }));
   }
-  for (const wait of facts.startWaits) {
-    const reason = quoteStored(wait.reason);
-    lines.push({ tone: "waiting", text: `${count(wait.count, "approved plan waits", "approved plans wait")} to start.`, ...(reason ? { quotes: [{ label: REASON_LABEL, text: reason }] } : {}) });
+  if (usage && facts.startWaits.length) {
+    const total = facts.startWaits.reduce((sum, wait) => sum + wait.count, 0);
+    lines.push({ tone: "waiting", text: `${count(total, "approved plan waits", "approved plans wait")} to start.` });
+  } else {
+    for (const wait of facts.startWaits) {
+      const reason = quoteStored(wait.reason);
+      lines.push({ tone: "waiting", text: `${count(wait.count, "approved plan waits", "approved plans wait")} to start.`, ...(reason ? { quotes: [{ label: REASON_LABEL, text: reason }] } : {}) });
+    }
+  }
+  if (reflections?.queued.length) {
+    lines.push({ tone: "waiting", text: `Looking back at ${names(reflections.queued)} to find improvements waits for its turn.` });
+  }
+  if (reflections?.stale.length) {
+    const one = reflections.stale.length === 1;
+    lines.push({ tone: "waiting", text: `Looking back at ${names(reflections.stale)} to find improvements is marked as unfinished, but ${one ? "it is not" : "none of them is"} running or waiting in the app now.` });
   }
   const queuedRuns = facts.runs.filter((run) => run.status === "queued").length;
   if (queuedRuns) lines.push({ tone: "waiting", text: `${count(queuedRuns, "review or check waits", "reviews or checks wait")} to start.` });

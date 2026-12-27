@@ -18,6 +18,7 @@ import {
   quoteStored,
   READ_FAILED,
   RUN_OVERDUE_GRACE_MS,
+  START_QUIET_LIMIT_MS,
   taskCardParts,
   type NowLine,
   type NowMerge,
@@ -62,6 +63,7 @@ const tasks = (patch: Partial<NowTasks> = {}): NowTasks => ({
   blocked: 0,
   looksDone: 0,
   checkChanges: 0,
+  lost: 0,
   recorded: [],
   ...patch
 });
@@ -304,12 +306,12 @@ describe("why waiting work waits", () => {
   it("says what a pause stops, links to it, and that it counts as on when unreadable", () => {
     expect(one({ pause: { since: ago(30), reason: "Cleanup." } })).toEqual({
       tone: "waiting",
-      text: "New work is paused since 14:30 UTC (30 minutes). No task and no approved plan starts until the pause ends. Work already under way carries on.",
+      text: "New work is paused since 14:30 UTC (30 minutes). No task and no approved plan starts on its own until the pause ends. Work already under way carries on.",
       href: "/projects/p-1/autonomy#pause",
       quotes: [{ label: "Reason recorded", text: "Cleanup." }]
     });
     expect(one({ pause: { since: "", reason: "A pause is stored but could not be read." } }).text).toBe(
-      "New work is paused: the setting could not be read, so the app treats it as on. No task and no approved plan starts until the pause ends. Work already under way carries on."
+      "New work is paused: the setting could not be read, so the app treats it as on. No task and no approved plan starts on its own until the pause ends. Work already under way carries on."
     );
   });
 
@@ -381,9 +383,10 @@ describe("why waiting work waits", () => {
     expect(one({ startWaits: [{ reason: "", count: 1 }] })).toEqual({ tone: "waiting", text: "1 approved plan waits to start." });
   });
 
-  it("links approved plans someone starts in Sessions, and sessions in planning (point 2)", () => {
-    expect(one({ plansToApprove: 1 })).toEqual({ tone: "waiting", text: "1 approved plan waits for someone to start it in Sessions.", href: "/projects/p-1/sessions?status=approved" });
-    expect(one({ plansToApprove: 3 }).text).toBe("3 approved plans wait for someone to start them in Sessions.");
+  it("links plans to approve in Sessions, says whose approval, and links sessions in planning", () => {
+    expect(one({ plansToApprove: 1, mayApprovePlans: true })).toEqual({ tone: "waiting", text: "1 plan waits for your approval in Sessions.", href: "/projects/p-1/sessions?status=approved" });
+    expect(one({ plansToApprove: 3, mayApprovePlans: true }).text).toBe("3 plans wait for your approval in Sessions.");
+    expect(one({ plansToApprove: 1 }).text).toBe("1 plan waits for a person's approval in Sessions.");
     expect(one({ unapprovedPlans: 1 })).toEqual({ tone: "waiting", text: "1 session is in planning: nobody has approved its plan yet.", href: "/projects/p-1/sessions?status=refining" });
     expect(one({ unapprovedPlans: 2 }).text).toBe("2 sessions are in planning: nobody has approved their plan yet.");
   });
@@ -395,7 +398,7 @@ describe("why waiting work waits", () => {
     expect(one({ tasks: tasks({ blocked: 3 }) }).text).toBe("3 tasks wait for a person's answer before they start.");
     const held = describeProject(facts({ pause: { since: ago(1), reason: "" }, tasks: tasks({ switchHeld: 6, ownDate: { count: 1, first: "2026-12-28T09:00:00.000Z" }, declined: 2, blocked: 1 }) }), NOW);
     expect(texts(held)).toEqual([
-      "New work is paused since 14:59 UTC (1 minute). 6 tasks wait. No task and no approved plan starts until the pause ends. Work already under way carries on.",
+      "New work is paused since 14:59 UTC (1 minute). 6 tasks wait. No task and no approved plan starts on its own until the pause ends. Work already under way carries on.",
       "1 of them also has a later start date; the earliest is 28 Dec 2026, 09:00 UTC.",
       "2 of them were also turned down.",
       "1 of them also waits for a person's answer before it starts."
@@ -452,7 +455,7 @@ describe("the whole panel", () => {
     const panel = describeNow([facts({ working: 1 }), facts({ projectId: "p-2", projectName: "Other" }), facts({ projectId: "p-3", projectName: "Third", pause: { since: ago(1), reason: "" } })], NOW);
     expect(panel.groups.map((group) => [group.projectName, texts(group.lines)])).toEqual([
       ["Recursive Factory", ["Work is running in 1 session."]],
-      ["Third", ["New work is paused since 14:59 UTC (1 minute). No task and no approved plan starts until the pause ends. Work already under way carries on."]]
+      ["Third", ["New work is paused since 14:59 UTC (1 minute). No task and no approved plan starts on its own until the pause ends. Work already under way carries on."]]
     ]);
   });
 
@@ -497,5 +500,74 @@ describe("times and quotes", () => {
   it("makes stored text one printable, redacted line", () => {
     expect(quoteStored("a\u0000b\r\n\tc\u202e")).toBe("ab c");
     expect(quoteStored("password: hunter22")).not.toContain("hunter22");
+  });
+});
+
+describe("sessions being started (review 2, point 1)", () => {
+  it("says a session is being started, and that it has taken unusually long after the limit", () => {
+    expect(one({ starting: [{ sessionId: "s-5", since: ago(3) }] })).toEqual({ tone: "running", text: "s-5 is being started." });
+    expect(one({ starting: [{ sessionId: "s-5", since: ago(3) }, { sessionId: "s-6" }] }).text).toBe("s-5 and s-6 are being started.");
+    expect(one({ starting: [{ sessionId: "s-5", since: ago(START_QUIET_LIMIT_MS / 60_000) }] }).tone).toBe("running");
+    expect(one({ starting: [{ sessionId: "s-5", since: ago(START_QUIET_LIMIT_MS / 60_000 + 1) }] })).toEqual({
+      tone: "attention",
+      text: "Starting s-5 has taken unusually long: the last sign of it is from 14:39 UTC, more than 20 minutes ago. It may have stopped."
+    });
+  });
+
+  it("chose a limit above the longest step of a start", () => {
+    // Installing the dependencies may take 10 minutes; fetching and adding the worktree have no limit of their own.
+    expect(START_QUIET_LIMIT_MS).toBeGreaterThan(10 * 60_000);
+  });
+});
+
+describe("looking back at finished sessions (review 2, point 2)", () => {
+  it("says the app looks back while the job runs or waits, and does not claim it for a job left from before a restart", () => {
+    expect(one({ reflections: { running: ["s-5"], queued: [], stale: [] } })).toEqual({ tone: "running", text: "The app is looking back at s-5 to find improvements." });
+    expect(one({ reflections: { running: [], queued: ["s-5"], stale: [] } }).text).toBe("Looking back at s-5 to find improvements waits for its turn.");
+    const stale = one({ reflections: { running: [], queued: [], stale: ["s-5"] } });
+    expect(stale.text).toBe("Looking back at s-5 to find improvements is marked as unfinished, but it is not running or waiting in the app now.");
+    expect(stale.text).not.toContain("is looking back");
+  });
+});
+
+describe("plans and starts after a restart (review 2, points 4 and 5)", () => {
+  it("says a saved plan with nothing running for it is not finished yet", () => {
+    expect(one({ unfinishedPlans: ["s-5"] })).toEqual({ tone: "waiting", text: "The plan of s-5 is not finished yet." });
+    expect(one({ unfinishedPlans: ["s-5", "s-6"] }).text).toBe("The plans of s-5 and s-6 are not finished yet.");
+  });
+
+  it("says a session sent back to its agent but not running needs a look", () => {
+    expect(one({ sentBackIdle: ["s-5"] })).toEqual({ tone: "attention", text: "The finished work of s-5 was sent back to its agent, but the session is not running." });
+  });
+
+  it("says a pause stops only what starts on its own", () => {
+    expect(one({ pause: { since: ago(1), reason: "" } }).text).toContain("No task and no approved plan starts on its own until the pause ends.");
+  });
+
+  it("counts tasks whose session cannot be found", () => {
+    expect(one({ tasks: tasks({ lost: 2 }) }).text).toBe("2 tasks are marked as worked on in a session that cannot be found.");
+    expect(one({ tasks: tasks({ visible: false, lost: 1 }) }).text).toBe("Tasks are queued that wait for a later date or for a person.");
+  });
+});
+
+describe("Claude's usage limit (review 2, point 6)", () => {
+  const recorded = [{ title: "A", reason: "No free slot." }];
+  it("says when the app tries again, in place of older recorded reasons, for tasks and approved plans", () => {
+    const lines = describeProject(
+      facts({ usageLimit: { until: "2026-12-27T18:00:00.000Z" }, tasks: tasks({ free: 2, recorded }), startWaits: [{ reason: "Old reason", count: 1 }, { reason: "Other", count: 2 }] }),
+      NOW
+    );
+    expect(lines).toEqual([
+      { tone: "waiting", text: "Claude's usage limit is reached; the app tries again after 18:00 UTC." },
+      { tone: "waiting", text: "2 tasks are queued and not on hold." },
+      { tone: "waiting", text: "3 approved plans wait to start." }
+    ]);
+  });
+
+  it("treats a limit it cannot read as reached, and says nothing of it when nothing waits to start", () => {
+    expect(texts(describeProject(facts({ usageLimit: { unreadable: true }, startWaits: [{ reason: "r", count: 1 }] }), NOW))[0]).toBe(
+      "Claude's usage limit is recorded, but when it ends cannot be read, so the app treats it as reached."
+    );
+    expect(describeProject(facts({ usageLimit: { until: "2026-12-27T18:00:00.000Z" } }), NOW)).toEqual([]);
   });
 });

@@ -7,8 +7,10 @@
  */
 import { getWaitingBatches, listBatchesBeingPlanned, SESSION_TASK_TYPES } from "@/lib/autonomy/dispatcher";
 import { runningChecks } from "@/lib/check-activity";
+import { backgroundJobState } from "@/lib/claude/background-jobs";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { getDispatchPause, getNewTaskHold, ownHold } from "@/lib/dispatch/pause";
+import { usageLimitedUntil, usageLimitUnreadable } from "@/lib/dispatch/usage-limit";
 import { getProjectIntegrationState } from "@/lib/integration-state";
 import { MAX_PAGE_SIZE } from "@/lib/list-query";
 import type { ListScope } from "@/lib/list-scope";
@@ -17,17 +19,20 @@ import {
   countAttentionItems,
   getImprovementTask,
   getPlaybook,
+  getSessionById,
+  hasProjectAccess,
   improvementTaskProjectId,
   listPlaybookRunsActiveOrSince,
+  listSessionsAwaitingReflection,
   listSessionsInIntegration,
   pageAttentionItems,
   pageImprovementTasks,
   pageInvestigations,
   pageSessions
 } from "@/lib/mock-db";
-import { isSlotReserved, planningSlotsHeld, planWaitsForPerson } from "@/lib/parallel/capacity";
+import { isSlotReserved, planningSlotsHeld, planWaitsForPerson, slotReservedSince } from "@/lib/parallel/capacity";
 import type { ImprovementTask, PlaybookRun, Project, Session } from "@/lib/types";
-import type { NowMerge, NowPlan, NowRun, NowTasks, ProjectNowFacts } from "@/lib/dashboard/now";
+import type { NowMerge, NowPlan, NowRun, NowStart, NowTasks, NowUsageLimit, ProjectNowFacts } from "@/lib/dashboard/now";
 
 const logger = getLogger("dashboard-now");
 
@@ -41,7 +46,8 @@ export interface NowViewer {
   pipeline: ListScope;
 }
 
-const INTEGRATING = ["merging", "queued", "awaiting_review", "escalated"] as const;
+const SENT_BACK = ["conflict", "checks_failed", "changes_requested"] as const;
+const INTEGRATING = ["merging", "queued", "awaiting_review", "escalated", ...SENT_BACK] as const;
 
 /** Every page of a list, so a count is never cut at one page. */
 function all<T>(read: (cursor: string | undefined) => { items: T[]; nextCursor?: string }): T[] {
@@ -123,7 +129,7 @@ function readTasks(projectId: string, viewer: NowViewer, held: boolean, now: Dat
   // One project the viewer is a member of (the caller lists only those).
   const project: ListScope = { projectIds: [projectId], memberProjectIds: [projectId] };
   const visible = viewer.pipeline.projectIds === null || viewer.pipeline.projectIds.includes(projectId);
-  const tasks: NowTasks = { visible, free: 0, switchHeld: 0, taken: 0, ownDate: { count: 0 }, declined: 0, blocked: 0, looksDone: 0, checkChanges: 0, recorded: [] };
+  const tasks: NowTasks = { visible, free: 0, switchHeld: 0, taken: 0, lost: 0, ownDate: { count: 0 }, declined: 0, blocked: 0, looksDone: 0, checkChanges: 0, recorded: [] };
   const dates: string[] = [];
   const free = new Set<string>();
   for (const task of all((cursor) => pageImprovementTasks(project, { status: "queued" }, { limit: MAX_PAGE_SIZE, cursor }))) {
@@ -140,6 +146,10 @@ function readTasks(projectId: string, viewer: NowViewer, held: boolean, now: Dat
   }
   dates.sort();
   tasks.ownDate = { count: dates.length, first: dates[0] };
+  // Worked on in a session: that session's own state is shown, unless its record is gone.
+  for (const task of all((cursor) => pageImprovementTasks(project, { status: "testing" }, { limit: MAX_PAGE_SIZE, cursor }))) {
+    if (improvementTaskProjectId(task) === projectId && (!task.dispatchSessionId || !getSessionById(task.dispatchSessionId))) tasks.lost += 1;
+  }
   tasks.free = free.size;
   // What the last pass recorded, only for batches with a task that still may start.
   if (visible && free.size) {
@@ -155,25 +165,41 @@ function readTasks(projectId: string, viewer: NowViewer, held: boolean, now: Dat
  * exists, except while an owner's review of that plan runs, which has its own line), batches planned inside the lock
  * (they hold a planning slot only, so they are counted without a title) and sessions whose plan job runs.
  */
-function plansBeingWritten(projectId: string, refining: Session[], runs: PlaybookRun[]): NowPlan[] {
+function plansBeingWritten(projectId: string, refining: Session[], runs: PlaybookRun[], showTitles: boolean): { plans: NowPlan[]; covered: Set<string> } {
   const reviewed = new Set(runs.filter((run) => run.status === "running" && run.owner?.kind === "plan_review" && run.owner.sessionId).map((run) => run.owner!.sessionId!));
   const batches = listBatchesBeingPlanned(projectId);
   const plans: NowPlan[] = [];
+  // Sessions whose plan is already shown here or by its review: not said again to be unfinished.
+  const covered = new Set(reviewed);
+  // A batch's title is made of its tasks' titles: shown only to a viewer who may see the pipeline.
+  const title = (batch: { title: string }) => (showTitles ? batch.title : "");
   for (const batch of batches) {
     if (!batch.sessionCreated) {
-      plans.push({ title: batch.title });
+      plans.push({ title: title(batch) });
       continue;
     }
     const sessionId = batch.taskIds.map((id) => getImprovementTask(id)?.dispatchSessionId).find(Boolean);
-    if (!sessionId || !reviewed.has(sessionId)) plans.push({ title: batch.title, sessionId });
+    if (sessionId) covered.add(sessionId);
+    // Once its agent is being started or runs, the plan is done: the start has its own line.
+    const status = sessionId ? getSessionById(sessionId)?.status : undefined;
+    if (sessionId && (isSlotReserved(sessionId) || (status !== undefined && status !== "approved" && status !== "refining"))) continue;
+    if (!sessionId || !reviewed.has(sessionId)) plans.push({ title: title(batch), sessionId });
   }
   const unnamed = planningSlotsHeld(projectId) - batches.filter((batch) => !batch.sessionCreated).length;
   for (let index = 0; index < unnamed; index += 1) plans.push({ title: "" });
   for (const session of refining.filter((entry) => entry.planJob?.state === "running")) plans.push({ title: firstLine(session), sessionId: session.id });
-  return plans;
+  return { plans, covered };
 }
 
-function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, now: Date, integrating: Session[], runs: PlaybookRun[]): ProjectNowFacts {
+interface SharedReads {
+  integrating: Session[];
+  runs: PlaybookRun[];
+  reflecting: Session[];
+  usageLimit?: NowUsageLimit;
+}
+
+function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, now: Date, shared: SharedReads): ProjectNowFacts {
+  const { integrating, runs } = shared;
   const projectId = project.id;
   const member = viewer.members;
   const sessions = (status: "executing" | "approved" | "refining") => all((cursor) => pageSessions(member, { status, projectId }, { limit: MAX_PAGE_SIZE, cursor }));
@@ -181,9 +207,13 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
   let working = 0;
   const interrupted: string[] = [];
   const betweenTurns: string[] = [];
+  const starting: NowStart[] = [];
   for (const session of sessions("executing")) {
-    if (session.agentTurn?.state === "idle") betweenTurns.push(session.id);
+    if (isSlotReserved(session.id)) starting.push({ sessionId: session.id, since: slotReservedSince(session.id) });
+    else if (session.agentTurn?.state === "idle") betweenTurns.push(session.id);
     else if (hasLiveRuntimeForAppSession(session.id)) working += 1;
+    // Marked as running before its first turn (a start in progress, or one cut off by a restart: the time limit tells).
+    else if (!session.agentTurn) starting.push({ sessionId: session.id, since: session.updatedAt });
     else interrupted.push(session.id);
   }
 
@@ -193,13 +223,21 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
   // Approved plans that need no answer and are not starting now, split as the card splits them (dashboard/page.tsx).
   const startWaits = new Map<string, number>();
   let plansToApprove = 0;
+  const savedPlans: string[] = [];
   for (const session of sessions("approved")) {
-    if (isSlotReserved(session.id) || planWaitsForPerson(session)) continue;
+    if (isSlotReserved(session.id)) {
+      starting.push({ sessionId: session.id, since: slotReservedSince(session.id) });
+      continue;
+    }
+    if (planWaitsForPerson(session)) continue;
     if (session.autoStart) {
       const reason = session.waitReason ?? "";
       startWaits.set(reason, (startWaits.get(reason) ?? 0) + 1);
     } else if (!session.dispatchedTaskIds?.length) {
       plansToApprove += 1;
+    } else if (!session.closedReason) {
+      // The autopilot saves its plan as approved before the owners' review and a revision; a restart drops what ran them.
+      savedPlans.push(session.id);
     }
   }
 
@@ -209,6 +247,7 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
   // Held work counts as waiting only for a completed session (a running one is still being worked on). Work a person
   // must accept again is said apart: it is kept out, not merely waiting.
   const settled = integrating.filter((session) => session.status === "completed" && (status(session) === "awaiting_review" || status(session) === "escalated"));
+  const sentBackIdle = integrating.filter((session) => session.status === "completed" && (SENT_BACK as readonly string[]).includes(status(session))).map((session) => session.id);
   const keptOut = settled.filter((session) => session.integrationState!.reacceptanceRequired).length;
   const checks = runningChecks(projectId);
   const merges: NowMerge[] = merging.map((session) => {
@@ -234,13 +273,27 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
   const questionTotal = countAttentionItems(viewer.inbox, questionScope);
   const questionTitles = questionTotal ? pageAttentionItems(viewer.inbox, questionScope, { limit: 3 }).items.map((item) => item.title) : [];
 
+  const visible = viewer.pipeline.projectIds === null || viewer.pipeline.projectIds.includes(projectId);
+  const written = plansBeingWritten(projectId, refining, runs, visible);
+  const reflections = { running: [] as string[], queued: [] as string[], stale: [] as string[] };
+  for (const session of shared.reflecting) {
+    const job = backgroundJobState(`reflection:${session.id}`);
+    reflections[job ?? "stale"].push(session.id);
+  }
+
   return {
     projectId,
     projectName: project.name,
     working,
     interrupted,
     betweenTurns,
-    plansBeingWritten: plansBeingWritten(projectId, refining, runs),
+    starting,
+    reflections,
+    unfinishedPlans: savedPlans.filter((id) => !written.covered.has(id)),
+    sentBackIdle,
+    mayApprovePlans: hasProjectAccess(viewer.userId, projectId),
+    usageLimit: shared.usageLimit,
+    plansBeingWritten: written.plans,
     plansWaitingToBeWritten: refining.filter((session) => session.planJob?.state === "queued").length,
     plansToApprove,
     unapprovedPlans: refining.filter((session) => !planJobActive(session)).length,
@@ -286,7 +339,7 @@ function unreadable(project: Pick<Project, "id" | "name">): ProjectNowFacts {
 
 /**
  * Each project the viewer belongs to; one that cannot be read is marked so, and the others still show. The runs of all
- * of them are read at once, from the earliest merge start on; if that read fails, every project is marked unreadable.
+ * of them, the reflections and the usage limit are read at once; if that fails, every project is marked unreadable.
  */
 export function readNow(projects: Array<Pick<Project, "id" | "name">>, viewer: NowViewer, now: Date = new Date()): ProjectNowFacts[] {
   const failed = (project: Pick<Project, "id" | "name">, error: unknown) => {
@@ -307,8 +360,13 @@ export function readNow(projects: Array<Pick<Project, "id" | "name">>, viewer: N
     .map((session) => session.integrationState!.updatedAt)
     .sort()[0];
   let runs: PlaybookRun[];
+  let reflecting: Session[];
+  let usageLimit: NowUsageLimit | undefined;
   try {
     runs = listPlaybookRunsActiveOrSince(projects.map((project) => project.id), earliestMerge);
+    reflecting = listSessionsAwaitingReflection();
+    const until = usageLimitedUntil(now);
+    usageLimit = until ? { until: until.toISOString() } : usageLimitUnreadable() ? { unreadable: true } : undefined;
   } catch (error) {
     return projects.map((project) => failed(project, error));
   }
@@ -316,7 +374,8 @@ export function readNow(projects: Array<Pick<Project, "id" | "name">>, viewer: N
     const sessions = integrating.get(project.id)!;
     if (!Array.isArray(sessions)) return failed(project, sessions.error);
     try {
-      return readProject(project, viewer, now, sessions, runs.filter((run) => run.projectId === project.id));
+      const shared = { integrating: sessions, runs: runs.filter((run) => run.projectId === project.id), reflecting: reflecting.filter((session) => session.projectId === project.id), usageLimit };
+      return readProject(project, viewer, now, shared);
     } catch (error) {
       return failed(project, error);
     }

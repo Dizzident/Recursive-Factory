@@ -36,6 +36,7 @@ vi.mock("@/lib/claude/runtime-session-service", async (original) => ({
 import DashboardPage from "@/app/(workspace)/dashboard/page";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { noteCheckRunning } from "@/lib/check-activity";
+import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { getDb } from "@/lib/db/connection";
 import { holdNewTasks, pauseDispatch } from "@/lib/dispatch/pause";
 import * as mockDb from "@/lib/mock-db";
@@ -54,10 +55,14 @@ import {
   setSessionPlan,
   transitionSessionStatus,
   updatePlaybookRun,
+  updateSessionReflectionStatus,
   writeMetadataValue
 } from "@/lib/mock-db";
-import { planningSlotsHeld, releasePlanning, reservePlanning } from "@/lib/parallel/capacity";
-import type { IntegrationState, ProposalGrade } from "@/lib/types";
+import { LIST_SPECS } from "@/lib/list-query";
+import { planningSlotsHeld, releasePlanning, releaseSlot, reservePlanning, reserveSlot } from "@/lib/parallel/capacity";
+import { RUN_STATUS_LABELS } from "@/lib/playbooks/view";
+import { INTEGRATION_STATUS_LABELS, SESSION_STATUS_LABELS } from "@/lib/session-status";
+import type { ImprovementTask, IntegrationState, PlaybookRunStatus, ProposalGrade, Session } from "@/lib/types";
 import { makePlaybook } from "./playbooks-helpers";
 
 const CORE = "p-recursive-core";
@@ -383,7 +388,7 @@ describe("what runs", () => {
     session();
     const { panel, html, line } = await page();
     expect(line).toBe("1 plan to approve in Sessions");
-    expect(panel).toContain("1 approved plan waits for someone to start it in Sessions.");
+    expect(panel).toContain("1 plan waits for your approval in Sessions.");
     expect(panel).toContain("1 session is in planning: nobody has approved its plan yet.");
     expect(html).toContain(`href="/projects/${CORE}/sessions?status=approved"`);
     expect(html).toContain(`href="/projects/${CORE}/sessions?status=refining"`);
@@ -553,5 +558,217 @@ describe("the shared read of runs", () => {
     await page();
     expect(spy).toHaveBeenCalledTimes(1);
     expect([...spy.mock.calls[0]![0]].sort()).toEqual([CORE, AUDIT].sort());
+  });
+});
+
+describe("sessions being started (review 2, point 1)", () => {
+  beforeEach(() => signIn("power"));
+
+  it("says a plan whose agent is being started is being started, not waiting or being written", async () => {
+    const approved = session();
+    setSessionPlan(approved.id, "Plan");
+    patchSession(approved.id, { dispatchedTaskIds: ["it-x"] });
+    reserveSlot(approved.id);
+    try {
+      const { panel } = await page();
+      expect(panel).toContain(`${approved.id} is being started.`);
+      expect(panel).not.toContain("not finished yet");
+      expect(panel).not.toContain("approval");
+    } finally {
+      releaseSlot(approved.id);
+    }
+  });
+
+  it("says a session marked as running with no turn and no process yet is being started, not stopped", async () => {
+    const id = executing();
+    const { panel } = await page();
+    expect(panel).toContain(`${id} is being started.`);
+    expect(panel).not.toContain("stopped in the middle");
+  });
+
+  it("says starting has taken unusually long once nothing changed for 20 minutes", async () => {
+    const id = executing();
+    patchSession(id, { updatedAt: minutesAgo(21) } as never);
+    const { panel } = await page();
+    expect(panel).toContain(`Starting ${id} has taken unusually long: the last sign of it is from`);
+  });
+
+  it("leaves a batch whose agent is being started out of the plan line", async () => {
+    await page();
+    const [task] = tasks(1);
+    const created = session(CORE, "Fix the login page");
+    setSessionPlan(created.id, "Plan");
+    patchImprovementTask(task!.id, { dispatchSessionId: created.id });
+    const batches = (globalThis as typeof globalThis & { __rfBatchesBeingPlanned?: Set<unknown> }).__rfBatchesBeingPlanned!;
+    const entry = { projectId: CORE, taskIds: [task!.id], title: "Fix the login page", areas: [], sessionCreated: true, done: Promise.resolve() };
+    batches.add(entry);
+    reserveSlot(created.id);
+    try {
+      const { panel } = await page();
+      expect(panel).toContain(`${created.id} is being started.`);
+      expect(panel).not.toContain("being written");
+    } finally {
+      releaseSlot(created.id);
+      batches.delete(entry);
+    }
+  });
+});
+
+describe("looking back at finished sessions (review 2, point 2)", () => {
+  beforeEach(() => signIn("power"));
+
+  it("says the app looks back while its job runs, and only that the record is unfinished when no job is there", async () => {
+    const running = completed();
+    updateSessionReflectionStatus(running, "running");
+    let finish = () => {};
+    const job = new Promise<void>((resolve) => (finish = resolve));
+    expect(enqueueBackgroundJob(`reflection:${running}`, () => job, { projectId: CORE })).toBe(true);
+    const stale = completed();
+    updateSessionReflectionStatus(stale, "pending");
+    try {
+      const { panel } = await page();
+      expect(panel).toContain(`The app is looking back at ${running} to find improvements.`);
+      expect(panel).toContain(`Looking back at ${stale} to find improvements is marked as unfinished, but it is not running or waiting in the app now.`);
+      expect(panel).not.toContain(`looking back at ${stale}`);
+    } finally {
+      finish();
+      await job;
+    }
+  });
+});
+
+describe("plans after a restart (review 2, point 5)", () => {
+  beforeEach(() => signIn("power"));
+
+  it("says a saved autopilot plan with nothing running for it is not finished yet, and not while its review runs", async () => {
+    const saved = session();
+    setSessionPlan(saved.id, "Plan");
+    patchSession(saved.id, { dispatchedTaskIds: ["it-x"] });
+    expect((await page()).panel).toContain(`The plan of ${saved.id} is not finished yet.`);
+    const owner = makePlaybook({ name: "Architect" });
+    const run = createPlaybookRun({ playbookId: owner.id, trigger: "event", owner: { kind: "plan_review", sessionId: saved.id, asker: { type: "system" } } })!;
+    updatePlaybookRun(run.id, { status: "running", startedAt: minutesAgo(1) });
+    const { panel } = await page();
+    expect(panel).toContain(`The Architect is reviewing the plan of ${saved.id} since`);
+    expect(panel).not.toContain("not finished yet");
+  });
+});
+
+describe("Claude's usage limit (review 2, point 6)", () => {
+  it("says when the app tries again, in place of the reasons recorded before", async () => {
+    await signIn("power");
+    const [task] = tasks(1);
+    writeMetadataValue(`dispatch_waiting:${CORE}`, JSON.stringify([{ taskIds: [task!.id], title: "Task 0", areas: [], reason: "Its areas overlap with s-40." }]));
+    writeMetadataValue("dispatch_usage_limit_until", new Date(Date.now() + 2 * 3_600_000).toISOString());
+    const { panel } = await page();
+    expect(panel).toMatch(/Claude's usage limit is reached; the app tries again after (\d+ \w+ \d+, )?\d\d:\d\d UTC\./);
+    expect(panel).toContain("1 task is queued and not on hold.");
+    expect(panel).not.toContain("overlap");
+  });
+});
+
+describe("what a member without the pipeline sees", () => {
+  it("does not get a batch's title, which is made of task titles", async () => {
+    await signIn("power");
+    await page();
+    const batches = (globalThis as typeof globalThis & { __rfBatchesBeingPlanned?: Set<unknown> }).__rfBatchesBeingPlanned!;
+    const entry = { projectId: CORE, taskIds: ["it-x"], title: "Secret task title", areas: [], sessionCreated: false, done: Promise.resolve() };
+    batches.add(entry);
+    try {
+      await signIn("dev");
+      const dev = await page();
+      expect(dev.panel).toContain("A plan is being written.");
+      expect(dev.panel).not.toContain("Secret task title");
+      await signIn("power");
+      expect((await page()).panel).toContain('A plan is being written: "Secret task title".');
+    } finally {
+      batches.delete(entry);
+    }
+  });
+});
+
+/**
+ * Every value of the statuses below that means work or waiting must make the panel say something, never "Nothing is
+ * running and nothing is waiting.". The maps are typed by the status unions and compared with the app's own value lists
+ * where they exist, so a new value fails here (and in the type check) until someone decides what the panel says. A `null`
+ * entry is a status that means neither, with the reason beside it.
+ */
+describe("the quiet sentence never hides work or waiting", () => {
+  const QUIET = "What the app is doing now Nothing is running and nothing is waiting.";
+  type Seed = (() => void) | null;
+  const approvedPlan = () => setSessionPlan(session().id, "Plan");
+
+  const sessionStatuses: Record<Session["status"], Seed> = {
+    refining: () => void session(),
+    approved: approvedPlan,
+    executing: () => void executing(),
+    completed: null, // finished; what follows (a merge, a look back) has statuses of its own below
+    failed: null // ended
+  };
+  const mergeStatuses: Record<IntegrationState["status"], Seed> = {
+    queued: () => void integrating("queued"),
+    merging: () => void integrating("merging"),
+    merged: null, // done
+    conflict: () => void integrating("conflict"),
+    checks_failed: () => void integrating("checks_failed"),
+    changes_requested: () => void integrating("changes_requested"),
+    awaiting_review: () => void integrating("awaiting_review"),
+    escalated: () => void integrating("escalated")
+  };
+  const runStatuses: Record<PlaybookRunStatus, Seed> = {
+    queued: () => void createPlaybookRun({ playbookId: makePlaybook({ name: "Daily" }).id, trigger: "manual" }),
+    running: () => {
+      const run = createPlaybookRun({ playbookId: makePlaybook({ name: "Daily" }).id, trigger: "manual" })!;
+      updatePlaybookRun(run.id, { status: "running", startedAt: minutesAgo(1) });
+    },
+    completed: null,
+    failed: null,
+    stopped_budget: null,
+    stopped_timeout: null
+  };
+  const reflectionStatuses: Record<NonNullable<Session["reflectionStatus"]>, Seed> = {
+    pending: () => void updateSessionReflectionStatus(completed(), "pending"),
+    running: () => void updateSessionReflectionStatus(completed(), "running"),
+    completed: null,
+    failed: null, // the session page offers a retry
+    skipped: null
+  };
+  const taskStatuses: Record<ImprovementTask["status"], Seed> = {
+    queued: () => void tasks(1),
+    // Worked on in a session, whose own status is shown; here the session record is gone.
+    testing: () => void patchImprovementTask(tasks(1)[0]!.id, { status: "testing", dispatchSessionId: "s-gone" }),
+    approved: null, // no code sets it any more (`git grep 'status: "approved"' lib` finds only sessions and reviews)
+    deployed: null,
+    rejected: null
+  };
+  const dispatchStates: Record<NonNullable<ImprovementTask["dispatchState"]>, Seed> = {
+    planning: () => void patchImprovementTask(tasks(1)[0]!.id, { dispatchState: "planning" }),
+    declined: () => void patchImprovementTask(tasks(1)[0]!.id, { dispatchState: "declined" }),
+    blocked: () => void patchImprovementTask(tasks(1)[0]!.id, { dispatchState: "blocked" })
+  };
+
+  it("covers every value the app lists", () => {
+    expect(Object.keys(sessionStatuses).sort()).toEqual(Object.keys(SESSION_STATUS_LABELS).sort());
+    expect(Object.keys(mergeStatuses).sort()).toEqual(Object.keys(INTEGRATION_STATUS_LABELS).sort());
+    expect(Object.keys(runStatuses).sort()).toEqual(Object.keys(RUN_STATUS_LABELS).sort());
+    expect(Object.keys(taskStatuses).sort()).toEqual([...LIST_SPECS.tasks.statuses].sort());
+  });
+
+  const cases = [
+    ...Object.entries(sessionStatuses).map(([value, seed]) => [`session ${value}`, seed] as [string, Seed]),
+    ...Object.entries(mergeStatuses).map(([value, seed]) => [`merge ${value}`, seed] as [string, Seed]),
+    ...Object.entries(runStatuses).map(([value, seed]) => [`run ${value}`, seed] as [string, Seed]),
+    ...Object.entries(reflectionStatuses).map(([value, seed]) => [`reflection ${value}`, seed] as [string, Seed]),
+    ...Object.entries(taskStatuses).map(([value, seed]) => [`task ${value}`, seed] as [string, Seed]),
+    ...Object.entries(dispatchStates).map(([value, seed]) => [`task marked ${value}`, seed] as [string, Seed])
+  ].flatMap(([name, seed]) => (seed ? [[name, seed] as [string, () => void]] : []));
+
+  it.each(cases)("%s", async (_name, seed) => {
+    await signIn("power");
+    // The panel says nothing when nothing is there.
+    expect((await page()).panel).toBe(QUIET);
+    seed();
+    const { panel } = await page();
+    expect(panel).not.toContain("Nothing is running and nothing is waiting.");
   });
 });

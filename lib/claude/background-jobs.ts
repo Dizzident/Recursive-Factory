@@ -176,3 +176,8 @@ export function resetBackgroundJobsForTests(): void {
   activeKeys.clear();
   globalState.__rfBackgroundJobCaps = undefined;
 }
+
+/** Whether a job with this key is queued or running in this process (read by the Dashboard). */
+export function backgroundJobState(key: string): "queued" | "running" | undefined {
+  return activeKeys.has(key) ? "running" : queuedKeys.has(key) ? "queued" : undefined;
+}
