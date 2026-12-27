@@ -390,7 +390,8 @@ export function startRecords(input: RecordInput): StartedRecords {
     const entry = byId.get(id);
     if (entry) saveAppLogEntry({ ...entry, status: "written" });
   }
-  for (const entry of prepared.entries) saveAppLogEntry({ ...entry, status: "pending", head: target, ...(prepared.logWritten ? { recordCommit: prepared.commit } : {}) });
+  // `appCommit`: the commit this app built, stored as such now; `head` can be `before`, a tip the project's agents can move.
+  for (const entry of prepared.entries) saveAppLogEntry({ ...entry, status: "pending", head: target, ...(prepared.commit ? { appCommit: prepared.commit } : {}), ...(prepared.logWritten ? { recordCommit: prepared.commit } : {}) });
   const ownEntry = prepared.entries.at(-1)?.id;
   markAppLogNotes(prepared.noteIds, ownEntry);
   const link = `/projects/${input.projectId}/sessions/${input.session.id}`;

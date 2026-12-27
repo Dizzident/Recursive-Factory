@@ -40,6 +40,7 @@ import { decodeValue, encodeValue, parseLog, renderEntry } from "@/lib/records/f
 import { decisionTitle, gapTitle, inlineText, renderDecisionsIndex, renderGapsIndex } from "@/lib/records/indexes";
 import { projectTasks } from "@/lib/records/plan-status";
 import { sessionFields } from "@/lib/records/entry";
+import { mayGoToMain } from "@/lib/must-ask/main-door";
 import { LOG_PRELUDE, noteForLog, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
 import { PROJECT, clearBusyProject, legacyDocumentationTask } from "./autonomy-helpers";
@@ -486,6 +487,8 @@ describe("the entry the app writes after a merge", REAL_GIT, () => {
     expect(tip(repo)).toBe(getSessionById(id)!.integrationState!.mergedCommit);
     expect(git(repo, "ls-tree", "-r", "--name-only", "rf/integration")).not.toContain("docs/");
     expect(listAppLogEntries(PROJECT)).toEqual([expect.objectContaining({ sessionId: id, status: "database_only" })]);
+    // No commit was built, so none is stored as the app's own: `head` is the merge.
+    expect(listAppLogEntries(PROJECT)[0].appCommit).toBeUndefined();
   });
 
   it("writes two merges in a row as two entries, each naming the one before", async () => {
@@ -541,7 +544,12 @@ describe("known gaps and decision records as files of their own", REAL_GIT, () =
     expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: id, result: "merged" }]);
     expect(git(repo, "show", `rf/integration:${GAPS_INDEX}`)).toContain("- [s-a-1](s-a-1.md): Gap from a.");
     expect(git(repo, "ls-tree", "-r", "--name-only", "rf/integration")).not.toContain(APP_LOG);
-    expect(listAppLogEntries(PROJECT)).toEqual([expect.objectContaining({ status: "database_only" })]);
+    // The commit the app built is stored as its own, so the door to main counts it, although it holds no entry.
+    const built = tip(repo);
+    expect(git(repo, "rev-parse", `${built}^`)).toBe(getSessionById(id)!.integrationState!.mergedCommit);
+    expect(listAppLogEntries(PROJECT)).toEqual([expect.objectContaining({ status: "database_only", appCommit: built, head: built })]);
+    expect(listAppLogEntries(PROJECT)[0].recordCommit).toBeUndefined();
+    expect(await mayGoToMain({ projectId: PROJECT, commit: built, main: git(repo, "rev-parse", defaultBranch()) }, { mode: "real" })).toMatchObject({ allowed: true, reasons: [] });
 
     const bare = setupRepo("none");
     branch(bare, "rf/session-c", (dir) => write(dir, "docs/security/known-gaps/s-c-1.md", "**Gap.**\n"));

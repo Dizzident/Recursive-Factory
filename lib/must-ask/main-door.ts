@@ -209,19 +209,22 @@ function madeByApp(projectId: string): Set<string> {
 
 /** The states of an entry whose commit landed or may have; "not_landed" and anything else is no. */
 const LANDED: ReadonlySet<string> = new Set(["written", "pending", "database_only"]);
+/** The only kind of file the app writes in its records commits (`commitFiles`, lib/records/write.ts). */
+const ORDINARY_FILE = "100644";
 
 /**
  * The commits on `steps` (the first-parent line from `main`, oldest first) that the app wrote for its own records
- * (decision 0060, lib/records/write.ts): saved with one of its entries that landed or may have (as the commit that holds
- * the entry, or as the commit rf/integration was to move to, which is the records commit where the project keeps no log
- * file), with one parent, and changing nothing but what the app writes there (the records folder, the generated indexes,
- * and the plan's status part, the rest of the plan unchanged). The parent is a merge or revert the app made, a records
- * commit found so on this same line before it, or exactly `main`: held work that was in rf/integration already gets its
- * records commit on top of whatever rf/integration was at, which is often the records commit of the merge before it, and
- * after main moved there, main itself. Anything that cannot be read is not one.
+ * (decision 0060, lib/records/write.ts): saved as one it built itself on one of its entries that landed or may have
+ * (`recordCommit`, the commit that holds the entry, or `appCommit`, stored when the app built it, which is the records
+ * commit where the project keeps no log file; never `head`, which can be a tip the project's agents moved), with one
+ * parent, and changing nothing but what the app writes there, as ordinary files (the records folder, the generated
+ * indexes, and the plan's status part, the rest of the plan unchanged). The parent is a merge or revert the app made, a
+ * records commit found so on this same line before it, or exactly `main`: held work that was in rf/integration already
+ * gets its records commit on top of whatever rf/integration was at, which is often the records commit of the merge
+ * before it, and after main moved there, main itself. Anything that cannot be read is not one.
  */
 function recordCommits(projectId: string, git: Git, main: string, steps: readonly string[], made: ReadonlySet<string>): Set<string> {
-  const saved = new Set(listAppLogEntries(projectId).flatMap((entry) => (LANDED.has(entry.status) ? [entry.recordCommit, entry.head].filter((commit): commit is string => typeof commit === "string") : [])));
+  const saved = new Set(listAppLogEntries(projectId).flatMap((entry) => (LANDED.has(entry.status) ? [entry.recordCommit, entry.appCommit].filter((commit): commit is string => typeof commit === "string") : [])));
   const found = new Set<string>();
   for (const step of steps) {
     if (made.has(step) || !saved.has(step)) continue;
@@ -233,10 +236,20 @@ function recordCommits(projectId: string, git: Git, main: string, steps: readonl
 function onlyRecords(git: Git, step: string, parentAccepted: (parent: string) => boolean): boolean {
   const parents = git.text(["rev-list", "--parents", "--max-count=1", step])?.trim().split(" ");
   if (!parents || parents.length !== 2 || parents[0] !== step || !parentAccepted(parents[1]!)) return false;
-  const listed = git.text(["diff", "--name-only", "--no-renames", "--no-ext-diff", `${step}^1`, step]);
+  // Plumbing, with submodules never left out, as `appWrittenChanges` and `readChangedFiles` read changes: neither the
+  // repository's settings nor a `.gitmodules` file can hide a path.
+  const listed = git.text(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", `${step}^1`, step]);
   if (listed === undefined) return false;
-  const paths = listed.split("\n").filter(Boolean);
-  return paths.every((path) => isWrittenByApp(path) || (path === PLAN_FILE && samePlanBesideStatus(git, step)));
+  const fields = listed.split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  for (let index = 0; index < fields.length; index += 2) {
+    const meta = /^:[0-7]{6} ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]$/.exec(fields[index]!);
+    const path = fields[index + 1];
+    // An ordinary file afterwards: no removal (mode 000000), link, executable or submodule.
+    if (!meta || meta[1] !== ORDINARY_FILE || path === undefined) return false;
+    if (!isWrittenByApp(path) && !(path === PLAN_FILE && samePlanBesideStatus(git, step))) return false;
+  }
+  return true;
 }
 
 /** Whether the plan at `step` differs from its parent's in the app's status part only. */

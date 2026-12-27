@@ -7325,6 +7325,12 @@ export interface AppLogEntryRecord {
   rendered: string;
   mergeCommit?: string;
   recordCommit?: string;
+  /**
+   * The records commit the app itself built for this merge (lib/records/write.ts, `commitFiles`), saved when it was built,
+   * whether or not it holds the log: where a project keeps no log file it holds only generated files. Never another
+   * commit; the door to main (lib/must-ask/main-door.ts) counts this and `recordCommit` only, never `head`.
+   */
+  appCommit?: string;
   head?: string;
   /** The notes this merge's commit writes (all its entries), saved on its own entry: once that landed, they never wait again. */
   noteIds?: string[];

@@ -4,7 +4,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,13 +16,15 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorDayKey, OPERATOR_USER_ID, patchSession, setSessionPlan, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
+import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, listAppLogEntries, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorDayKey, OPERATOR_USER_ID, patchSession, setSessionPlan, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { answerMainDoor, applyRequestedReverts, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { recordsGit } from "@/lib/integration";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
+import { startRecords } from "@/lib/records/write";
 import type { AttentionItem } from "@/lib/types";
 import { buildAgentHostBundle } from "./agent-host-build";
 import { PROJECT } from "./autonomy-helpers";
@@ -170,6 +172,19 @@ describe("which commit may go to main", () => {
       return at;
     };
 
+    /** A commit on rf/integration made by `change` in the shared checkout (which stages what it changes), saved as `records` saves one. */
+    const custom = (change: (repo: string) => void, saved = true) => {
+      const repo = shared();
+      git(repo, "checkout", "-q", "--detach", integrationTip()!);
+      change(repo);
+      git(repo, "commit", "-q", "--allow-empty", "-m", "records");
+      const at = git(repo, "rev-parse", "HEAD");
+      git(repo, "checkout", "-q", "-f", defaultBranch());
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      if (saved) saveAppLogEntry({ id: `e-${at.slice(0, 8)}`, projectId: PROJECT, status: "written", rendered: "An entry.", recordCommit: at, head: at });
+      return at;
+    };
+
     it("may go when it changes only the records", async () => {
       appMerge({ "lib/b.ts": "export const b = 1;\n" });
       const tip = records({ "docs/records/change-log.md": "# Change log\n\n- an entry\n", "docs/security/known-gaps/index.md": "# Known gaps\n" });
@@ -267,21 +282,116 @@ describe("which commit may go to main", () => {
         expect(await door(after)).toMatchObject({ allowed: true });
       });
 
-      it("may go when the project keeps no log file and only the generated files changed (saved as where rf/integration moved)", async () => {
+      it("may go when the project keeps no log file and only the generated files changed (saved as the commit the app built)", async () => {
         appMerge({ "lib/b.ts": "export const b = 1;\n" });
         const at = records({ "docs/security/known-gaps/index.md": "# Known gaps\n" }, false);
-        saveAppLogEntry({ id: "e-db", projectId: PROJECT, status: "database_only", rendered: "An entry.", head: at });
+        saveAppLogEntry({ id: "e-db", projectId: PROJECT, status: "database_only", rendered: "An entry.", appCommit: at, head: at });
         expect(await door(at)).toMatchObject({ allowed: true });
         const next = records({ "docs/decisions/index.md": "# Decisions\n" }, false);
-        saveAppLogEntry({ id: "e-db2", projectId: PROJECT, status: "pending", rendered: "An entry.", head: next });
+        saveAppLogEntry({ id: "e-db2", projectId: PROJECT, status: "pending", rendered: "An entry.", appCommit: next, head: next });
         expect(await door(next, at)).toMatchObject({ allowed: true });
       });
 
-      it("not one saved only as where rf/integration was to move, when that move did not land", async () => {
+      it("not one saved only as where rf/integration was to move, which can be a tip an agent moved", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const at = records({ [LOG]: "- written by an agent\n" }, false);
+        for (const status of ["written", "pending", "database_only"] as const) saveAppLogEntry({ id: `e-${status}`, projectId: PROJECT, status, rendered: "An entry.", head: at });
+        expect((await door(at)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(at)}.`);
+      });
+
+      it("not one the app built, when the move to it did not land", async () => {
         appMerge({ "lib/b.ts": "export const b = 1;\n" });
         const at = records({ "docs/security/known-gaps/index.md": "# Known gaps\n" }, false);
-        saveAppLogEntry({ id: "e-gone", projectId: PROJECT, status: "not_landed", rendered: "An entry.", head: at });
+        saveAppLogEntry({ id: "e-gone", projectId: PROJECT, status: "not_landed", rendered: "An entry.", appCommit: at, recordCommit: at, head: at });
         expect((await door(at)).reasons[0]).toMatch(STRANGE);
+      });
+
+      it("not a commit an agent put on the app's merge to make the records fail, once held work already in is recorded on it, nor anything after it", async () => {
+        appMerge({ [LOG]: "# Change log\n", "lib/b.ts": "export const b = 1;\n" });
+        // The agent turns the log into a link, so that the records cannot be written and no records commit is made.
+        const forged = custom((repo) => {
+          rmSync(join(repo, LOG));
+          symlinkSync("../../lib/a.ts", join(repo, LOG));
+          git(repo, "add", "-A");
+        }, false);
+        const held = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Held work" });
+        const started = startRecords({ projectId: PROJECT, git: recordsGit(PROJECT, shared(), "real"), before: forged, mergeCommit: forged, session: getSessionById(held.id)!, facts: { kind: "app", before: forged, checks: ["tests passed"], alreadyIn: { broughtInBy: forged, acceptedCommit: forged } } });
+        expect(started.target).toBe(forged);
+        git(shared(), "update-ref", "refs/heads/rf/integration", started.target, forged);
+        started.settle(true);
+        const saved = listAppLogEntries(PROJECT).filter((entry) => entry.sessionId === held.id);
+        expect(saved).toMatchObject([{ status: "pending", head: forged }]);
+        expect(saved[0].appCommit).toBeUndefined();
+        expect(saved[0].recordCommit).toBeUndefined();
+        expect((await door(forged)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+        const later = appMerge({ "lib/c.ts": "export const c = 1;\n" });
+        expect((await door(later.commit)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+      });
+
+      it("not an agent's commit of records-folder files only, in a project that keeps no log, once held work already in is recorded on it", async () => {
+        // Without a log nothing is written for held work that combined nothing: rf/integration stays where it was.
+        appMerge({ "docs/security/change-log.md": null, "lib/b.ts": "export const b = 1;\n" });
+        const forged = custom((repo) => {
+          mkdirSync(join(repo, "docs/records"), { recursive: true });
+          writeFileSync(join(repo, "docs/records/forged.md"), "- an entry the app never wrote\n");
+          git(repo, "add", "-A");
+        }, false);
+        const held = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Held work" });
+        const started = startRecords({ projectId: PROJECT, git: recordsGit(PROJECT, shared(), "real"), before: forged, mergeCommit: forged, session: getSessionById(held.id)!, facts: { kind: "app", before: forged, checks: ["tests passed"], alreadyIn: { broughtInBy: forged, acceptedCommit: forged } } });
+        expect(started.target).toBe(forged);
+        git(shared(), "update-ref", "refs/heads/rf/integration", started.target, forged);
+        started.settle(true);
+        expect(listAppLogEntries(PROJECT).filter((entry) => entry.sessionId === held.id)).toEqual([expect.objectContaining({ status: "database_only", head: forged })]);
+        expect((await door(forged)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+        const later = appMerge({ "lib/c.ts": "export const c = 1;\n" });
+        expect((await door(later.commit)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+      });
+
+      describe("not one that writes anything but ordinary files, which is all the app writes there", () => {
+        const kinds: Array<[string, (repo: string) => void]> = [
+          ["a link", (repo) => {
+            symlinkSync("../../lib/a.ts", join(repo, "docs/records/link.md"));
+            git(repo, "add", "-A");
+          }],
+          ["an executable file", (repo) => {
+            writeFileSync(join(repo, "docs/records/run.md"), "- one\n");
+            chmodSync(join(repo, "docs/records/run.md"), 0o755);
+            git(repo, "add", "-A");
+          }],
+          ["the log made executable", (repo) => {
+            chmodSync(join(repo, LOG), 0o755);
+            git(repo, "add", "-A");
+          }],
+          ["a submodule", (repo) => void git(repo, "update-index", "--add", "--cacheinfo", `160000,${main()},docs/records/sub`)],
+          ["a removed file", (repo) => void git(repo, "rm", "-q", LOG)]
+        ];
+        it.each(kinds)("%s in the records folder", async (_name, change) => {
+          appMerge({ "lib/b.ts": "export const b = 1;\n" });
+          records({ [LOG]: "- one\n" });
+          const at = custom(change);
+          expect((await door(at)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(at)}.`);
+        });
+      });
+
+      describe("not one that adds a submodule elsewhere that the repository says to leave out of diffs", () => {
+        const SUB = (repo: string) => {
+          writeFileSync(join(repo, LOG), "- one\n- two\n");
+          git(repo, "add", LOG);
+          git(repo, "update-index", "--add", "--cacheinfo", `160000,${main()},lib/sub`);
+        };
+        it("by the repository's settings", async () => {
+          appMerge({ "lib/b.ts": "export const b = 1;\n" });
+          records({ [LOG]: "- one\n" });
+          git(shared(), "config", "diff.ignoreSubmodules", "all");
+          const at = custom(SUB);
+          expect((await door(at)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(at)}.`);
+        });
+        it("by a .gitmodules file", async () => {
+          appMerge({ ".gitmodules": '[submodule "sub"]\n\tpath = lib/sub\n\turl = ./sub\n\tignore = all\n' });
+          records({ [LOG]: "- one\n" });
+          const at = custom(SUB);
+          expect((await door(at)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(at)}.`);
+        });
       });
 
       it("not one saved with an entry in a state the app does not know", async () => {
