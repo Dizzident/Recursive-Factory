@@ -1355,6 +1355,8 @@ export type DecisionAction =
         /** `commit`: the commit that would be combined, as the hold stored it; absent in questions of older code, whose yes then counts for nothing. */
         /** `base`: the commit of rf/integration it was combined with, where a yes may let other allowed changes to a rule document join it (decision 0066). */
         held?: { sessionId: string; tree: string; commit?: string; base?: string };
+        /** A held merge the app could not check: no answer lets it in, only "undo-<n>" or "revert" act on it (decision 0066). */
+        unchecked?: true;
       }>;
     }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */

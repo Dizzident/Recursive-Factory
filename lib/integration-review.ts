@@ -7,12 +7,14 @@
  * Shadow mode: before the owners are asked, the app logs whether the finished-work review could have been reused
  * (`reuseObstacles`). It skips nothing: the owners are still asked, and the answer has no effect on the result.
  */
+import { createHash } from "node:crypto";
+
 import { isWrittenByApp } from "@/lib/records/app-written";
 import { escalationLines, escalationNote, escalationsForPerson, escalationsOf, FOR_A_PERSON, linesForReviews } from "@/lib/autonomy/carried-escalations";
 import { acceptedBy, ownersOperatorAnswered, personAcceptedCommit, reviewedCommits, waitsForPerson } from "@/lib/autonomy/who-accepted";
 import { handBackBranch } from "@/lib/integration-handback";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getSessionById, listSessionsForProject, patchSession } from "@/lib/mock-db";
+import { getSessionById, integrationOwnerAnswersKey, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import {
   BINARY_DIFF,
   combineOwnerDecisions,
@@ -28,7 +30,7 @@ import {
 } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, OwnerDecisionSummary, OwnerMatch } from "@/lib/playbooks/owner-review";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
-import { detailLines, holdReason } from "@/lib/must-ask/hold-reasons";
+import { detailLines, ESCALATION_FILE, holdReason } from "@/lib/must-ask/hold-reasons";
 import { MAX_REASON_CHARS } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
@@ -364,7 +366,9 @@ function escalationKinds(decision: OwnerDecisionSummary): string[] {
   const weakens = (decision.weakens ?? []).map((file) => `weakens:${file}`);
   const verdicts = (decision.weakeningVerdicts ?? []).filter(({ verdict }) => verdict !== "does_not_weaken").map(({ file, verdict }) => `${verdict}:${file}`);
   const flags = [decision.unnamedLoosenings?.length ? "unnamed-loosening" : "", decision.sinceAcceptance?.verdict === "new_weakening" || decision.sinceAcceptance?.verdict === "cannot_judge" ? `since:${decision.sinceAcceptance.verdict}` : "", decision.convertedApproval ? "converted" : "", decision.cutPlan ? "cut" : "", decision.reversal ? "reversal" : ""].filter(Boolean);
-  return [...new Set([...question, ...weakens, ...verdicts, ...flags])];
+  // The files the owner looked at: an escalation that names other files is a new one (decision 0066, "A yes for one commit").
+  const files = [...new Set([...(decision.files ?? []), ...(decision.weakens ?? []), ...(decision.weakeningVerdicts ?? []).filter(({ verdict }) => verdict !== "does_not_weaken").map(({ file }) => file)])].map((file) => `${ESCALATION_FILE}${file}`);
+  return [...new Set([...question, ...weakens, ...verdicts, ...flags, ...files])];
 }
 
 interface ReuseCheck {
@@ -531,10 +535,24 @@ async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: Ow
   // The review of a merge must not replace or drop the instruction versions the finished work left on the session.
   const candidates = getSessionById(session.id)?.instructionCandidates;
   const decisions: OwnerDecisionSummary[] = [];
+  // Each owner's answer is stored as soon as it is there, before any step that can fail, and reused by a later try of the
+  // same change (decision 0066): a failure after it never pays for that owner's review again.
+  const asked = ownerAnswersFor(session.id, input, change);
   try {
     for (const match of matches) {
+      const kept = asked.answers[ownerAnswerKey(match)];
+      if (kept) {
+        logger.info("integration owner review reused: this owner answered about exactly this change on an earlier try", { projectId: session.projectId, sessionId: session.id, playbookId: match.playbook.id });
+        decisions.push(kept);
+        continue;
+      }
       try {
-        decisions.push(await reviewChangeAsOwner(session.id, match, change, { ...input.owner, repoRoot: path }, notes, previous));
+        const decision = await reviewChangeAsOwner(session.id, match, change, { ...input.owner, repoRoot: path }, notes, previous);
+        decisions.push(decision);
+        if (decision.decision !== "unavailable") {
+          asked.answers[ownerAnswerKey(match)] = decision;
+          writeMetadataValue(integrationOwnerAnswersKey(session.id), JSON.stringify(asked));
+        }
       } catch (error) {
         logger.error("integration owner review failed", { projectId: session.projectId, sessionId: session.id, playbookId: match.playbook.id, error: serializeError(error) });
         decisions.push(unavailable(match, "The review could not run."));
@@ -544,6 +562,32 @@ async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: Ow
     patchSession(session.id, { instructionCandidates: candidates });
   }
   return decisions;
+}
+
+/** Owners' answers about one change of a session's merge: from `before` to the result `tree`, with the same question. */
+interface OwnerAnswers {
+  change: string;
+  answers: Record<string, OwnerDecisionSummary>;
+}
+
+/** What the answers are about: the change (the commit before and the result) and what the owners were asked to settle. */
+function ownerAnswersFor(sessionId: string, input: MergeReviewInput, change: ChangeSet): OwnerAnswers {
+  const about = createHash("sha256").update(JSON.stringify([input.before, input.tree, change.settle ?? null])).digest("hex");
+  try {
+    const stored = JSON.parse(readMetadataValue(integrationOwnerAnswersKey(sessionId)) || "null") as OwnerAnswers | null;
+    if (stored?.change === about && stored.answers && typeof stored.answers === "object") return stored;
+  } catch {
+    // Unreadable: asked again.
+  }
+  return { change: about, answers: {} };
+}
+
+/** One owner as it was asked: its id and the files it owns and watches in this change. */
+const ownerAnswerKey = (match: OwnerMatch) => JSON.stringify([match.playbook.id, match.owned, match.watched]);
+
+/** Drops the owners' stored answers of a session once a review of its merge finished: the next review asks them again. */
+export function forgetOwnerAnswers(sessionId: string): void {
+  writeMetadataValue(integrationOwnerAnswersKey(sessionId), "");
 }
 
 function unavailable(match: OwnerMatch, summary: string): OwnerDecisionSummary {

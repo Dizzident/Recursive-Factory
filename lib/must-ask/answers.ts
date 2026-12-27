@@ -28,14 +28,17 @@ export function personAnswered(answer: DecisionRecord["answer"]): boolean {
 
 /**
  * What an option lets happen of the effects a question showed: all of them on a yes; on "undo-<n>" of the daily question
- * about work that waits before main, all but those of group n, which is undone; nothing on any other option.
+ * about work that waits before main, all but those of group n, which is undone; nothing on any other option. Never those
+ * of a group the app could not check.
  */
 export function allowedBy(decision: Pick<DecisionRecord, "mustAsk" | "action">, optionId: string): MustAskEffect[] {
-  const all = decision.mustAsk ?? [];
+  const { action } = decision;
+  // What the app could not check is allowed by no option (decision 0066), nor an effect shown with it.
+  const never = new Set(action?.type === "record_only" && action.topic === "main_door" ? (action.groups ?? []).flatMap(({ unchecked, fingerprints }) => (unchecked ? fingerprints : [])) : []);
+  const all = (decision.mustAsk ?? []).filter(({ fingerprint }) => !never.has(fingerprint));
   if (MUST_ASK_YES.has(optionId)) return all;
   const undone = /^undo-(0|[1-9]\d{0,3})$/.exec(optionId);
-  const { action } = decision;
-  const group = undone && action.type === "record_only" && action.topic === "main_door" ? action.groups?.[Number(undone[1])] : undefined;
+  const group = undone && action?.type === "record_only" && action.topic === "main_door" ? action.groups?.[Number(undone[1])] : undefined;
   if (!group) return [];
   const out = new Set(group.fingerprints);
   return all.filter(({ fingerprint }) => !out.has(fingerprint));

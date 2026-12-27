@@ -13,6 +13,8 @@ import type { MustAskEffect } from "./effects";
 import { ownerWords } from "./owner-words";
 
 export const HOLD_KEY = "held:";
+/** How a file an owner's escalation names is written in its salt. */
+export const ESCALATION_FILE = "file:";
 
 export type HoldReasonKind = "escalated" | "unread" | "unanswered" | "needs_person" | "kept_out" | "not_reviewed" | "unchecked";
 
@@ -67,10 +69,15 @@ export function holdReason(kind: HoldReasonKind, options: { about?: string; deta
  * Whether a person who was shown `shown` was shown everything `reason` says: the same reason of the same kind and owner
  * (its key), naming nothing that one did not (its salt, such as the files and kinds of an owner's escalation, the same or
  * fewer). A record without its salt counts only with the very same fingerprint. Never for what no yes answers, and never
- * for "could not look": the owners must have looked at the result a yes is carried into.
+ * for "could not look": the owners must have looked at the result a yes is carried into. An owner's escalation counts only
+ * where it names the files that owner looked at (`escalationKinds`, lib/integration-review.ts): one that names none, as
+ * a record of older code, never carries.
  */
 export function shownAlready(reason: MustAskEffect, shown: readonly MustAskEffect[]): boolean {
   if (answeredByNoYes(reason) || holdReasonKind(reason) === "not_reviewed") return false;
+  // An owner's escalation counts as shown only where it names files, all of them named in the one shown, with the same
+  // owner and the same structured kinds or fewer; one that names no file never carries to another result.
+  if (holdReasonKind(reason) === "escalated" && !reason.salt?.some((part) => part.startsWith(ESCALATION_FILE))) return false;
   return shown.some((one) => one.fingerprint === reason.fingerprint || (one.key === reason.key && Array.isArray(one.salt) && Array.isArray(reason.salt) && reason.salt.every((part) => one.salt!.includes(part))));
 }
 
@@ -105,6 +112,9 @@ export function ownerMissing(held: { effects: readonly Pick<MustAskEffect, "key"
 }
 
 /** Reasons no yes in the day's question answers: the merge is checked again, by itself, until they are gone. */
+/** After this many failures in a row to check a held merge, it is in the day's question, with no yes (decision 0066). */
+export const UNCHECKED_ASK_AFTER = 3;
+
 export const answeredByNoYes = (effect: Pick<MustAskEffect, "key">): boolean => holdReasonKind(effect) === "unchecked";
 
 /**

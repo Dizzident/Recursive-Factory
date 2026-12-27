@@ -17,10 +17,11 @@ import { startBlocker } from "@/lib/autonomy/dispatcher";
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
+import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, mainDoorRevertsKey, patchSession, getUserById, listUsers, OPERATOR_USER_ID, readMetadataValue, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
 import { answerMainDoor, applyRequestedReverts, carryOutAnswers, hasUnfinishedAnswers, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, sentBackNotDone, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { answerIntegrationReview, enqueueIntegration, resumeIntegrations, runIntegration } from "@/lib/integration";
+import type { HeldAnswer } from "@/lib/integration";
 import { carryPoints } from "@/lib/autonomy/carried-escalations";
 import { holdReason, holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { requestDecision } from "@/lib/autonomy/decisions";
@@ -715,7 +716,7 @@ describe("whose yes counts, and for what", () => {
       const status = (id: string) => getSessionById(id)!.integrationState!.status;
       const NOTICE = "The app could not yet do what you answered for one change";
       /** Three held merges in one question, answered as `answerDecision` records it, carried out with `decide`. */
-      async function answered(optionId: string, decideFor: (order: string[]) => (sessionId: string, tree: string, choice: "allow" | "send_back") => Promise<string>) {
+      async function answered(optionId: string, decideFor: (order: string[]) => (sessionId: string, tree: string, choice: "allow" | "send_back") => Promise<HeldAnswer>) {
         const ids = await heldMany([1, 2, 3].map((n) => ({ [`lib/part-${n}.ts`]: `export const part = ${n};\n` })));
         await integrateWith(fakeOwners(ESCALATED));
         await raiseMainDoorQuestions(new Date(), { mode: "real" });
@@ -764,7 +765,7 @@ describe("whose yes counts, and for what", () => {
         expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === NOTICE)).toHaveLength(1);
         // No more tries by itself, and no second notice.
         let tried = 0;
-        await carryOutAnswers(PROJECT, async () => ((tried += 1), ""));
+        await carryOutAnswers(PROJECT, async () => ((tried += 1), { done: true, outcome: "allowed" as const, said: "" }));
         expect(tried).toBe(0);
         expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === NOTICE)).toHaveLength(1);
         expect(status(order[1])).toBe("awaiting_review");
@@ -820,6 +821,106 @@ describe("whose yes counts, and for what", () => {
         await carryOutAnswers(PROJECT, real);
         expect(getSessionById(order[1])!.status).not.toBe("completed");
         expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain("It holds work that still waits for the person's answer.");
+      });
+    });
+
+    // Team-lead's review of a85b5824, points 3 and 4: "Send it back" is never reported as done when it was not; a no given
+    // when the work had changed holds for the commit it was about; a later no of a person ends an earlier yes.
+    describe("a no that could not be carried out at once, and a later no", () => {
+      const status = (id: string) => getSessionById(id)!.integrationState!.status;
+      const real = (sessionId: string, tree: string, choice: "allow" | "send_back") => answerIntegrationReview(sessionId, tree, choice, { mode: "real", startAgent: startAgent as never });
+      const WAITS = "It holds work that still waits for the person's answer.";
+      /** Held for the Quality Manager's escalation, and shown in the day's question. */
+      async function shown() {
+        const work = await held();
+        await integrateWith(fakeOwners(ESCALATED));
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        const [item] = mainDoor();
+        return { work, item, commit: hold(work.id).commit!, tree: hold(work.id).tree };
+      }
+
+      it("says what is true of a Send it back given when the work had changed, keeps it out at the merge and the door, and sends it back on the next run", async () => {
+        const { work, item, commit } = await shown();
+        // Queued again meanwhile (another answer, a retry): no longer held at the result the question showed.
+        patchState(work.id, { status: "queued", heldTree: undefined });
+        startAgent.mockClear();
+        const said = await answerDecision({ itemId: item.id, user: PERSON, optionId: "revert" });
+        expect(said).toMatchObject({ ok: true });
+        const outcome = (said as { outcome?: string }).outcome ?? "";
+        expect(outcome).not.toContain("Sent back to an agent");
+        expect(outcome).toContain("Your no holds for the version you were asked about");
+        // The no stands on its own, also where nothing else of the hold is left.
+        patchState(work.id, { mustAskHeld: undefined });
+        // Brought into rf/integration another way: the door refuses it.
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        git(shared(), "checkout", "-q", "--detach", tip);
+        git(shared(), "merge", "-q", "--no-ff", "--no-edit", "-m", "by hand", commit);
+        const byHand = git(shared(), "rev-parse", "HEAD");
+        git(shared(), "checkout", "-q", defaultBranch());
+        git(shared(), "update-ref", "refs/heads/rf/integration", byHand);
+        expect(await mayGoToMain({ projectId: PROJECT, commit: byHand, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).toMatchObject({ allowed: false, reasons: [WAITS] });
+        git(shared(), "update-ref", "refs/heads/rf/integration", tip);
+        // The next run: the work goes back to its agent before anything of it is combined, and nothing waits any more.
+        await integrateWith(fakeOwners());
+        expect(status(work.id)).not.toBe("merged");
+        expect(getSessionById(work.id)!.status).not.toBe("completed");
+        expect(startAgent.mock.calls.some(([input]) => input.sessionId === work.id)).toBe(true);
+        expect(() => git(shared(), "merge-base", "--is-ancestor", commit, git(shared(), "rev-parse", "refs/heads/rf/integration"))).toThrow();
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain(WAITS);
+      });
+
+      it("takes a Send it back as an undo of the merge when the commit went in meanwhile with an earlier yes", async () => {
+        const { work, item, commit } = await shown();
+        // A copy of the same question, answered later: the first is allowed and the work combined meanwhile.
+        const action = item.decision!.action;
+        const { item: later } = requestDecision({ projectId: PROJECT, ruleId: item.decision!.ruleId, dedupeKey: `${item.decision!.dedupeKey}:copy`, title: item.title, context: "Copy.", question: "Should it?", options: item.decision!.options, action, mustAsk: item.decision!.mustAsk });
+        expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(work.id)).toBe("merged");
+        const merged = getSessionById(work.id)!.integrationState!.mergedCommit!;
+        expect(git(shared(), "rev-parse", `${merged}^2`)).toBe(commit);
+        answerDecisionItem(later.id, { optionId: "revert", answeredByUserId: PERSON.id, answeredAt: new Date(Date.now() + 1000).toISOString() });
+        const said = await answerMainDoor(getAttentionItem(later.id)!, "revert", () => undefined, real, { mode: "real" });
+        expect(said).not.toContain("Sent back to an agent");
+        expect(said).toContain("takes it out again, as with Undo");
+        const requests = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ decisionId: string; culprits: string[] }>;
+        expect(requests).toEqual([expect.objectContaining({ decisionId: later.id, culprits: [merged] })]);
+      });
+
+      it("holds a Send it back in a question of its own for the commit held then, when the work was queued again meanwhile", async () => {
+        const { work, commit, tree } = await shown();
+        const { item: own } = requestDecision({ projectId: PROJECT, ruleId: "owner_review", dedupeKey: `integration_review:${work.id}:${tree}:own`, title: "Finished work waits for you before it is combined", context: "Own.", question: "Combine it?", options: [{ id: "send_back", label: "Send it back", description: "" }, { id: "keep_out", label: "Keep it out", description: "" }], action: { type: "integration_review", sessionId: work.id, tree } });
+        patchState(work.id, { status: "queued", heldTree: undefined });
+        startAgent.mockClear();
+        const said = await answerDecision({ itemId: own.id, user: PERSON, optionId: "send_back" });
+        expect((said as { outcome?: string }).outcome).toContain("Your no holds for the version you were asked about");
+        await integrateWith(fakeOwners());
+        expect(status(work.id)).not.toBe("merged");
+        expect(startAgent.mock.calls.some(([input]) => input.sessionId === work.id)).toBe(true);
+        expect(() => git(shared(), "merge-base", "--is-ancestor", commit, git(shared(), "rev-parse", "refs/heads/rf/integration"))).toThrow();
+      });
+
+      it("ends an earlier yes when the person later keeps the work out in a question of its own", async () => {
+        const { work, item, tree } = await shown();
+        answerDecisionItem(item.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        expect(allowedFor(work.id)).toBe(true);
+        const { item: own } = requestDecision({ projectId: PROJECT, ruleId: "owner_review", dedupeKey: `integration_review:${work.id}:${tree}`, title: "Finished work waits for you before it is combined", context: "Own.", question: "Combine it?", options: [{ id: "send_back", label: "Send it back", description: "" }, { id: "keep_out", label: "Keep it out", description: "" }], action: { type: "integration_review", sessionId: work.id, tree } });
+        answerDecisionItem(own.id, { optionId: "keep_out", answeredByUserId: PERSON.id, answeredAt: new Date(Date.now() + 1000).toISOString() });
+        expect(allowedFor(work.id)).toBe(false);
+        // Nor does it carry into another result.
+        moveIntegration({ "lib/later.ts": "export const later = 1;\n" });
+        handOver();
+        enqueueIntegration(work.id);
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(work.id)).not.toBe("merged");
+      });
+
+      it("ends an earlier yes when the person later sends the same work back in another day's question", async () => {
+        const { work, item } = await shown();
+        answerDecisionItem(item.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        const { item: later } = requestDecision({ projectId: PROJECT, ruleId: item.decision!.ruleId, dedupeKey: `${item.decision!.dedupeKey}:next`, title: item.title, context: "Next.", question: "Should it?", options: item.decision!.options, action: item.decision!.action, mustAsk: item.decision!.mustAsk });
+        answerDecisionItem(later.id, { optionId: "revert", answeredByUserId: PERSON.id, answeredAt: new Date(Date.now() + 1000).toISOString() });
+        expect(allowedFor(work.id)).toBe(false);
       });
     });
 
@@ -888,6 +989,16 @@ describe("whose yes counts, and for what", () => {
         await integrateWith(fakeOwners(escalating(["docs/security/notes-a.md", "docs/security/notes-b.md"])));
         expect(status(work.id)).toBe("awaiting_review");
         expect(hold(work.id).earlier?.different).toHaveLength(1);
+      });
+
+      // Team-lead's review of a85b5824, point 1: an escalation names the files its owner looked at (the rule itself is in
+      // tests/hold-reasons.test.ts), and the yes carries where they are the same.
+      it("names the files the owner looked at in the escalation the person is shown, and carries where they are the same", async () => {
+        const { work } = await allowedThenMoved(ESCALATED);
+        const [first] = hold(work.id).effects.filter((effect) => holdReasonKind(effect) === "escalated");
+        expect(first?.salt ?? []).toContain("file:vitest.config.ts");
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(work.id)).toBe("merged");
       });
 
       it("carries it in when an owner names less than the person was shown", async () => {

@@ -109,7 +109,11 @@ export async function runDecisionContinuation(
     }
     case "integration_review": {
       const { answerIntegrationReview } = await import("@/lib/integration");
-      return answerIntegrationReview(action.sessionId, action.tree, option.id, { mode: deps.gitMode }, item);
+      const result = await answerIntegrationReview(action.sessionId, action.tree, option.id, { mode: deps.gitMode }, item);
+      if (result.done || result.outcome !== "not_waiting" || (option.id !== "send_back" && option.id !== "keep_out")) return result.said;
+      // No longer held at that result (decision 0066): the no holds for the commit held then, where the hold still names it.
+      const { holdNoFor } = await import("@/lib/must-ask/main-door");
+      return holdNoFor(item, action.sessionId, action.tree);
     }
     case "agent_question": {
       if (option.id === "answer") {

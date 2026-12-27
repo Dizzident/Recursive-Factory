@@ -14,7 +14,7 @@ import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
 import { findMergeOverrides, isOnGitHub, pushSessionBranch, resolveGitMode, runGit } from "@/lib/git-runtime";
-import { holdForUnanswered, reasonsBeforeOwners, reviewMergedChange } from "@/lib/integration-review";
+import { forgetOwnerAnswers, holdForUnanswered, reasonsBeforeOwners, reviewMergedChange } from "@/lib/integration-review";
 import type { ReasonsBeforeOwners } from "@/lib/integration-review";
 import { appWrittenChanges, appWrittenHandBack } from "@/lib/records/app-written";
 import { changedFiles, startRecords } from "@/lib/records/write";
@@ -34,10 +34,10 @@ import { cleanRepositoryText } from "@/lib/plan-drift";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { answeredByNoYes, boundReasons, holdReason, holdReasonKind, isHoldReason, ownerMissing, shownAlready } from "@/lib/must-ask/hold-reasons";
+import { answeredByNoYes, boundReasons, holdReason, holdReasonKind, isHoldReason, ownerMissing, shownAlready, UNCHECKED_ASK_AFTER } from "@/lib/must-ask/hold-reasons";
 import { carriedYes, mergeYeses } from "@/lib/must-ask/spent";
 import type { CarryCheck } from "@/lib/must-ask/spent";
-import { applyRequestedReverts, carryOutAnswers, hasRequestedReverts, hasUnfinishedAnswers, heldWorkIn, joinedByAllowedIn, OWNERS_WAIT_DAYS, sentBackNotDone } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, carryOutAnswers, carryOutNoes, hasRequestedReverts, heldNoFor, hasUnfinishedAnswers, heldWorkIn, joinedByAllowedIn, OWNERS_WAIT_DAYS, sentBackNotDone } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -251,7 +251,9 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
       return outcomes;
     }
     // What a person answered about held work that could not be carried out yet, each part on its own, before anything else.
-    await carryOutAnswers(projectId, (sessionId, tree, choice) => answerIntegrationReview(sessionId, tree, choice, deps));
+    await carryOutAnswers(projectId, (sessionId, tree, choice) => answerIntegrationReview(sessionId, tree, choice, deps), { mode: deps.mode });
+    // A person's no to an earlier version: the work goes back to its agent as soon as the session can take it.
+    await carryOutNoes(projectId, (sessionId) => sendBackForPerson(sessionId, deps), { mode: deps.mode });
     // Work the owner said should not go live is taken out first, so that what is merged next is checked on top of that.
     const undone = resolveGitMode(deps.mode) === "mock" ? undefined : await applyRequestedReverts(projectId, { mode: deps.mode });
     if (undone) {
@@ -823,6 +825,16 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     return { sessionId: session.id, result: "held" };
   }
 
+  // A person's no to a version of this work that the app has not carried out yet (decision 0066): nothing is merged or
+  // paid for; the next run sends the work back as soon as the session can take it (`carryOutNoes`).
+  const no = heldNoFor(projectId, session.id);
+  if (no) {
+    setState(session, { status: "awaiting_review", heldTree: undefined, message: "A person sent a version of this work back. It goes back to an agent before anything of it is added." });
+    refreshBranchState(projectId);
+    logger.info("integration kept work a person said no to on hold until it is sent back", context);
+    return { sessionId: session.id, result: "held" };
+  }
+
   // Work that contains another session's work still waiting for a person (decision 0066, "Held work carried in by other
   // work"): held with that work's reasons, naming whose it is, before anything is merged or paid for. It goes on by itself
   // once that work is combined or allowed (`releaseWaiting`); a yes to that work counts for that work only.
@@ -1038,6 +1050,9 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
       }
     }
     const unchecked = !reviewed;
+    // The owners' answers stored as they came (askOwners, lib/integration-review.ts) are kept only for a try that did not
+    // finish its review, or where an owner could not look: the others are not paid for again.
+    if (reviewed && !(reviewed.verdict === "pass" || reviewed.verdict === "hold" ? (reviewed.decisions ?? []) : []).some(({ decision }) => decision === "unavailable")) forgetOwnerAnswers(session.id);
     const knownEarly = known?.early ?? [];
     const review: MergeReview = reviewed ?? { verdict: "hold", summary: "The app could not check everything about the merge.", concerns: ["The app could not check everything about the merge.", ...new Set(knownEarly.flatMap(({ concerns }) => concerns))], reasons: [...knownEarly.flatMap(({ reasons }) => reasons), holdReason("unchecked")] };
     let ran = !unchecked;
@@ -1401,8 +1416,11 @@ function retryUnreviewedHolds(projectId: string, now = Date.now()): void {
 
 /** The first wait before a merge the app could not check is checked again; it doubles with each failure, up to a day. */
 const UNCHECKED_RETRY_MS = 3_600_000;
-/** After this many failures in a row the person is told once, in a notice; the app keeps trying. */
-export const UNCHECKED_NOTICE_AFTER = 3;
+/**
+ * After this many failures in a row the person is told once, in a notice, and the work is in the day's question, with
+ * only "Send it back" and "Not now" (decision 0066); the app keeps trying.
+ */
+export const UNCHECKED_NOTICE_AFTER = UNCHECKED_ASK_AFTER;
 
 /**
  * Merges held because the app could not check everything about them ("unchecked", decision 0066): no yes answers that,
@@ -1431,7 +1449,9 @@ function countUnchecked(session: Session, previous: IntegrationState["unchecked"
       severity: "warning",
       key: `integration-unchecked/${session.id}`,
       title: "The app could not check a piece of finished work",
-      detail: `The app tried ${failures} times to check a piece of finished work before adding it, and could not. It keeps trying by itself, less often each time, and adds nothing meanwhile. You do not need to do anything now; if it still cannot, you are told again later.`,
+      detail: afterReview
+        ? `The app tried ${failures} times to check a piece of finished work before adding it, and could not. It keeps trying by itself, less often each time, and adds nothing meanwhile. You do not need to do anything now; if it still cannot, you are told again later.`
+        : `The app tried ${failures} times to check a piece of finished work before adding it, and could not. It keeps trying by itself, less often each time, and adds nothing meanwhile. It is also in your daily question, where you can send it back to an agent or let it wait; it cannot be allowed until the app can check it.`,
       link: `/projects/${session.projectId}/sessions/${session.id}`
     });
     unchecked.noticed = true;
@@ -1495,39 +1515,66 @@ const MAX_CARRIED_YESES = 50;
 /** It is accepted again as finished work before it is combined (`mayReaccept`: by whom), and no automatic acceptance stands in for that. */
 const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
 
-/** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
-export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}, item?: AttentionItem): Promise<string> {
+/** What became of a person's answer about held work: `done` only when it was carried out; `said` is true either way. */
+export type HeldAnswerOutcome = "allowed" | "sent_back" | "kept_out" | "not_waiting" | "not_offered" | "failed";
+export interface HeldAnswer {
+  done: boolean;
+  outcome: HeldAnswerOutcome;
+  said: string;
+}
+
+/**
+ * A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed,
+ * and says so (`not_waiting`): the caller decides what the person's no means then (decision 0066).
+ */
+export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}, item?: AttentionItem): Promise<HeldAnswer> {
   const session = getSessionById(sessionId);
   const state = session?.integrationState;
   if (!session || session.status !== "completed" || state?.status !== "awaiting_review" || state.heldTree !== tree) {
-    return "The work is no longer waiting for this answer; nothing to do.";
+    return { done: false, outcome: "not_waiting", said: "The work had changed since this question, so this answer could not be carried out for the version it was about." };
   }
   // The next try looks for the stored yes itself, and the review of the merge still runs.
   if (optionId === "allow") {
     setState(session, { status: "awaiting_review", heldTree: undefined, reviewRequests: undefined });
-    return enqueueIntegration(session.id, { front: true }) ? "Allowed; the work is combined once it passes its review and checks." : "Allowed, but the work could not be queued to be combined.";
+    return enqueueIntegration(session.id, { front: true })
+      ? { done: true, outcome: "allowed", said: "Allowed; the work is combined once it passes its review and checks." }
+      : { done: false, outcome: "failed", said: "Allowed, but the work could not be queued to be combined." };
   }
   // Offered by older code only: a statement that the work was merged by hand. It is no longer taken (decision 0066): the
   // same question is open again, without it.
   if (optionId === MERGED_BY_HAND) {
     if (item?.decision) reopenQuestion({ ...item, decision: { ...item.decision, options: item.decision.options.filter((option) => option.id !== MERGED_BY_HAND) } }, `integration_review:${session.id}:${tree}`);
-    return "That answer is no longer offered; nothing was changed. The question is open again without it.";
+    return { done: false, outcome: "not_offered", said: "That answer is no longer offered; nothing was changed. The question is open again without it." };
   }
   // Either answer is remembered: a retry must not combine the work on a new owner answer alone.
   if (optionId !== "send_back") {
     patchSession(session.id, { reviewRecord: undefined });
     setState(session, { status: "escalated", message: `Kept out of ${INTEGRATION_BRANCH} by a person's decision.`, heldTree: undefined, ...MUST_BE_REACCEPTED });
     refreshBranchState(session.projectId);
-    return `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.`;
+    return { done: true, outcome: "kept_out", said: `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.` };
   }
-  setState(session, { status: "awaiting_review", ...MUST_BE_REACCEPTED });
-  const concerns = state.reviewRequests ?? [];
-  const detail = ["A person sent this work back after the review of the merged result:", ...concerns.map((concern) => `- ${concern}`)].join("\n");
-  const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, session.projectId);
-  const outcome = await handBack(session, "changes_requested", detail, deps, path, concerns[0], concerns);
-  return outcome.result === "changes_requested" ? "Sent back to the agent." : "The work could not be sent back; see the project's attention list.";
+  return sendBack(session, state.reviewRequests ?? [], deps);
 }
 
+/** Sends held work back to its agent for a person: it is accepted again by a person before it is combined. */
+async function sendBack(session: Session, concerns: readonly string[], deps: IntegrationDeps): Promise<HeldAnswer> {
+  setState(session, { status: "awaiting_review", ...MUST_BE_REACCEPTED });
+  const detail = ["A person sent this work back after the review of the merged result:", ...concerns.map((concern) => `- ${concern}`)].join("\n");
+  const path = integrationWorktreePath(getSystemSettings().sourceCodeRoot, session.projectId);
+  const outcome = await handBack(session, "changes_requested", detail, deps, path, concerns[0], [...concerns]);
+  return outcome.result === "changes_requested" ? { done: true, outcome: "sent_back", said: "Sent back to the agent." } : { done: false, outcome: "failed", said: "The work could not be sent back; see the project's attention list." };
+}
+
+/**
+ * A person's no to a commit of this session that could not be carried out when it was given (decision 0066): the work goes
+ * back to its agent as soon as the session can take it, that is, when it is finished and not being combined.
+ */
+export async function sendBackForPerson(sessionId: string, deps: IntegrationDeps = {}): Promise<HeldAnswer> {
+  const session = getSessionById(sessionId);
+  const state = session?.integrationState;
+  if (!session || session.status !== "completed" || state?.status === "merging" || state?.status === "merged") return { done: false, outcome: "not_waiting", said: "The session cannot take the work back yet." };
+  return sendBack(session, state?.reviewRequests ?? [], deps);
+}
 
 /** Message sent into the session's own conversation. */
 

@@ -15,6 +15,7 @@ import { allowedBy, personAnswered } from "./answers";
 import type { MustAskEffect } from "./effects";
 import { HOLD_KEY, holdReasonKind, isHoldReason, shownAlready } from "./hold-reasons";
 import { PLACES } from "./places";
+import { readHeldNoes } from "./held-noes";
 import { NO_EFFECT_ENTRY, NO_EFFECT_SETTLES } from "./settle";
 
 /** A yes as the door counts it: for these merge commits, or for every merge of `merge.commit` whose tree is `merge.tree`. */
@@ -31,12 +32,57 @@ export interface DoorYes {
   from?: string;
 }
 
-/** Every effect a person allowed in this project, with the question it was allowed in. */
+/**
+ * Every effect a person allowed in this project, with the question it was allowed in; without a yes that a later no of a
+ * person about the same session's commit ended (`saysNo`), in any question.
+ */
 function personYeses(projectId: string): Array<{ item: AttentionItem; fingerprint: string }> {
-  return listAttentionItems({ projectIds: [projectId] }).flatMap((item) => {
+  const items = listAttentionItems({ projectIds: [projectId] });
+  const noes = [...items.flatMap((item) => noesIn(item)), ...readHeldNoes(projectId)];
+  return items.flatMap((item) => {
     const { status, decision } = item;
     if (status !== "answered" || !decision?.answer || !personAnswered(decision.answer)) return [];
-    return allowedBy(decision, decision.answer.optionId).map(({ fingerprint }) => ({ item, fingerprint }));
+    const answeredAt = decision.answer.answeredAt;
+    return allowedBy(decision, decision.answer.optionId).flatMap(({ fingerprint }) => {
+      const about = yesAbout(item, fingerprint);
+      return about && noes.some((no) => no.sessionId === about.sessionId && (no.commit === undefined || no.commit === about.commit) && no.at > answeredAt) ? [] : [{ item, fingerprint }];
+    });
+  });
+}
+
+/** The session and commit a yes is about: a held merge's part of the day's question, or finished work's reviewed commit. */
+function yesAbout(item: AttentionItem, fingerprint: string): { sessionId: string; commit?: string } | undefined {
+  const action = item.decision?.action;
+  if (action?.type === "accept_work") return { sessionId: action.sessionId, ...(action.reviewedCommit ? { commit: action.reviewedCommit } : {}) };
+  if (action?.type !== "record_only" || action.topic !== "main_door") return undefined;
+  const held = action.groups?.find(({ fingerprints }) => fingerprints.includes(fingerprint))?.held;
+  return held ? { sessionId: held.sessionId, ...(held.commit ? { commit: held.commit } : {}) } : undefined;
+}
+
+/** The groups of a day's question an answer sends back; undefined for an answer that is neither a yes nor a no. */
+function sentBackGroups(optionId: string, count: number): number[] | undefined {
+  const one = /^undo-(0|[1-9]\d{0,3})$/.exec(optionId);
+  return optionId === "allow" ? [] : one ? [Number(one[1])] : optionId === "revert" ? [...Array(count).keys()] : undefined;
+}
+
+/**
+ * The noes of a person in one answered question, by session and commit (`commit` absent: every commit of the session, where
+ * the question does not say which): a held merge sent back in the day's question, held work sent back or kept out in a
+ * question of its own, finished work sent back to its agent or stopped.
+ */
+function noesIn(item: AttentionItem): Array<{ sessionId: string; commit?: string; at: string }> {
+  const { status, decision } = item;
+  if (status !== "answered" || !decision?.answer || !personAnswered(decision.answer)) return [];
+  const { optionId, answeredAt: at } = decision.answer;
+  const action = decision.action;
+  if (!action) return [];
+  if (action.type === "accept_work") return optionId === "keep_going" || optionId === "stop" ? [{ sessionId: action.sessionId, ...(action.reviewedCommit ? { commit: action.reviewedCommit } : {}), at }] : [];
+  if (action.type === "integration_review") return optionId === "send_back" || optionId === "keep_out" ? [{ sessionId: action.sessionId, at }] : [];
+  if (action.type !== "record_only" || action.topic !== "main_door" || !action.groups) return [];
+  const chosen = sentBackGroups(optionId, action.groups.length) ?? [];
+  return chosen.flatMap((index) => {
+    const held = action.groups![index]?.held;
+    return held ? [{ sessionId: held.sessionId, ...(held.commit ? { commit: held.commit } : {}), at }] : [];
   });
 }
 
@@ -116,6 +162,10 @@ function heldYesFor(projectId: string, sessionId: string, commit: string): HeldY
   });
   const newest = answered.sort((one, other) => other.answeredAt - one.answeredAt)[0];
   if (!newest) return undefined;
+  // A later no of a person about this commit, in any question, ends the yes.
+  const at = newest.item.decision!.answer!.answeredAt;
+  const noes = [...listAttentionItems({ projectIds: [projectId] }).flatMap((item) => noesIn(item)), ...readHeldNoes(projectId)];
+  if (noes.some((no) => no.sessionId === sessionId && (no.commit === undefined || no.commit === commit) && no.at > at)) return undefined;
   const decision = newest.item.decision!;
   const { group } = newest;
   const allowed = new Set(allowedBy(decision, decision.answer!.optionId).map(({ fingerprint }) => fingerprint));

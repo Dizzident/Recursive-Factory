@@ -32,7 +32,9 @@ vi.mock("@/lib/autonomy/who-accepted", async (original) => {
 import { carryPoints } from "@/lib/autonomy/carried-escalations";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { resumeIntegrations, runIntegration, UNCHECKED_NOTICE_AFTER } from "@/lib/integration";
-import { getSessionById, listAttentionItems, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { answerDecision } from "@/lib/autonomy/decisions";
+import { getSessionById, integrationOwnerAnswersKey, listAttentionItems, patchSession, readMetadataValue, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { allowedBy } from "@/lib/must-ask/answers";
 import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { PROJECT } from "./autonomy-helpers";
@@ -52,7 +54,10 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-const integrate = () => runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+/** How often an owner was asked at the merge. */
+let ownerCalls = 0;
+const integrateWith = (owners: ReturnType<typeof fakeOwners>) => runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: (input) => ((ownerCalls += 1), owners.oneShot(input)) }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+const integrate = () => integrateWith(fakeOwners());
 const state = (id: string) => getSessionById(id)!.integrationState!;
 const reasons = (id: string) => state(id).mustAskHeld!.effects.flatMap((effect) => holdReasonKind(effect) ?? []).sort();
 const patchState = (id: string, more: object) => patchSession(id, { integrationState: { ...state(id), ...more } });
@@ -144,5 +149,56 @@ describe("a merge whose reasons could not all be worked out", () => {
       expect(notices()).toHaveLength(round >= UNCHECKED_NOTICE_AFTER ? 1 : 0);
     }
     expect(notices()[0].detail).not.toMatch(/\bgit\b|terminal|merge it|by hand/i);
+  });
+
+  // Team-lead's review of a85b5824, point 2: "Could not check everything" must not wait for good or pay again and again.
+  // A step after the owners cannot be made to throw here (the module is loaded before this file's mocks), so an owner
+  // who cannot look stands in for the failure after the first owner answered: the same store serves both.
+  it("stores each owner's answer as it comes, and does not pay for it again on the next try of the same change, until a review finishes", async () => {
+    const work = await accepted();
+    const stored = () => readMetadataValue(integrationOwnerAnswersKey(work.id)) ?? "";
+    ownerCalls = 0;
+    await integrateWith(fakeOwners({ quality: "fails" }));
+    expect(state(work.id).status).toBe("awaiting_review");
+    // The answer of the owner who looked is kept, although the try ended without every owner's answer.
+    expect(stored()).toContain("Security");
+    expect(stored()).not.toContain("Quality Manager");
+    const paid = ownerCalls;
+    expect(paid).toBe(2);
+    // The next try of the same commit and result asks only the owner who could not look.
+    patchState(work.id, { updatedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(), heldSince: { ...state(work.id).heldSince!, since: new Date().toISOString() } });
+    resumeIntegrations();
+    expect(state(work.id).status).toBe("queued");
+    await integrateWith(fakeOwners());
+    expect(ownerCalls).toBe(paid + 1);
+    expect(state(work.id).status).toBe("merged");
+    // The review finished: nothing is kept for a later review.
+    expect(stored()).toBe("");
+  });
+
+  it(`asks the person after ${UNCHECKED_NOTICE_AFTER} failures in the day's question, with only Send it back and Not now, and says the app could not check it`, async () => {
+    const work = await accepted();
+    throws.at = "review";
+    for (let round = 1; round <= UNCHECKED_NOTICE_AFTER; round += 1) {
+      if (round > 1) {
+        patchState(work.id, { updatedAt: new Date(Date.now() - 2 * 86_400_000).toISOString() });
+        resumeIntegrations();
+      }
+      await integrate();
+      const asked = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "record_only");
+      await raiseMainDoorQuestions(new Date(Date.now() + round * 86_400_000), { mode: "real" });
+      expect(asked()).toHaveLength(round >= UNCHECKED_NOTICE_AFTER ? 1 : 0);
+    }
+    const [item] = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "record_only");
+    expect(item.decision!.options.map(({ id }) => id)).toEqual(["revert", "later"]);
+    expect(item.detail).toContain("The app could not check this change");
+    expect(item.detail).not.toMatch(/\bgit\b|terminal|merge it|by hand/i);
+    // An Allow, were it sent, lets nothing in: no option allows what the app could not check.
+    expect(allowedBy(item.decision!, "allow")).toEqual([]);
+    expect(await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "allow" })).toMatchObject({ ok: false });
+    startAgent.mockClear();
+    const said = await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "revert" });
+    expect((said as { outcome?: string }).outcome).toContain("Sent back to an agent.");
+    expect(startAgent.mock.calls.some(([input]) => input.sessionId === work.id)).toBe(true);
   });
 });

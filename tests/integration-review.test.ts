@@ -221,9 +221,9 @@ async function dayQuestions(now = new Date()) {
 }
 
 /** A held merge answered as the day's one question hands it on (answerMainDoor, lib/must-ask/main-door.ts). */
-function answerHeld(optionId: string, id?: string): Promise<string> {
+async function answerHeld(optionId: string, id?: string): Promise<string> {
   const session = id ? getSessionById(id)! : listSessionsForProject(PROJECT).find(({ integrationState }) => integrationState?.status === "awaiting_review" && integrationState.heldTree)!;
-  return answerIntegrationReview(session.id, session.integrationState!.heldTree!, optionId);
+  return (await answerIntegrationReview(session.id, session.integrationState!.heldTree!, optionId)).said;
 }
 /** What the stored reasons of a held merge say: the app's sentence and the owners' words of each. */
 const heldText = (id: string) => (getSessionById(id)?.integrationState?.mustAskHeld?.effects ?? []).map(({ what, detail }) => `${what}\n${detail ?? ""}`).join("\n");
@@ -1848,7 +1848,8 @@ describe("the review of a merge, with real git", () => {
     const back = item.decision!.options.find(({ label }) => label === "Send it back")!;
     expect(await answerDecision({ itemId: item.id, user: inviteUser("outsider@t.invalid", "standard"), optionId: back.id })).toEqual({ ok: false, error: "forbidden" });
     expect(state(id).status).toBe("awaiting_review");
-    expect(await answerIntegrationReview(id, "b".repeat(40), "send_back")).toContain("nothing to do");
+    // A stale answer is not carried out, and says so: never reported as done (team-lead's review of a85b5824).
+    expect(await answerIntegrationReview(id, "b".repeat(40), "send_back")).toMatchObject({ done: false, outcome: "not_waiting" });
     expect(state(id).status).toBe("awaiting_review");
     await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId: back.id });
     expect(state(id).status).toBe("changes_requested");
