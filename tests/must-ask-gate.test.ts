@@ -1423,6 +1423,23 @@ describe("whose yes counts, and for what", () => {
         expect(statusOf(c.id)).toBe("merged");
       });
 
+      it("says so where the stand-still lasts only because main on GitHub cannot be read (E2)", async () => {
+        const { c, question } = await stalled();
+        await answerDecision({ itemId: question.id, user: PERSON, optionId: "take_out" });
+        setGitHubMainForTests(() => ({ ok: false, errorCode: "git_failure", errorDescription: "offline" }) as never);
+        try {
+          await integrateWith(fakeOwners());
+          await integrateWith(fakeOwners());
+        } finally {
+          githubMainIsMainTip();
+        }
+        expect(statusOf(c.id)).toBe("queued");
+        expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "The app could not read main on GitHub")).toHaveLength(1);
+        // Readable again: the undo lands and the work goes on.
+        await integrateWith(fakeOwners());
+        expect(statusOf(c.id)).toBe("merged");
+      });
+
       it("never holds another project's work for a refused change (E2)", async () => {
         repository({ ...cap(20), "vitest.config.ts": VITEST });
         writeMetadataValue(mainDoorRevertsKey("p-another-project"), JSON.stringify([{ decisionId: "d", group: 0, files: ["x"], culprits: ["a".repeat(40)], fingerprints: [], what: ["w"], tries: 0, noOf: { sessionId: "s", commit: "b".repeat(40) } }]));

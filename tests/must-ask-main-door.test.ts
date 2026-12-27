@@ -2484,7 +2484,7 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
     await applyRequestedReverts(PROJECT, passing);
     const [question] = questions();
     const said = await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" });
-    expect((said as { outcome?: string }).outcome).toContain("Let in after all");
+    expect((said as { outcome?: string }).outcome).toContain("That change is no longer refused. It goes live with the rest once nothing else holds it.");
     expect(readRefused(PROJECT)).toEqual([]);
     const at = tip();
     expect(await applyRequestedReverts(PROJECT, passing)).toBeUndefined();
@@ -2719,6 +2719,28 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
     expect((await door(undone)).reasons).not.toContain(HOLDS_REFUSED);
   });
 
+  it("says so after the usual number of tries where the undo cannot be put on the branch, never silent", async () => {
+    const refused = appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    const waits = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "An undo on rf/integration waits");
+    // The branch moves while the undo is checked: it cannot be put there, and the app tries again at the next run.
+    let moved = 0;
+    const moving = { mode: "real" as const, check: async () => { moved += 1; moveIntegration({ [`lib/other-${moved}.ts`]: "export const other = 1;\n" }); return true; } };
+    expect(await applyRequestedReverts(PROJECT, moving)).toBeUndefined();
+    expect(await applyRequestedReverts(PROJECT, moving)).toBeUndefined();
+    expect(waits()).toEqual([]);
+    expect(requests()).toEqual([expect.objectContaining({ tries: 2 })]);
+    expect(await applyRequestedReverts(PROJECT, moving)).toBeUndefined();
+    expect(waits()).toHaveLength(1);
+    expect(waits()[0]!.detail).toContain("could not be put on rf/integration");
+    // It goes on by itself once the branch holds still.
+    const undone = await applyRequestedReverts(PROJECT, passing);
+    expect(undone).toBe(tip());
+    expect(requests()).toEqual([]);
+  });
+
   it("asks the person where the step that brought the refused change in was not made by the app", async () => {
     const byHand = moveIntegration({ [REFUSED]: "export const refused = 1;\n" });
     const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
@@ -2730,6 +2752,17 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
     const [question] = questions();
     expect(question.decision!.options.map(({ id }) => id)).toEqual(["allow", "later"]);
     expect(question.detail).toContain("was not made by the app");
+    // "Let in" ends only the refusal: the door's own check of that step stays, and the answer says so.
+    answerDecisionItem(question.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+    const said = answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real");
+    expect(said).toBe("That change is no longer refused. It still does not go live: it came in with a change the app did not make, which the operator has to look at first.");
+    expect(said).not.toContain("goes live with the rest");
+    expect(readRefused(PROJECT)).toEqual([]);
+    await applyRequestedReverts(PROJECT, passing);
+    expect(requests()).toEqual([]);
+    const verdict = await door(tip());
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.reasons).not.toContain(HOLDS_REFUSED);
   });
 
   it("never makes an undo that leaves an undone step's content behind: an undo in the set brings the step it undid in too", async () => {

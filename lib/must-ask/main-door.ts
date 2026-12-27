@@ -1905,7 +1905,10 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
   // A kept merge's own undo that could not be made (`keptNoUndo`): asked as where there is no undo, never built here.
   if (request.noUndo) return { left: askNoUndo(projectId, refusal, request, request.noUndo, tip) };
   const before = git.text(["rev-parse", "--verify", `${tip}^{tree}`])?.trim();
-  if (!before) return { left: request };
+  if (!before) {
+    noteUndoWaits(projectId, `${INTEGRATION_BRANCH} could not be read.`);
+    return { left: request };
+  }
   const seen = [main, ...line];
   type Built = { kind: "set"; set: { steps: string[]; alreadyOut: string[] }; commit: string } | { kind: "nothing" } | { kind: "none"; why: string; final?: true } | { kind: "wait"; reason: string };
   const build = (seeds: readonly string[]): Built => {
@@ -1992,7 +1995,12 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
   const landed = landUndo(projectId, git, tip, commit, set.steps, request, () =>
     updateRefused(projectId, refusal, { undoneBy: commit, ...(others.length ? { undoFiled: { ...(refusal.undoFiled ?? { step, at: new Date().toISOString() }), carriers: others } } : {}) })
   );
-  return landed ? { commit } : { left: request };
+  if (landed) return { commit };
+  // The branch moved meanwhile, or could not be written: tried again at the next run, and never silent for long. After
+  // MAX_REVERT_TRIES such tries the usual waiting notice says so, at each run while it lasts.
+  const tries = request.tries + 1;
+  if (tries >= MAX_REVERT_TRIES) noteUndoWaits(projectId, `The undo could not be put on ${INTEGRATION_BRANCH}: the branch moved meanwhile or could not be written, ${tries} tries so far.`);
+  return { left: { ...request, tries } };
 }
 
 /**
@@ -2078,7 +2086,7 @@ function askRefusedUndo(projectId: string, refusal: RefusedCommit, request: Reve
     question: "steps" in plan ? "Take that work out too?" : "Let the change in after all?",
     options: [
       ...("steps" in plan ? [{ id: TAKE_OUT, label: "Take that work out too", description: "The change and that work come out; finished work among it is done again without the change." }] : []),
-      { id: LET_IN, label: "Let the change in after all", description: "The change may go live with the rest." },
+      { id: LET_IN, label: "Let the change in after all", description: "The change is no longer refused; it goes live with the rest once nothing else holds it." },
       { id: LATER, label: "Not now", description: "Nothing finished since then goes live meanwhile. You are asked again tomorrow." }
     ],
     action: { type: "record_only", topic: "refused_undo", sessionId: refusal.sessionId, commit: refusal.commit, steps }
@@ -2105,10 +2113,23 @@ export function answerRefusedUndo(item: AttentionItem, optionId: string, mode?: 
     letInKeptOut(item.projectId, refusal.sessionId, refusal.commit);
     markKeptLetIn(item.projectId, refusal.sessionId, refusal.commit, answer.answeredAt, mode);
     recordAutopilotEvent({ projectId: item.projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "A person let in a change after all that could not be taken out alone", outcome: `Session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}.`, refs: { decisionId: item.id } });
-    return "Let in after all: the change may go live with the rest.";
+    // Only the refusal ends: the door's own check of a step the app did not make stays, and the answer says so.
+    return broughtByHand(item.projectId, refusal.commit, mode)
+      ? "That change is no longer refused. It still does not go live: it came in with a change the app did not make, which the operator has to look at first."
+      : "That change is no longer refused. It goes live with the rest once nothing else holds it.";
   }
   if (optionId === TAKE_OUT) return "The app takes that work out together with the change, if it is still exactly the work named here (otherwise you are asked again), and that work is done again without the change.";
   return "Nothing was changed.";
+}
+
+/** Whether the step of rf/integration that brought `commit` in is one the app did not make (the door refuses it anyway). */
+function broughtByHand(projectId: string, commit: string, mode?: GitRuntimeMode): boolean {
+  if (resolveGitMode(mode) === "mock") return false;
+  const git = gitFor(projectId, mode);
+  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  const brought = tip ? stepThatBrought(git, tip, commit) : undefined;
+  const step = brought?.line[brought.index];
+  return Boolean(step && !madeByApp(projectId, git, [step]).has(step));
 }
 
 /**

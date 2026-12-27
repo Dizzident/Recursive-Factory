@@ -1395,7 +1395,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     // "Let the change in after all" opens the door for that work (E3): the kept merge's no counts no more, and no undo of
     // it is asked for again.
     answerDecisionItem(question.id, { optionId: "allow", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
-    expect(mainDoor.answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real")).toContain("Let in after all");
+    expect(mainDoor.answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real")).toContain("That change is no longer refused. It goes live with the rest once nothing else holds it.");
     await runWithMain(repo);
     await runWithMain(repo);
     expect(reverts()).toEqual([]);
