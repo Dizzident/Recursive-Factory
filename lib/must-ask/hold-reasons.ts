@@ -72,3 +72,13 @@ export function holdReasonKind(effect: Pick<MustAskEffect, "key">): HoldReasonKi
   const kind = effect.key.slice(HOLD_KEY.length).split(":")[0] as HoldReasonKind;
   return kind in WHAT ? kind : undefined;
 }
+
+/**
+ * Whether an owner is still missing from a held merge: no owner could look, or one of them could not, as the hold's open
+ * reasons say (decision 0066, "The owners first"). Such a merge waits for that owner to try again, for at most
+ * OWNERS_WAIT_DAYS from its first hold (lib/must-ask/main-door.ts), also when another owner escalated it: the person is
+ * asked once, with every owner's view.
+ */
+export function ownerMissing(held: { effects: readonly Pick<MustAskEffect, "key">[]; owners?: { verdict: string } }): boolean {
+  return held.owners?.verdict === "not_run" || held.effects.some((effect) => holdReasonKind(effect) === "not_reviewed");
+}

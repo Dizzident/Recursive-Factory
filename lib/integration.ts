@@ -32,7 +32,7 @@ import { cleanRepositoryText } from "@/lib/plan-drift";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { holdReason, holdReasonKind, isHoldReason } from "@/lib/must-ask/hold-reasons";
+import { holdReason, holdReasonKind, isHoldReason, ownerMissing } from "@/lib/must-ask/hold-reasons";
 import { mergeYeses } from "@/lib/must-ask/spent";
 import { applyRequestedReverts, hasRequestedReverts } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
@@ -1270,12 +1270,13 @@ function withdrawReviewQuestions(projectId: string, sessionId: string): void {
 /** How long a merge held for the owner's yes, whose owners could not look at it, waits before they are asked again. */
 const OWNERS_RETRY_MS = 20 * 3_600_000;
 
-/** Merges held for the owner's yes that no owner could look at: queued once a day, so that the owners try again. */
+/** Merges held for the owner's yes that an owner could not look at (`ownerMissing`): queued once a day, so that the owners
+ * try again, also beside an owner who escalated it. */
 function retryUnreviewedHolds(projectId: string, now = Date.now()): void {
   for (const session of listSessionsForProject(projectId)) {
     const state = session.integrationState;
     const held = state?.mustAskHeld;
-    if (session.status === "completed" && state?.status === "awaiting_review" && held && state.heldTree === held.tree && held.owners?.verdict === "not_run" && now - Date.parse(state.updatedAt) >= OWNERS_RETRY_MS) enqueueIntegration(session.id);
+    if (session.status === "completed" && state?.status === "awaiting_review" && held && state.heldTree === held.tree && ownerMissing(held) && now - Date.parse(state.updatedAt) >= OWNERS_RETRY_MS) enqueueIntegration(session.id);
   }
 }
 

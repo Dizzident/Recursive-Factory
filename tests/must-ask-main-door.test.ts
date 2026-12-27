@@ -1235,7 +1235,7 @@ describe("a merge held because it would take hold at once", () => {
     patchSession(held.id, { integrationState: { ...getSessionById(held.id)!.integrationState!, heldSince: { first: DAY.toISOString(), commit: held.commit, since: DAY.toISOString() }, mustAskHeld: { ...getSessionById(held.id)!.integrationState!.mustAskHeld!, owners: unreviewed } } });
     await ask();
     expect(mainDoorQuestions()).toEqual([]);
-    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "A change waits for the owners before you are asked").map(({ detail }) => detail)).toEqual([expect.stringMatching(/One more change waits for the owners to look at it first: they could not today\. .* you are asked anyway, and told that no owner has looked at it\./)]);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "A change waits for the owners before you are asked").map(({ detail }) => detail)).toEqual([expect.stringMatching(/One more change waits for the owners to look at it first: not all of them could today\. .* you are asked anyway, and told which owners could not look\./)]);
     await ask(NEXT_DAY);
     expect(mainDoorQuestions()).toEqual([]);
     await ask(new Date(DAY.getTime() + OWNERS_WAIT_DAYS * 86_400_000));

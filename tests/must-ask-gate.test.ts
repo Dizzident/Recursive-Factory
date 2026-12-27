@@ -404,6 +404,45 @@ describe("whose yes counts, and for what", () => {
       expect(reasons(work.id)).toEqual(["escalated"]);
     });
 
+    // The attack that worked on e6d6b30e (the reviewer's finding 1): a change the owners may settle, beside a change of
+    // docs/security/policy.md that takes effect at the merge, and an owner's escalation behind it. The person's yes to the
+    // change on the list then combined the work, and the escalation was never asked about.
+    it("holds the reviewer's pairing again: a change the owners may settle, beside policy.md, with an escalation behind it", async () => {
+      const ACCEPT = "lib/autonomy/policy.ts";
+      const rules = (accept: string) => `export function decideSessionAcceptance(rules, inspection) {\n  ${accept}\n  return auto("ok");\n}\nexport function decidePlanApproval(rules, risk) {\n  return ask("plan");\n}\n`;
+      const FAILED = 'if (inspection.failed) return ask("failed");';
+      repository({ ...cap(20), "vitest.config.ts": VITEST, [ACCEPT]: rules(FAILED), "docs/security/policy.md": "# Policy\n\nOne rule.\n" });
+      const work = finishedSession({ files: { [ACCEPT]: rules(`${FAILED}\n  if (inspection.late) return ask("late");`), "docs/security/policy.md": "# Policy\n\nOne rule.\nAnother rule.\n" } });
+      await evaluate(work.id);
+      const [accept] = questions().filter(({ decision }) => decision?.action.type === "accept_work");
+      if (accept) expect(await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" })).toMatchObject({ ok: true });
+      expect(getSessionById(work.id)!.status).toBe("completed");
+      moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
+      handOver();
+      // Every owner calls the change of the rules stricter, so they may settle it; the Quality Manager escalates the merge.
+      const stricter = { decision: "approve", summary: "Fine.", placeVerdicts: [{ place: `${ACCEPT}#decideSessionAcceptance`, verdict: "stricter", reason: "One more check." }] };
+      const owners = { architect: stricter, security: stricter, ux: stricter, quality: "escalates" } as const;
+      calls = 0;
+      await integrateWith(fakeOwners(owners));
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
+      expect(hold(work.id).effects.map(({ key }) => key)).toContain("protected:docs/security/policy.md");
+      expect(reasons(work.id)).toContain("escalated");
+      expect(hold(work.id).owners!.verdict).toBe("not_approved");
+      // The question as e6d6b30e showed it: the change on the list, not the escalation. The person allows that.
+      without(work.id, "escalated");
+      await allow();
+      const asked = calls;
+      await integrateWith(fakeOwners(owners));
+      // The owners look again, the escalation holds the merge, and it is asked about; nothing was combined.
+      expect(calls).toBeGreaterThan(asked);
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
+      // Security escalates the change of policy.md too: each escalation is a reason of its own, and only they are left open.
+      expect(hold(work.id).effects.map(({ key }) => key).sort()).toEqual(["held:escalated:Quality Manager", "held:escalated:Security"]);
+      expect(git(shared(), "show", "refs/heads/rf/integration:docs/security/policy.md")).not.toContain("Another rule.");
+      await raiseMainDoorQuestions(new Date(Date.now() + DAY), { mode: "real" });
+      expect(mainDoor().at(-1)!.detail).toContain("The owners cannot settle this change themselves and leave it to you.");
+    });
+
     it("counts the owners' wait from the first hold of the commit while rf/integration moves every few hours for three days, and asks then", async () => {
       const work = await held();
       await integrateWith(fakeOwners({ quality: "fails" }));
@@ -462,6 +501,47 @@ describe("whose yes counts, and for what", () => {
       await integrateWith(fakeOwners(later));
       expect(calls).toBeGreaterThan(asked);
       expect(getSessionById(work.id)!.integrationState!.status).toBe(status);
+    });
+
+    /** Work Security looks at too at the merge: sign-in code. */
+    const SECURITY_TOO = { "vitest.config.ts": "export default { test: {} };\n", "lib/auth/session.ts": "export const signedIn = true;\n" };
+    // Choice 3 of the review of f910d0ed: owners first holds for each owner. A spending limit or a login problem must not
+    // bring a change to the person without Security's view on the day it matters.
+    it("lets an owner who could not look try again first beside one who leaves it to a person, on the same clock, and names it to the person only then", async () => {
+      const work = await held(SECURITY_TOO);
+      const missing = { quality: "escalates", security: "fails" } as const;
+      await integrateWith(fakeOwners(missing));
+      expect(reasons(work.id).sort()).toEqual(["escalated", "not_reviewed"]);
+      expect(hold(work.id).effects.map(({ what }) => what)).toContain("Security could not look at this change.");
+      expect(hold(work.id).owners).toMatchObject({ verdict: "not_approved" });
+      const first = getSessionById(work.id)!.integrationState!.heldSince!;
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      expect(mainDoor()).toEqual([]);
+      expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).map(({ title }) => title)).toContain("A change waits for the owners before you are asked");
+      // Security is asked again the next day, and the count goes on from the first hold.
+      patchSession(work.id, { integrationState: { ...getSessionById(work.id)!.integrationState!, updatedAt: new Date(Date.now() - 21 * 3_600_000).toISOString() } });
+      resumeIntegrations();
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("queued");
+      await integrateWith(fakeOwners(missing));
+      expect(getSessionById(work.id)!.integrationState!.heldSince).toEqual(first);
+      await raiseMainDoorQuestions(new Date(Date.parse(first.since) + DAY), { mode: "real" });
+      expect(mainDoor()).toEqual([]);
+      await raiseMainDoorQuestions(new Date(Date.parse(first.since) + 3 * DAY), { mode: "real" });
+      expect(mainDoor()).toHaveLength(1);
+      expect(mainDoor()[0].detail).toContain("Security could not look at this change.");
+      expect(mainDoor()[0].detail).toContain("leave it to you");
+    });
+
+    it("asks the person at once, with every owner's view, when the owner who could not look does so the next day", async () => {
+      const work = await held(SECURITY_TOO);
+      await integrateWith(fakeOwners({ quality: "escalates", security: "fails" }));
+      patchSession(work.id, { integrationState: { ...getSessionById(work.id)!.integrationState!, updatedAt: new Date(Date.now() - 21 * 3_600_000).toISOString() } });
+      resumeIntegrations();
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      expect(reasons(work.id)).toEqual(["escalated"]);
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      expect(mainDoor()).toHaveLength(1);
+      expect(mainDoor()[0].detail).not.toContain("could not look at this change");
     });
 
     it("closes an older separate question only once the day's question shows the merge", async () => {

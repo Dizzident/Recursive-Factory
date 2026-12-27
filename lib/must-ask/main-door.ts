@@ -53,7 +53,7 @@ import type { AttentionItem, DecisionAction, MergeOwners } from "@/lib/types";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { mustAskRule, ownSecrets } from "./gate";
-import { HOLD_KEY, HOLD_RISKS, holdReasonKind, isHoldReason } from "./hold-reasons";
+import { HOLD_KEY, HOLD_RISKS, holdReasonKind, isHoldReason, ownerMissing } from "./hold-reasons";
 import { MAIN_DOOR_LATER, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
@@ -460,8 +460,8 @@ export const OWNERS_WAIT_DAYS = 2;
 
 /**
  * Merges held for the owner's yes because their effect would take hold at once (holdForOwner, lib/integration.ts), with
- * the commit they would combine and their result. `waiting`: no owner could look at it yet, for less than OWNERS_WAIT_DAYS;
- * the owners try again first.
+ * the commit they would combine and their result. `waiting`: an owner could not look at it yet (`ownerMissing`), for less
+ * than OWNERS_WAIT_DAYS; that owner tries again first.
  */
 function heldMerges(projectId: string, now: Date): Array<{ sessionId: string; tree: string; effects: MustAskEffect[]; commit?: string; waiting: boolean }> {
   return listSessionsForProject(projectId).flatMap((session) => {
@@ -470,7 +470,7 @@ function heldMerges(projectId: string, now: Date): Array<{ sessionId: string; tr
     if (session.status !== "completed" || state?.status !== "awaiting_review" || !state.heldTree || held?.tree !== state.heldTree || !held.effects.length) return [];
     // From the first hold of this commit, whatever the merge result did since: a moving rf/integration does not restart it.
     const first = state.heldSince;
-    const since = held.owners?.verdict === "not_run" && first && first.commit === held.commit ? Date.parse(first.since) : Number.NaN;
+    const since = ownerMissing(held) && first && first.commit === held.commit ? Date.parse(first.since) : Number.NaN;
     return [{ sessionId: session.id, tree: held.tree, effects: held.effects, ...(held.commit ? { commit: held.commit } : {}), waiting: now.getTime() - since < OWNERS_WAIT_DAYS * 86_400_000 }];
   });
 }
@@ -676,7 +676,7 @@ const WAITS_FOR_OWNERS = "A change waits for the owners before you are asked";
 
 /** What the person is told about held changes no owner could look at yet. */
 const waitsForOwners = (count: number) =>
-  `${count === 1 ? "One more change waits" : `${count} more changes wait`} for the owners to look at ${count === 1 ? "it" : "them"} first: they could not today. The app asks them again tomorrow, and asks you after that. If they still cannot after ${OWNERS_WAIT_DAYS} days, you are asked anyway, and told that no owner has looked at it.`;
+  `${count === 1 ? "One more change waits" : `${count} more changes wait`} for the owners to look at ${count === 1 ? "it" : "them"} first: not all of them could today. The app asks them again tomorrow, and asks you after that. If they still cannot after ${OWNERS_WAIT_DAYS} days, you are asked anyway, and told which owners could not look.`;
 
 type Part = { effects: MustAskEffect[]; culprits: string[]; later: string[]; held?: { sessionId: string; tree: string; commit?: string } };
 
