@@ -1526,7 +1526,8 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
       const { id } = await keptOnLine();
       heldFor(id, "t-1");
       holdWriteLock(400);
-      expect((await answerIntegrationReview(id, "t-1", "keep_out", deps())).said).toContain("Kept out");
+      // The kept move holds that work: the app takes it out again, as with Undo (decision 0066, "One rule for every no").
+      expect((await answerIntegrationReview(id, "t-1", "keep_out", deps())).said).toContain("takes it out again");
       expect(kept()[0].no).toMatchObject({ why: "a person kept its session out or sent it back" });
     });
 

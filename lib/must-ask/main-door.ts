@@ -80,6 +80,8 @@ const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_TIMEOUT_MS = 60_000;
 /** First-parent steps looked at between `main` and a commit; more cannot be judged, which means no. */
 export const MAX_STEPS = 200;
+/** A task to take out a change a person said no to after it went live comes before ordinary work (as CI fixes do). */
+const LIVE_UNDO_PRIORITY = 95;
 /** The audit rule of a revert the app made. */
 export const REVERTED_RULE = "must_ask_reverted";
 /** How many audit entries are read for those records; an older revert is not found, which means no. */
@@ -1370,6 +1372,8 @@ interface RevertRequest {
   agentSince?: string;
   /** Whether the person was told that main has waited a day for an agent's undo (`noteLongWait`); told once. */
   waitNoticed?: boolean;
+  /** Filed for a person's no (`undoForNo`): until it is done, the door refuses what holds its merges (`waitingWork`). */
+  noOf?: { sessionId: string; commit: string };
 }
 
 /** How often an agent gets the job of one undo before the person is asked again. */
@@ -1497,88 +1501,88 @@ function stillStands(projectId: string, entry: UnfinishedAnswer): boolean {
   return state.status === "queued" || state.status === "merging" || (state.status === "awaiting_review" && state.heldTree === entry.tree);
 }
 
-/**
- * A person's no to a held merge that could not be carried out because the work was no longer held at the result the
- * question showed (decision 0066): it holds for that commit. Where the commit went in meanwhile with an earlier yes, it is
- * an undo of that merge, the same way as "Undo"; otherwise it is kept (`readHeldNoes`) until the work goes back to its
- * agent (`carryOutNoes`), and the merge and the door refuse it meanwhile. What the person reads, in plain words.
- */
-function noForCommit(projectId: string, item: AttentionItem, group: number, held: { sessionId: string; commit: string }, effects: readonly MustAskEffect[], mode?: GitRuntimeMode): string {
-  const action = item.decision!.action;
-  const from = action.type === "record_only" && action.topic === "main_door" ? action.from : undefined;
-  const undo = { group, files: [...new Set(effects.flatMap(({ path }) => (path ? [path] : [])))], fingerprints: effects.map(({ fingerprint }) => fingerprint), what: effects.map(({ what }) => what), ...(from ? { from } : {}) };
-  const merged = mergedWith(projectId, held.sessionId, held.commit, mode);
-  if (merged) {
-    requestUndo(projectId, item.id, merged, undo);
-    return "One change you sent back had been added meanwhile with an earlier yes of yours, so the app takes it out again, as with Undo.";
-  }
-  const noes = readHeldNoes(projectId);
-  if (!noes.some((entry) => entry.sessionId === held.sessionId && entry.commit === held.commit)) writeHeldNoes(projectId, [...noes, { sessionId: held.sessionId, commit: held.commit, decisionId: item.id, at: new Date().toISOString(), undo }]);
-  return "One change you sent back had changed since this question. Your no holds for the version you were asked about: it is not added, and it goes back to an agent as soon as the app can.";
+/** The tip of a session's branch, for a no whose question stored no commit (decision 0066, "One rule for every no"). */
+export function branchTipOf(projectId: string, sessionId: string, mode?: GitRuntimeMode): string | undefined {
+  return branchTip(gitFor(projectId, mode), sessionId)?.[0];
 }
 
-/** An undo of the merge `merged`, asked for the same way as "Undo" in the day's question; once per question and group. */
-function requestUndo(projectId: string, decisionId: string, merged: string, undo: NonNullable<HeldNo["undo"]>): void {
+/** What became of a no whose commit may be in already (`undoForNo`). */
+export type NoUndo = { filed: true; said: string } | { filed: false; why: "not_in" | "unknown" };
+
+/** What a person reads when a no is carried out by an undo, or by a task where the work is live already. */
+export const NO_UNDO_SAID = {
+  undo: "It had been added meanwhile, so the app takes it out again, as with Undo. Nothing of it goes live meanwhile.",
+  live: "This is live already. The app has asked an agent to take it out again.",
+  byHand: "Kept out. It had been added by a change the app did not make, and that change does not go live."
+};
+
+/**
+ * A no whose commit is in already (decision 0066, "One rule for every no"): in rf/integration, the step on its
+ * first-parent line that brought it in, also inside a newer commit of the same or another session, is found. Where that
+ * step is live on main already, an agent gets the task to take exactly this change out (`handToAgent`), and the person
+ * reads so. Where it is the app's own merge, an undo of exactly that merge is filed as with "Undo", and the door refuses
+ * what holds it until the undo is done (`noOf`, `waitingWork`). Where it is no merge of the app, the door refuses that
+ * step anyway as one the app did not make. Not in: nothing is filed. Where git or main on GitHub cannot be read, nothing
+ * is filed and the no stays open.
+ */
+export function undoForNo(projectId: string, no: HeldNo, mode?: GitRuntimeMode): NoUndo {
+  const git = gitFor(projectId, mode);
+  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  if (!tip || !OBJECT_ID.test(no.commit)) return { filed: false, why: "unknown" };
+  if (!containsSurely(git, tip, no.commit)) return { filed: false, why: git.text(["merge-base", tip, no.commit]) === undefined && !goneFromWholeHistory(git, tip, no.commit) ? "unknown" : "not_in" };
+  const line = git.text(["rev-list", "--first-parent", `--max-count=${MAX_STEPS}`, tip])?.trim().split("\n").filter((step) => OBJECT_ID.test(step));
+  if (!line?.length) return { filed: false, why: "unknown" };
+  // Containing it is one stretch from the tip back along the first-parent line: the step that brought it in ends it.
+  let lo = 0;
+  let hi = line.length - 1;
+  if (containsSurely(git, line[hi]!, no.commit)) lo = hi;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (containsSurely(git, line[mid]!, no.commit)) lo = mid;
+    else hi = mid - 1;
+  }
+  const step = line[lo]!;
   const requests = readReverts(projectId);
-  if (requests.some((request) => request.decisionId === decisionId && (request.group ?? 0) === undo.group)) return;
-  requests.push({ decisionId, group: undo.group, files: undo.files, culprits: [merged], fingerprints: undo.fingerprints, ...(undo.from ? { from: undo.from } : {}), what: undo.what, tries: 0 });
-  writeMetadataValue(revertsKey(projectId), JSON.stringify(requests));
-}
-
-/**
- * The no in a question of its own about held work (send it back, keep it out) given when the work was no longer held at
- * the result it showed: it holds for the commit held then, where the session's hold still names that result; otherwise
- * the person reads that nothing was done and that the new version is asked about again.
- */
-export function holdNoFor(item: AttentionItem, sessionId: string, tree: string): string {
-  const held = getSessionById(sessionId)?.integrationState?.mustAskHeld;
-  if (!held?.commit || held.tree !== tree) return "The work had changed since this question, so nothing was done with this answer. The new version is held or asked about again where it needs a person.";
-  return noForCommit(item.projectId, item, 0, { sessionId, commit: held.commit }, held.effects);
-}
-
-/** The merge the app made of exactly this session's `commit`, where the session is merged with it. */
-function mergedWith(projectId: string, sessionId: string, commit: string, mode?: GitRuntimeMode): string | undefined {
-  const state = getSessionById(sessionId)?.integrationState;
-  if (state?.status !== "merged" || !state.mergedCommit) return undefined;
-  return objectId(gitFor(projectId, mode), `${state.mergedCommit}^2`) === commit ? state.mergedCommit : undefined;
-}
-
-/**
- * Carries out the noes kept by `noForCommit`, inside the integration worker before anything is combined: a commit that went
- * in meanwhile is undone as with "Undo" (only by a merge of exactly it); otherwise the work goes back to its agent once
- * the session can take it (`sendBack`, `sendBackForPerson` in lib/integration.ts). Until then each no stays.
- */
-export async function carryOutNoes(projectId: string, sendBack: (sessionId: string) => Promise<HeldAnswer>, deps: { mode?: GitRuntimeMode } = {}): Promise<void> {
-  const noes = readHeldNoes(projectId);
-  if (!noes.length) return;
-  const left: HeldNo[] = [];
-  for (const no of noes) {
-    const merged = mergedWith(projectId, no.sessionId, no.commit, deps.mode);
-    if (merged) {
-      requestUndo(projectId, no.decisionId, merged, no.undo ?? { group: 0, files: [], fingerprints: [], what: ["A change you sent back, which had been added meanwhile."] });
-      continue;
-    }
-    if (getSessionById(no.sessionId)?.integrationState?.status === "merged") {
-      left.push(no);
-      continue;
-    }
-    try {
-      const done = await sendBack(no.sessionId);
-      if (done.done) {
-        logger.info("a person's no to an earlier version was carried out: the work went back to its agent", { projectId, sessionId: no.sessionId, decisionId: no.decisionId });
-        continue;
-      }
-    } catch (error) {
-      logger.error("a person's no to an earlier version could not be carried out yet", { projectId, sessionId: no.sessionId, error: serializeError(error) });
-    }
-    left.push(no);
+  // An undo of that step is asked for already: by an answer, or by the app for a merge it kept after a stop, which a
+  // person's no ends (`markKeptNo`, `askUndo`) and the door counts until that undo stands (`keptMoves`).
+  if (requests.some((entry) => entry.culprits.includes(step)) || readKeptMoves(projectId).some((move) => move.mergeCommit === step && keptNo(move))) return { filed: true, said: NO_UNDO_SAID.undo };
+  const main = mainOnGitHub(projectId, mode);
+  if (!main) return { filed: false, why: "unknown" };
+  const id = `person-no:${no.sessionId}:${no.commit}`;
+  const files = (git.text(["diff", "--name-only", "--no-renames", `${step}^1`, step]) ?? "").split("\n").filter(Boolean);
+  const request: RevertRequest = { decisionId: no.decisionId || id, group: no.undo?.group ?? 0, files: no.undo?.files.length ? no.undo.files : files, culprits: [step], fingerprints: no.undo?.fingerprints ?? [], what: no.undo?.what.length ? no.undo.what : ["A change you said no to."], tries: 0, ...(no.undo?.from ? { from: no.undo.from } : {}) };
+  // Live already: an agent takes exactly this change out the usual way (a task, as for an undo the app cannot make).
+  if (containsSurely(git, main, no.commit)) {
+    const handed = handToAgent(projectId, { ...request, decisionId: id }, "It is live on main already.", true);
+    return handed?.agentTasks?.length ? { filed: true, said: NO_UNDO_SAID.live } : { filed: false, why: "unknown" };
   }
-  writeHeldNoes(projectId, [...left, ...readHeldNoes(projectId).filter((entry) => !noes.some((one) => one.sessionId === entry.sessionId && one.commit === entry.commit))]);
+  if (!madeByApp(projectId, git, [step]).has(step)) {
+    logger.warn("a change a person said no to came in with a step the app did not make; the door refuses that step", { projectId, sessionId: no.sessionId, step });
+    return { filed: true, said: NO_UNDO_SAID.byHand };
+  }
+  if (!requests.some((entry) => entry.decisionId === request.decisionId && (entry.group ?? 0) === request.group)) writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { ...request, noOf: { sessionId: no.sessionId, commit: no.commit } }]));
+  return { filed: true, said: NO_UNDO_SAID.undo };
 }
 
-/** A person's no to this session's work that the app has not carried out yet (`readHeldNoes`), whatever its commit. */
+/**
+ * An open no (lib/must-ask/held-noes.ts) that `commit` contains, or may, and `before` (rf/integration where the merge
+ * started) surely does not: looked at once more right before rf/integration moves (`integrateOne`, lib/integration.ts),
+ * so that no merge brings it in. One that is in already is taken out by its undo, and the door refuses it till then.
+ */
+export function openNoIn(projectId: string, commit: string, before: string, mode?: GitRuntimeMode): HeldNo | undefined {
+  const noes = readHeldNoes(projectId);
+  if (!noes.length) return undefined;
+  const git = gitFor(projectId, mode);
+  return noes.find((no) => containsOrUnknown(git, commit, no.commit) && !containsSurely(git, before, no.commit));
+}
+
+/**
+ * A person's no to this session's work that the app has not carried out yet (`readHeldNoes`), whatever its commit. Not
+ * one whose choice was carried out and that waits only to tell whether its commit is in already (`carried`): a merge
+ * of newer work is then refused only where it would bring that commit in (`openNoIn`).
+ */
 export function heldNoFor(projectId: string, sessionId: string): HeldNo | undefined {
-  return readHeldNoes(projectId).find((entry) => entry.sessionId === sessionId);
+  return readHeldNoes(projectId).find((entry) => entry.sessionId === sessionId && !entry.carried);
 }
 
 /** Work of a session that waits for a person and has no yes (`waitingWork`). */
@@ -1595,6 +1599,7 @@ export interface WaitingWork {
 const KEPT_OUT_WHAT = "A person kept this work out, or it could not be given back to an agent.";
 const SENT_BACK_WHAT = "A person sent this work back, and the app has not sent it back to an agent yet.";
 const OLD_HOLD_WHAT = "It waits for a person's answer.";
+const UNDO_WAITS_WHAT = "A person said no to this work, and the app is taking it out again.";
 
 /**
  * Every session's work that waits for a person, whatever the reason, and has no valid yes (decision 0066, "Held work
@@ -1618,6 +1623,8 @@ export function waitingWork(projectId: string): WaitingWork[] {
     if (session.status === "failed" && !no) continue;
     if (state.reacceptanceRequired) {
       found.set(session.id, { sessionId: session.id, ...(commit ? { commit } : {}), what: [KEPT_OUT_WHAT], no });
+      // Every commit a person said no to, carried out (lib/must-ask/held-noes.ts), until the work is accepted again.
+      for (const refused of state.personNo?.commits ?? []) if (refused !== commit) found.set(`${session.id}:${refused}`, { sessionId: session.id, commit: refused, what: [KEPT_OUT_WHAT], no: true });
       continue;
     }
     if (!held) {
@@ -1632,6 +1639,10 @@ export function waitingWork(projectId: string): WaitingWork[] {
   }
   for (const no of noes) {
     if (!found.has(no.sessionId) || found.get(no.sessionId)!.commit !== no.commit) found.set(`${no.sessionId}:${no.commit}`, { sessionId: no.sessionId, commit: no.commit, what: [SENT_BACK_WHAT], no: true });
+  }
+  // An undo filed for a person's no (`undoForNo`): what holds that work waits until the undo stands (`undoneOnLine`).
+  for (const request of readReverts(projectId)) {
+    if (request.noOf) found.set(`undo:${request.noOf.sessionId}:${request.noOf.commit}`, { sessionId: request.noOf.sessionId, commit: request.noOf.commit, what: [UNDO_WAITS_WHAT], no: true });
   }
   for (const entry of readUnfinished(projectId)) {
     if (entry.choice !== "send_back" || !stillStands(projectId, entry)) continue;
@@ -1757,12 +1768,12 @@ function holdsWork(projectId: string, git: Git, commit: string, work: WaitingWor
  * it, and the door keeps it from `main` until the app's undo of it stands on the line (`holdsWork`, `undoneOnLine`).
  * Work whose commits cannot be read is left to the door too, which refuses what may hold it.
  */
-export function heldWorkIn(projectId: string, sessionId: string, commit: string, mode?: GitRuntimeMode): (WaitingWork & { held: string }) | undefined {
+export function heldWorkIn(projectId: string, sessionId: string, commit: string, mode?: GitRuntimeMode, onlyRefused = false): (WaitingWork & { held: string }) | undefined {
   const git = gitFor(projectId, mode);
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   const me = getSessionById(sessionId);
   for (const work of waitingWork(projectId)) {
-    if (work.sessionId === sessionId) continue;
+    if (work.sessionId === sessionId || (onlyRefused && !work.no)) continue;
     for (const held of waitingCommits(projectId, git, work) ?? []) {
       if (tip && containsSurely(git, tip, held)) continue;
       // Two sessions with exactly the same commit: the older one is asked, the other waits for it.
@@ -1824,7 +1835,7 @@ export function sentBackNotDone(projectId: string, sessionId: string, commit: st
  * question again, and a send-back keeps stopping the work until a later answer or the work itself changes. Runs inside
  * the integration worker, before anything is combined.
  */
-export async function carryOutAnswers(projectId: string, decideHeld: (sessionId: string, tree: string, optionId: "allow" | "send_back") => Promise<HeldAnswer> | HeldAnswer, deps: { mode?: GitRuntimeMode } = {}): Promise<void> {
+export async function carryOutAnswers(projectId: string, decideHeld: DecideHeld, _deps: { mode?: GitRuntimeMode } = {}): Promise<void> {
   const entries = readUnfinished(projectId);
   if (!entries.length) return;
   const left: UnfinishedAnswer[] = [];
@@ -1841,15 +1852,10 @@ export async function carryOutAnswers(projectId: string, decideHeld: (sessionId:
       continue;
     }
     try {
-      const result = await decideHeld(entry.sessionId, entry.tree, entry.choice);
-      if (!result.done && result.outcome !== "not_waiting") throw new Error(`not carried out: ${result.outcome}`);
-      // No longer held at that result: a no still holds for the commit (`noForCommit`); a yes has nothing left to do.
-      if (!result.done && entry.choice === "send_back" && entry.commit) {
-        const item = getAttentionItem(entry.decisionId);
-        const action = item?.decision?.action;
-        const fingerprints = new Set(action?.type === "record_only" && action.topic === "main_door" ? (action.groups?.[entry.group]?.fingerprints ?? []) : []);
-        if (item) noForCommit(projectId, item, entry.group, { sessionId: entry.sessionId, commit: entry.commit }, (item.decision?.mustAsk ?? []).filter(({ fingerprint }) => fingerprints.has(fingerprint)), deps.mode);
-      }
+      // A no is kept for its commit by the answer itself, carried out or not (lib/must-ask/held-noes.ts); a yes no
+      // longer held at that result has nothing left to do.
+      const result = await decideHeld(entry.sessionId, entry.tree, entry.choice, noAbout(projectId, entry.decisionId, entry.group, entry.commit));
+      if (!result.done && result.outcome !== "not_waiting" && result.outcome !== "held_no") throw new Error(`not carried out: ${result.outcome}`);
       logger.info("part of an answer about work that waits was carried out on a later try", { projectId, decisionId: entry.decisionId, sessionId: entry.sessionId, group: entry.group, choice: entry.choice, done: result.done });
     } catch (error) {
       const tries = entry.tries + 1;
@@ -1874,13 +1880,38 @@ function gaveUp(projectId: string, entry: UnfinishedAnswer): UnfinishedAnswer {
   return { ...entry, gaveUp: true };
 }
 
+/** What a person's answer about a held merge is about: its question, the commit it named, and what an undo would take out. */
+export interface HeldAbout {
+  decisionId: string;
+  commit?: string;
+  undo?: NonNullable<HeldNo["undo"]>;
+}
+
+/** Carries out a person's answer about one held merge (answerIntegrationReview, lib/integration.ts). */
+export type DecideHeld = (sessionId: string, tree: string, optionId: "allow" | "send_back", about?: HeldAbout) => Promise<HeldAnswer> | HeldAnswer;
+
+/** What an undo of one group of the day's question takes out, as "Undo" of that group would. */
+function undoOf(item: AttentionItem, group: number, effects: readonly MustAskEffect[]): NonNullable<HeldNo["undo"]> {
+  const action = item.decision!.action;
+  const from = action.type === "record_only" && action.topic === "main_door" ? action.from : undefined;
+  return { group, files: [...new Set(effects.flatMap(({ path }) => (path ? [path] : [])))], fingerprints: effects.map(({ fingerprint }) => fingerprint), what: effects.map(({ what }) => what), ...(from ? { from } : {}) };
+}
+
+/** `HeldAbout` for a stored part of an answer (`carryOutAnswers`), from its question where it is still there. */
+function noAbout(projectId: string, decisionId: string, group: number, commit: string | undefined): HeldAbout {
+  const item = getAttentionItem(decisionId);
+  const action = item?.decision?.action;
+  const fingerprints = new Set(action?.type === "record_only" && action.topic === "main_door" ? (action.groups?.[group]?.fingerprints ?? []) : []);
+  return { decisionId, ...(commit ? { commit } : {}), ...(item && item.projectId === projectId ? { undo: undoOf(item, group, (item.decision?.mustAsk ?? []).filter(({ fingerprint }) => fingerprints.has(fingerprint))) } : {}) };
+}
+
 /** The answer to a question about work that waits before main. A yes needs nothing more: it is the stored answer itself. */
 export async function answerMainDoor(
   item: AttentionItem,
   optionId: string,
   schedule: (projectId: string) => unknown,
   /** Lets a held merge be combined, or sends it back to an agent (answerIntegrationReview, lib/integration.ts). */
-  decideHeld?: (sessionId: string, tree: string, optionId: "allow" | "send_back") => Promise<HeldAnswer> | HeldAnswer,
+  decideHeld?: DecideHeld,
   deps: { mode?: GitRuntimeMode } = {}
 ): Promise<string> {
   const action = item.decision?.action;
@@ -1901,6 +1932,7 @@ export async function answerMainDoor(
   const unfinished: UnfinishedAnswer[] = [];
   // Held merges whose answer was carried out as given; only these are reported as done.
   const carried = new Set<number>();
+  const sentBack = new Set<number>();
   for (const [index, { held, fingerprints, unchecked }] of groups.entries()) {
     if (!held) continue;
     const choice = chosen.includes(index) ? "send_back" : "allow";
@@ -1908,15 +1940,18 @@ export async function answerMainDoor(
     if (choice === "allow" && unchecked) continue;
     try {
       if (!decideHeld) throw new Error("nothing to carry out the answer with");
-      const result = await decideHeld(held.sessionId, held.tree, choice);
+      const mine = new Set(fingerprints);
+      const result = await decideHeld(held.sessionId, held.tree, choice, { decisionId: item.id, ...(held.commit ? { commit: held.commit } : {}), undo: undoOf(item, index, effects.filter(({ fingerprint }) => mine.has(fingerprint))) });
       if (result.done) {
         carried.add(index);
+        if (result.outcome === "sent_back") sentBack.add(index);
         notes.push(result.said);
-      } else if (result.outcome === "not_waiting") {
-        // No longer held at the result shown. A no still holds for that commit; a yes lets nothing in that was not shown.
-        const mine = new Set(fingerprints);
-        if (choice === "send_back" && held.commit) notes.push(noForCommit(item.projectId, item, index, { sessionId: held.sessionId, commit: held.commit }, effects.filter(({ fingerprint }) => mine.has(fingerprint)), deps.mode));
-        else notes.push(choice === "allow" ? "One change had changed since this question. Your yes counts for it only where nothing new came up; otherwise it is asked about again." : "One change you sent back had changed since this question, and the app could not tell which version it was; it is asked about again.");
+      } else if (result.outcome === "held_no") {
+        // A no kept for its commit, carried out as soon as it can be (lib/must-ask/held-noes.ts).
+        notes.push(result.said);
+      } else if (result.outcome === "not_waiting" && choice === "allow") {
+        // No longer held at that result: a yes lets nothing in that was not shown.
+        notes.push("One change had changed since this question. Your yes counts for it only where nothing new came up; otherwise it is asked about again.");
       } else {
         throw new Error(`not carried out: ${result.outcome}`);
       }
@@ -1953,6 +1988,7 @@ export async function answerMainDoor(
   if (chosen.every((index) => groups[index].held)) {
     // Said to be sent back only where it was.
     if (!chosen.every((index) => carried.has(index))) return `Your answer is saved.${said}`;
+    if (!chosen.every((index) => sentBack.has(index))) return `Your answer is carried out.${said}`;
     return `${one ? `Sent ${Number(one[1]) + 1} back to an agent; the rest may go ahead.` : "Sent back to an agent."}${said}`;
   }
   return one
@@ -2062,7 +2098,7 @@ function noteLongWait(projectId: string, request: RevertRequest, now: number): R
  * Gives an undo the app could not make to an agent, as a task; undefined when agents had it MAX_AGENT_TASKS times already,
  * and then it is dropped, so that the next day's question asks about it again.
  */
-function handToAgent(projectId: string, request: RevertRequest, reason: string): RevertRequest | undefined {
+function handToAgent(projectId: string, request: RevertRequest, reason: string, live = false): RevertRequest | undefined {
   const tasks = request.agentTasks ?? [];
   const what = request.what.map((said) => `- ${redactText(said)}`).join("\n");
   if (tasks.length >= MAX_AGENT_TASKS) {
@@ -2080,7 +2116,7 @@ function handToAgent(projectId: string, request: RevertRequest, reason: string):
     projectId,
     title: `Take out a change the project's owner said no to: ${redactText(request.what[0] ?? "see the details").slice(0, 160)}`,
     detail: [
-      "The project's owner said no to this change, so it must not go live:",
+      live ? "The project's owner said no to this change after it went live, so it must be taken out again:" : "The project's owner said no to this change, so it must not go live:",
       what,
       "",
       `It came into ${INTEGRATION_BRANCH} with ${request.culprits.map((step) => step.slice(0, 12)).join(", ")}${sessions.length ? ` (${sessions.join(", ")})` : ""}, in: ${request.files.map((file) => redactText(file)).join(", ") || "files the app could not name"}.`,
@@ -2089,6 +2125,7 @@ function handToAgent(projectId: string, request: RevertRequest, reason: string):
     recommendation: `Take out exactly what those merges changed, on top of ${INTEGRATION_BRANCH} as it is now, and keep every later change. Change nothing else.`,
     reviewKey: `main-door-undo:${request.decisionId}:${request.group ?? 0}:${tasks.length + 1}`,
     labels: ["undo"],
+    ...(live ? { priority: LIVE_UNDO_PRIORITY } : {}),
     triageKept: true,
     sourceSessionId: "app"
   });
