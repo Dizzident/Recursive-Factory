@@ -745,6 +745,11 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-1006, person: compare the reflection models again once the open tasks of the `sonnet` runs are decided
 - [ ] it-1006, separate task (protected file, so a person decides it; not queued by this line): `handBack` in `lib/integration.ts` schedules the reflection when the agent cannot be started
 
+## it-1017: slices of a design with a long description (s-1606, 2026-12-26)
+
+- [x] it-1017: every slice of a merged design becomes its own task however long the design's description is, because only the description is shortened in the title; a slice that still cannot be queued is named in `designSlices.problem` and in one inbox item (`lib/autonomy/design-first.ts`; `tests/design-first.test.ts`)
+- [ ] it-1017, person: check whether designs with long descriptions that were handled before this fix lost slices; the fix does not repair them
+- [ ] it-1017, person: accept or refuse the loosening named in the s-1606 line of `docs/security/change-log.md` (each title in the inbox notice is redacted on its own instead of the whole notice at once); no person has accepted it
 ## Hold new tasks, limits on inflow, slice order, reflection summary (operator, 2026-12-26)
 
 - [x] A project switch "Hold new tasks" that every start of a task checks, shown on the Improvement Pipeline page (`lib/dispatch/pause.ts`, `lib/autonomy/dispatcher.ts`; `tests/new-task-hold.test.ts`, `tests/dispatch-pause-action.test.tsx`)

@@ -5,6 +5,7 @@ import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
 import { askForRisk } from "@/lib/playbooks/output";
+import { redactText } from "@/lib/playbooks/text";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
 import type { ImprovementTask, Session } from "@/lib/types";
 
@@ -24,6 +25,7 @@ export const SLICES_HEADING = "## Slices";
 export const MAX_SLICES = 8;
 const MAX_SLICE_TITLE = 160;
 const MAX_SLICE_BODY = 6000;
+const MAX_TASK_TITLE = 300;
 const GIT_TIMEOUT_MS = 30_000;
 /** A decision record a design may be read from: a numbered or session-named markdown file directly in docs/decisions. */
 const RECORD_PATH = new RegExp(`^docs/decisions/${DECISION_NAME.source.slice(1)}`);
@@ -134,10 +136,36 @@ export const readAddedDesignRecords: ReadDesignRecords = ({ projectId, mergedCom
   return files;
 };
 
-/** The record of a design: one with slices, preferring one that names the task. */
-function chooseRecord(files: DesignRecordFile[], taskId: string): { file: DesignRecordFile; slices: ParsedSlice[] } | undefined {
+interface SlicedRecord {
+  file: DesignRecordFile;
+  slices: ParsedSlice[];
+}
+
+/** The record of a design: one with slices, preferring one that names the task. `others` have slices too, which are not queued. */
+function chooseRecord(files: DesignRecordFile[], taskId: string): (SlicedRecord & { others: SlicedRecord[] }) | undefined {
   const withSlices = files.map((file) => ({ file, slices: parseSlices(file.content) })).filter((entry) => entry.slices.length);
-  return withSlices.find((entry) => new RegExp(`\\b${taskId}\\b`).test(entry.file.content)) ?? withSlices[0];
+  const chosen = withSlices.find((entry) => new RegExp(`\\b${taskId}\\b`).test(entry.file.content)) ?? withSlices[0];
+  return chosen && { ...chosen, others: withSlices.filter((entry) => entry !== chosen) };
+}
+
+/** A slice task's title. Only the design's description is shortened, so the slice's number and title always tell the tasks apart. */
+function sliceTaskTitle(description: string, slice: ParsedSlice): string {
+  const suffix = ` (slice ${slice.number}: ${slice.title})`;
+  if (description.length + suffix.length <= MAX_TASK_TITLE) return `${description}${suffix}`;
+  const room = MAX_TASK_TITLE - suffix.length - 1;
+  // One character more, so that a word ending exactly there is kept.
+  const space = description.slice(0, room + 1).search(/\s\S*$/);
+  const kept = description.slice(0, space >= room / 2 ? space : room).replace(/[\ud800-\udbff]$/, "");
+  return `${kept.trimEnd()}…${suffix}`;
+}
+
+/**
+ * What a slice task asks for: the slice's text. When the title was shortened, the start of the whole one follows, because
+ * later checks (hard stops, the owners' review, which files a task names) read a task's title and proposed change, not its detail.
+ */
+function sliceRecommendation(body: string, wholeTitle: string, title: string): string {
+  if (title === wholeTitle) return body;
+  return `${body}\n\nContext, from the title of the whole design (build only this slice):\n${wholeTitle.slice(0, MAX_TASK_TITLE)}`;
 }
 
 /**
@@ -195,12 +223,51 @@ function reportNoSlices(task: ImprovementTask, session: Session, { why, first, p
   recordAutopilotEvent({ projectId, ruleId: "task_dispatch", kind: "automatic", summary: `No slices from the design for ${task.id}`, outcome: `${why}. An inbox item says what to do.`, refs: { sessionId: session.id } });
 }
 
+interface MissingSlice {
+  slice: ParsedSlice;
+  /** Set when the slice is in another record than the one the tasks are made from. */
+  otherRecord?: string;
+  why: string;
+  /** The design or the slice's own words ask for a person. */
+  ask: boolean;
+}
+
+/**
+ * One text (a slice's title or the design's description) for an inbox item and `designSlices.problem`, in curly quotes.
+ * It is redacted on its own and before its quotes change: the rule for `password="..."` knows straight quotes only, and
+ * run over several texts at once it could take the next slice's number for part of a value. The quotes added at the end
+ * close a value the text leaves open, for example because its title was cut; what redaction leaves of them is dropped.
+ */
+function quoted(text: string): string {
+  const redacted = redactText(`${text}'"`).replace(/'?"$/, "");
+  return `“${redacted.replace(/"/g, "”").replace(/'/g, "’")}”`;
+}
+
+/** Tells a person which slices of a merged design have no task, and returns the same as the design's `problem`. */
+function reportMissingSlices(task: ImprovementTask, session: Session, record: string, total: number, missing: MissingSlice[]): string {
+  const problem = [
+    `${missing.length} of ${total} slices ${missing.length === 1 ? "was" : "were"} not queued as tasks.`,
+    ...missing.map(({ slice, why }) => `Slice ${slice.number} (${quoted(slice.title)}) was not queued because ${why}.`)
+  ].join(" ");
+  const ask = missing.some((entry) => entry.ask) ? " This design, or a slice that was not queued, names something a person must decide: check with a person before you start such a session." : "";
+  createAttentionItem({
+    projectId: session.projectId,
+    severity: "warning",
+    title: `Design for ${task.id}: some slices were not queued`,
+    detail: `The design for ${quoted(task.description)} was merged with its record ${record}. ${problem}`,
+    recommendation: `For each slice named here, check whether a task with the same title, open or finished, already covers it; such a task can also belong to another design. If none does, start a new session for that slice from its design record. Later slices of the same record wait for a missing one, and the app asks whether to go on without it.${ask}`,
+    link: `/projects/${session.projectId}/sessions/${session.id}`
+  });
+  return problem;
+}
+
 /**
  * Turns merged designs into slice tasks. For each design-first task whose session's work was accepted and merged, reads the
  * records the merge added and queues one task per slice (at most MAX_SLICES, first ones first). Safe to run on every
  * dispatcher pass: a task is handled once (`designSlices`), and each slice task has a review key, so a retry after a
- * crash creates nothing twice. An accepted design that will not be merged, or counts as merged without a merge commit, is reported instead. Returns the ids of the
- * tasks created.
+ * crash creates nothing twice. A slice that is not queued (past the limit, in a second record, or an open task has
+ * its title) is named in `designSlices.problem` and in one inbox item. An accepted design that will not be merged, or
+ * counts as merged without a merge commit, is reported instead. Returns the ids of the tasks created.
  */
 export function createDesignSlices(projectId: string, options: { read?: ReadDesignRecords; mode?: GitRuntimeMode } = {}): string[] {
   const read = options.read ?? readAddedDesignRecords;
@@ -231,7 +298,6 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
       const problem = files.length
         ? `The decision records it added (${files.map((file) => file.path).join(", ")}) have no "${SLICES_HEADING}" section with "### Slice N: <title>" headings.`
         : "Its merge added no decision record in docs/decisions.";
-      patchImprovementTask(task.id, { designSlices: { taskIds: [], problem, at } });
       createAttentionItem({
         projectId,
         severity: "warning",
@@ -239,20 +305,29 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
         detail: `${task.id} ("${task.description}") was built design first in ${session!.id}. ${problem} No slice tasks were created.`,
         recommendation: "Add the slices to the record in a follow-up task, or queue the build as ordinary tasks."
       });
+      patchImprovementTask(task.id, { designSlices: { taskIds: [], problem, at } });
       recordAutopilotEvent({ projectId, ruleId: "task_dispatch", kind: "automatic", summary: `No slices from the design for ${task.id}`, outcome: problem, refs: { sessionId: session!.id } });
       continue;
     }
     const taskIds: string[] = [];
-    for (const slice of chosen.slices.slice(0, MAX_SLICES)) {
-      const title = `${task.description} (slice ${slice.number}: ${slice.title})`;
+    const missing: MissingSlice[] = [];
+    for (const slice of chosen.slices) {
+      const wholeTitle = `${task.description} (slice ${slice.number}: ${slice.title})`;
       const detail = `Slice ${slice.number} of the design in ${chosen.file.path}, written for ${task.id} and merged from ${session!.id}.`;
-      const marks = sliceMarks(task, [title, detail, slice.uncut ?? slice.body].join("\n"));
+      // The marks read the whole wording, never the shortened title.
+      const marks = sliceMarks(task, [wholeTitle, detail, slice.uncut ?? slice.body].join("\n"));
+      const ask = Boolean(marks.askBeforeStart || marks.askPlanApproval);
+      if (slice.number > MAX_SLICES) {
+        missing.push({ slice, why: `the app queues at most ${MAX_SLICES} slices of one design`, ask });
+        continue;
+      }
+      const title = sliceTaskTitle(task.description, slice);
       const made = createImprovementTaskFromPlaybook({
         projectId,
         sourceSessionId: session!.id,
-        title: title.slice(0, 300),
+        title,
         detail,
-        recommendation: slice.body,
+        recommendation: sliceRecommendation(slice.body, wholeTitle, title),
         ownerPlaybookId: task.ownerApproved ? task.ownerPlaybookId : undefined,
         labels: [...new Set([...(task.labels ?? []).filter((label) => label !== DESIGN_FIRST_LABEL), "design-slice"])],
         // Later slices rank just below earlier ones, so they are planned in build order.
@@ -263,19 +338,33 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
         design: { record: chosen.file.path, fromTaskId: task.id, slice: slice.number, title: slice.title },
         ...marks
       });
-      if (!made) continue;
+      if (!made) {
+        missing.push({ slice, why: "an open task already has the same title", ask });
+        continue;
+      }
       taskIds.push(made.id);
       // Made by an earlier pass that stopped before the design was marked as handled: the marks are added to it.
       if (JSON.stringify([made.askBeforeStart, made.askPlanApproval]) !== JSON.stringify([marks.askBeforeStart, marks.askPlanApproval])) patchImprovementTask(made.id, marks);
     }
-    patchImprovementTask(task.id, { designSlices: { taskIds, record: chosen.file.path, at } });
+    for (const { file, slices } of chosen.others) {
+      for (const slice of slices) {
+        const marks = sliceMarks(task, slice.uncut ?? `${slice.title}\n${slice.body}`);
+        missing.push({ slice, otherRecord: file.path, why: `it is in another record, ${file.path}, and the app makes tasks from one record`, ask: Boolean(marks.askBeforeStart || marks.askPlanApproval) });
+      }
+    }
+    const total = taskIds.length + missing.length;
+    // Before the design counts as handled: a stop between the two writes repeats the report instead of losing it.
+    const problem = missing.length ? reportMissingSlices(task, session!, chosen.file.path, total, missing) : undefined;
+    patchImprovementTask(task.id, { designSlices: { taskIds, record: chosen.file.path, ...(problem ? { problem } : {}), at } });
     created.push(...taskIds);
+    const missingNumbers = missing.map((entry) => `${entry.slice.number}${entry.otherRecord ? ` of ${entry.otherRecord}` : ""}`);
+    if (missing.length) logger.warn("some design slices were not queued", { projectId, sessionId: session!.id, taskId: task.id, slices: missingNumbers });
     recordAutopilotEvent({
       projectId,
       ruleId: "task_dispatch",
       kind: "automatic",
-      summary: `Queued ${taskIds.length} slice task${taskIds.length === 1 ? "" : "s"} from the design for ${task.id}`,
-      outcome: `${chosen.file.path}: ${taskIds.join(", ")}${chosen.slices.length > MAX_SLICES ? ` (only the first ${MAX_SLICES} of ${chosen.slices.length} slices)` : ""}.`,
+      summary: `Queued ${taskIds.length} of ${total} slices from the design for ${task.id}`,
+      outcome: `${chosen.file.path}: ${taskIds.join(", ") || "no tasks"}.${missingNumbers.length ? ` Not queued: slice ${missingNumbers.join(", ")}. An inbox item says why.` : ""}`,
       refs: { sessionId: session!.id }
     });
     logger.info("design slices queued", { projectId, sessionId: session!.id, taskId: task.id, record: chosen.file.path, sliceTaskIds: taskIds });
@@ -288,7 +377,10 @@ export function designSummary(taskId: string): string | undefined {
   const task = getImprovementTask(taskId);
   if (!task) return undefined;
   if (task.design) return `Slice ${task.design.slice} of ${task.design.record} (from ${task.design.fromTaskId})`;
-  if (task.designSlices?.problem) return `No build tasks from this design: ${task.designSlices.problem}`;
-  if (task.designSlices) return `Design ${task.designSlices.record} queued ${task.designSlices.taskIds.join(", ")}`;
+  if (task.designSlices?.taskIds.length) {
+    const { record, taskIds, problem } = task.designSlices;
+    return `Design ${record} queued ${taskIds.join(", ")}${problem ? `. ${problem}` : ""}`;
+  }
+  if (task.designSlices) return `No build tasks from this design${task.designSlices.problem ? `: ${task.designSlices.problem}` : ""}`;
   return isDesignFirst(task) ? "Design first" : undefined;
 }
