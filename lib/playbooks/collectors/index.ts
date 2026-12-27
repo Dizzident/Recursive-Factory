@@ -39,7 +39,7 @@ export const COLLECTORS: Record<PlaybookCollectorId, CollectorFn> = {
 
 export const COLLECTOR_DESCRIPTIONS: Record<PlaybookCollectorId, string> = {
   app_logs: "Warnings and errors from the application log in the window, de-duplicated with counts",
-  sessions: "Session counts by status, stalled sessions, success rate, branch push outcomes",
+  sessions: "Session counts by status, stalled (interrupted) sessions, executing sessions without a live process with their state, success rate, branch push outcomes",
   costs: "Claude spend by day, source and playbook",
   improvement_queue: "Open improvement tasks and their age",
   playbook_runs: "Latest run of every other playbook and unacknowledged attention items",

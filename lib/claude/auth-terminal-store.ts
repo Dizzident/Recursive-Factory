@@ -7,6 +7,9 @@ import {
   sanitizeClaudeTerminalDebugText,
   writeProjectClaudeOAuthToken
 } from "@/lib/claude/oauth-token-store";
+import { isolatedEnv, makePrivateHome, withoutLogins } from "@/lib/claude/one-shot-isolation";
+import type { PrivateHome } from "@/lib/claude/one-shot-isolation";
+import { recordProjectLogin } from "@/lib/claude/one-shot-login";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 
 const logger = getLogger("claude.auth-terminal");
@@ -77,6 +80,8 @@ interface AuthTerminalSessionRecord {
   history: AuthTerminalDebugEvent[];
   listeners: Set<(event: AuthTerminalEvent) => void>;
   projectHomeDir: string;
+  /** The command ran away from what agents can write, so the token it prints is recorded as saved by the app. */
+  isolated: boolean;
   uid: number;
   gid: number;
   oauthCaptureBuffer: string;
@@ -212,6 +217,7 @@ function captureOAuthToken(record: AuthTerminalSessionRecord, chunk: string): vo
       uid: record.uid,
       gid: record.gid
     });
+    if (record.isolated) recordProjectLogin(record.session.projectId, token);
   } catch (error) {
     // This runs in the terminal's output handler: a throw here would stop the app.
     logger.error("could not store the captured Claude login", {
@@ -360,6 +366,10 @@ function summarizeHistoryMetrics(history: AuthTerminalDebugEvent[]): AuthTermina
   return metrics;
 }
 
+function removeHome(home: PrivateHome | undefined, projectId: string): void {
+  home?.remove().catch((error: unknown) => logger.warn("the private folder of a Claude login was not removed", { projectId, error: serializeError(error) }));
+}
+
 export function createOrReuseAuthTerminalSession(input: CreateAuthTerminalSessionInput): {
   session: AuthTerminalSession;
   recovered: boolean;
@@ -392,15 +402,26 @@ export function createOrReuseAuthTerminalSession(input: CreateAuthTerminalSessio
   const terminalSessionId = randomUUID();
   const startedAt = nowIso();
   const commandArgs = resolveAuthCommandArgs();
-  const terminal = spawn("claude", commandArgs, {
-    name: "xterm-256color",
-    cols: Math.max(20, Math.floor(input.cols || 120)),
-    rows: Math.max(8, Math.floor(input.rows || 32)),
-    cwd: input.cwd,
-    env: input.env,
-    uid: input.uid,
-    gid: input.gid
-  });
+  // Signing in needs no login. `setup-token` prints its token and the app stores it, so it runs in a private home, where
+  // no settings or hooks of the project apply. Another configured command may store the login in its home itself, so it
+  // keeps the project's, and what it prints is not recorded (lib/claude/one-shot-login.ts).
+  const env = withoutLogins(input.env);
+  const home = commandArgs[0] === "setup-token" ? makePrivateHome(input) : undefined;
+  let terminal: IPty;
+  try {
+    terminal = spawn("claude", commandArgs, {
+      name: "xterm-256color",
+      cols: Math.max(20, Math.floor(input.cols || 120)),
+      rows: Math.max(8, Math.floor(input.rows || 32)),
+      cwd: home?.dir ?? input.cwd,
+      env: home ? isolatedEnv(env, home.dir) : env,
+      uid: input.uid,
+      gid: input.gid
+    });
+  } catch (error) {
+    removeHome(home, input.projectId);
+    throw error;
+  }
   const session: AuthTerminalSession = {
     terminalSessionId,
     userId: input.userId,
@@ -417,6 +438,7 @@ export function createOrReuseAuthTerminalSession(input: CreateAuthTerminalSessio
     history: [],
     listeners: new Set(),
     projectHomeDir: input.env.HOME || "",
+    isolated: Boolean(home),
     uid: input.uid,
     gid: input.gid,
     oauthCaptureBuffer: ""
@@ -435,6 +457,7 @@ export function createOrReuseAuthTerminalSession(input: CreateAuthTerminalSessio
   });
 
   terminal.onExit((event) => {
+    removeHome(home, input.projectId);
     markSessionEnded(record, "ended");
     appendHistory(record, "exit", `exitCode=${String(event.exitCode ?? null)} signal=${String(event.signal ?? "")}`);
     broadcast(record, {

@@ -331,7 +331,7 @@ export default async function AdminPage({
                 </form>
               </div>
               <p className="text-xs text-muted">
-                "Update agent host" stops new work and pauses every conversation at the end of its turn. Then run <code>scripts/deploy-agent-host.sh</code> on the server (it does
+                "Update agent host" stops new work and pauses each conversation that has a turn running, at the end of that turn; idle ones are left alone. Then run <code>scripts/deploy-agent-host.sh</code> on the server (it does
                 all the steps); paused conversations resume by themselves when the new host is up.
               </p>
             </section>

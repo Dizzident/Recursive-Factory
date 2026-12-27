@@ -43,37 +43,67 @@ Everything is stored as records in the generic `records` table through `lib/mock
 5. `lib/playbooks/output.ts` maps findings to side effects.
 
 Report schema: `{ summary, health: ok|degraded|failing, findings: [{ severity, title, detail, recommendation, kind }] }`
-with `kind` one of `attention | improvement | info`.
+with `kind` one of `attention | improvement | info` and `severity` one of `info | warning | critical`, for owner playbooks also
+`high` (stored as `warning` with `high: true`; "medium" is read as `warning`, and a severity that is missing or unknown is stored as
+`info` with `high: true`, so it counts as high for them).
 
 ### Checking the schemas against the real CLI
 
 ```
-npm run smoke:reviewer-schemas              # check only
-npm run smoke:reviewer-schemas -- --record  # also write the fixtures
+docker build -t recursive-factory:check .           # in a checkout of the version to check
+RF_SMOKE_IMAGE=recursive-factory:check bash scripts/smoke-in-container.sh  # everything, in a throwaway container: 9 calls
+npm run smoke:reviewer-schemas -- --isolation-only  # only what the app's one-shot calls load: 3 calls
+npm run smoke:reviewer-schemas                      # that, then the schemas: 9 calls
+npm run smoke:reviewer-schemas -- --record          # the same, and write the fixtures
 ```
 
 **This check is run by a person. Agent sessions must not run it**, with or without `--record`: it makes paid calls that
 are not in the app's cost ledger and that the autopilot budgets (`lib/autonomy/guards.ts`) do not limit. The host guards
-below do not stop a session. Sessions deny two command patterns for it (`DEFAULT_DISALLOWED_TOOLS`), which do not catch
+below do not stop a session. Sessions deny four command patterns for it (`DEFAULT_DISALLOWED_TOOLS`), which do not catch
 every way of running it, so the written rule stays.
+
+On the server, use the first form: the guards below refuse every account there that can list the app's data folder. Build
+the image under its own tag. Never build over `recursive-factory:local`: the running app and agent host use that tag, so
+the next time either is recreated it would run the version being checked. Without `RF_SMOKE_IMAGE` the script checks
+`recursive-factory:local` as it is; it refuses any image that does not hold the isolation code. It prints the cost, asks
+for the token (from `claude setup-token`; it is not shown) and starts a container from the image. The container gets no volume, `.env` file or port and is on
+Docker's default network, not the app's, so the app has no name there; what the server publishes on its network can
+still be reached. The token goes in through standard input only. Inside, the check runs as a new account with an empty
+home, under the same guards, and the container is removed at the end or on Ctrl-C.
 
 It is the only script that is given a Claude login outside the app. The script passes `CLAUDE_CODE_OAUTH_TOKEN` or
 `ANTHROPIC_API_KEY` only to the `claude` child process and never logs them or writes them to a file.
 
 Run it by hand after changing `lib/playbooks/schema.ts`, `doc-change.ts`, `joint-review.ts` or `verdict-schema.ts`, the
 Playbook Reviewer or Feedback Triage collectors, or after a Claude Code upgrade, and before switching on the Owners'
-review workflow. It is not part of `npm test` or CI: it needs a Claude login and costs money.
-It makes seven small Haiku calls (a probe, one per playbook and four for the owners' schemas) with made-up data, each
-capped at $0.05, so about $0.35
-at most (the CLI checks the cap between steps and can overshoot slightly). Claude gets no file, shell or web tool and no
-MCP server; the script stops unless `claude --help` lists the flags it needs and the CLI's own init event confirms this.
-The answers must pass `parsePlaybookReport` with no entry dropped. It checks schema shapes, not tool use or whether a
-full-size prompt fits the production budget.
+review workflow. Run it, or `--isolation-only`, after changing `lib/claude/one-shot.ts` or
+`lib/claude/one-shot-isolation.ts` too. It is not part of `npm test` or CI: it needs a Claude login in the environment
+(`CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`) and costs money. It prints the cost first: 9 small Haiku calls with
+made-up data, each capped at $0.05, so about $0.45 at most, or 3 calls and $0.15 with `--isolation-only` (the CLI checks
+the cap between steps and can overshoot slightly).
+
+Before any paid call it stops unless `claude --help` lists the options the app uses that it documents, and unless the
+installed binary contains the names of the variables and settings that the CLI would ignore without a word (that they are
+there does not show that they work). Then come three isolation calls (`lib/claude/isolation-smoke.ts`) with production's
+arguments, environment and private home: one without tools in an empty folder, the same call in a folder with planted
+settings, hooks, MCP server, skill, agent, command, `AGENTS.md` and git config, and one with the read tools and an added
+folder (`--add-dir`), where `CLAUDE.md` is planted. In the container the account's own home is planted too. Whether an
+instruction file was loaded is read from the size of the prompt that the CLI reports, compared with the empty folder;
+what a tool could read, from the results it reports. Neither rests on what the model says. Each check has its own line,
+and the first call with a failed check is the last isolation call. A line that begins with `NOT CONFIRMED` was not
+checked, and the run then ends with an error, as for a failure: outside the container the account's own home always is
+one. They do not cover: settings an administrator installs, plugins, a short
+text loaded without the model naming it (under about 500 tokens, or 8,000 in the call with tools), or later versions of
+the CLI. The remaining six calls, one per playbook and
+four for the owners' schemas, get no file, shell or web tool and no MCP server, which the CLI's init event must confirm.
+Their answers must pass the app's parser with no entry dropped. They check schema shapes, not whether a full-size prompt
+fits the production budget.
 
 It refuses to start, with no override, when: it runs as root; `/srv/recursive-factory/data`, `/srv/recursive-factory/logs`
 or `/run/secrets` can be listed or traversed; `SESSION_SECRET`, `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_SECRET`,
 `GITHUB_TOKEN` or `GH_TOKEN` is set; the repository's `.env` or `/proc/1/environ` can be opened; or a check fails
-unexpectedly. The Claude CLI receives only `HOME`, `PATH`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`.
+unexpectedly. The Claude CLI receives only `PATH`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_API_KEY`, and the home and
+variables every one-shot gets (`isolatedEnv`, `lib/claude/one-shot-isolation.ts`), not your own home.
 
 `--record` writes `result-reviewer-report.json` and `result-triage-report.json` in `tests/fixtures/claude-cli/`, only
 when every case passed. Only the final result object is kept. Account, organization, email, user id, billing and
@@ -90,7 +120,7 @@ token counter added by a CLI upgrade is refused until it is added to `USAGE_COUN
 - Only a person can raise what a playbook costs: the operator or a delegate cannot create one with a budget, turns, time or schedule above its template's (without a template, above what the form for a new one starts with), raise these on an existing one, also by restoring a version, or make a playbook an owner, or give an owner its first documents, while its limits are above that default (`createPlaybook`, `updatePlaybook`).
 - Only a person can change a model or effort (`setRoleModel`, `createPlaybook` and `updatePlaybook` in `lib/mock-db.ts`), and a proposal that changes one is never applied automatically (`proposalRaisesSpend`). `approveProposal` (`lib/playbooks/proposals.ts`) checks this again: it applies such a change, or a higher budget or a more frequent schedule, only when its caller says that somebody answered, and that account is a person's. An edit made in code without naming an author is not refused; its version says "system".
 - When Claude refuses the planner's or builder's model, the run fails with a message that names the setting, an attention item is raised, and that role starts nothing until a person saves the setting again. Nothing is counted against tasks or sessions. A refused session's process is stopped and resumed after the save. A playbook's run fails with the same message, and the usual failure limit applies. The app passes no fallback model.
-- The refusal is recognised by its text (`modelRefusal`, `lib/claude/models.ts`); text that is not recognised is an ordinary failure. What a one-shot run (a plan or a playbook run) wrote when it crashed counts only when it names the asked model or "selected model". When the text points at a settings file (`availableModels`, `modelOverrides`), which an agent can write in its working folder, the message says so and one run fails alone: a session is marked failed, a plan or playbook run is an ordinary failure. After two such planner runs in a row, or two different sessions in a row, the cause is likely one that every run reads (a merged file, or a refusal worded like one), so the role is held with that message until a person saves the setting again (`noteRoleSettingsRefused`, `lib/role-models.ts`). The session that caused the hold is kept and goes on then. A run that worked starts the count again if it started after the last failure.
+- The refusal is recognised by its text (`modelRefusal`, `lib/claude/models.ts`); text that is not recognised is an ordinary failure. What a one-shot run (a plan or a playbook run) wrote when it crashed counts only when it names the asked model or "selected model". When the text points at a settings file (`availableModels`, `modelOverrides`), which an agent can write in its working folder (a one-shot is told to ignore those there, a session reads them), the message says so and one run fails alone: a session is marked failed, a plan or playbook run is an ordinary failure. After two such planner runs in a row, or two different sessions in a row, the cause is likely one that every run reads (a merged file, or a refusal worded like one), so the role is held with that message until a person saves the setting again (`noteRoleSettingsRefused`, `lib/role-models.ts`). The session that caused the hold is kept and goes on then. A run that worked starts the count again if it started after the last failure.
 - The session page and the cost ledger record what each run was started with. A plan also records the model Claude Code reports, the one that cost most when there were several, also when nothing is set. If it reports another model than the one asked for, the session page says so.
 - An agent host from before this setting would drop it unseen, so no session with a model or effort is started on one: sessions wait, without a counted failure, until the host is updated ([AGENT_HOST.md](AGENT_HOST.md)).
 - A plan may take 50 turns, 10 minutes and $5 (`PLAN_MAX_TURNS`, `PLAN_TIMEOUT_MS`, `PLAN_MAX_BUDGET_USD`); one that reaches the $5 or the 50 turns ends without a plan and says so and what it cost. It is not tried again at the same size: several tasks go back to the queue to be planned one by one, and for a single task a person is asked at once (`afterPlanCap`, `lib/autonomy/dispatcher.ts`). A manual plan that reached it is proposed again only by a person. Claude Code checks the cap between steps, so it can go slightly over. Building has no cap: when a session has cost $40, plans made for it included, a notice is raised once for that session, and nothing is stopped (`SESSION_COST_NOTICE_USD`, `lib/claude/runtime-session-service.ts`).
@@ -114,7 +144,8 @@ docker compose exec -T app node dist/replay-owner-reviews.js --delete     # remo
   Records written after the review (thread messages, plan approvals, rule proposals) are left out.
 - **What it changes**: the app's ledger gets one row per run with the source `review_replay`; they count towards the
   project's Claude budget. Nothing else in the app's database or repository is written. The reviewer has the usual
-  read-only tools, plus `--restricted` and `--strict-mcp-config`, which the original runs did not have.
+  read-only tools and the isolation every one-shot has now (`lib/claude/one-shot-isolation.ts`); runs from before
+  2026-12-26 loaded the project's settings and instruction files.
 - **What it spends**: at most `--ceiling-usd` (40) over all batches and `--per-run-usd` (1.50) a run. A run starts only
   when its whole cap still fits; the CLI checks the cap between turns, so the last run can go slightly over. A run whose
   cost is not known (a timeout, a stop) counts as its whole cap and has no ledger row.
@@ -158,6 +189,9 @@ orphaned by a restart are failed at boot.
 - `improvement` findings become queued improvement tasks (the same records the reflection path creates; source session
   `playbook-run:<runId>`), de-duplicated by title against open tasks (queued, testing, approved) of the project. The
   orchestrator's improvement findings are advice about the queue and stay in its report instead of becoming tasks.
+  Owner playbooks' runs that nobody started by hand share 5 new tasks a day per project (`RF_OWNER_TASKS_PER_DAY`);
+  that number never keeps a high or critical finding from its task, and what a limit leaves out is offered to the owner's next
+  runs until one that finished has judged it, however long that takes (`architecture/flows.md`).
 - `info` findings stay in the stored report.
 - The orchestrator always yields exactly one `Daily digest — YYYY-MM-DD` item: the agent's digest finding when present,
   otherwise a generated one from the summary and health.
@@ -172,7 +206,7 @@ characters with a visible truncation marker. The output is available as `{{colle
 | Collector | Content |
 | --- | --- |
 | `app_logs` | warn/error entries of the last N hours from `RF_LOG_DIR` files, de-duplicated by message with counts, first/last seen, most frequent first |
-| `sessions` | counts by status, stalled sessions (`hasLiveRuntimeForAppSession`), success rate, branch push outcomes. Plans closed without work (rejected, sent back for replanning, released after interrupted planning, or closed by the v11 upgrade, and not put back to work since; or closed with a `closedReason` because it gave way or was split) are counted as `closed_without_work`, not `failed`, and left out of the success rate. "Put back to work" means a later move to `completed` or `failed`, which queues a reflection; an agent conversation alone, which opening the session's page connects, does not count |
+| `sessions` | counts by status, executing sessions with no live process, each labelled interrupted, held by the agent host, or went quiet moments ago, and those idle after a successful turn listed separately, longest wait first, with the time since that turn ended; only interrupted ones count as stalled, by the same function recovery uses (`executingSessionState`, `lib/autonomy/interruption.ts`), success rate, branch push outcomes. Plans closed without work (rejected, sent back for replanning, released after interrupted planning, or closed by the v11 upgrade, and not put back to work since; or closed with a `closedReason` because it gave way or was split) are counted as `closed_without_work`, not `failed`, and left out of the success rate. "Put back to work" means a later move to `completed` or `failed`, which queues a reflection; an agent conversation alone, which opening the session's page connects, does not count |
 | `costs` | Claude spend in the window from the cost ledger, per day, source and playbook |
 | `improvement_queue` | open improvement tasks (queued, testing, approved), oldest first, with age |
 | `playbook_runs` | latest run of every other playbook of the project and unacknowledged attention items |
@@ -206,7 +240,7 @@ Other variables: `{{now}}`, `{{project_name}}`, `{{window_hours}}`, `{{input}}`.
 
 Spend is recorded as `claude_usage` records: every one-shot run (plans, investigations, reflections, playbooks) books
 its cost when it ends, including partial cost of stopped runs; execution sessions book the CLI's cumulative cost per
-runtime session. Spend from before the ledger existed is unknown, not zero.
+runtime session. The assistant trial's calls (`lib/delegate`) have the source `delegate`. Spend from before the ledger existed is unknown, not zero.
 
 ## Scheduling
 

@@ -5,7 +5,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
-import { buildSessionBrief, dispatchProject, groupTasks, planSentBackTasksAlone } from "@/lib/autonomy/dispatcher";
+import { answerDecision, canAnswerDecision } from "@/lib/autonomy/decisions";
+import { buildSessionBrief, dispatchApprovedTasks, dispatchProject, getWaitingBatches, launchBatch, groupTasks, planSentBackTasksAlone } from "@/lib/autonomy/dispatcher";
+import { waitsForEarlierSlice } from "@/lib/autonomy/slice-order";
 import { MAX_SLICES, createDesignSlices, designSummary, isDesignFirst, parseSlices, readAddedDesignRecords, type ReadDesignRecords } from "@/lib/autonomy/design-first";
 import {
   createImprovementTaskFromPlaybook,
@@ -19,6 +21,8 @@ import {
   setProjectMaxParallelSessions,
   transitionSessionStatus
 } from "@/lib/mock-db";
+import { textsOf } from "@/lib/autonomy/start-approval";
+import { getDb } from "@/lib/db/connection";
 import * as mockDb from "@/lib/mock-db";
 import { detectHardStops } from "@/lib/autonomy/policy";
 import { askWords } from "@/lib/playbooks/ask-words";
@@ -102,6 +106,316 @@ beforeEach(() => {
 
 afterEach(() => {
   removeTempDirs();
+});
+
+describe("the order of a design's slices", () => {
+  const plan = vi.fn(async () => ({ ok: true, text: JSON.stringify({ summary: "s", steps: ["Do it"], newRepositories: [], filesToModify: 1, changedPaths: ["lib/a.ts"], testSuites: 1, assumptions: [] }) }) as never);
+  const deps = { planRunner: plan, startAgent: vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs", alreadyRunning: false })) };
+  const isStarted = (id: string) => Boolean(getImprovementTask(id)!.dispatchSessionId);
+
+  function threeSlices() {
+    clearBusyProject();
+    setPolicy("autonomous");
+    setProjectMaxParallelSessions(PROJECT, 6);
+    const { task: design } = acceptedDesign();
+    const content = "# D\n\n## Slices\n### Slice 1: One\nChange lib/one/a.ts.\n### Slice 2: Two\nChange lib/two/b.ts.\n### Slice 3: Three\nChange lib/three/c.ts.\n";
+    createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content }]) });
+    plan.mockClear();
+    return slicesOf(design.id).map((slice) => slice.id);
+  }
+  /** The slice's session, accepted, and merged when said so. */
+  function accept(id: string, merged: boolean) {
+    const session = executingSession();
+    transitionSessionStatus(session.id, "completed");
+    patchImprovementTask(id, { status: "deployed", dispatchSessionId: session.id });
+    patchSession(session.id, { integrationState: { ...mergedState(), status: merged ? "merged" : "queued" } });
+    return session.id;
+  }
+
+  it("starts slice 1 only, although slots are free and the slices change different files", async () => {
+    const [one, two, three] = threeSlices();
+    await dispatchProject(PROJECT, deps);
+    expect([one, two, three].map(isStarted)).toEqual([true, false, false]);
+    expect(getImprovementTask(two)).toMatchObject({ status: "queued" });
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toContain(`Waiting for slice 1 of the same design (${one})`);
+    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ status: "waiting", code: "earlier_slice" });
+    expect(getWaitingBatches(PROJECT).map((batch) => batch.taskIds)).toEqual([[two], [three]]);
+  });
+
+  it("asks no question about a slice whose turn has not come", async () => {
+    const [one, two] = threeSlices();
+    accept(one, false);
+    setPolicy("guided");
+    expect(await dispatchProject(PROJECT, deps)).toMatchObject({ status: "waiting", code: "earlier_slice" });
+    expect(listAttentionItems({ status: "open" }).filter((item) => item.decision?.action.type === "dispatch_tasks" && item.decision.action.taskIds.includes(two))).toEqual([]);
+  });
+
+  it("starts slice 2 when slice 1 is merged, not when it is only accepted, and slice 3 not yet", async () => {
+    const [one, two, three] = threeSlices();
+    const session = accept(one, false);
+    await dispatchProject(PROJECT, deps);
+    expect(isStarted(two)).toBe(false);
+    patchSession(session, { integrationState: mergedState() });
+    await dispatchProject(PROJECT, deps);
+    expect([two, three].map(isStarted)).toEqual([true, false]);
+  });
+
+  it("does not start slice 3 on a merged slice 2 while slice 1 is open", () => {
+    const [, two, three] = threeSlices();
+    accept(two, true);
+    expect(waitsForEarlierSlice(getImprovementTask(three)!)).toContain("slice 1");
+  });
+
+  it("keeps a slice waiting on every other way to start it, and keeps the answer", async () => {
+    const [one, two] = threeSlices();
+    patchImprovementTask(one, { status: "queued", holdUntil: "2999-01-01T00:00:00.000Z" });
+    const other = createImprovementTaskFromPlaybook({ projectId: PROJECT, sourceSessionId: "s-origin", title: "Something else", detail: "d", recommendation: "Change lib/else/a.ts" })!;
+    expect(await launchBatch(PROJECT, [getImprovementTask(two)!], deps)).toMatchObject({ status: "waiting", code: "earlier_slice" });
+    const answer = { texts: textsOf([getImprovementTask(two)!]), by: "person" as const };
+    expect(await dispatchApprovedTasks([two], deps, answer)).toMatchObject({ status: "waiting", code: "earlier_slice" });
+    expect(getImprovementTask(two)!.startApproval).toMatchObject({ by: "person", unused: true });
+    expect(await dispatchApprovedTasks([two, other.id], deps, { by: "person" })).toMatchObject({ status: "dispatched", taskIds: [other.id] });
+    expect(isStarted(two)).toBe(false);
+  });
+
+  it("waits for a closed or missing earlier slice, and goes on after one a person marked deployed", () => {
+    const [one, two, three] = threeSlices();
+    mockDb.updateImprovementTaskStatus(one, "rejected");
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeTruthy();
+    patchImprovementTask(one, { status: "deployed" });
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeUndefined();
+    expect(waitsForEarlierSlice({ ...getImprovementTask(three)!, design: { ...getImprovementTask(three)!.design!, slice: 5 } })).toContain("slice 2");
+    expect(waitsForEarlierSlice({ ...getImprovementTask(two)!, design: { ...getImprovementTask(two)!.design!, fromTaskId: "it-none" } })).toContain("has no task");
+  });
+
+  it("takes accepted work as done where the project has no integration branch", () => {
+    const [one, two] = threeSlices();
+    const session = accept(one, false);
+    patchSession(session, { integrationState: undefined });
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeTruthy();
+    setProjectMaxParallelSessions(PROJECT, 1);
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeUndefined();
+  });
+
+  it("counts neither a merged task nor a slice of another project", () => {
+    const [one, two] = threeSlices();
+    const elsewhere = mockDb.listProjectsForUser("u-admin").find((project) => project.id !== PROJECT)!;
+    const theirs = createImprovementTaskFromPlaybook({ projectId: elsewhere.id, sourceSessionId: "s-origin", title: "Theirs", detail: "d", recommendation: "r" })!;
+    patchImprovementTask(theirs.id, { status: "deployed", design: { ...getImprovementTask(one)!.design! } });
+    expect(waitsForEarlierSlice(getImprovementTask(theirs.id)!)).toBeUndefined();
+    patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: theirs.id });
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toContain("slice 1");
+    // The same task in this project does count.
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.projectId', ?) WHERE id = ?").run(PROJECT, theirs.id);
+    expect(waitsForEarlierSlice(getImprovementTask(two)!)).toBeUndefined();
+  });
+
+  it("does not touch other tasks", () => {
+    expect(waitsForEarlierSlice(task())).toBeUndefined();
+  });
+
+  describe("behind a slice that will not be merged", () => {
+    const user = { id: "u-admin" };
+    const questions = (status?: "open" | "answered") =>
+      listAttentionItems({ projectIds: [PROJECT], ...(status ? { status } : {}) }).filter((item) => item.decision?.action.type === "record_only" && item.decision.action.topic === "earlier_slice");
+    const other = (name: string) => createImprovementTaskFromPlaybook({ projectId: PROJECT, sourceSessionId: "s-origin", title: name, detail: "d", recommendation: `Change lib/${name}/a.ts` })!;
+    const reject = (id: string) => mockDb.updateImprovementTaskStatus(id, "rejected")!.id;
+    const waits = (id: string) => Boolean(waitsForEarlierSlice(getImprovementTask(id)!));
+    const later = { holdUntil: "2999-01-01T00:00:00.000Z" };
+
+    /** Every way slice 1 can be lost, with what the question says about it. */
+    const LOST: Array<[string, (one: string, two: string) => unknown, string]> = [
+      ["rejected", (one) => reject(one), "was closed without being built"],
+      ["dropped by a person's answer", (one) => patchImprovementTask(one, { dispatchState: "declined" }), "was turned down"],
+      ["merged into a task that was rejected", (one) => patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: reject(other("survivor").id) }), "was closed in favour of"],
+      ["merged into a task that is gone", (one) => patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: "it-none" }), "it-none, which is gone"],
+      ["merged into itself", (one) => patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: one }), "merged into itself"],
+      ["merged into a slice that waits for it", (one, two) => patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: two }), "a later slice that waits for it"],
+      ["closed as fixed by a task that was rejected", (one) => patchImprovementTask(one, { status: "rejected", closedAsFixedByTaskId: reject(other("fix").id) }), "was closed in favour of"],
+      ["marked deployed by a person after its session was deleted", (one) => (patchImprovementTask(one, { status: "testing", dispatchSessionId: "s-gone" }), mockDb.applyPipelineDecision(one, "deployed")), "has no session record any more"],
+      ["accepted in a project that ran one session at a time and now runs more", (one) => patchSession(accept(one, false), { integrationState: undefined }), "the app did not merge its work"],
+      ["kept out of the merged code by a person", (one) => patchSession(accept(one, false), { integrationState: { ...mergedState(), status: "escalated", reacceptanceRequired: true } }), "is kept out of the merged code"],
+      ["left behind by a failed session", (one) => patchImprovementTask(one, { status: "testing", dispatchSessionId: transitionSessionStatus(executingSession().id, "failed")!.id }), "ended without its work being accepted"]
+    ];
+
+    it.each(LOST)("%s: asks one question, while other work goes on, and starts nothing", async (_name, lose, said) => {
+      const [one, two, three] = threeSlices();
+      lose(one, two);
+      for (const name of ["first", "second", "third"]) {
+        const free = other(name);
+        expect(await dispatchProject(PROJECT, deps)).toMatchObject({ code: "dispatched" });
+        expect(isStarted(free.id)).toBe(true);
+      }
+      expect([two, three].map(isStarted)).toEqual([false, false]);
+      expect(questions()).toHaveLength(1);
+      const [item] = questions("open");
+      expect(item.decision!.options.map((option) => option.id)).toEqual(["go_on", "drop"]);
+      expect(item.detail).toContain(`Slice 1: ${one} `);
+      expect(item.detail).toContain(said);
+      expect(item.detail).toContain(`- ${two}: `);
+      expect(item.detail).toContain(`- ${three}: `);
+      expect(waitsForEarlierSlice(getImprovementTask(two)!)).toContain("An open question asks");
+    });
+
+    it.each([
+      ["is merged", (survivor: string) => accept(survivor, true), false],
+      ["was marked deployed by a person without a session", (survivor: string) => patchImprovementTask(survivor, { status: "deployed" }), false],
+      ["is only accepted", (survivor: string) => accept(survivor, false), true],
+      ["is still queued", (survivor: string) => patchImprovementTask(survivor, later), true]
+    ])("follows a slice that was merged into another task: that task %s", async (_name, act, stillWaits) => {
+      const [one, two, three] = threeSlices();
+      const [middle, survivor] = [other("middle"), other("survivor")];
+      patchImprovementTask(one, { status: "rejected", mergedIntoTaskId: middle.id });
+      patchImprovementTask(middle.id, { status: "rejected", closedAsFixedByTaskId: survivor.id });
+      act(survivor.id);
+      expect(waits(two)).toBe(stillWaits);
+      await dispatchProject(PROJECT, deps);
+      expect([two, three].map(isStarted)).toEqual([!stillWaits, false]);
+      expect(questions()).toEqual([]);
+    });
+
+    it("names a slice that has no task, and asks nothing while the earlier slices are still to be built", async () => {
+      const [one, two, three] = threeSlices();
+      patchImprovementTask(one, later);
+      await dispatchProject(PROJECT, deps);
+      expect(questions()).toEqual([]);
+      patchImprovementTask(two, { ...later, design: { ...getImprovementTask(two)!.design!, slice: 1 } });
+      await dispatchProject(PROJECT, deps);
+      expect(questions().map((item) => item.detail)).toEqual([expect.stringContaining("Slice 2: it has no task.")]);
+      expect(isStarted(three)).toBe(false);
+    });
+
+    it("asks about a slice that could not be queued because an open task has its title, as the inbox item says", async () => {
+      clearBusyProject();
+      setPolicy("autonomous");
+      setProjectMaxParallelSessions(PROJECT, 6);
+      const { task: design } = acceptedDesign();
+      patchImprovementTask(other(`${design.description} (slice 2: Two)`).id, later);
+      const content = "# D\n\n## Slices\n### Slice 1: One\nChange lib/one/a.ts.\n### Slice 2: Two\nChange lib/two/b.ts.\n### Slice 3: Three\nChange lib/three/c.ts.\n";
+      createDesignSlices(PROJECT, { read: reader([{ path: RECORD_FILE, content }]) });
+      const [one, three] = slicesOf(design.id).map((slice) => slice.id);
+      expect(getImprovementTask(three)!.design!.slice).toBe(3);
+      const notice = listAttentionItems({ projectIds: [PROJECT] }).find((item) => item.title.startsWith(`Design for ${design.id}: `))!;
+      expect(notice.recommendation).toContain("the app asks whether to go on without it");
+      accept(one, true);
+      await dispatchProject(PROJECT, deps);
+      expect(isStarted(three)).toBe(false);
+      expect(questions("open").map((item) => item.detail)).toEqual([expect.stringContaining("Slice 2: it has no task.")]);
+    });
+
+    it("goes on without the lost slice only: the later ones keep their order, and the policy still asks", async () => {
+      const [one, two, three] = threeSlices();
+      reject(one);
+      setPolicy("guided");
+      await dispatchProject(PROJECT, deps);
+      expect(await answerDecision({ itemId: questions("open")[0].id, user, optionId: "go_on" })).toMatchObject({ ok: true, outcome: expect.stringContaining("Going on without slice 1") });
+      expect([waits(two), waits(three)]).toEqual([false, true]);
+      expect(getImprovementTask(two)!.startApproval).toBeUndefined();
+      await dispatchProject(PROJECT, deps);
+      expect([two, three].map(isStarted)).toEqual([false, false]);
+      expect(listAttentionItems({ status: "open" }).some((item) => item.decision?.action.type === "dispatch_tasks" && item.decision.action.taskIds.includes(two))).toBe(true);
+      expect(questions()).toHaveLength(1);
+      setPolicy("autonomous");
+      await dispatchProject(PROJECT, deps);
+      expect([two, three].map(isStarted)).toEqual([true, false]);
+      const brief = getSessionById(getImprovementTask(two)!.dispatchSessionId!)!.initialPrompt;
+      expect(brief).toContain(`Not merged: slice 1 (${one} was closed without being built).`);
+      expect(brief).not.toContain("Earlier slices are merged.");
+    });
+
+    it("tells the planner of a slice with nothing left out that the earlier ones are merged", async () => {
+      const [one] = threeSlices();
+      await dispatchProject(PROJECT, deps);
+      const brief = getSessionById(getImprovementTask(one)!.dispatchSessionId!)!.initialPrompt;
+      expect(brief).toContain("Earlier slices are merged.");
+      expect(brief).not.toContain("Not merged:");
+    });
+
+    it("drops the slices that wait, and nothing else", async () => {
+      const [one, two, three] = threeSlices();
+      const free = other("free");
+      patchImprovementTask(free.id, later);
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      await answerDecision({ itemId: questions("open")[0].id, user, optionId: "drop" });
+      expect([two, three, free.id].map((id) => getImprovementTask(id)!.status)).toEqual(["rejected", "rejected", "queued"]);
+      await dispatchProject(PROJECT, deps);
+      expect(questions("open")).toEqual([]);
+    });
+
+    it.each(["go_on", "drop"])("does nothing with the answer %s once the slice is lost in another way", async (optionId) => {
+      const [one, two] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      patchImprovementTask(one, { mergedIntoTaskId: "it-none" });
+      expect(await answerDecision({ itemId: questions("open")[0].id, user, optionId })).toMatchObject({ outcome: expect.stringContaining("nothing changed") });
+      expect(getImprovementTask(two)!.status).toBe("queued");
+      expect(waits(two)).toBe(true);
+    });
+
+    it("counts a go-ahead for the slice and the state it was given for only", async () => {
+      const [one, two, three] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      await answerDecision({ itemId: questions("open")[0].id, user, optionId: "go_on" });
+      expect(waits(two)).toBe(false);
+      // Before any pass has looked again.
+      patchImprovementTask(one, { mergedIntoTaskId: "it-none" });
+      expect(waits(two)).toBe(true);
+      // Slices 1 and 2 without a task are lost for the same reason; only the first was given up.
+      for (const id of [one, two]) patchImprovementTask(id, { design: { ...getImprovementTask(id)!.design!, slice: 9 } });
+      patchImprovementTask(three, { design: { ...getImprovementTask(three)!.design!, goOnWithout: [{ slice: 1, why: "it has no task" }] } });
+      expect(waitsForEarlierSlice(getImprovementTask(three)!)).toContain("slice 2");
+    });
+
+    it("drops no slice that was started or turned down since the question", async () => {
+      const [one, two, three] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      const session = executingSession().id;
+      patchImprovementTask(two, { status: "testing", dispatchSessionId: session });
+      expect(await answerDecision({ itemId: questions("open")[0].id, user, optionId: "drop" })).toMatchObject({ outcome: `Dropped: ${three}.` });
+      expect(getImprovementTask(two)!.status).toBe("testing");
+    });
+
+    it("withdraws the question once the slice is queued again, and forgets a go-ahead given before that", async () => {
+      const [one, two] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      await answerDecision({ itemId: questions("open")[0].id, user, optionId: "go_on" });
+      expect(waits(two)).toBe(false);
+      mockDb.updateImprovementTaskStatus(one, "queued");
+      patchImprovementTask(one, later);
+      expect(waits(two)).toBe(true);
+      await dispatchProject(PROJECT, deps);
+      expect(isStarted(two)).toBe(false);
+      reject(one);
+      expect(waits(two)).toBe(true);
+      // Later than an answer takes to be carried out.
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 10 * 60_000 });
+      try {
+        await dispatchProject(PROJECT, deps);
+        expect(questions("open")).toHaveLength(1);
+        mockDb.updateImprovementTaskStatus(one, "queued");
+        await dispatchProject(PROJECT, deps);
+        expect(questions("open")).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("is answered by who may change the queue, as closing a task is", async () => {
+      const [one, two] = threeSlices();
+      reject(one);
+      await dispatchProject(PROJECT, deps);
+      const [item] = questions("open");
+      const member = mockDb.listUsers().find((entry) => entry.role === "standard" && entry.active && mockDb.hasProjectAccess(entry.id, PROJECT))!;
+      expect(canAnswerDecision(member, item)).toBe(false);
+      expect(await answerDecision({ itemId: item.id, user: member, optionId: "go_on" })).toEqual({ ok: false, error: "forbidden" });
+      expect(waits(two)).toBe(true);
+      expect(canAnswerDecision(user, item)).toBe(true);
+    });
+  });
 });
 
 describe("parseSlices", () => {
@@ -756,6 +1070,25 @@ describe("an accepted design that the app does not merge", () => {
     createDesignSlices(PROJECT, { read: reader([]) });
     expect(items()).toEqual([]);
     expect(getImprovementTask(design.id)!.designSlices).toBeUndefined();
+  });
+
+  it.each([
+    ["because a person stated a merge by hand", { mergedByHand: { commit: MERGED, integration: MERGED, statedByUserId: "u-admin", statedAt: "", decisionId: "d" } }, "A person stated that it was merged by hand"],
+    ["because nothing was left to combine", {}, "was in the merged code already"]
+  ])("raises it once for a design that counts as merged without a merge commit, %s", (_name, extra, why) => {
+    const { design, session } = accept(2);
+    patchSession(session.id, { integrationState: { ...mergedState(), mergedCommit: undefined, ...extra } });
+    const read = reader([{ path: RECORD_FILE, content: RECORD }]);
+    createDesignSlices(PROJECT, { read });
+    createDesignSlices(PROJECT, { read });
+    expect(read.calls).toEqual([]);
+    expect(slicesOf(design.id)).toEqual([]);
+    expect(items()).toHaveLength(1);
+    expect(items()[0].seenCount ?? 1).toBe(1);
+    expect(items()[0].detail).toContain(why);
+    expect(items()[0].recommendation).toContain("check that the design record is in the merged code. Then start a new session");
+    expect(items()[0].recommendation).not.toContain("merge its branch");
+    expect(designSummary(design.id)).toContain("counts as merged");
   });
 
   it("raises nothing while the session is still working", () => {

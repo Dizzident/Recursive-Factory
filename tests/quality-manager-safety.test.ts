@@ -8,10 +8,13 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import { launchBatch } from "@/lib/autonomy/dispatcher";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
+import { questionNeedsPerson } from "@/lib/autonomy/who-accepted";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { createImprovementTaskFromPlaybook, deletePlaybook, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listPlaybooks } from "@/lib/mock-db";
+import { everyReason } from "@/lib/playbooks/owner-review";
 import { parseQualityVerdict } from "@/lib/playbooks/owner-run";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
+import type { ReviewPoint } from "@/lib/types";
 import { JUDGED, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
 import { makeFactoryProject } from "./playbooks-helpers";
 import { approve, changes, ownerVerdicts } from "./workflows-helpers";
@@ -23,7 +26,27 @@ const EVIDENCE = { file: "lib/format.ts", line: 12, input: "an empty string", pr
 const verdict = (decision: string, findings?: unknown, extra: Record<string, unknown> = {}) =>
   parseQualityVerdict(JSON.stringify({ decision, summary: "Reviewed.", findings, ...extra }));
 
+describe("what it lists as made weaker", () => {
+  const question = { kind: "ordinary", loosenings: [{ what: "The limit is gone.", harmless: false, reason: "" }], hardStops: [] };
+  it.each<[string, unknown, string, boolean]>([
+    ["approve", undefined, "approve", true],
+    ["request_changes", [EVIDENCE], "request_changes", true],
+    ["request_changes", [], "escalate", false]
+  ])("is read beside %s", (decision, findings, becomes, ordinary) => {
+    expect(verdict(decision, findings, { question })!.verdict).toMatchObject({ decision: becomes, question: { ordinary, loosening: "some" } });
+    expect(verdict(decision, findings)!.verdict).not.toHaveProperty("question");
+  });
+});
+
 describe("evidence", () => {
+  it.each([[102, 12], [101, 100]])("says how many of %s findings the app did not read", (count, readable) => {
+    const findings = Array.from({ length: count }, (_, at) => (at < readable ? { ...EVIDENCE, line: at + 1 } : at < 100 ? null : EVIDENCE));
+    const result = verdict("request_changes", findings)!.verdict as { reasons: string[]; moreReasons?: string[] };
+    const all = everyReason(result);
+    expect(all).toHaveLength(readable + 1);
+    expect(all.at(-1)).toContain(`${count - 100} more findings were not read`);
+  });
+
   it.each([
     ["no findings field", undefined],
     ["an empty list", []],
@@ -122,6 +145,23 @@ describe("finished work", () => {
     expect(result).toMatchObject({ action: "asked" });
     expect(startAgent).not.toHaveBeenCalled();
     expect(getSessionById(session.id)?.status).not.toBe("completed");
+  });
+
+  it.each<[string, unknown[]]>([
+    ["no finding", []],
+    ["a finding without a fix", [{ ...EVIDENCE, fix: undefined }]]
+  ])("needs a person for a request for changes with %s, also when it calls that an ordinary question", async (_name, findings) => {
+    keepOnly("quality-manager-owner");
+    const question = { kind: "ordinary", loosenings: [], hardStops: [] };
+    const waitingFor = async (verdict: object) => {
+      const { session, result } = await finish(["lib/format.ts"], { quality: () => verdict as Verdict });
+      expect(result).toMatchObject({ action: "asked" });
+      const item = asked().find((entry) => (entry.decision!.action as { sessionId?: string }).sessionId === session.id)!;
+      return { needsPerson: questionNeedsPerson(item.decision), points: (item.decision!.action as { points: ReviewPoint[] }).points.map(({ kind, calledOrdinary }) => ({ kind, calledOrdinary })) };
+    };
+    expect(await waitingFor({ decision: "request_changes", summary: "It looks fragile.", findings, question })).toEqual({ needsPerson: true, points: [{ kind: "escalate", calledOrdinary: undefined }] });
+    // The same answer as a question of its own is the operator's to answer.
+    expect(await waitingFor({ decision: "escalate", summary: "Either name works.", recommendation: "Keep it.", question })).toEqual({ needsPerson: false, points: [{ kind: "escalate", calledOrdinary: true }] });
   });
 
   it.each([

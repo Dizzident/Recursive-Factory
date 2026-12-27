@@ -33,6 +33,7 @@ import { answerDecisionItem, setSessionPlan } from "@/lib/mock-db";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { makeTempDir } from "./temp";
 import { JUDGED, PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy, shownDiffs } from "./autonomy-helpers";
+import { ORDINARY } from "./workflows-helpers";
 import { REVIEW_RULE_INSTRUCTION } from "@/lib/integration-state";
 
 const hasScript = () => true;
@@ -160,7 +161,7 @@ describe("owner review gate on finished work", () => {
       ruleId: "plan_approval",
       action: { type: "approve_plan", sessionId: session.id }
     });
-    answerDecisionItem(item.id, { optionId: "approve", text: "APPROVER-NOTE: keep it narrow.", answeredByUserId: "u-admin", answeredAt: "2026-12-22T18:48:00.000Z" });
+    answerDecisionItem(item.id, { optionId: "approve", text: "APPROVER-NOTE: keep it narrow.", answeredByUserId: "u-admin", answeredAt: "2026-12-27T18:48:00.000Z" });
     expect(personPlanDecisions(session).join("\n")).toContain("APPROVER-NOTE");
     const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "r", alreadyRunning: false }));
     await evaluateFinishedSession(session.id, {
@@ -319,7 +320,7 @@ describe("the change-log follow-up", () => {
         ruleId: "hard_stop:credentials",
         action: { type: actionType, sessionId }
       });
-      if (optionId) answerDecisionItem(item.id, { optionId, text: `Answer ${key}: approved with the narrower option.`, answeredByUserId: "u-admin", answeredAt: "2026-12-22T18:48:00.000Z" });
+      if (optionId) answerDecisionItem(item.id, { optionId, text: `Answer ${key}: approved with the narrower option.`, answeredByUserId: "u-admin", answeredAt: "2026-12-27T18:48:00.000Z" });
     };
 
     it("is shown to the owners reviewing the finished work, from the decision records only", async () => {
@@ -366,7 +367,7 @@ describe("the change-log follow-up", () => {
         ruleId: "plan_approval",
         action: { type: "approve_plan", sessionId }
       });
-      if (over.optionId !== "") answerDecisionItem(item.id, { optionId: over.optionId ?? "approve", text, answeredByUserId: over.userId ?? "u-admin", answeredAt: "2026-12-22T18:48:00.000Z" });
+      if (over.optionId !== "") answerDecisionItem(item.id, { optionId: over.optionId ?? "approve", text, answeredByUserId: over.userId ?? "u-admin", answeredAt: "2026-12-27T18:48:00.000Z" });
     };
     const review = async (sessionId: string, verdict: { decision: string; summary: string; reasons?: string[] } = APPROVE_LOG) => {
       const seen: ClaudeOneShotInput[] = [];
@@ -386,6 +387,38 @@ describe("the change-log follow-up", () => {
       expect(prompt).toContain("any hard stop the notes do not name");
       expect(prompt).not.toContain("[conditions truncated");
       expect(decision.decision).toBe("approve");
+    });
+
+    it("does not let owners stand down on what another account approved, but shows its conditions", async () => {
+      owners();
+      const session = executingSession();
+      answered(session.id, "Deleting the old table is fine. ONE-TABLE-ONLY.", { userId: "u-operator" });
+      expect(personPlanDecisions(session)).toEqual([]);
+      const { decision, prompt } = await review(session.id);
+      expect(prompt).not.toContain(HEADING);
+      expect(prompt).not.toContain("you need not escalate the same point again");
+      expect(prompt).toContain("An account that is not a person's approved this session's plan");
+      expect(prompt).toContain("ONE-TABLE-ONLY.");
+      expect(prompt).toContain("escalate what you would escalate without it");
+      expect(decision.decision).toBe("approve");
+      answered(session.id, "x ".repeat(3000), { userId: "u-operator" });
+      expect((await review(session.id)).decision).toMatchObject({ decision: "escalate", summary: expect.stringContaining("an approval note of the plan") });
+    });
+
+    it("leaves an owner's question to a person when an approval note was too long to show it whole", async () => {
+      owners();
+      const calledOrdinary = async (sessionId: string) => {
+        const files = ["Dockerfile"];
+        const [match] = ownerMatches(PROJECT, files);
+        const verdict = { decision: "escalate", summary: "Unsure.", recommendation: "Look.", question: ORDINARY };
+        const change = { files, diffs: { Dockerfile: "diff --git a/Dockerfile b/Dockerfile\n@@ -1,1 +1,1 @@\n-FROM a\n+FROM b\n" } };
+        return (await reviewChangeAsOwner(sessionId, match, change, { oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" })).calledOrdinary;
+      };
+      const session = executingSession();
+      answered(session.id, "Keep it small.");
+      expect(await calledOrdinary(session.id)).toBe(true);
+      answered(session.id, "x ".repeat(3000));
+      expect(await calledOrdinary(session.id)).toBeUndefined();
     });
 
     it("redacts a note before cutting it", async () => {

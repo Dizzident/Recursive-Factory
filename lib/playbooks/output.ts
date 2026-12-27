@@ -1,3 +1,4 @@
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { detectHardStops, HARD_STOPS } from "@/lib/autonomy/policy";
 import { carriedAcceptanceDigestLines, markCarriedAcceptancesListed } from "@/lib/autonomy/skipped-questions";
 import { getLogger } from "@/lib/logging/logger";
@@ -11,6 +12,8 @@ import {
 } from "@/lib/mock-db";
 import { askWords } from "@/lib/playbooks/ask-words";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
+import { countOwnerTask, FINDING_LEVELS, findingLevel, findLeftOut, leaveOut, mustBeFiled, ownerTasksLeft, ownerTasksPerDay, readLevel, settleLeftOut } from "@/lib/playbooks/filing-cap";
+import type { FindingLevel } from "@/lib/playbooks/filing-cap";
 import { normalizeRepoPath } from "@/lib/playbooks/ownership";
 import { OWNER_TASK_LABELS, QUALITY_MANAGER_TEMPLATE_KEY, UX_DESIGNER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { applyReviewerGrades, reviewTargetsOf } from "@/lib/playbooks/grading";
@@ -20,7 +23,8 @@ import { supervisionDigestLines } from "@/lib/playbooks/supervision-metrics";
 import { redactText } from "@/lib/playbooks/text";
 import { teamManagerDigestLines } from "@/lib/team-manager/digest";
 import { MAX_NEW_TASKS } from "@/lib/workflows/owners-review/data";
-import type { AttentionItem, ImprovementTask, Playbook, PlaybookReport, PlaybookRun } from "@/lib/types";
+import { droppedDigestLines } from "@/lib/workflows/owners-review/dropped";
+import type { AttentionItem, ImprovementTask, Playbook, PlaybookFinding, PlaybookReport, PlaybookRun } from "@/lib/types";
 
 const MAX_ATTENTION_ITEMS_PER_RUN = 10;
 const logger = getLogger("playbooks.output");
@@ -29,8 +33,13 @@ function ownerLabels(playbook: Pick<Playbook, "templateKey">): string[] | undefi
   const label = playbook.templateKey ? OWNER_TASK_LABELS[playbook.templateKey] : undefined;
   return label ? [label] : undefined;
 }
-/** The UX Designer's and Quality Manager's findings carry their severity as the task's priority; others set none. */
+/**
+ * The UX Designer's and Quality Manager's findings carry their severity as the task's priority; others set none. "high" is
+ * not a severity (`severityOf` in lib/playbooks/schema.ts), so it gives no priority of its own: a higher one could pass a
+ * project's threshold and start work that a person was asked about before that rating existed.
+ */
 const SEVERITY_PRIORITY: Record<AttentionItem["severity"], number> = { critical: 80, warning: 60, info: 40 };
+const mostSeriousFirst = (a: PlaybookFinding, b: PlaybookFinding) => FINDING_LEVELS.indexOf(findingLevel(a)) - FINDING_LEVELS.indexOf(findingLevel(b));
 const DIGEST_PREFIX = "Daily digest";
 
 /**
@@ -52,6 +61,12 @@ export function askForRisk(text: string): ImprovementTask["askBeforeStart"] {
     words.length ? `Its text mentions ${words.join(", ")}.` : ""
   ].filter(Boolean);
   return reasons.length ? { reason: reasons.join(" "), categories } : undefined;
+}
+
+/** For an owner-approved task: what the dispatcher asks about when it reads the task's title and proposed change. */
+function askForSafetyTopic(text: string): ImprovementTask["askBeforeStart"] {
+  const categories = detectHardStops(text);
+  return categories.length ? { reason: `It names a safety topic (${categories.map((category) => HARD_STOPS[category].toLowerCase()).join("; ")}).`, categories } : undefined;
 }
 
 export function digestTitle(date: Date): string {
@@ -89,7 +104,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   // Computed here, so installed orchestrators report them without a change to their prompts.
   const loosened = isOrchestrator ? profileLooseningDigestLines(playbook.projectId, now) : [];
   const carried = isOrchestrator ? carriedAcceptanceDigestLines(playbook.projectId, now) : [];
-  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now), ...carried] : [];
+  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now), ...droppedDigestLines(playbook.projectId, now), ...carried] : [];
   const withMeasures = (detail: string) => (measures.length ? `${detail}\n\n${measures.join("\n")}` : detail);
 
   const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
@@ -137,18 +152,44 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   // tasks about tasks. Other playbooks' improvement findings become queued tasks.
   const quality = playbook.templateKey === QUALITY_MANAGER_TEMPLATE_KEY;
   let improvements = report.findings.filter((candidate) => candidate.kind === "improvement" && !isOrchestrator);
+  let uncited: PlaybookFinding[] = [];
   if (quality) {
     const cited = improvements.filter((finding) => citesFileLine(`${finding.title}\n${finding.detail}\n${finding.recommendation}`));
+    uncited = improvements.filter((finding) => !cited.includes(finding));
     if (cited.length < improvements.length) {
       logger.info("quality findings without a file and line dropped", { projectId: playbook.projectId, playbookId: playbook.id, runId: run.id, dropped: improvements.length - cited.length });
     }
     // Most severe first, so the cap drops the least severe.
-    improvements = cited.sort((a, b) => SEVERITY_PRIORITY[b.severity] - SEVERITY_PRIORITY[a.severity]);
+    improvements = cited.sort(mostSeriousFirst);
+  }
+  // An owner's scheduled review files at most what is left of the project's daily number, the most serious first. A high
+  // or critical finding does not wait for that number. What gets no task is listed for the owners' next reviews.
+  const daily = Boolean(playbook.owner) && run.trigger !== "manual";
+  if (daily) improvements = [...improvements].sort(mostSeriousFirst);
+  const mayFile = () => !daily || ownerTasksLeft(playbook.projectId, now) > 0;
+  const filed = (task: ImprovementTask | undefined) => {
+    if (!task) return;
+    applied.improvementTasks += 1;
+    if (daily) countOwnerTask(playbook.projectId, now);
+  };
+  let notFiled = 0;
+  const leave = (title: string, detail: string, recommendation: string, level: FindingLevel) => {
+    const askBeforeStart = quality ? askForRisk(`${title}\n${detail}\n${recommendation}`) : askForSafetyTopic(`${title}\n${recommendation}`);
+    if (leaveOut(playbook.projectId, { title, detail, recommendation, level, ownerId: playbook.id, owner: playbook.name, runId: run.id, askBeforeStart }, now)) notFiled += 1;
+  };
+  // Raised again, but without a file and line: that is no judgement that it is settled, so a serious one stays listed.
+  for (const finding of uncited) {
+    if (mustBeFiled(findingLevel(finding)) && findLeftOut(playbook.projectId, finding.title)) leave(finding.title, finding.detail, finding.recommendation, findingLevel(finding));
   }
   // The documentation task below counts in the cap too, so it keeps one place.
   const cap = MAX_NEW_TASKS - (playbook.owner && report.proposedDocChange ? 1 : 0);
   for (const finding of improvements) {
-    if (quality && applied.improvementTasks >= cap) break;
+    const level = findingLevel(finding);
+    if ((quality && applied.improvementTasks >= cap) || (!mustBeFiled(level) && !mayFile())) {
+      leave(finding.title, finding.detail, finding.recommendation, level);
+      continue;
+    }
+    const askBeforeStart = quality ? askForRisk(`${finding.title}\n${finding.detail}\n${finding.recommendation}`) : undefined;
     const task = createImprovementTaskFromPlaybook({
       projectId: playbook.projectId,
       runId: run.id,
@@ -157,29 +198,44 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
       recommendation: finding.recommendation,
       ...(playbook.owner && !quality ? { ownerPlaybookId: playbook.id } : {}),
       ...(playbook.owner ? { labels: ownerLabels(playbook) } : {}),
-      ...(quality || playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: SEVERITY_PRIORITY[finding.severity] } : {}),
-      ...(quality ? { askBeforeStart: askForRisk(`${finding.title}\n${finding.detail}\n${finding.recommendation}`) } : {})
+      ...(quality || playbook.templateKey === UX_DESIGNER_TEMPLATE_KEY ? { priority: SEVERITY_PRIORITY[finding.severity] ?? SEVERITY_PRIORITY.info } : {}),
+      askBeforeStart: askBeforeStart ?? (playbook.owner ? findLeftOut(playbook.projectId, finding.title)?.askBeforeStart : undefined)
     });
-    if (task) {
-      applied.improvementTasks += 1;
-    }
+    if (playbook.owner && task) settleLeftOut(playbook.projectId, finding.title, playbook.id);
+    filed(task);
   }
 
   // An owner changes its own documents through an owner-approved documentation task (reviewed by the owner afterwards).
   if (playbook.owner && report.proposedDocChange) {
-    const task = createDocumentationTask({
-      projectId: playbook.projectId,
-      ownerPlaybookId: playbook.id,
-      runId: run.id,
-      title: `Update ${playbook.name} documents: ${report.proposedDocChange.reason.split("\n")[0].slice(0, 120)}`,
-      proposedChange: describeDocChange(report.proposedDocChange),
-      docChange: report.proposedDocChange,
-      labels: ownerLabels(playbook),
-      ...(quality ? { ownerApproved: false } : {})
-    });
-    if (task) {
-      applied.improvementTasks += 1;
+    const change = report.proposedDocChange;
+    const title = `Update ${playbook.name} documents: ${change.reason.split("\n")[0].slice(0, 120)}`;
+    if (!mayFile()) {
+      leave(title, change.reason, `Propose the document change again: ${change.files.map((file) => file.path).join(", ")}`, "info");
+    } else {
+      const task = createDocumentationTask({
+        projectId: playbook.projectId,
+        ownerPlaybookId: playbook.id,
+        runId: run.id,
+        title,
+        proposedChange: describeDocChange(change),
+        docChange: change,
+        labels: ownerLabels(playbook),
+        ...(quality ? { ownerApproved: false } : {})
+      });
+      filed(task);
+      if (task) settleLeftOut(playbook.projectId, title, playbook.id);
     }
+  }
+  if (notFiled) {
+    logger.info("owner findings over a limit not queued", { projectId: playbook.projectId, playbookId: playbook.id, runId: run.id, notFiled });
+    recordAutopilotEvent({
+      projectId: playbook.projectId,
+      ruleId: "task_dispatch",
+      kind: "automatic",
+      summary: `Did not queue ${notFiled} finding${notFiled === 1 ? "" : "s"} of ${playbook.name}`,
+      outcome: `The owners' own reviews may add ${ownerTasksPerDay()} tasks a day, and one run at most ${MAX_NEW_TASKS}. They are listed for the owners' next reviews, which can file them if they still hold.`,
+      refs: { runId: run.id }
+    });
   }
 
   // Reviewer output: only playbooks that have the review collector may grade runs or propose changes.

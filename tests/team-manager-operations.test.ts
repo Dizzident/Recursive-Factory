@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { noteHostUnreachable, resetHostBackoffForTests } from "@/lib/agent-host/backoff";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { failureCount, recordFailure } from "@/lib/autonomy/guards";
-import { pauseDispatch } from "@/lib/dispatch/pause";
+import { holdNewTasks, NEW_TASKS_HELD_REASON, pauseDispatch, releaseNewTasks } from "@/lib/dispatch/pause";
 import { noteUsageLimit } from "@/lib/dispatch/usage-limit";
 import { isSlotReserved, resetReservedSlotsForTests } from "@/lib/parallel/capacity";
 import { createImprovementTaskFromPlaybook, deactivateUser, getAttentionItem, getImprovementTask, getSessionById, listAttentionItems, listAutopilotAudit, listImprovementTasks, patchImprovementTask, patchSession, recordClaudeUsage, teamManagerStateKey, transitionSessionStatus, writeMetadataValue, readMetadataValue, createSession, getSystemSettings, setProjectMaxParallelSessions, updateSystemSettings } from "@/lib/mock-db";
@@ -173,6 +173,15 @@ describe("the operation list", () => {
     expect(await runOperation(running.request, ctx())).toMatchObject({ ok: false, reason: expect.stringContaining("no longer has access") });
     expect(await runOperation(failed.request, ctx())).toMatchObject({ ok: false, reason: expect.stringContaining("no longer has access") });
     expect(planned).toEqual([]);
+  });
+
+  it("retries no failed plan of a session while the project holds new tasks", async () => {
+    const { request } = ready("retry_plan");
+    holdNewTasks(FACTORY, "rework");
+    expect(await runOperation(request, ctx())).toEqual({ ok: false, reason: NEW_TASKS_HELD_REASON });
+    expect(planned).toEqual([]);
+    releaseNewTasks(FACTORY);
+    expect((await runOperation(request, ctx())).ok).toBe(true);
   });
 
   it("does not retry a manual plan while a decision about the session is open", async () => {
@@ -351,6 +360,13 @@ describe("the operation list", () => {
     patchImprovementTask(theirs.id, { holdReason: "failure", holdUntil: later(10).toISOString() });
     await expectRefused({ operation: "retry_plan", targetId: theirs.id }, "The task is not in this project.");
     expect(planned).toEqual([]);
+  });
+
+  it("keeps the hold of a failed task while new tasks are on hold", async () => {
+    const t = held("Held project");
+    holdNewTasks(FACTORY, "rework");
+    await expectRefused({ operation: "retry_plan", targetId: t.id }, NEW_TASKS_HELD_REASON);
+    expect(getImprovementTask(t.id)?.holdUntil).toBeDefined();
   });
 
   it("keeps the hold of a task that failed too often, waits on a decision, or may not start work", async () => {

@@ -13,12 +13,15 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
+import { requestDecision } from "@/lib/autonomy/decisions";
 import { enqueueIntegration, runIntegration } from "@/lib/integration";
 import { reviewMergedChange } from "@/lib/integration-review";
 import type { MergeReviewInput } from "@/lib/integration-review";
 import { getLogger } from "@/lib/logging/logger";
 import { QUALITY_MANAGER_TEMPLATE } from "@/lib/playbooks/owner-templates";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import {
+  answerDecisionItem,
   createPlaybook,
   createSession,
   getParentRepositoryByProjectId,
@@ -121,6 +124,7 @@ function recordFor(branch: string, extra: Partial<SessionReviewRecord> = {}): Se
     from: git(repo, "merge-base", defaultBranch(), branch),
     ownersApproved: true,
     ownerIds: ownerIds(),
+    method: REVIEW_METHOD,
     personAccepted: false,
     ...extra
   };
@@ -347,6 +351,10 @@ describe("what stands against reuse, the owners asked all the same", () => {
   it("work held before", async () => {
     const trial = reviewed();
     patchSession(trial.id, { integrationState: { status: "queued", queuedAt: new Date().toISOString(), attempts: 0, personMustAccept: true } as never });
+    // Held work is looked at only after a person accepted this commit.
+    const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `accept:${trial.id}:t`, title: "t", question: "?", context: "", options: [], ruleId: "owner_review", action: { type: "accept_work", sessionId: trial.id, reviewedCommit: git(shared(), "rev-parse", BRANCH) } });
+    answerDecisionItem(item.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    transitionSessionStatus(trial.id, "completed", { decisionId: item.id });
     await expectAsked(trial, [REASON.heldBefore]);
   });
 
@@ -428,6 +436,10 @@ describe("what stands against reuse, the owners asked all the same", () => {
 
   it("owners who did not approve", async () => {
     await expectAsked(reviewed({ ownersApproved: false }), [REASON.notApproved]);
+  });
+
+  it("owners who approved in another way than this version reviews", async () => {
+    await expectAsked(reviewed({ method: undefined }), [REASON.notApproved]);
   });
 
   it("owners who did not approve, on a base that has not moved", async () => {

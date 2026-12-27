@@ -1001,17 +1001,19 @@ export class AgentHost {
   }
 
   /**
-   * Update flow: stop accepting work, then pause every running conversation at a turn boundary. The pause set is
-   * persisted (state file) so the app can resume it once the host runs the new version, even after a host crash.
+   * Update flow: stop accepting work, then pause every conversation with a turn running at the end of that turn. The
+   * pause set is persisted (state file) so the app can resume it once the host runs the new version, even after a host
+   * crash. An idle conversation is left alone: its turn is over, and it may wait for a person's answer. Nothing can begin
+   * in it while the host drains, its process ends with the host, and a later message starts it again with `--resume`.
    */
   async drain(timeoutMs?: number): Promise<{ paused: string[]; failed: Array<{ runtimeSessionId: string; message: string }>; info: HostInfo }> {
     this.draining = true;
     logger.info("drain started", { sessions: this.sessions.size });
-    const live = Array.from(this.sessions.values()).filter((session) => isLiveState(session.info.state));
+    const working = Array.from(this.sessions.values()).filter((session) => session.info.state === "starting" || session.info.state === "running");
     const paused: string[] = [];
     const failed: Array<{ runtimeSessionId: string; message: string }> = [];
     await Promise.all(
-      live.map(async (session) => {
+      working.map(async (session) => {
         try {
           await this.pause(session.info.runtimeSessionId, timeoutMs, "drain");
           paused.push(session.info.runtimeSessionId);

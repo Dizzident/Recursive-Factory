@@ -137,7 +137,7 @@ export async function saveSettingsAction(formData: FormData) {
 }
 
 /**
- * "Update agent host", step 1: the host stops taking new work and pauses every conversation at a turn boundary. The
+ * "Update agent host", step 1: the host stops taking new work and pauses each conversation with a turn running at its end. The
  * operator then replaces the host (scripts/deploy-agent-host.sh does all steps); the app resumes the conversations
  * once the new host is up. Admin only.
  */

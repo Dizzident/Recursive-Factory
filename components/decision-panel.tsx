@@ -5,8 +5,10 @@ import { WorkflowHistoryLink } from "@/components/workflow-history-link";
 
 import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
 import { EmptyState } from "@/components/empty-state";
+import { whyCannotAnswer } from "@/lib/autonomy/decisions";
 import { describeRule } from "@/lib/autonomy/labels";
 import { shownAdvice } from "@/lib/autonomy/recommendation";
+import { whyPersonAccepts } from "@/lib/autonomy/who-accepted";
 import type { AttentionItem } from "@/lib/types";
 
 /** Groups decisions of a project that were batched together, newest batch first. */
@@ -21,6 +23,12 @@ export function groupDecisionBatches(items: AttentionItem[]): Array<{ batchId: s
   return [...batches.values()].sort((a, b) => (b.items[0]?.createdAt ?? "").localeCompare(a.items[0]?.createdAt ?? ""));
 }
 
+/** Finished work that `answerDecision` lets only a person accept, and why. */
+function WaitsForPerson({ item }: { item: AttentionItem }) {
+  const why = whyPersonAccepts(item.decision);
+  return why ? <p className="mt-1 text-xs text-warning">Waits for a person, who alone can accept this work. {why}</p> : null;
+}
+
 /**
  * "Needs your decision": the only place the app asks the user for something. Each decision says what happened, why the
  * app could not decide, what each option does and which policy rule asked, with answer controls.
@@ -28,12 +36,15 @@ export function groupDecisionBatches(items: AttentionItem[]): Array<{ batchId: s
 export function DecisionPanel({
   items,
   projectNames,
+  viewerId,
   returnTo = "/dashboard",
   total,
   children
 }: {
   items: AttentionItem[];
   projectNames: Map<string, string>;
+  /** Who reads the page: an answer this account may not give is not offered. */
+  viewerId: string;
   returnTo?: string;
   /** Questions in all pages, when `items` is one page. */
   total?: number;
@@ -67,13 +78,20 @@ export function DecisionPanel({
                     <p className="mt-2 font-medium text-text">{item.decision?.question}</p>
                     <p className="mt-2 whitespace-pre-line text-muted">{item.detail.slice((item.decision?.question ?? "").length).trim()}</p>
                     <p className="mt-2 text-[10px] uppercase tracking-wider text-muted">Asked because: {describeRule(item.decision?.ruleId ?? "")}</p>
+                    <WaitsForPerson item={item} />
                     {/* Boxed, so text quoted above (agent or owner words) cannot pass for the app's advice. */}
                     <div className="mt-3 border border-muted/60 p-3">
                       <p className="text-[10px] uppercase tracking-wider text-muted">Advice</p>
                       <p className="mt-1 whitespace-pre-line text-muted">{shownAdvice(item)}</p>
                     </div>
                     <div className="mt-3 space-y-2">
-                      {item.decision?.options.map((option) => (
+                      {item.decision?.options.map((option) => {
+                        const refused = whyCannotAnswer(viewerId, item, option.id);
+                        return refused ? (
+                        <p key={option.id} className="text-xs text-warning">
+                          {option.label}: {refused}
+                        </p>
+                        ) : (
                         <form key={option.id} action={answerDecisionAction} className="flex flex-wrap items-center gap-2">
                           <input type="hidden" name="itemId" value={item.id} />
                           <input type="hidden" name="optionId" value={option.id} />
@@ -100,7 +118,8 @@ export function DecisionPanel({
                           </button>
                           {!option.needsText ? <span className="text-xs text-muted">{option.description}</span> : null}
                         </form>
-                      ))}
+                        );
+                      })}
                     </div>
                     {item.link ? (
                       <Link href={item.link} className="mt-3 inline-block text-xs uppercase tracking-wider text-muted hover:text-accent">

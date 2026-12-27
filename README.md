@@ -113,7 +113,12 @@ Optional runtime environment variables:
 - `RF_SOURCE_CODE_ROOT` project source checkout root (when set, overrides the Admin setting)
 - `RF_RUNTIME_DATA_ROOT` app/runtime data root (when set, overrides the Admin setting)
 - `RF_USER_HOME_ROOT` per-project user home root (when set, overrides the Admin setting)
-- `CLAUDE_CODE_OAUTH_TOKEN` deployment-wide Claude login used by every project that has not signed in to Claude itself.
+- `CLAUDE_CODE_OAUTH_TOKEN` deployment-wide Claude login. It is used in every project that has not signed in to Claude
+  itself. The app's own Claude calls (plans, reviews, playbooks) use a project's sign-in only when it is the one the app
+  recorded saving on the Claude Login page. If the stored login was changed, is gone or has no such record, those calls
+  are refused and the project gets one notice; they do not move to this login. Sign in again on that page once if the
+  project signed in before this rule (2026-12-26). This login (or `ANTHROPIC_API_KEY`) is used where a project has none. A login that is only in the CLI's own files in the project's home, as another
+  `RF_CLAUDE_LOGIN_COMMAND` than `setup-token` leaves it, is not used for them.
   Create it on a machine where you use Claude Code with `claude setup-token`, then put `CLAUDE_CODE_OAUTH_TOKEN=...`
   in a `.env` file next to `docker-compose.yml` (git- and docker-ignored) and recreate the app container.
 - `RF_SHOW_SEEDED_ACCOUNTS` list the seeded demo accounts on the login page in production (`1`)
@@ -161,7 +166,7 @@ It uses four persistent volumes:
 Deploying (run by the operator on the server, never by an agent):
 
 - `scripts/deploy-web.sh` recreates only the app container; running agents are not interrupted.
-- `scripts/deploy-agent-host.sh` updates the agent host: pauses every conversation at a turn boundary, recreates the host, resumes them.
+- `scripts/deploy-agent-host.sh` updates the agent host: pauses the conversations with a turn running at its end, recreates the host, resumes them.
   The first time after the host became a bundle, run `deploy-web.sh` before it.
 - `scripts/host-updater.sh`, installed on a timer, reports on the factory's project page whether a newer version waits.
   It only reports and deploys nothing; see `docs/HOST_UPDATER.md`.

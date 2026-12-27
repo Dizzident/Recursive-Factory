@@ -92,7 +92,7 @@ push      { "v":1, "id":"<subscribe id>", "push":"event", "offset":12, "at":"…
 | `status` | host info and the state of one or all conversations |
 | `subscribe` | replay the log from `fromOffset`, then push live events and state changes on the same connection |
 | `unsubscribe` | end a subscription |
-| `drain` / `undrain` | refuse new work and pause everything / cancel that |
+| `drain` / `undrain` | refuse new work and pause every conversation with a turn running / cancel that |
 | `remove_temp` | delete the temp folders of a conversation that is not running or paused: runtime session id and project id, never a path |
 
 Errors have a `code` (`not_found`, `already_running`, `not_running`, `draining`, `execution_prompt_refused`,
@@ -194,6 +194,8 @@ This reduces the agents' path to the app's login and does not close it (threat m
 container on the app's network must reach the app (the control, without which a blocked probe proves nothing). From
 inside `agent-host`, the app's addresses, the host's Docker gateways on the published port and a non-loopback published
 address must be blocked, and `registry.npmjs.org:443` must connect. Anything it cannot read or run is a failure.
+One published address and port may connect: 10.67.67.251 port 3100, which the project owner accepted on 2026-12-25. It is fixed in
+the script, not a setting. The last line of a check that passed says when this exception applied.
 
 Rollout: run `deploy-agent-host.sh` **first**, then `deploy-web.sh`. The other way round the web deploy's network check
 fails, because the old agent host is still on the app's network. This needs a running app with
@@ -218,14 +220,23 @@ execution prompt for a session with no conversation (`initialExecutionPrompt`, c
 
 ### Updating the host (drain)
 
-1. `drain`: the host stops accepting `start`/`resume`, pauses every live conversation at a turn boundary in parallel
-   (reason `drain`), writes the pause set to the state file and answers with what it paused and what failed.
-2. The host container is replaced (new image). Its children were already stopped; the pause set is on the data volume.
+1. `drain`: the host stops accepting `start`/`resume`, pauses every conversation with a turn running at the end of that
+   turn, in parallel (reason `drain`), writes the pause set to the state file and answers with what it paused and what
+   failed. An idle conversation is left alone: its turn is over and it may wait for a person's answer. Once the app knows
+   of the drain it starts no new check of finished work, for at most half an hour (`isHostDraining`,
+   `lib/agent-host/backoff.ts`). It knows at once when it asked for the drain itself, and otherwise from its next pass
+   over the host (every 15 s, later while the host cannot be reached). A check that is running already goes on, and when
+   its work cannot be sent back because the host is away, a person is asked. A message for a paused conversation is
+   refused with a reason, not reported as sent.
+2. The host container is replaced (new image). The paused children were already stopped, idle ones end with the
+   container; the pause set is on the data volume. A later message starts an idle one again with `claude --resume`.
 3. The new host starts **not draining**, loads the state file (paused conversations stay paused; conversations that were
    running when a host crashed become `exited`, reason `host_restarted`).
 4. The app's reconcile loop (`reconcileHost`, every 15 s and before each autopilot scan; or `resume-all` from the deploy
    script) resumes every conversation paused with reason `drain`, once (a pass in flight is shared, the host rejects a
-   second resume), if its session is still executing. A session finished meanwhile is stopped instead of resumed. A
+   second resume), if its session is still executing. A session finished meanwhile is stopped instead of resumed, and so
+   is a conversation whose turn ended by itself with success, once the app has recorded all of it: nothing was
+   interrupted, so it is not told to continue (`finishedItsTurn`, `lib/agent-host/reconcile.ts`). A
    host that is still draining resumes nothing.
 
 If the operator drains and walks away, nothing resumes until the host is replaced or the drain is cancelled
@@ -279,6 +290,36 @@ deploy runs the control tool in the app container, so it stops before draining i
 First deployment of this change: the app and host come up together (`docker compose up -d --build`); a conversation that
 was running in the old (in-process) app is interrupted by that one restart as before and is resumed by section 27
 recovery through the host.
+
+## Going back to an earlier version
+
+An app version from before 2026-12-26 knows neither the switch "Hold new tasks" nor the order of a design's slices. Put in place
+of a newer one, it starts every queued task it is allowed to start. The **operator** therefore does this before a rollback of
+the web app, while the newer version still runs:
+
+1. Where a project's queue must not start, and where slices of a design are queued, set "Hold new tasks" on its Autonomy page, if
+   it is not set.
+2. Run `docker compose exec -T app node dist/hold-for-rollback.js` (`scripts/hold-for-rollback.mjs`, bundled like the tool
+   above). For each project with the switch on it writes the hold on every queued task (`holdUntil` in the year 9999), which
+   every version understands, and keeps the holds the tasks had. It starts nothing and can be run again.
+3. Go on only when it ends with exit code 0. Code 2 means a plan is still being written: an earlier version would put its tasks
+   back in the queue without a hold. Wait until the plan is done, then run it again. Code 1 is an error.
+4. Read the two lists the command prints, ids only: the held tasks that have reached the failure limit, and the open questions
+   about starting work. The earlier version asks "Work keeps failing" about each task of the first list although it is held, and
+   about any other queued task that reaches the limit there.
+5. Roll back at once. A task queued after step 2, on either version, carries no such hold.
+
+On the earlier version no button releases these tasks. Approving a question about starting one of them does, one that the earlier
+version opened itself included: that ends its hold and starts it, there as here. **During a rollback the operator account answers
+none of these questions** ("Work keeps failing", "Start work on queued improvements", "Over budget"). No code stops it: the
+earlier version accepts its answer to the first two. A person who approves one starts that work knowingly.
+
+After the newer version is back, the switch is still set. Releasing it gives each task the hold it had before, or one the app
+set meanwhile (a rejected plan, a failure's waiting time, a failed launch), whichever ends later. A hold that was ended
+meanwhile stays ended. Setting the switch again does not do this. To call the rollback off, release the switch, and set it again if the
+queue must still wait.
+
+An image from before the script was added has no `dist/hold-for-rollback.js`, and does not need it: it does not know the switch.
 
 ## When the host is unreachable
 

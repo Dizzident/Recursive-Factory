@@ -11,6 +11,7 @@ import { waitForBackgroundJobsForTests } from "@/lib/claude/background-jobs";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
 import {
   buildReflectionPrompt,
+  DEFAULT_REFLECTION_MAX_BUDGET_USD,
   formatReflectionText,
   parseReflectionResponse,
   recoverPendingReflections,
@@ -18,7 +19,9 @@ import {
   reflectionBacklogLimit,
   reflectionMaxBudgetUsd,
   runSessionReflection,
-  scheduleSessionReflection
+  scheduleSessionReflection,
+  sessionSummary,
+  SUMMARY_LIMITS
 } from "@/lib/claude/session-reflection";
 import {
   createSession,
@@ -33,6 +36,10 @@ import {
 } from "@/lib/mock-db";
 import { integrationWorktreePath } from "@/lib/integration-state";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import { startRun } from "@/lib/workflows/engine";
+import { builtinDefinition } from "@/lib/workflows/store";
+import { CHANGE_DELIVERY } from "@/lib/workflows/templates";
+import { postMessage } from "@/lib/workflows/thread";
 import { makePassableTempDir, makeTempDir } from "./temp";
 
 const reflectionJson = {
@@ -61,27 +68,45 @@ function runnerReturning(result: ClaudeOneShotResult) {
 }
 
 describe("buildReflectionPrompt", () => {
-  it("asks the spec's reflection questions and includes details when there is no transcript", () => {
-    const prompt = buildReflectionPrompt({ status: "failed", initialPrompt: "Add caching", plan: "1. Do it\nFailure: Build broke" }, false);
+  it("asks the spec's reflection questions about a quoted summary of the session", () => {
+    const prompt = buildReflectionPrompt({ status: "failed", initialPrompt: "Add caching", plan: "1. Do it\nFailure: Build broke" });
     expect(prompt).toContain("What went well? What didn't? What would you improve?");
     expect(prompt).toContain("FAILED");
-    expect(prompt).toContain("## Original request\nAdd caching");
-    expect(prompt).toContain("## Recorded failure\nBuild broke");
+    expect(prompt).toContain("## Original request\n;> Add caching");
+    expect(prompt).toContain("## Plan\n;> 1. Do it");
+    expect(prompt).toContain("## Recorded failure\n;> Build broke");
   });
 
-  it("relies on the resumed transcript when available", () => {
-    const prompt = buildReflectionPrompt({ status: "completed", initialPrompt: "Add caching", plan: "1. Do it" }, true);
-    expect(prompt).not.toContain("## Original request");
+  it("has no section for what was not recorded", () => {
+    const prompt = buildReflectionPrompt({ status: "completed", initialPrompt: "Add caching", plan: "1. Do it" });
+    expect(prompt).not.toContain("## Recorded failure");
+    expect(prompt).not.toContain("## The agent's last message");
+  });
+
+  it("stays bounded however long the session's records are, and says what was cut", () => {
+    const long = "word ".repeat(200_000);
+    const session = { status: "failed" as const, initialPrompt: long, plan: `${long}\nFailure: ${long}`, agentTurn: { state: "idle" as const, replyText: long, updatedAt: "" } };
+    const limits = Object.values(SUMMARY_LIMITS).reduce((sum, limit) => sum + limit, 0);
+    expect(limits).toBeLessThanOrEqual(30_000);
+    expect(sessionSummary(session).length).toBeLessThan(limits + 1_000);
+    expect(buildReflectionPrompt(session, Array.from({ length: 500 }, () => ({ description: long }))).length).toBeLessThan(limits + 15_000);
+    expect(sessionSummary(session)).toContain("[original request truncated:");
+  });
+
+  it("hides a secret that the cut would have split", () => {
+    const secret = "ghp_PLANTEDTOKEN0123456789abcdefghij";
+    const session = { status: "completed" as const, initialPrompt: `${"x".repeat(SUMMARY_LIMITS.request - 12)} ${secret}`, plan: "1. Do it" };
+    expect(sessionSummary(session)).not.toContain("ghp_");
   });
 
   it("asks to check rf/integration for an existing fix before listing an application improvement", () => {
     const session = { status: "completed" as const, initialPrompt: "Add caching", plan: "1. Do it" };
-    const prompt = buildReflectionPrompt(session, true, [], "/srv/code/p-x/integration");
+    const prompt = buildReflectionPrompt(session, [], "/srv/code/p-x/integration");
     expect(prompt).toContain("Before listing an application improvement, check the current rf/integration code in `/srv/code/p-x/integration` with Read, Grep and Glob for an existing fix");
     expect(prompt).toContain("Leave the item out if it is already fixed there.");
     expect(prompt).toContain('say "could not be checked against rf/integration" in its proposedChange');
 
-    const without = buildReflectionPrompt(session, true);
+    const without = buildReflectionPrompt(session);
     expect(without).toContain("You are not given a rf/integration checkout");
     expect(without).toContain('say "could not be checked against rf/integration" in its proposedChange');
     expect(without).not.toContain("with Read, Grep and Glob");
@@ -141,16 +166,55 @@ describe("runSessionReflection", () => {
     expect(runner.mock.calls[0]![0].systemPrompt).toBe(SECURITY_INSTRUCTIONS);
   });
 
-  it("resumes a fork of the execution session when one exists", async () => {
+  it("starts a new conversation with the summary, never a fork of the session's own, on the same model and cap", async () => {
     const sessionId = endedSession();
     updateSessionClaudeRuntime({ sessionId, claudeSessionId: "claude-exec-1" });
+    const { run } = startRun({
+      definition: builtinDefinition("p-recursive-core", CHANGE_DELIVERY)!,
+      trigger: { kind: "manual", key: `session:${sessionId}:1` },
+      title: "Add caching",
+      subject: { sessionId }
+    });
+    postMessage(run, { stepId: "checks", role: "app", kind: "handback", summary: "The tests failed twice." });
+    updateSessionReflectionStatus(sessionId, "pending", undefined, { requestedByPerson: true });
     const runner = runnerReturning({ ok: true, text: JSON.stringify(reflectionJson) });
 
     await runSessionReflection(sessionId, runner);
 
-    expect(runner).toHaveBeenCalledWith(
-      expect.objectContaining({ resumeSessionId: "claude-exec-1", forkSession: true, projectId: "p-recursive-core", jsonSchema: REFLECTION_SCHEMA })
-    );
+    const input = runner.mock.calls[0]![0];
+    expect(input).toMatchObject({ projectId: "p-recursive-core", jsonSchema: REFLECTION_SCHEMA, model: "sonnet", maxBudgetUsd: DEFAULT_REFLECTION_MAX_BUDGET_USD, maxTurns: 10 });
+    expect(JSON.stringify(input)).not.toContain("claude-exec-1");
+    expect(input.effort).toBeUndefined();
+    expect(input.prompt).toContain("## Original request\n;> Add caching");
+    expect(input.prompt).toContain("The tests failed twice.");
+  });
+
+  it("shortens an over-long message instead of losing it and everything before it", () => {
+    const sessionId = endedSession("failed");
+    const { run } = startRun({ definition: builtinDefinition("p-recursive-core", CHANGE_DELIVERY)!, trigger: { kind: "manual", key: `session:${sessionId}:long` }, title: "Add caching", subject: { sessionId } });
+    postMessage(run, { stepId: "plan_review", role: "Architect", kind: "step", summary: "OLDER-MARKER: the plan touched the cache layer twice." });
+    for (const name of ["FIRST-MARKER", "SECOND-MARKER"]) {
+      postMessage(run, { stepId: "owner_review", role: "Security", kind: "step", verdict: "changes_requested", summary: name, reasons: Array.from({ length: 7 }, (_, index) => `Reason ${index}: ${"detail ".repeat(280)}`) } as never);
+    }
+    const summary = sessionSummary({ ...getSessionById(sessionId)!, id: sessionId });
+    for (const marker of ["OLDER-MARKER", "FIRST-MARKER", "SECOND-MARKER", "Reason 0"]) expect(summary).toContain(marker);
+    expect(summary).toMatch(/more characters omitted|truncated/);
+    expect(summary.length).toBeLessThan(SUMMARY_LIMITS.delivery + 3_000);
+  });
+
+  it("bounds a long delivery record", async () => {
+    const sessionId = endedSession();
+    const { run } = startRun({
+      definition: builtinDefinition("p-recursive-core", CHANGE_DELIVERY)!,
+      trigger: { kind: "manual", key: `session:${sessionId}:1` },
+      title: "Add caching",
+      subject: { sessionId }
+    });
+    for (let index = 0; index < 60; index += 1) postMessage(run, { stepId: "develop", role: "developer (x)", kind: "step", summary: `turn ${index} ${"word ".repeat(300)}` });
+    const summary = sessionSummary(getSessionById(sessionId)!);
+    expect(summary).toContain("turn 59");
+    expect(summary).not.toContain("turn 0 ");
+    expect(summary.length).toBeLessThan(SUMMARY_LIMITS.delivery + 3_000);
   });
 
   it("gives a checkout of the rf/integration commit, never the folder where merges are tried", async () => {
@@ -180,10 +244,10 @@ describe("runSessionReflection", () => {
       mkdirSync(trial, { recursive: true });
       writeFileSync(join(trial, "fix.txt"), "unchecked\n");
 
-      const seen: Array<{ prompt: string; content?: string }> = [];
+      const seen: Array<{ prompt: string; content?: string; readDirs?: string[] }> = [];
       const runner = vi.fn(async (input: ClaudeOneShotInput) => {
         const path = /code in `([^`]+)`/.exec(input.prompt)?.[1];
-        seen.push({ prompt: input.prompt, content: path ? readFileSync(join(path, "fix.txt"), "utf8") : undefined });
+        seen.push({ prompt: input.prompt, readDirs: input.readDirs, content: path ? readFileSync(join(path, "fix.txt"), "utf8") : undefined });
         return { ok: true as const, text: JSON.stringify(reflectionJson), costUsd: 0.01 };
       });
       const reflect = async () => {
@@ -213,6 +277,8 @@ describe("runSessionReflection", () => {
       expect(seen[2]!.prompt).toContain("You are not given a rf/integration checkout");
       expect(seen[2]!.prompt).not.toContain(trial);
       expect(getSessionById(sessionId)!.reflectionStatus).toBe("completed");
+      // Claude can read only the folders the call names: without this it could not look into the checkout it is told of.
+      expect(seen.map((call) => call.readDirs)).toEqual([undefined, [checkout], undefined]);
     } finally {
       vi.unstubAllEnvs();
     }

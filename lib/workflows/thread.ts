@@ -55,15 +55,17 @@ function render(message: ThreadMessage): string {
 
 /**
  * What a step reads: the messages before `beforeSeq`, newest kept first when space runs out, hand-back reasons always
- * kept. Redacted again on the way out. `without` leaves out what those steps themselves said.
+ * kept. Redacted again on the way out. `without` leaves out what those steps themselves said. `maxMessageChars` shortens a
+ * longer message, so that one long message does not push out itself and all before it.
  */
-export function threadContext(runId: string, beforeSeq = Number.MAX_SAFE_INTEGER, maxChars = MAX_CONTEXT_CHARS, without: readonly string[] = []): string {
+export function threadContext(runId: string, beforeSeq = Number.MAX_SAFE_INTEGER, maxChars = MAX_CONTEXT_CHARS, without: readonly string[] = [], maxMessageChars = Number.POSITIVE_INFINITY): string {
   const messages = listThread(runId).filter((message) => message.seq < beforeSeq && !(message.kind === "step" && without.includes(message.stepId ?? "")));
   const kept = new Map<number, string>();
   let used = 0;
   const add = (message: ThreadMessage) => {
     if (kept.has(message.seq)) return true;
-    const text = render(message);
+    const full = render(message);
+    const text = full.length > maxMessageChars ? truncateAtSentence(redactText(full), maxMessageChars) : full;
     if (used + text.length > maxChars) return false;
     kept.set(message.seq, text);
     used += text.length + 1;

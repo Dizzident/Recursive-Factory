@@ -158,7 +158,12 @@ export async function startAgentInBackground(
   }
 
   if (mode === "paused") {
-    // Paused for a host update: the update orchestrator resumes it; nothing to start here.
+    // Paused for a host update: the update orchestrator resumes it; nothing to start here. The host takes no message for
+    // it, so one that was to be delivered is refused, not lost.
+    if (message) {
+      logger.warn("message not delivered: the conversation is paused for a host update", { ...context });
+      return { ok: false, reason: "The conversation is paused while the agent host is updated. Send this again when the update is done." };
+    }
     return { ok: true, runtimeSessionId: runtimeSession.runtimeSessionId, alreadyRunning: true };
   }
   if (mode === "attached") {

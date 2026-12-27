@@ -1,11 +1,13 @@
 import { availableParallelism, loadavg } from "node:os";
 import { compareWithAcceptance, latestAcceptance, refusalToCarry, stillAt, verifiedIntegrationTip } from "@/lib/autonomy/acceptance-carry";
 import type { Comparison } from "@/lib/autonomy/acceptance-carry";
+import { isHostDraining } from "@/lib/agent-host/backoff";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { carriedEscalations, carryAgentRequest, carryEscalations, carryOpenRequests, carryPoints, carryUnshown, closeTakenOver, escalationNote, escalationsOf, linesForAgent, linesForReviews, pointsOf, quotedLines, reportUnansweredEscalations, requestOfMessage, settleMissingReviews, takeOverEarlier, unansweredPoints, unshownNote } from "@/lib/autonomy/carried-escalations";
 import { APPROVE_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { checkRetrySpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
-import { decideSessionAcceptance, detectHardStops } from "@/lib/autonomy/policy";
-import type { AcceptanceChecks, GateOutcome } from "@/lib/autonomy/policy";
+import { agentWords, decideSessionAcceptance, detectHardStops, personRequest } from "@/lib/autonomy/policy";
+import type { AcceptanceChecks, GateOutcome, HardStopCategory } from "@/lib/autonomy/policy";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { recordCarriedAcceptance } from "@/lib/autonomy/skipped-questions";
 import { startAgentInBackground } from "@/lib/claude/background-runtime";
@@ -14,13 +16,14 @@ import type { ProfileItem } from "@/lib/developer-profile";
 import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, isHandedBack } from "@/lib/integration-state";
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
-import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
+import { buildOwnerHandBackMessage, describeOwnerDecisions, diffHardStopPaths, isSessionWords, readJudgedChange, recordSecurityChanges, securityReviewOf } from "@/lib/playbooks/owner-review";
 import type { OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { OwnerGateDeps, OwnerGateResult } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import { recordTestRun } from "@/lib/playbooks/test-reruns";
 import { describeInstructionCandidates, instructionVersionKey } from "@/lib/playbooks/builder-instructions";
-import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepositoryByProjectId, getPlaybook, getSessionById, listSessionsForProject, patchSession, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { quote, redactText } from "@/lib/playbooks/text";
@@ -28,7 +31,7 @@ import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
-import type { AcceptedSecurityReview, DeveloperProfileContent, Session, SessionReviewRecord } from "@/lib/types";
+import type { AcceptedSecurityReview, DeveloperProfileContent, ReviewPoint, Session, SessionReviewRecord } from "@/lib/types";
 import { evaluateDeliveryTurn } from "@/lib/workflows/delivery";
 
 const logger = getLogger("autonomy.finished-work");
@@ -149,7 +152,8 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   const sinceStart = session?.baseCommit ? await git(["rev-list", "--count", `${session.baseCommit}..HEAD`]) : undefined;
   const remoteAhead = sinceStart?.status === 0 ? sinceStart : await git(["rev-list", "--count", `origin/${defaultBranch}..HEAD`]);
   const localAhead = remoteAhead.status === 0 ? remoteAhead : await git(["rev-list", "--count", `${defaultBranch}..HEAD`]);
-  const commitsAhead = localAhead.status === 0 ? Number(localAhead.stdout.trim()) || 0 : 0;
+  const counted = localAhead.status === 0 && /^\d+$/.test(localAhead.stdout.trim());
+  const commitsAhead = counted ? Number(localAhead.stdout.trim()) : 0;
   const status = await git(["status", "--porcelain"]);
   const dirtyFiles = status.status === 0 ? status.stdout.split("\n").map((line) => line.trim()).filter(Boolean) : ["(status unavailable)"];
   const clean = status.status === 0 && dirtyFiles.length === 0;
@@ -159,6 +163,7 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
     branch,
     defaultBranch,
     commitsAhead,
+    ...(counted ? {} : { commitsUnknown: true as const }),
     clean,
     dirtyFiles,
     onDefaultBranch: branch === defaultBranch,
@@ -210,6 +215,9 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
   return inspection;
 }
 
+/** Whether there may be saved work. A count that failed is not a count of none. */
+const mayHaveCommits = (inspection: CheckoutInspection): boolean => inspection.commitsAhead > 0 || inspection.commitsUnknown === true;
+
 export type AgentMessageKind = "question" | "blocker" | "done";
 
 const BLOCKER_PATTERN =
@@ -221,7 +229,7 @@ const QUESTION_PATTERN = /\b(should i|shall i|do you want|would you like|which (
  * a long brief that names many documents kept unrelated work waiting behind it (s-1230 held back three sessions).
  */
 async function recordChangedAreas(session: Session, inspection: CheckoutInspection, deps: FinishedWorkDeps): Promise<string[] | undefined> {
-  if (inspection.commitsAhead <= 0) return [];
+  if (!mayHaveCommits(inspection)) return [];
   const runner = deps.runner ?? defaultCheckoutRunner;
   const git = (base: string) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["diff", "--name-only", "--no-renames", `${base}...HEAD`], timeoutMs: GIT_TIMEOUT_MS });
   try {
@@ -249,10 +257,7 @@ export function classifyAgentMessage(text: string | undefined): AgentMessageKind
   // A blocker is said up front or at the end. The body of a long final report describes the work and the app ("a release
   // needs a person's approval"), which matched as a blocker four times on finished sessions; quoted lines are not the
   // agent speaking either.
-  const paragraphs = message
-    .split(/\n\s*\n/)
-    .map((paragraph) => paragraph.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n").trim())
-    .filter(Boolean);
+  const paragraphs = agentWords(message).map((paragraph) => paragraph.split("\n").filter((line) => !/^\s*>/.test(line)).join("\n").trim()).filter(Boolean);
   const lastParagraph = paragraphs[paragraphs.length - 1] ?? message;
   const spoken = paragraphs.length > 2 ? `${paragraphs[0]}\n\n${lastParagraph}` : paragraphs.join("\n\n");
   if (BLOCKER_PATTERN.test(spoken) || detectHardStops(spoken).includes("agent_requested")) {
@@ -285,7 +290,7 @@ function plainChecks(inspection: CheckoutInspection, timedOutEarlier: boolean): 
   };
   return [
     `Branch: ${inspection.branch || "(unknown)"}`,
-    `Saved changes (commits) ahead of ${inspection.defaultBranch}: ${inspection.commitsAhead}`,
+    `Saved changes (commits) ahead of ${inspection.defaultBranch}: ${inspection.commitsUnknown ? "could not be counted" : inspection.commitsAhead}`,
     `Unsaved changes: ${inspection.clean ? "none" : inspection.dirtyFiles.slice(0, 5).join(", ")}`,
     `Type check: ${word("typecheck")}`,
     `Tests: ${word("tests")}`,
@@ -305,8 +310,9 @@ export type FinishedWorkResult =
 
 const evaluating = new Set<string>();
 
-/** The finished turn being evaluated. */
+/** The finished turn being evaluated. `id` is `AgentTurnState.id`, undefined only for a turn stored before turns had one. */
 export interface FinishedTurn {
+  id: string | undefined;
   endedAt: string;
   lastText?: string;
 }
@@ -350,9 +356,13 @@ export async function evaluateFinishedSession(sessionId: string, deps: FinishedW
   ) {
     return { action: "skipped", reason: "already decided for this turn" };
   }
+  // Neither a send-back nor an answer reaches an agent now; a later scan looks at the turn again.
+  if (isHostDraining()) {
+    return { action: "skipped", reason: "the agent host is being updated" };
+  }
   evaluating.add(sessionId);
   try {
-    return await evaluateDeliveryTurn(sessionId, { endedAt: turn.endedAt, lastText: turn.lastText }, deps);
+    return await evaluateDeliveryTurn(sessionId, { id: turn.id, endedAt: turn.endedAt, lastText: turn.lastText }, deps);
   } finally {
     evaluating.delete(sessionId);
   }
@@ -400,16 +410,72 @@ async function containsIntegration(session: Session, deps: FinishedWorkDeps): Pr
   }
 }
 
+/** A person's answer, a new message or the end of the session came while this turn was checked: nothing is decided on it. */
+const MOVED_ON = { action: "skipped", reason: "the session went on or ended while its work was checked" } as const;
+
+/** Whether the session is no longer waiting after exactly this turn. A session opened again after it ended is not, although its last turn still shows. */
+export function hasMovedOn(sessionId: string, turn: FinishedTurn): boolean {
+  const session = getSessionById(sessionId);
+  return session?.status !== "executing" || session.agentTurn?.state !== "idle" || session.agentTurn.id !== turn.id || session.agentTurn.endedAt !== turn.endedAt;
+}
+
+/** Drops what was approved, except once the session has ended: an acceptance given meanwhile is the merge's to read. */
+function forgetApproval(sessionId: string): void {
+  if (getSessionById(sessionId)?.status === "executing" && getSessionById(sessionId)?.reviewRecord) patchSession(sessionId, { reviewRecord: undefined });
+}
+
+/** Marks the stored approval while its commit is reviewed again, or takes the mark away. */
+function noteRecheck(sessionId: string, running: boolean): void {
+  const record = getSessionById(sessionId)?.reviewRecord;
+  if (record && Boolean(record.recheck) !== running) patchSession(sessionId, { reviewRecord: { ...record, recheck: running ? true : undefined } });
+}
+
+/** Whether the checkout is still at the commit the stored approval is about; false when that cannot be told. */
+async function isAtApprovedCommit(session: Session, deps: FinishedWorkDeps): Promise<boolean> {
+  try {
+    const head = await (deps.runner ?? defaultCheckoutRunner)({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args: ["--no-replace-objects", "rev-parse", "--verify", "HEAD^{commit}"], timeoutMs: GIT_TIMEOUT_MS });
+    return head.status === 0 && isCommitId(head.stdout.trim()) && head.stdout.trim() === session.reviewRecord?.commit;
+  } catch (error) {
+    logger.warn("could not compare the checkout with the approved commit", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+    return false;
+  }
+}
+
+/** What an accept question shows of the owners' questions that still wait, and the ids its answer settles. */
+function waitingEscalations(sessionId: string): { /** All of it. */ note: string; /** What the owners said, and apart from it the session's own words. */ owners: string; session: string; action: { escalations?: string[]; waiting?: ReviewPoint[] } } {
+  const entries = carriedEscalations(sessionId);
+  const noteOn = (some: typeof entries) => (some.length ? `\n\n${escalationNote(some)}` : "");
+  return entries.length ? { note: noteOn(entries), owners: noteOn(entries.filter((entry) => !isSessionWords(entry))), session: noteOn(entries.filter(isSessionWords)), action: { escalations: entries.map((entry) => entry.id), waiting: entries.map(({ ownerId, ownerName, kind, text, commit, needsPerson, calledOrdinary }) => ({ ownerId, ownerName, kind, text, ...(commit ? { commit } : {}), ...(needsPerson ? { needsPerson } : {}), ...(calledOrdinary ? { calledOrdinary } : {}) })) } } : { note: "", owners: "", session: "", action: {} };
+}
+
+/** The agent's own request for a person, anywhere in its last message: a hard stop. */
+const agentRequestedPerson = (turn: FinishedTurn): boolean => personRequest(turn.lastText) !== undefined;
+
+/** Points a reader of a long message at the part that asks; the whole message follows it. */
+const whereItAsks = (message: string): string => {
+  const part = message.length > 1200 ? personRequest(message) : undefined;
+  return part ? `Where it asks:\n${quotedLines(part)}\n\n` : "";
+};
+
 export type TurnCheck = { proceed: false; result: FinishedWorkResult } | { proceed: true; inspection: CheckoutInspection };
 
 /** Phase 1: a question or blocker, an unfinished integration hand-back, then the checkout's state and checks. */
 export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, deps: FinishedWorkDeps = {}): Promise<TurnCheck> {
   const { session, projectId, title, link, log } = turnContext(sessionId, turn);
-  // Whatever was approved for an earlier turn says nothing about this one.
-  if (session.reviewRecord) patchSession(sessionId, { reviewRecord: undefined });
   const messageKind = classifyAgentMessage(turn.lastText);
+  carryOpenRequests(sessionId, turn.endedAt);
+  // What was approved for an earlier turn holds for one commit only. While the agent just reports again on that very
+  // commit it stays, so a person who answers the earlier question meanwhile is not asked again, unless this check finds
+  // something that question did not show (`moveOn`). Until it ends, the merge asks the owners. Work resumed after its
+  // acceptance starts over.
+  if (session.reviewRecord) {
+    if (messageKind !== "done" || session.reviewRecord.personAccepted || session.reviewRecord.operatorAccepted || !(await isAtApprovedCommit(session, deps))) forgetApproval(sessionId);
+    else noteRecheck(sessionId, true);
+  }
   if (messageKind !== "done") {
-    const excerpt = redactText((turn.lastText ?? "").trim()).slice(-1200);
+    // A request for a person above a closing question counts too. Then the message is shown whole, however long it is.
+    const stuck = messageKind === "blocker" || agentRequestedPerson(turn);
+    const said = requestOfMessage(turn.lastText ?? "");
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `agent_question:${sessionId}:${turn.endedAt}`,
@@ -418,14 +484,14 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         messageKind === "question"
           ? "The agent working on this stopped to ask you something. What should it do?"
           : "The agent working on this says it cannot continue without a person. What should it do?",
-      context: `What the agent said:\n"${excerpt}"\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
+      context: `${stuck ? whereItAsks(said) : ""}What the agent said:\n${quotedLines(stuck ? said : said.slice(-1200))}\n\nThe app cannot answer this for you. Your answer is sent to the agent and it carries on.`,
       options: [
         { id: "answer", label: "Answer the agent", description: "Send your answer and let the agent continue.", needsText: true },
         { id: "stop", label: "Stop this work", description: "Mark the session as failed. Nothing is published." }
       ],
-      ruleId: messageKind === "blocker" ? "hard_stop:agent_requested" : "agent_question",
+      ruleId: stuck ? "hard_stop:agent_requested" : "agent_question",
       link,
-      action: { type: "agent_question", sessionId }
+      action: { type: "agent_question", sessionId, ...(stuck ? { request: said } : {}) }
     });
     log.info("agent question raised", { decisionId: item.id, created, kind: messageKind });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
@@ -439,6 +505,9 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
   const handedBack = session.integrationState?.status;
   if (isHandedBack(handedBack)) {
     if (!(await containsIntegration(session, deps))) {
+      if (hasMovedOn(sessionId, turn)) return { proceed: false, result: MOVED_ON };
+      forgetApproval(sessionId);
+      if (agentRequestedPerson(turn)) carryAgentRequest(sessionId, turn.lastText!);
       const attempts = recordFailure("integration_update", sessionId);
       const detail = handBackDetail(session);
       // A session a person retried is resumed only within the spend budget; over it, a person is asked.
@@ -462,16 +531,17 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         }
         log.warn("could not hand work back to update onto the integration branch", { reason: started.reason });
       }
+      const waiting = waitingEscalations(sessionId);
       const { item, created } = requestDecision({
         projectId,
         dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
         title: `Review finished work: ${title}`,
         question: "The agent says it has finished, but its branch still does not include the other accepted work it conflicted with. What should happen?",
-        context: `It was asked ${attempts} time${attempts === 1 ? "" : "s"} to merge ${INTEGRATION_BRANCH} into its branch.\n\n${detail}`,
+        context: `It was asked ${attempts} time${attempts === 1 ? "" : "s"} to merge ${INTEGRATION_BRANCH} into its branch.\n\n${detail}${waiting.note}`,
         options: acceptOptions(),
         ruleId: "session_acceptance",
         link,
-        action: { type: "accept_work", sessionId },
+        action: { type: "accept_work", sessionId, ...waiting.action },
         basis: { reason: `The work still does not include other accepted work it conflicted with, after the agent was asked to merge it.` }
       });
       return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
@@ -484,20 +554,27 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
     inspection = await inspectCheckout(projectId, deps, sessionId, turn.endedAt);
   } catch (error) {
     log.error("checkout inspection failed", { error: serializeError(error) });
+    if (hasMovedOn(sessionId, turn)) return { proceed: false, result: MOVED_ON };
+    forgetApproval(sessionId);
+    if (agentRequestedPerson(turn)) carryAgentRequest(sessionId, turn.lastText!);
+    const waiting = waitingEscalations(sessionId);
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
       title: `Review finished work: ${title}`,
       question: "The agent says it has finished, but the app could not check its work. Do you want to accept it?",
-      context: "The app could not inspect the project's files, so it cannot vouch for the work. Open the session to look at it yourself.",
+      context: "The app could not inspect the project's files, so it cannot vouch for the work. Open the session to look at it yourself." + waiting.note,
       options: acceptOptions(),
       ruleId: "session_acceptance",
       link,
-      action: { type: "accept_work", sessionId },
+      action: { type: "accept_work", sessionId, ...waiting.action },
       basis: { reason: "The app could not inspect the project's files, so it cannot vouch for the work." }
     });
     return { proceed: false, result: { action: "asked", sessionId, decisionId: item.id, created } };
   }
+
+  if (hasMovedOn(sessionId, turn)) return { proceed: false, result: MOVED_ON };
+  if (!isReviewable(inspection) || inspection.commit !== getSessionById(sessionId)?.reviewRecord?.commit) forgetApproval(sessionId);
 
   inspection.changedFiles = await recordChangedAreas(session, inspection, deps);
 
@@ -556,7 +633,8 @@ const PERSON_NEEDED_PATTERN =
 
 /** Whether the agent's last message asks for a person anywhere in it, so unfinished work goes to a person, not back. */
 export function asksForPerson(lastText: string): boolean {
-  return BLOCKER_PATTERN.test(lastText) || PERSON_NEEDED_PATTERN.test(lastText) || detectHardStops(lastText).includes("agent_requested");
+  const own = agentWords(lastText).join("\n\n");
+  return BLOCKER_PATTERN.test(own) || PERSON_NEEDED_PATTERN.test(own) || detectHardStops(own).includes("agent_requested");
 }
 
 /** Only work that passes its checks goes to the owners. */
@@ -648,6 +726,9 @@ async function checkDeveloperProfile(session: Session, inspection: CheckoutInspe
   }
 }
 
+/** The review of the merge still comes, and reads what is kept on the session. */
+const MERGE_AHEAD = new Set<string>(["queued", "merging", "conflict", "checks_failed", "changes_requested", "awaiting_review"]);
+
 /**
  * Phase 3, after the owners' reviews (`review`; "none" when no owner is affected): hand back once with every reason,
  * ask a person, or accept per the session_acceptance rule.
@@ -660,7 +741,45 @@ export async function concludeFinishedTurn(
   deps: FinishedWorkDeps = {}
 ): Promise<FinishedWorkResult> {
   const { projectId, title, link, log } = turnContext(sessionId, turn);
+  const points = pointsOf(review);
+  /**
+   * Leaves the turn undecided. A person can have answered an earlier question meanwhile: what this review found and that
+   * question did not show is kept, and holds the merge. Without anything of the kind that answer stands.
+   */
+  const moveOn = (): FinishedWorkResult => {
+    const now = getSessionById(sessionId);
+    if (!now) return MOVED_ON;
+    const left = unansweredPoints(sessionId, points, inspection.commit);
+    if (now.status !== "completed") {
+      // The next turn is reviewed again, requests included.
+      const escalated = left.filter((point) => point.kind === "escalate" || (point.kind === "unavailable" && point.ownerId !== "app" && now.status === "executing"));
+      carryPoints(sessionId, escalated);
+      if (escalated.length && now.status === "failed") reportUnansweredEscalations(sessionId);
+      return MOVED_ON;
+    }
+    if (!left.length) {
+      // The answer stands, except that a merge with a protected file asks the owners again (lib/integration-review.ts).
+      if (now.reviewRecord?.recheck) patchSession(sessionId, { reviewRecord: { ...now.reviewRecord, recheck: undefined, acceptedDuringRecheck: true } });
+      return MOVED_ON;
+    }
+    const merges = MERGE_AHEAD.has(now.integrationState?.status ?? "");
+    // A review that could not run, which the end of the session itself can cause, is made again by the merge: the mark stays.
+    const kept = merges ? left.filter((point) => point.kind !== "unavailable") : left;
+    carryPoints(sessionId, kept);
+    noteRecheck(sessionId, true);
+    if (!merges) reportUnansweredEscalations(sessionId);
+    return MOVED_ON;
+  };
+  if (hasMovedOn(sessionId, turn)) return moveOn();
   const policy = loadPolicy(projectId);
+  // An owner that could not review an earlier round and has reviewed this one leaves nothing for a person.
+  if (review.status !== "none") settleMissingReviews(sessionId, review.decisions);
+  // One that could not review then and cannot now: its entry of the earlier round is still there. A review step that crashed
+  // is listed under the step's id, which does not say whose review it was, so it counts as anyone's.
+  const missedBefore = carriedEscalations(sessionId).filter((entry) => entry.kind === "unavailable");
+  const missedAgain = (review.status === "none" ? [] : review.decisions).filter(
+    (decision) => decision.decision === "unavailable" && missedBefore.some((entry) => entry.ownerId === decision.ownerId || !getPlaybook(entry.ownerId) || !getPlaybook(decision.ownerId))
+  );
   // Instruction versions a person must accept: only a yes on a decision that shows one activates it.
   const instructions = (getSessionById(sessionId)?.instructionCandidates ?? []).filter(
     (candidate) => candidate.needsPerson && (inspection.changedFiles?.includes(candidate.path) ?? true)
@@ -676,10 +795,15 @@ export async function concludeFinishedTurn(
   // A check of this turn timed out, now or before a restart: a later run that passes is not accepted without a person.
   const timedOutThisTurn = readMetadataValue(checkTimeoutKey(sessionId)) === turn.endedAt;
   let profile = NO_PROFILE;
-  /** Stores what was judged, for the integration review; only where this turn's work is not handed back. */
-  const record = async (): Promise<{ reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[] }> => {
+  /**
+   * Stores what was judged, for the integration review; only where this turn's work is not handed back. Undefined, and
+   * nothing stored, when the session has moved on meanwhile: a person's acceptance of it is not written over.
+   */
+  const record = async (): Promise<{ reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[] } | undefined> => {
     const stored = await reviewRecordOf(sessionId, inspection, review, deps);
-    patchSession(sessionId, { reviewRecord: stored });
+    if (hasMovedOn(sessionId, turn)) return undefined;
+    // Marked until the question is asked: an earlier one can still be answered meanwhile.
+    patchSession(sessionId, { reviewRecord: stored && { ...stored, recheck: true } });
     if (!stored) return {};
     let base: string | undefined;
     try {
@@ -687,6 +811,8 @@ export async function concludeFinishedTurn(
     } catch (error) {
       log.warn("could not read the integration tip for the decision", { error: serializeError(error) });
     }
+    if (hasMovedOn(sessionId, turn)) return undefined;
+    noteRecheck(sessionId, false);
     const weakenings = [...new Set((review.status === "none" ? [] : review.decisions).flatMap((decision) => decision.security?.weakened ?? []))];
     const securityReview = securityReviewOf(review.status === "none" ? [] : review.decisions);
     return { reviewedCommit: stored.commit, ...(base ? { base } : {}), ...(weakenings.length ? { weakenings } : {}), ...(securityReview.length ? { securityReview } : {}) };
@@ -694,39 +820,69 @@ export async function concludeFinishedTurn(
   /** Set when a person accepted an earlier commit and this turn would ask again: whether that acceptance carries over. */
   let carry: { accepted?: string; why?: string; comparison: Comparison } | undefined;
   const ownerAdvice = (review.status === "none" ? [] : review.decisions).map(({ ownerName, decision, summary }) => ({ ownerName, decision, summary }));
-  const askForDecision = async (reason: string, ruleId: string, more: string): Promise<FinishedWorkResult> => {
+  /** Why a question is asked beyond what `points` and the waiting entries say; an older one is closed only when an answered one gave the same. */
+  const otherReason = (reason: string): { otherReason?: string } => {
+    const agent = asksForPerson(turn.lastText ?? "") ? turn.lastText : "";
+    const checks = isReviewable(inspection) && !timedOutThisTurn ? "" : plainChecks(inspection, timedOutThisTurn);
+    const text = redactText([reason, agent, checks, profile.note, instructionNote].filter(Boolean).join("\n").trim());
+    return text ? { otherReason: text } : {};
+  };
+  /** Work whose files cannot be told counts. */
+  const touchesProtected = () => inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
+  /** The agent's own request for a person: a hard stop, also where what an owner said is why the question is asked now. */
+  const agentStops: HardStopCategory[] = agentRequestedPerson(turn) ? ["agent_requested"] : [];
+  const request = agentStops.length ? requestOfMessage(turn.lastText ?? "") : undefined;
+  const noteOf = (words: string | undefined) => (words ? `\n\n${whereItAsks(words)}What the agent said, which asks for a person:\n${quotedLines(words)}` : "");
+  /** `fromPoints`: the reason only repeats what the owners said. */
+  const askForDecision = async (reason: string, rule: string, more: string, fromPoints = false): Promise<FinishedWorkResult> => {
+    const ruleId = agentStops.length && !rule.startsWith("hard_stop:") ? "hard_stop:agent_requested" : rule;
+    // Also a report of leftovers beside an owner's question, which is no hard stop alone.
+    const asks = ruleId === "hard_stop:agent_requested" ? requestOfMessage(turn.lastText ?? "") : request;
     const reviewed = await record();
+    if (!reviewed) return moveOn();
+    takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
+    const waiting = waitingEscalations(sessionId);
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
+    const heldNote = touchesProtected() && getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
+    const text = `${reason}${heldNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${waiting.owners}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
+    // An answer settles everything the review left open, so everything is there to read. The agent's words come last, so
+    // that a long message buries nothing an owner said and cannot stand in for it.
+    const context = `${text}${unshownNote(text, review)}${waiting.session}${noteOf(asks)}`;
     const { item, created } = requestDecision({
       projectId,
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
       title: `Review finished work: ${title}`,
       question: "The agent says it has finished. Do you want to accept its work?",
-      context: `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`,
+      context,
       options: acceptOptions(),
       ruleId,
       link,
-      action: { ...acceptAction, ...reviewed },
+      action: { ...acceptAction, ...reviewed, ...waiting.action, points, ...otherReason(fromPoints ? "" : reason), ...(asks ? { agentAsked: true as const, request: asks } : {}) },
       // Every caller asks because something other than the policy holds the work: no answer is suggested.
       basis: { owners: ownerAdvice, reason }
     });
+    if (!created) carryUnshown(sessionId, item, points);
+    closeTakenOver(item, sessionId);
     log.info("finished work needs a decision (owner review)", { decisionId: item.id, created, rule: ruleId });
     return { action: "asked", sessionId, decisionId: item.id, created, inspection };
   };
 
   // Unfinished work goes back to its agent, a few times, before a person is asked: the answer was always "finish it"
   // (s-1302, s-1287, s-1315 on 2026-12-22). Nothing is accepted here. A person is still asked when nothing was saved,
-  // when the agent asked for a person, when the policy asks a person to accept work, or after maxFailures rounds.
+  // when the agent asked for a person, or after maxFailures rounds. Under a policy where a person accepts all work,
+  // unfinished work goes back too, but only within the spend budget.
   // The count is never reset for the session, so the bound holds across owner rounds and clean turns in between.
   // The same uncommitted files after a hand-back mean the agent could not or would not commit them: a person decides.
   const unfinished = unfinishedProblems(inspection);
   const dirtyKey = `unfinished_dirty:${sessionId}`;
   const dirtyNow = inspection.clean ? "" : [...inspection.dirtyFiles].sort().join("\n");
   const sameDirtyAgain = Boolean(dirtyNow) && readMetadataValue(dirtyKey) === dirtyNow;
-  if (unfinished.length && !overBudget && policy.rules.sessionAcceptance !== "ask" && !asksForPerson(turn.lastText ?? "") && !sameDirtyAgain) {
+  const roundOverBudget = overBudget || (unfinished.length > 0 && policy.rules.sessionAcceptance === "ask" && checkRetrySpend(policy.rules, projectId, sessionId).outcome === "ask");
+  if (unfinished.length && !roundOverBudget && !asksForPerson(turn.lastText ?? "") && !sameDirtyAgain) {
     const limit = Math.min(MAX_UNFINISHED_HANDBACKS, policy.rules.escalation.maxFailures);
     if (failureCount("unfinished", sessionId) < limit) {
+      forgetApproval(sessionId);
       const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildUnfinishedHandBackMessage(unfinished) });
       if (started.ok) {
         const attempts = recordFailure("unfinished", sessionId);
@@ -747,10 +903,11 @@ export async function concludeFinishedTurn(
   let ownerDecisions: OwnerDecisionSummary[] = [];
   // Work that touches a protected file, or whose files cannot be told, is never carried: the merge into rf/integration
   // would hold it, with only "Send it back" or "Keep it out", unless a person accepted this very commit.
-  const mayTouchProtected = inspection.changedFiles === undefined || diffHardStopPaths([...(review.status === "none" ? [] : (review.files ?? [])), ...inspection.changedFiles]).length > 0;
+  const mayTouchProtected = touchesProtected();
   if (isReviewable(inspection) && review.status === "escalate" && !mayTouchProtected && !timedOutThisTurn) {
     carry = await weighAcceptance(getSessionById(sessionId)!, inspection, review, instructions.length > 0, turn.lastText ?? "", deps);
   }
+  if (hasMovedOn(sessionId, turn)) return moveOn();
   const carried = Boolean(carry && !carry.why);
   if (isReviewable(inspection)) {
     if (review.status !== "none") {
@@ -759,19 +916,26 @@ export async function concludeFinishedTurn(
       ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
     }
     if (review.status === "changes_requested") {
-      // A send-back carries requests only, so another owner's "ask a person", or a review that did not run, would reach
-      // nobody: a person is asked instead.
-      const escalators = review.decisions.filter((decision) => decision.decision === "escalate" || decision.decision === "unavailable");
-      // The Quality Manager takes every change, so its send-back must not put off a question the app would ask without it.
+      const escalated = escalationsOf(review.decisions);
+      // The Quality Manager takes every change. When only it asks for changes, what the app itself would ask about without
+      // it is asked at once (below). Another owner's escalation or missing review is put off by its requests as by any
+      // owner's: by at most `maxFailures` rounds of requests, or one round for a missing review, and MAX_UNFINISHED_HANDBACKS
+      // rounds of unfinished work (gap 77 in docs/security/threat-model.md).
       const onlyQuality = review.decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
       const reasons = `${review.reasons.join("\n")}${ownerNote}`;
-      if (escalators.length) {
-        const asked = escalators.map((decision) => `${decision.ownerName}: ${decision.summary}`).join("\n");
-        if (mayTouchProtected) {
-          const why = inspection.changedFiles === undefined ? UNREADABLE_FILES : PROTECTED_FILE;
-          return askForDecision(why, "hard_stop:policy_change", `${asked}\n${reasons}`);
-        }
-        return askForDecision(asked, "owner_review", reasons);
+      // As the merge would: a protected file, or files that cannot be read, is not put off by a request for changes when
+      // an owner asked for a person as well.
+      if (escalated.length && mayTouchProtected) {
+        const asked = escalated.map((decision) => `${decision.ownerName}: ${decision.summary}`).join("\n");
+        return askForDecision(inspection.changedFiles === undefined ? UNREADABLE_FILES : PROTECTED_FILE, "hard_stop:policy_change", `${asked}\n${reasons}`);
+      }
+      // The agent asked for a person too: not sent back past two questions for one.
+      if (escalated.length && asksForPerson(turn.lastText ?? "")) {
+        return askForDecision("The agent said it needs a person, and so did the review.", "hard_stop:agent_requested", reasons);
+      }
+      // Not sent back past the same missing review twice, whoever asks for changes.
+      if (missedAgain.length) {
+        return askForDecision(`${missedAgain.map((decision) => decision.ownerName).join(" and ")} could not review this work, and a review was missing in the round before too, so nobody has looked at it for ${missedAgain.length === 1 ? "that owner" : "them"}.`, "owner_review", reasons, true);
       }
       if (onlyQuality) {
         if (ownerHardStop || diffHardStopPaths(inspection.changedFiles ?? []).length > 0) return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", reasons);
@@ -779,24 +943,33 @@ export async function concludeFinishedTurn(
           return askForDecision(UNREADABLE_FILES, "hard_stop:policy_change", reasons);
         }
         if (instructions.length) return askForDecision(CHANGED_INSTRUCTIONS, "owner_review", reasons);
-        const without = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
+        const without = decideSessionAcceptance(policy.rules, inspection, { hardStops: agentStops });
         if (without.outcome !== "auto" || !autopilotActorUserId(projectId)) {
           return askForDecision(without.outcome === "auto" ? "The app has no user to publish the branch as." : without.reason, without.ruleId, reasons);
         }
       }
+      // Requests go first; what another owner left for a person travels with them. It is stored before the agent starts,
+      // so nothing that happens to the session loses it, and every later question shows it. So does the agent's own request.
+      if (agentStops.length) carryAgentRequest(sessionId, turn.lastText!);
+      const waiting = carryEscalations(sessionId, escalated);
+      const sent = [...review.reasons, ...linesForAgent(waiting)];
+      // What the owners' next review reads as asked for by the reviews (`previousRound`, lib/workflows/steps/delivery.ts).
+      const reasonsSent = [...review.reasons, ...linesForReviews(waiting)];
       const attempts = recordFailure("owner_review", sessionId);
       if (attempts <= policy.rules.escalation.maxFailures && !overBudget) {
-        const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildOwnerHandBackMessage(review.reasons) });
+        forgetApproval(sessionId);
+        const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildOwnerHandBackMessage(sent) });
         if (started.ok) {
-          recordAutopilotEvent({ projectId, ruleId: "owner_review", kind: "automatic", summary: `Sent ${sessionId} back to the owners' requested changes`, outcome: review.reasons.join(" | "), refs: { sessionId } });
-          return { action: "owner_changes_requested", sessionId, reasons: review.reasons };
+          recordAutopilotEvent({ projectId, ruleId: "owner_review", kind: "automatic", summary: `Sent ${sessionId} back to the owners' requested changes`, outcome: reasonsSent.join(" | "), refs: { sessionId } });
+          return { action: "owner_changes_requested", sessionId, reasons: reasonsSent };
         }
         log.warn("could not hand work back to its session", { reason: started.reason });
       }
       return await askForDecision(
         `The owners asked for changes ${attempts} time${attempts === 1 ? "" : "s"} and the work is not there yet, or the agent could not be restarted.`,
         "owner_review",
-        `${review.reasons.join("\n")}${ownerNote}`
+        `${review.reasons.join("\n")}${ownerNote}`,
+        true
       );
     }
     if (review.status === "escalate" && !carried) {
@@ -805,7 +978,7 @@ export async function concludeFinishedTurn(
         const why = inspection.changedFiles === undefined ? UNREADABLE_FILES : PROTECTED_FILE;
         return await askForDecision(why, "hard_stop:policy_change", `${review.summary}\n${review.recommendation}${ownerNote}`);
       }
-      return await askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`);
+      return await askForDecision(review.summary, "owner_review", `${review.recommendation}${ownerNote}`, true);
     }
     clearFailures("owner_review", sessionId);
   }
@@ -818,7 +991,7 @@ export async function concludeFinishedTurn(
   // A review by the Quality Manager alone counts as none here: it takes every change, so it does not show that an owner
   // of the changed files looked.
   const noAreaReview = review.status === "none" || review.decisions.every((decision) => decision.reviewsEverything);
-  if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && noAreaReview) {
+  if (mayHaveCommits(inspection) && inspection.changedFiles === undefined && noAreaReview) {
     return await askForDecision(UNREADABLE_FILES, "hard_stop:policy_change", ownerNote);
   }
 
@@ -827,12 +1000,20 @@ export async function concludeFinishedTurn(
   }
 
   // "Send it back" promised a person the decision: without this an automatic acceptance could combine the reworked work.
-  if (getSessionById(sessionId)?.integrationState?.personMustAccept && inspection.commitsAhead > 0) {
+  if (getSessionById(sessionId)?.integrationState?.personMustAccept && mayHaveCommits(inspection)) {
     return await askForDecision("This work was sent back after the review of the merge, so a person accepts it.", "owner_review", ownerNote);
   }
 
-  const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: detectHardStops(turn.lastText ?? "").filter((category) => category === "agent_requested") });
+  const gate = decideSessionAcceptance(policy.rules, inspection, { hardStops: agentStops });
   const actor = autopilotActorUserId(projectId);
+
+  // Whatever the owners say now: an earlier "ask a person" is asked, not settled by a later approval.
+  if (gate.outcome === "auto" && carriedEscalations(sessionId).length) {
+    const why = carriedEscalations(sessionId).some((entry) => entry.ownerId !== "app" && entry.ownerId !== "agent")
+      ? "An owner asked for a person in an earlier round. The work went back for other requests first, and the question is now yours."
+      : "A person was asked for in an earlier round, and no person has answered. The question is now yours.";
+    return await askForDecision(why, "owner_review", ownerNote, true);
+  }
 
   if (gate.outcome === "auto" && actor && timedOutThisTurn) {
     return await askForDecision("A check of this work timed out before, so the app does not accept it on its own.", "session_acceptance", ownerNote);
@@ -852,6 +1033,7 @@ export async function concludeFinishedTurn(
   if (gate.outcome === "auto" && actor && profile.unmet.length) {
     const limit = Math.min(MAX_UNFINISHED_HANDBACKS, policy.rules.escalation.maxFailures);
     if (!overBudget && !asksForPerson(turn.lastText ?? "") && failureCount("unfinished", sessionId) < limit) {
+      forgetApproval(sessionId);
       const started = await (deps.startAgent ?? startAgentInBackground)({ sessionId, message: buildProfileHandBackMessage(profile.unmet) });
       if (started.ok) {
         const attempts = recordFailure("unfinished", sessionId);
@@ -875,7 +1057,7 @@ export async function concludeFinishedTurn(
       carry = { ...carry!, why: "the branch moved after it was compared" };
       return await askForDecision("The work changed while the app was checking it.", "owner_review", ownerNote);
     }
-    await record();
+    if (!(await record())) return moveOn();
     // Listed before the session completes, so nothing is carried without being listed.
     if (carried && carry!.comparison.ok) {
       const { accepted, head, base, expectedTree, headTree, tests, renumbered } = carry!.comparison;
@@ -906,6 +1088,11 @@ export async function concludeFinishedTurn(
       ? `\n\nThe checks ${failed} ${repeated} times in a row for this work, so the app is not trying again by itself.`
       : "";
   const reviewed = await record();
+  if (!reviewed) return moveOn();
+  takeOverEarlier(sessionId, reviewed.reviewedCommit, points, review.status === "none" ? [] : review.decisions);
+  const waiting = waitingEscalations(sessionId);
+  // Nothing was saved and nothing is left over: the agent may have found the task already done.
+  const nothingSaved = !mayHaveCommits(inspection) && inspection.clean;
   let reason = gate.outcome === "auto" ? "The app has no user to publish the branch as, so it cannot accept this on its own." : gate.reason;
   for (const name of inspection.timedOut ?? []) {
     const label = CHECK_LABEL[name].toLowerCase();
@@ -913,19 +1100,29 @@ export async function concludeFinishedTurn(
   }
   // A timed-out check's output is only the timeout report, which the list of checks already holds.
   const printed = (name: CheckName, output: string | undefined) => Boolean(output) && inspection[name] === "failed" && !inspection.timedOut?.includes(name);
+  const text = `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
+      printed("tests", inspection.testsOutput) ? `\n\nTest output:\n${inspection.testsOutput}` : ""
+    }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${waiting.owners}${profile.note ? `\n\n${profile.note}` : ""}`;
   const { item, created } = requestDecision({
     projectId,
     dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
     title: `Review finished work: ${title}`,
     question: "The agent says it has finished. Do you want to accept its work?",
-    context: `${reason}\n\n${plainChecks(inspection, timedOutThisTurn)}${printed("typecheck", inspection.typecheckOutput) ? `\n\nType check output:\n${inspection.typecheckOutput}` : ""}${
-      printed("tests", inspection.testsOutput) ? `\n\nTest output:\n${inspection.testsOutput}` : ""
-    }${printed("lint", inspection.lintOutput) ? `\n\nLint output:\n${inspection.lintOutput}` : ""}${escalation}${ownerNote}${profile.note ? `\n\n${profile.note}` : ""}`,
-    options: acceptOptions(),
+    context: `${text}${unshownNote(text, review)}${waiting.session}${noteOf(request)}`,
+    options: acceptOptions(nothingSaved),
     ruleId: gate.ruleId,
     link,
     severity: checksFailed(inspection) ? "warning" : "info",
-    action: { type: "accept_work", sessionId, ...reviewed },
+    action: {
+      type: "accept_work",
+      sessionId,
+      ...reviewed,
+      ...waiting.action,
+      points,
+      // Any answer about the same commit is the one a policy of "ask" wants.
+      ...otherReason(gate.ruleId === "session_acceptance" && policy.rules.sessionAcceptance === "ask" ? "" : reason),
+      ...(request ? { agentAsked: true as const, request } : {})
+    },
     basis: {
       owners: ownerAdvice,
       // Only when the policy alone asks: the work passed, every owner saw all of it, and nothing else holds it.
@@ -939,6 +1136,7 @@ export async function concludeFinishedTurn(
         !profile.unreadable &&
         !profile.unmet.length &&
         !asksForPerson(turn.lastText ?? "") &&
+        !waiting.note &&
         // Absent when the owners did not judge the commit the checks ran on.
         Boolean(reviewed.reviewedCommit) &&
         sameCommit &&
@@ -947,6 +1145,8 @@ export async function concludeFinishedTurn(
       reason
     }
   });
+  if (!created) carryUnshown(sessionId, item, points);
+  closeTakenOver(item, sessionId);
   log.info("finished work needs a decision", { decisionId: item.id, created, rule: gate.ruleId });
   return { action: "asked", sessionId, decisionId: item.id, created, gate, inspection };
 }
@@ -999,17 +1199,22 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   if (!judged || judged.commit !== inspection.commit) return undefined;
   // An approval of a change the owner was not shown in full does not spare the review at integration.
   const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && judgedTheCheckedCommit(decisions, inspection.commit) && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
-  return { ...judged, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], personAccepted: false };
+  const approvedBy = isReviewable(inspection) ? decisions.filter((decision) => decision.decision === "approve" && !decision.unseen?.length && decision.judgedCommit === inspection.commit).map((decision) => decision.ownerId) : [];
+  // Reviews made in an earlier way were run again before this (`evaluateDeliveryTurn`, lib/workflows/delivery.ts).
+  return { ...judged, method: REVIEW_METHOD, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), personAccepted: false };
 }
 
 const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
+const HELD_BEFORE = "The review of its merge held this work or sent it back before. If it changes a protected file, the app does not combine it even when you accept it: a person has to have its branch merged into rf/integration by hand.";
 const UNREADABLE_FILES = "The app could not read which files this work changes, so it cannot tell whether it changes a protected file.";
 const OTHER_COMMIT = "The app cannot tell that every owner reviewed the commit the checks ran on, so it cannot accept this work on its own.";
 const CHANGED_INSTRUCTIONS = "This work changes the instructions planners and builders follow in a way that needs a person.";
 
-function acceptOptions() {
+function acceptOptions(nothingSaved = false) {
   return [
-    { ...APPROVE_OPTION, id: "accept", label: "Accept the work", description: "Mark the session completed and publish its branch for review. Nothing is merged." },
+    nothingSaved
+      ? { ...APPROVE_OPTION, id: "accept", label: "Already done", description: "There is nothing to change: mark the session and its tasks completed. No work is lost, because none was saved." }
+      : { ...APPROVE_OPTION, id: "accept", label: "Accept the work", description: "Mark the session completed and publish its branch for review. Nothing is merged." },
     { id: "keep_going", label: "Ask the agent to keep going", description: "Send your note to the agent so it carries on.", needsText: true },
     { id: "stop", label: "Stop this work", description: "Mark the session as failed. Nothing is published." }
   ];

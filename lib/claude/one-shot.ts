@@ -2,20 +2,23 @@ import { spawn } from "node:child_process";
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { join } from "node:path";
 
-import { resolveClaudeRuntimeAuth } from "@/lib/claude/auth-resolver";
+import { isolatedEnv, ISOLATING_VARIABLES, ISOLATION_ARGS, makePrivateHome, MCP_TOOLS } from "@/lib/claude/one-shot-isolation";
+import type { PrivateHome } from "@/lib/claude/one-shot-isolation";
+import { resolveOneShotLogin } from "@/lib/claude/one-shot-login";
 import { modelRefusal, modelRefusedSentence, modelSettingsSentence, reportedAnother } from "@/lib/claude/models";
 import type { ClaudeRuntimeAuthInfo } from "@/lib/claude/types";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { getSystemSettings, recordClaudeUsage } from "@/lib/mock-db";
 import { makeProjectDirectory } from "@/lib/project-files";
-import { ensureProjectUnixIdentity, withProjectEnv } from "@/lib/project-user-runtime";
+import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
 import type { ClaudeTokenUsage, ClaudeUsageSource, PlaybookEffort } from "@/lib/types";
 
 const logger = getLogger("claude.one-shot");
 
 /** Read-only tools: one-shot runs inspect the repository but never change it. */
-export const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
-const WRITE_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch"];
+const READ_ONLY_TOOLS = ["Read", "Grep", "Glob"];
+/** Denied to every one-shot by name. Not needed for the tools `--tools` already leaves out: a second, independent list. */
+const DENIED_TOOLS = ["Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "WebFetch", "WebSearch", "Task", "Agent", "Skill", MCP_TOOLS];
 
 const DEFAULT_MAX_TURNS = 15;
 const DEFAULT_TIMEOUT_MS = 180_000;
@@ -25,15 +28,13 @@ export interface ClaudeOneShotInput {
   prompt: string;
   /** Read this directory instead of the project's shared checkout (plans read the code their session starts from). */
   cwd?: string;
+  /** Other directories the file tools may read. They are confined to the working directory and these. */
+  readDirs?: string[];
   systemPrompt?: string;
   maxTurns?: number;
   timeoutMs?: number;
-  /** Also deny the file tools: the run judges only the text in its prompt. */
+  /** No tools of any kind: the run judges only the text in its prompt. */
   noTools?: boolean;
-  /** Resume an existing Claude session (e.g. the execution run) so the turn has its full context. */
-  resumeSessionId?: string;
-  /** With resumeSessionId: branch into a new session instead of appending to the original. */
-  forkSession?: boolean;
   /**
    * JSON Schema the final answer must satisfy (`claude --json-schema`). The CLI validates it and returns
    * `structured_output`; free-form JSON in prose was sometimes malformed (a reflection once closed its object early).
@@ -98,31 +99,42 @@ export interface ClaudeOneShotDeps {
   claudeBinary?: string;
 }
 
-/** Resolves cwd, Unix identity and auth for a project exactly as the live stream route does. */
+/** The folder, Unix identity and login of a project's call. The login is chosen more strictly than for a session. */
 async function resolveProjectRuntime(projectId: string): Promise<ClaudeOneShotRuntime> {
   const settings = getSystemSettings();
   const cwd = join(settings.sourceCodeRoot, projectId, "repo");
   const identity = ensureProjectUnixIdentity(projectId);
   makeProjectDirectory(identity, cwd);
-  const auth = await resolveClaudeRuntimeAuth({
-    env: withProjectEnv(projectId),
-    uid: identity.uid,
-    gid: identity.gid,
-    cwd
-  });
-  return {
-    cwd,
-    uid: identity.uid,
-    gid: identity.gid,
-    env: withProjectEnv(projectId, auth.env),
-    auth: auth.info
-  };
+  return { cwd, uid: identity.uid, gid: identity.gid, ...resolveOneShotLogin(projectId, identity) };
+}
+
+/** Which tools exist for the run: `--tools` names them all ("" for none), and the rest is denied by name as well. */
+function toolArgs({ noTools }: Pick<ClaudeOneShotInput, "noTools">): string[] {
+  const tools = READ_ONLY_TOOLS.join(",");
+  return [
+    "--tools",
+    // --allowedTools lets the run use them without being asked.
+    ...(noTools ? [""] : [tools, "--allowedTools", tools]),
+    "--disallowedTools",
+    (noTools ? [...READ_ONLY_TOOLS, ...DENIED_TOOLS] : DENIED_TOOLS).join(",")
+  ];
+}
+
+/**
+ * What isolates a call: `args`, its tools included, in this order and unbroken among its arguments; `env` in its
+ * environment; and that it gets a new home of its own. The call is built from this, so a caller can hold it against what a
+ * process is started with. It does not vouch for the rest, which that caller has to look at itself: that HOME and
+ * CLAUDE_CONFIG_DIR do point to a private home, which login the environment holds, the working folder, and further
+ * arguments, such as folders added with `readDirs` or another `--tools`.
+ */
+export function isolationOf(input: Pick<ClaudeOneShotInput, "noTools">): { args: readonly string[]; env: NodeJS.ProcessEnv; privateHome: true } {
+  return { args: [...ISOLATION_ARGS, ...toolArgs(input)], env: { ...ISOLATING_VARIABLES } as unknown as NodeJS.ProcessEnv, privateHome: true };
 }
 
 export function buildOneShotArgs(
   input: Pick<
     ClaudeOneShotInput,
-    "noTools" | "systemPrompt" | "maxTurns" | "resumeSessionId" | "forkSession" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort" | "noSessionPersistence"
+    "noTools" | "readDirs" | "systemPrompt" | "maxTurns" | "jsonSchema" | "maxBudgetUsd" | "model" | "effort" | "noSessionPersistence"
   >
 ): string[] {
   const args = [
@@ -131,10 +143,11 @@ export function buildOneShotArgs(
     "json",
     "--max-turns",
     String(input.maxTurns ?? DEFAULT_MAX_TURNS),
-    ...(input.noTools ? [] : ["--allowedTools", READ_ONLY_TOOLS.join(",")]),
-    "--disallowedTools",
-    (input.noTools ? [...READ_ONLY_TOOLS, ...WRITE_TOOLS, "Task", "Agent", "Skill"] : WRITE_TOOLS).join(",")
+    ...isolationOf(input).args
   ];
+  if (input.readDirs?.length && !input.noTools) {
+    args.push("--add-dir", ...input.readDirs);
+  }
   if (input.systemPrompt?.trim()) {
     args.push("--append-system-prompt", input.systemPrompt.trim());
   }
@@ -152,12 +165,6 @@ export function buildOneShotArgs(
   }
   if (input.noSessionPersistence) {
     args.push("--no-session-persistence");
-  }
-  if (input.resumeSessionId?.trim()) {
-    args.push("--resume", input.resumeSessionId.trim());
-    if (input.forkSession) {
-      args.push("--fork-session");
-    }
   }
   return args;
 }
@@ -316,6 +323,23 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     runtime = { ...runtime, cwd: input.cwd };
   }
 
+  const { uid, gid } = runtime;
+  let home: PrivateHome;
+  try {
+    home = makePrivateHome({ uid, gid });
+  } catch (error) {
+    logger.error("private home failed", { ...context, error: serializeError(error) });
+    return { ok: false, code: "process_error", reason: "Could not prepare a private folder for Claude." };
+  }
+  const env = isolatedEnv(runtime.env, home.dir);
+  const removeHome = async () => {
+    try {
+      await home.remove();
+    } catch (error) {
+      logger.warn("private home not removed", { ...context, folder: home.dir, error: serializeError(error) });
+    }
+  };
+
   const spawnProcess = deps.spawnImpl ?? (spawn as SpawnFn);
   const args = buildOneShotArgs(input);
   const timeoutMs = input.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -330,7 +354,12 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     effort: input.effort
   });
 
-  return new Promise<ClaudeOneShotResult>((resolve) => {
+  // Resolved once the process has ended: on a timeout that is after the result, and possibly never.
+  let ended = () => {};
+  const processEnded = new Promise<void>((resolve) => {
+    ended = resolve;
+  });
+  const result = await new Promise<ClaudeOneShotResult>((resolve) => {
     let settled = false;
     let stdout = "";
     let stderr = "";
@@ -375,7 +404,8 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
       if (result.ok) {
         logger.info("one-shot end", { ...context, durationMs, costUsd: result.costUsd, claudeSessionId: result.claudeSessionId });
       } else {
-        logger.warn("one-shot failed", { ...context, durationMs, code: result.code, reason: result.reason });
+        // Not the reason: it can hold Claude's own words. The caller gets it.
+        logger.warn("one-shot failed", { ...context, durationMs, code: result.code, stopReason: result.stopReason });
       }
       resolve(result);
     };
@@ -384,10 +414,10 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     try {
       child = spawnProcess(deps.claudeBinary || "claude", args, {
         cwd: runtime.cwd,
-        env: runtime.env,
+        env,
         stdio: "pipe",
-        uid: runtime.uid,
-        gid: runtime.gid
+        uid,
+        gid
       });
     } catch (error) {
       logger.error("spawn failed", { ...context, error: serializeError(error) });
@@ -421,6 +451,7 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     });
 
     child.on("close", (code, signal) => {
+      ended();
       if (settled) {
         return;
       }
@@ -442,4 +473,10 @@ export async function runClaudeOneShot(input: ClaudeOneShotInput, deps: ClaudeOn
     });
     child.stdin.end(input.prompt);
   });
+  if (!result.ok && result.code === "timeout") {
+    void processEnded.then(removeHome);
+  } else {
+    await removeHome();
+  }
+  return result;
 }

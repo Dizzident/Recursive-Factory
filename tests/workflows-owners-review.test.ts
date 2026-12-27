@@ -1,5 +1,5 @@
 // The owners' joint review with a fake Claude: no real call is made.
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const logged = vi.hoisted(() => [] as unknown[][]);
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
@@ -34,18 +34,27 @@ import {
   listPlaybooks,
   patchImprovementTask,
   OPERATOR_USER_ID,
+  ownerTasksFiledKey,
   patchSession,
+  readMetadataValue,
   recordClaudeUsage,
+  updateImprovementTaskStatus,
   updatePlaybook
 } from "@/lib/mock-db";
 import { postOwnersChat } from "@/lib/owners-chat";
 import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
 import { listOwnerReviews } from "@/lib/playbooks/consult";
+import { leftOutFindings } from "@/lib/playbooks/filing-cap";
 import { JOINT_CHAIR_SCHEMA, JOINT_REPLY_SCHEMA, JOINT_REVIEW_SCHEMA, parseJointReply, parseJointReview } from "@/lib/playbooks/joint-review";
-import { createOwnerRun, executeOwnerRun } from "@/lib/playbooks/owner-run";
+import { applyPlaybookReport } from "@/lib/playbooks/output";
+import { createOwnerRun, executeOwnerRun, MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
 import { advanceRun, cancelRun, startRun } from "@/lib/workflows/engine";
+import { prioritiseData } from "@/lib/workflows/owners-review/data";
+import { droppedDigestLines, droppedFindings } from "@/lib/workflows/owners-review/dropped";
+import { reviewMaterial } from "@/lib/workflows/owners-review/inputs";
 import { installWorkflowTemplates } from "@/lib/workflows/resume";
 import { getDefinition, getRun, saveDefinition, updateRun } from "@/lib/workflows/store";
+import { listThread } from "@/lib/workflows/thread";
 import { startFromTrigger } from "@/lib/workflows/triggers";
 import type { WorkflowDeps } from "@/lib/workflows/deps";
 import type { ImprovementTask, Playbook, UserRole } from "@/lib/types";
@@ -54,7 +63,7 @@ import { makeTempDir } from "./temp";
 import { installOwners } from "./workflows-helpers";
 
 type Who = "architect" | "security" | "ux";
-type Finding = { title: string; why?: string; evidence?: string[]; priority?: number; size?: string };
+type Finding = { title: string; why?: string; evidence?: string[]; severity?: string; priority?: number; size?: string };
 type Comment = { taskId: string; action: string; reason?: string; priority?: number; duplicateOf?: string };
 type Response = { ref: string; stance: string; reason?: string; mergeWith?: string };
 type Ranked = { ref: string; action: string; reason?: string; priority?: number; proposedChange?: string };
@@ -101,7 +110,7 @@ function fake(script: Script) {
       if (planned === "down") return down;
       output = {
         summary: `${who} looked.`,
-        findings: (planned?.findings ?? []).map((finding) => ({ why: "Because.", evidence: ["lib/scheduler.ts"], priority: 60, size: "small", ...finding })),
+        findings: (planned?.findings ?? []).map((finding) => ({ why: "Because.", evidence: ["lib/scheduler.ts"], severity: "warning", priority: 60, size: "small", ...finding })),
         comments: (planned?.comments ?? []).map((comment) => ({ reason: "Because.", ...comment }))
       };
     } else if (input.jsonSchema === JOINT_REPLY_SCHEMA) {
@@ -138,15 +147,15 @@ const discussDataOf = (run: ReturnType<typeof getRun>) => Object.values((run!.st
 const enable = () => saveDefinition({ ...getDefinition(PROJECT, "owners-review")!, enabled: true }, "u-admin", "on");
 
 let sequence = 0;
-function start(budgetUsd?: number) {
+function start(budgetUsd?: number, kind: "manual" | "cron" = "manual") {
   const definition = getDefinition(PROJECT, "owners-review")!;
-  return startRun({ definition: { ...definition, budgetUsd: budgetUsd ?? definition.budgetUsd }, trigger: { kind: "manual", key: `test:${++sequence}` }, title: "Owners' review" }).run;
+  return startRun({ definition: { ...definition, budgetUsd: budgetUsd ?? definition.budgetUsd }, trigger: { kind, key: `test:${++sequence}` }, title: "Owners' review" }).run;
 }
 
-async function review(script: Script, budgetUsd?: number) {
+async function review(script: Script, budgetUsd?: number, kind?: "manual" | "cron") {
   const claude = fake(script);
   const deps: WorkflowDeps = { owner: { oneShot: claude.oneShot, repoRoot } };
-  const run = start(budgetUsd);
+  const run = start(budgetUsd, kind);
   await advanceRun(run.id, { deps });
   return { run: getRun(run.id)!, calls: claude.calls, deps };
 }
@@ -384,6 +393,75 @@ describe("the discussion and who wins", () => {
     expect(created().map((task) => [task.description, task.priority])).toEqual([["Rotate logs sooner", 70]]);
   });
 
+  describe("a high or critical finding that is dropped", () => {
+    const serious = (extra: Partial<Finding> = {}): Finding => ({ title: "Session cookie leaks", severity: "critical", evidence: ["lib/scheduler.ts"], ...extra });
+    const digest = (now = new Date()) => droppedDigestLines(PROJECT, now).join("\n");
+
+    const WAYS: Array<[string, Script, RegExp]> = [
+      ["the chair, with its reason", { review: { architect: { findings: [serious()] } }, chair: [{ ref: "F1", action: "none", reason: "Known already." }] }, /from Architect\. Dropped by the chair, \w+( \w+)*\. Why: Known already\./],
+      ["the chair, by not ranking it", { review: { architect: { findings: [serious()] } }, chair: [] }, /Dropped by the chair, .*Why: it left the finding out of its ranking and gave no reason/],
+      ["its author, after an objection", { review: { architect: { findings: [serious()] } }, reply: { architect: [{ ref: "F1", stance: "agree" }], security: [{ ref: "F1", stance: "object", reason: "Not a cookie." }] }, second: { security: [{ ref: "F1", stance: "object", reason: "Not a cookie." }] } }, /Withdrawn by its author, Architect, after an objection\. Why: Security: Not a cookie\./],
+      ["the objection of the owner of the area", { review: { architect: { findings: [serious({ evidence: ["docs/security/policy.md"] })] } }, reply: { security: [{ ref: "F1", stance: "object", reason: "The policy is right." }] }, second: { security: [{ ref: "F1", stance: "object", reason: "The policy is right." }] } }, /Dropped on the objection of Security, which owns the area\. Why: The policy is right\./]
+    ];
+
+    it.each(WAYS)("by %s is listed in the result, the chat and the daily digest, and still gets no task", async (_name, script, said) => {
+      const { run } = await review(script);
+      expect(created()).toEqual([]);
+      expect(prioritiseData(run).outcome!.dropped).toEqual([expect.objectContaining({ ref: "F1", level: "critical", owner: "Architect", title: "Session cookie leaks" })]);
+      expect(listThread(run.id).map((message) => message.summary).join("\n")).toContain("1 high or critical finding(s) dropped");
+      for (const text of [chatText(), digest()]) {
+        expect(text).toMatch(said);
+        expect(text).toContain('[critical] "Session cookie leaks"');
+      }
+      expect(digest()).toContain(run.id);
+      expect(digest(new Date(Date.now() + 3 * 24 * 3_600_000))).toBe("");
+    });
+
+    it("is in the item the Daily Orchestrator writes", async () => {
+      await review(WAYS[0]![1]);
+      const orchestrator: Playbook = { ...owners.architect, category: "orchestrator", owner: undefined };
+      const started = createPlaybookRun({ playbookId: orchestrator.id, trigger: "schedule" })!;
+      applyPlaybookReport(orchestrator, started, { summary: "s", health: "ok", findings: [] });
+      const item = listAttentionItems({ projectIds: [PROJECT] }).find((entry) => entry.title.startsWith("Daily digest"))!;
+      expect(item.detail).toContain('[critical] "Session cookie leaks" from Architect. Dropped by the chair');
+    });
+
+    it("is not listed when it is medium, when it got its task, or when a person decides about it", async () => {
+      await review({ review: { architect: { findings: [{ title: "Medium one" }] } }, chair: [] });
+      await review({ review: { architect: { findings: [serious()] } } });
+      expect(created()).toHaveLength(1);
+      expect(digest()).toBe("");
+      const deletes = { ref: "F1", stance: "object", reason: "It deletes data we need." };
+      const { run } = await review({ review: { architect: { findings: [serious({ title: "Delete the audit table" })] } }, reply: { security: [deletes] }, second: { security: [deletes] } });
+      expect(prioritiseData(run).disputed).toMatchObject([{ ref: "F1", disputed: true }]);
+      expect(prioritiseData(run).outcome!.dropped ?? []).toEqual([]);
+      expect(digest()).toBe("");
+      // Whatever the owners proposed to do with it.
+      const entry = { ...prioritiseData(run).disputed![0]!, action: "none" as const };
+      expect(droppedFindings([entry], [owners.architect], owners.architect, false)).toEqual([]);
+      expect(droppedFindings([{ ...entry, disputed: false }], [owners.architect], owners.architect, false)).toHaveLength(1);
+    });
+
+    it.each([
+      ["the chair fails", { chair: "down" }],
+      ["only one owner takes part", { reply: { security: "down", ux: "down" } }]
+    ] as Array<[string, Script]>)("counts as not ranked when %s", async (_name, script) => {
+      await review({ review: { architect: { findings: [serious()] } }, ...script });
+      expect(created()).toEqual([]);
+      expect(digest()).toContain('[critical] "Session cookie leaks" from Architect. Not ranked, because the review ended first');
+      expect(chatText()).toContain("Not ranked, because the review ended first");
+    });
+
+    it("has no text in the result or the digest after a person's chat message", async () => {
+      postOwnersChat({ projectId: PROJECT, authorType: "person", authorName: "dev", userId: "u-standard", text: "Hello" });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      const { run } = await review({ review: { architect: { findings: [serious({ title: "purple-elephant cookie" })] } }, chair: [{ ref: "F1", action: "none", reason: "purple-elephant is fine" }] });
+      expect(JSON.stringify(prioritiseData(run).outcome)).not.toContain("purple-elephant");
+      expect(digest()).toContain("- [critical] F1 (text held back) from Architect. Dropped by the chair");
+      expect(digest()).not.toContain("purple-elephant");
+    });
+  });
+
   it("never lets the chair turn an item into something its author did not propose", async () => {
     const task = automaticTask("Speed up the list page", { priority: 50 });
     await review({ review: { architect: { comments: [{ taskId: task.id, action: "comment" }] } }, chair: [{ ref: "C1", action: "lower", priority: 1 }] });
@@ -392,6 +470,17 @@ describe("the discussion and who wins", () => {
 
   it("reads an unknown stance as an objection", () => {
     expect(parseJointReply(JSON.stringify({ summary: "s", responses: [{ ref: "F1", stance: "do not agree", reason: "r" }] }))!.responses[0]!.stance).toBe("object");
+  });
+});
+
+describe("what every owner is given to read", () => {
+  it("fits whole into one call when every part is as long as it may be, the end of the file list included", () => {
+    const lines = (name: string) => Array.from({ length: 4000 }, (_, index) => `${name}-${index}`).join("\n");
+    const files = Array.from({ length: 100 }, (_, index) => `lib/file-${index}.ts`);
+    const material = reviewMaterial({ chat: lines("chat"), queue: lines("task"), leftOut: lines("finding"), outcome: lines("outcome"), merges: lines("merge"), slice: files, index: 6 });
+    expect(material.length).toBeLessThanOrEqual(MAX_MATERIAL_CHARS);
+    expect(material.endsWith("\nlib/file-99.ts")).toBe(true);
+    for (const name of ["chat", "task", "finding", "outcome", "merge"]) expect(material).toContain(`${name}-0\n`);
   });
 });
 
@@ -439,6 +528,110 @@ describe("tasks the review may not change", () => {
     expect(tasks.filter((task) => priorityOf(task) === 70)).toHaveLength(15);
     expect(run.states.prioritise!.data!.outcome).toMatchObject({ created: expect.any(Array), changed: expect.any(Array) });
     expect(chatText()).toContain("the limit of 8 new tasks");
+  });
+
+  it("adds at most five tasks a day on its own, and says what it left out", async () => {
+    // Not over midnight, when a new day begins with five more.
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(new Date().setUTCHours(12, 0, 0, 0)) });
+    onTestFinished(() => void vi.useRealTimers());
+    const findings = (who: string) => Array.from({ length: 4 }, (_, index) => ({ title: `${who} finding ${index}` }));
+    await review({ review: { architect: { findings: findings("a") } } }, undefined, "cron");
+    expect(created()).toHaveLength(4);
+    await review({ review: { architect: { findings: findings("b") } } }, undefined, "cron");
+    expect(created()).toHaveLength(5);
+    expect(chatText()).toContain("have added their 5 tasks for today; it is listed for the next review");
+    await review({ review: { architect: { findings: findings("c") } } });
+    expect(created()).toHaveLength(9);
+  });
+
+  describe("a sixth finding on one day", () => {
+    const fill = (extra: Finding[] = []) => review({ review: { architect: { findings: [...["a", "b", "c", "d", "e"].map((name) => ({ title: `Medium ${name}` })), ...extra] } } }, undefined, "cron");
+    const names = () => created().map((task) => task.description);
+
+    it.each([["high"], ["critical"], [undefined], ["severe"]])("from Security gets its task when its severity is %s, and counts", async (severity) => {
+      await fill();
+      await review({ review: { security: { findings: [{ title: "Minor", severity: "info" }, { title: "Session cookie leaks", severity } as Finding] } } }, undefined, "cron");
+      expect(names()).toContain("Session cookie leaks");
+      expect(names()).not.toContain("Minor");
+      expect(created()).toHaveLength(6);
+      expect(readMetadataValue(ownerTasksFiledKey(PROJECT))).toContain('"count":6');
+    });
+
+    it("gets its task before the medium findings of the same run, wherever the chair put it", async () => {
+      const medium = Array.from({ length: 8 }, (_, index) => ({ title: `Medium ${index}` }));
+      await review({ review: { architect: { findings: [...medium, { title: "Session cookie leaks", severity: "high" }] } } });
+      expect(created()).toHaveLength(8);
+      expect(names()).toContain("Session cookie leaks");
+    });
+
+    it("counts as high when another owner rated the same proposal high", async () => {
+      await fill();
+      await review(
+        {
+          review: { architect: { findings: [{ title: "Tidy the cookie code" }] }, security: { findings: [{ title: "Cookie flags are missing", severity: "high" }] } },
+          reply: { security: [{ ref: "F1", stance: "merge", mergeWith: "F2" } as Response] },
+          chair: [{ ref: "F1", action: "create" }, { ref: "F2", action: "none" }]
+        },
+        undefined,
+        "cron"
+      );
+      expect(names()).toContain("Tidy the cookie code");
+    });
+
+    it("that is medium is offered to the next day's review, and is not filed twice", async () => {
+      await fill([{ title: "Stale header", severity: "warning" }]);
+      expect(names()).not.toContain("Stale header");
+      const again: Script = { review: { architect: { findings: [{ title: "Stale header" }] } } };
+      vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 24 * 3_600_000 });
+      try {
+        const { calls } = await review(again, undefined, "cron");
+        for (const prompt of calls.filter((call) => call.jsonSchema === JOINT_REVIEW_SCHEMA).map((call) => call.prompt)) expect(prompt).toMatch(/- \[warning\] Architect, [\d-]+: "Stale header"/);
+        expect(names().filter((name) => name === "Stale header")).toHaveLength(1);
+        expect(leftOutFindings(PROJECT)).toEqual([]);
+        // Nor is it offered once its task is closed.
+        const filed = created().find((task) => task.description === "Stale header")!;
+        updateImprovementTaskStatus(filed.id, "rejected");
+        expect(leftOutFindings(PROJECT)).toEqual([]);
+        patchImprovementTask(filed.id, { status: "queued" });
+        const later = await review(again, undefined, "cron");
+        expect(later.calls[0]!.prompt).not.toContain('"Stale header"');
+        expect(names().filter((name) => name === "Stale header")).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it.each([
+      ["with findings", { review: { security: { findings: [{ title: "Serious", severity: "high" }] } } }],
+      ["without any", {}]
+    ] as Array<[string, Script]>)("is not shown again once a review %s that its owner took part in has judged it", async (_name, judges) => {
+      await fill([{ title: "Stale header", severity: "warning" }]);
+      const shown = (calls: ClaudeOneShotInput[]) => calls.filter((call) => call.jsonSchema === JOINT_REVIEW_SCHEMA).every((call) => call.prompt.includes('"Stale header"'));
+      // Its author did not answer, so nobody has judged it.
+      expect(shown((await review({ review: { architect: "down", security: { findings: [{ title: "Other" }] } } }, undefined, "cron")).calls)).toBe(true);
+      // Nor when the review ended before its last step.
+      expect(shown((await review({ chair: "down", review: { security: { findings: [{ title: "Other" }] } } }, undefined, "cron")).calls)).toBe(true);
+      expect(leftOutFindings(PROJECT).map((entry) => entry.title)).toContain("Stale header");
+      expect(shown((await review(judges, undefined, "cron")).calls)).toBe(true);
+      expect(leftOutFindings(PROJECT).map((entry) => entry.title)).not.toContain("Stale header");
+      expect((await review({}, undefined, "cron")).calls[0]!.prompt).not.toContain('"Stale header"');
+    });
+
+    it("written after a person's chat message is listed without its text, and still asks when it is filed", async () => {
+      postOwnersChat({ projectId: PROJECT, authorType: "person", authorName: "dev", userId: "u-standard", text: "Hello" });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await fill([{ title: "purple-elephant header" }]);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "9");
+      try {
+        const { calls } = await review({ review: { architect: { findings: [{ title: "purple-elephant header" }] } } }, undefined, "cron");
+        expect(calls[0]!.prompt).toMatch(/- \[warning\] Architect, [\d-]+: \(text held back; run [\w-]+\)/);
+        expect(calls[0]!.prompt).not.toContain("purple-elephant");
+        expect(created().find((task) => task.description === "purple-elephant header")!.askBeforeStart).toMatchObject({ personInfluenced: true });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
   });
 
   it("does not treat a failed owner as agreement", async () => {
@@ -655,6 +848,17 @@ describe("a disagreement that involves a hard stop", () => {
     await answerDecision({ itemId: item.id, user: { id: "u-standard", role: "standard" as UserRole }, optionId: "apply" });
     expect(created()).toHaveLength(1);
     expect(created()[0]!.askBeforeStart!.reason).toContain("The owners disagreed");
+  });
+
+  it("does what a person decided although the owners have added their tasks for today", async () => {
+    vi.stubEnv("RF_OWNER_TASKS_PER_DAY", "0");
+    try {
+      await review(script, undefined, "cron");
+      await answerDecision({ itemId: decision().id, user: { id: "u-standard", role: "standard" as UserRole }, optionId: "apply" });
+      expect(created()).toHaveLength(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("does not let a person's yes take a run past its 8 new tasks", async () => {

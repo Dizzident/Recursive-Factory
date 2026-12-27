@@ -2,7 +2,7 @@ import { dropPermissionRequests } from "@/lib/claude/permission-requests";
 import { HostRequestError, HostUnreachable, ProtocolMismatch, getHostClient } from "@/lib/agent-host/client";
 import type { HostClient } from "@/lib/agent-host/client";
 import { ensureLinkForRow } from "@/lib/agent-host/links";
-import { noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
+import { noteHostDraining, noteHostReachable, noteHostUnreachable } from "@/lib/agent-host/backoff";
 import { clearResuming, findStalePausedAlerts, markResuming, raisePausedAlerts } from "@/lib/agent-host/paused";
 import type { HostView } from "@/lib/agent-host/paused";
 import { credentialEnvOnly } from "@/lib/agent-host/session-link";
@@ -55,7 +55,8 @@ async function defaultResolveEnv(info: HostSessionInfo): Promise<Record<string, 
  * Brings the app's view in line with the agent host and finishes what a host update paused:
  *   1. follows every conversation the host still owns (the recorder keeps working without a browser);
  *   2. marks conversations the host no longer knows or reports exited (a host crash) so recovery can resume them;
- *   3. when the host is not draining, resumes the conversations it paused for a drain, each exactly once.
+ *   3. when the host is not draining, resumes the conversations it paused for a drain, each exactly once; one whose turn
+ *      had ended by itself is stopped instead, since nothing was interrupted.
  * One run at a time per process; safe to call as often as wanted.
  */
 export function reconcileHost(deps: ReconcileDeps = {}): Promise<ReconcileResult> {
@@ -81,6 +82,17 @@ function checkPausedAlerts(view: HostView | undefined, resumed: string[], now?: 
   }
 }
 
+/**
+ * Whether the turn a drain waited for ended by itself with success, so there is nothing to continue: the work is being
+ * checked or waits for a person, and a "continue the plan" message would start it over. Only when every event of the
+ * conversation has been recorded; otherwise the session may still show an earlier turn, and it is resumed.
+ */
+function finishedItsTurn(info: HostSessionInfo): boolean {
+  const turn = getSessionById(info.appSessionId)?.agentTurn;
+  const row = getRuntimeSessionById(info.runtimeSessionId);
+  return turn?.state === "idle" && turn.subtype === "success" && row !== undefined && row.hostLastOffset >= info.nextOffset;
+}
+
 async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
   const client = deps.client ?? getHostClient();
   const result: ReconcileResult = { reachable: false, followed: 0, markedExited: [], resumed: [], resumeFailed: [] };
@@ -100,6 +112,7 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
   noteHostReachable();
   result.reachable = true;
   result.host = status.host;
+  noteHostDraining(status.host.draining);
   const byId = new Map(status.sessions.map((info) => [info.runtimeSessionId, info]));
 
   for (const row of listHostOwnedRuntimeSessions()) {
@@ -135,6 +148,12 @@ async function runReconcile(deps: ReconcileDeps): Promise<ReconcileResult> {
     if (!session || session.status !== "executing") {
       // The session was finished or removed while paused: nothing to continue.
       await client.request({ op: "stop", runtimeSessionId: info.runtimeSessionId }).catch(() => undefined);
+      continue;
+    }
+    if (finishedItsTurn(info)) {
+      // A later message starts it again with `--resume`.
+      await client.request({ op: "stop", runtimeSessionId: info.runtimeSessionId }).catch(() => undefined);
+      logger.info("conversation not resumed after a host update: its turn was finished", { runtimeSessionId: info.runtimeSessionId, sessionId: info.appSessionId, projectId: info.projectId });
       continue;
     }
     try {

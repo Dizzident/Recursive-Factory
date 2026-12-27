@@ -359,7 +359,8 @@ export function ensureProjectUnixIdentity(projectId: string): ProjectUnixIdentit
   return identity;
 }
 
-export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+/** `storedLogin: false` leaves out the token file in the project's home, which its agents can write. */
+export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv, options: { storedLogin?: boolean } = {}): NodeJS.ProcessEnv {
   const identity = ensureProjectUnixIdentity(projectId);
   const merged: NodeJS.ProcessEnv = {
     ...stripAppSecrets({ ...process.env, ...(baseEnv || {}) }),
@@ -370,7 +371,7 @@ export function withProjectEnv(projectId: string, baseEnv?: NodeJS.ProcessEnv): 
 
   // A project's own Claude login wins; otherwise the deployment-wide CLAUDE_CODE_OAUTH_TOKEN (from
   // `claude setup-token`) lets every project use the operator's Claude account without a per-project login.
-  const storedToken = readProjectClaudeOAuthToken(identity);
+  const storedToken = options.storedLogin === false ? undefined : readProjectClaudeOAuthToken(identity);
   if (storedToken) {
     merged.CLAUDE_CODE_OAUTH_TOKEN = storedToken;
   } else if (!merged.CLAUDE_CODE_OAUTH_TOKEN?.trim()) {
@@ -546,6 +547,8 @@ export function runAsProjectUserAsync(input: {
   env?: NodeJS.ProcessEnv;
   maintenanceEnv?: boolean;
   maxStdoutBytes?: number;
+  /** With maxStdoutBytes: one character for each byte, so that the caller gets every byte back. */
+  stdoutBytes?: boolean;
   /** Starts the command through `/usr/bin/nice` at this much lower priority: a whole number from 0 to 19. */
   niceness?: number;
 }): Promise<AsyncRunResult> {
@@ -625,7 +628,7 @@ export function runAsProjectUserAsync(input: {
         }, EXIT_GRACE_MS);
       });
     }
-    const limited = () => (limit === undefined ? {} : { stdout: Buffer.concat(chunks).toString("utf8"), overflowed });
+    const limited = () => (limit === undefined ? {} : { stdout: Buffer.concat(chunks).toString(input.stdoutBytes ? "latin1" : "utf8"), overflowed });
     child.on("error", (error) => {
       clearTimeout(timer);
       resolvePromise({ status: null, stdout, stderr: `${stderr}${error.message}`, timedOut, ...limited() });

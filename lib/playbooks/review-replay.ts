@@ -13,10 +13,11 @@ import Database from "better-sqlite3";
 
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { projectLoginKey } from "@/lib/claude/one-shot-login";
 import { getDb, resolveDatabasePath } from "@/lib/db/connection";
 import { classifyUsageLimit } from "@/lib/dispatch/usage-limit";
 import { HARDENING_ARGS } from "@/lib/git-runtime";
-import { getPlaybookRun, getSessionById } from "@/lib/mock-db";
+import { getPlaybookRun, getSessionById, writeMetadataValue } from "@/lib/mock-db";
 import { ownerMatches, readSessionChange, reviewChangeAsOwner, withIntegrationRequests } from "@/lib/playbooks/owner-review";
 import { makeProjectDirectory } from "@/lib/project-files";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
@@ -249,6 +250,21 @@ export function openReplay(options: ReplayOptions, paths: ReplayPaths): FrozenRe
   const frozen = freezeReplay(options, paths);
   writeFileSync(planFile(paths), JSON.stringify(frozen), { mode: 0o600 });
   return frozen;
+}
+
+/**
+ * The app's record of the login it saved for the project (lib/claude/one-shot-login.ts), copied so that the replay's own
+ * database knows it. It is a fingerprint, not the token.
+ */
+export function copyLoginRecord(projectId: string, paths: ReplayPaths): void {
+  assertPrivateDatabase(paths);
+  const live = new Database(paths.liveDb, { readonly: true, fileMustExist: true });
+  try {
+    const row = live.prepare("SELECT value FROM metadata WHERE key = ?").get(projectLoginKey(projectId)) as { value: string } | undefined;
+    if (row) writeMetadataValue(projectLoginKey(projectId), row.value);
+  } finally {
+    live.close();
+  }
 }
 
 // --- The private clone ---

@@ -2,7 +2,7 @@ import { HostUnreachable, ProtocolMismatch, getHostClient } from "@/lib/agent-ho
 import type { HostClient } from "@/lib/agent-host/client";
 import { PROTOCOL_VERSION } from "@/lib/agent-host/protocol";
 import type { HostInfo } from "@/lib/agent-host/protocol";
-import { hostBackoffSnapshot } from "@/lib/agent-host/backoff";
+import { hostBackoffSnapshot, noteHostDraining } from "@/lib/agent-host/backoff";
 import { reconcileHost } from "@/lib/agent-host/reconcile";
 import type { ReconcileDeps, ReconcileResult } from "@/lib/agent-host/reconcile";
 import { getLogger } from "@/lib/logging/logger";
@@ -16,14 +16,15 @@ export interface DrainSummary {
 }
 
 /**
- * Step 1 of a host update: the host stops accepting new work and pauses every running conversation at a turn
- * boundary (a turn that does not end in `timeoutMs` is interrupted). Afterwards the host can be replaced; the pause set
- * is on the data volume.
+ * Step 1 of a host update: the host stops accepting new work and pauses every conversation with a turn running, at the
+ * end of that turn (one that does not end in `timeoutMs` is interrupted); idle ones are left alone. Afterwards the host
+ * can be replaced; the pause set is on the data volume.
  */
 export async function drainAgentHost(options: { client?: HostClient; timeoutMs?: number } = {}): Promise<DrainSummary> {
   const client = options.client ?? getHostClient();
   const waitMs = options.timeoutMs ?? 10 * 60_000;
   logger.info("draining the agent host", { timeoutMs: waitMs });
+  noteHostDraining(true);
   // The host waits up to `waitMs` per turn, then up to its grace period; the request itself must outlast that.
   const summary = await client.request<DrainSummary>({ op: "drain", timeoutMs: waitMs }, { timeoutMs: waitMs + 2 * 60_000 });
   logger.info("agent host drained", { paused: summary.paused.length, failed: summary.failed.length });

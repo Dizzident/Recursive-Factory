@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 
 import { buildCiExcerpt, failureKey, notRunReason } from "@/lib/ci-watch/excerpts";
 import type { FailedJobInput } from "@/lib/ci-watch/excerpts";
+import { CI_ROOT_NOTE } from "@/lib/ci-watch/root-note";
 import { CI_CONCLUSIONS, ciRunUrl, readCiState, SHA, writeCiBranch } from "@/lib/ci-watch/state";
 import type { CiBranchState, CiConclusion, CiNotRun } from "@/lib/ci-watch/state";
 import { downloadGithubJobLog, fetchGithubJobNotes, fetchGithubRunJobs, fetchGithubWorkflowRuns } from "@/lib/github";
@@ -48,8 +49,6 @@ const MAX_ANNOTATED_JOBS = 10;
 const MAX_NOT_STARTED = 5;
 const NOT_STARTED_NOTE = "The job was not started";
 const NOTE_PREFIX = "CI note:";
-const ROOT_NOTE =
-  "CI runs the tests as root in the image, so a failure where code switches to the project's user (`process.getuid() === 0`) does not reproduce as the project's user. See AGENTS.md (writing tests) and tests/temp.ts.";
 
 export interface CiWatchDeps {
   deadlineMs?: number;
@@ -237,6 +236,7 @@ async function reportFailure(repo: Repo, pass: Pass, branch: string, run: Github
   if (existing && Date.parse(run.createdAt) <= Date.parse(existing.updatedAt)) return "done";
   const task = createImprovementTaskFromPlaybook({
     projectId: repo.projectId,
+    sourceSessionId: CI_WATCH_SOURCE,
     title: `Fix failing CI on ${branch} (${key.slice(0, 8)})`,
     detail: "CI watch: GitHub Actions reported this failure. No model read the run before this task was queued.",
     recommendation: [
@@ -244,7 +244,7 @@ async function reportFailure(repo: Repo, pass: Pass, branch: string, run: Github
       `Run: ${url}`,
       `CI target: ${branch}`,
       `Commit: ${run.headSha}`,
-      ROOT_NOTE,
+      CI_ROOT_NOTE,
       "",
       excerpt.marked
     ].join("\n"),

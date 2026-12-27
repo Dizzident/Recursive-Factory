@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { recordFailure } from "@/lib/autonomy/guards";
-import { pauseDispatch } from "@/lib/dispatch/pause";
+import { holdNewTasks, pauseDispatch, resumeDispatch } from "@/lib/dispatch/pause";
 import { writeDispatcherStatus } from "@/lib/dispatch/status";
 import { createImprovementTaskFromPlaybook, patchImprovementTask, getSessionById, patchSession } from "@/lib/mock-db";
 import { detectStuck } from "@/lib/team-manager/detect";
@@ -137,6 +137,10 @@ describe("stuck work", () => {
     expect(found("dispatch_stuck", later(1), { dispatch: first.dispatch })).toEqual([]);
     expect(found("dispatch_stuck", later(3), { dispatch: first.dispatch })).toHaveLength(1);
     pauseDispatch(FACTORY, "holiday", "u-admin");
+    expect(found("dispatch_stuck", later(3), { dispatch: first.dispatch })).toEqual([]);
+    resumeDispatch(FACTORY);
+    expect(found("dispatch_stuck", later(3), { dispatch: first.dispatch })).toHaveLength(1);
+    holdNewTasks(FACTORY, "rework", "u-admin");
     expect(found("dispatch_stuck", later(3), { dispatch: first.dispatch })).toEqual([]);
   });
 

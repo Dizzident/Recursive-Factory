@@ -35,6 +35,7 @@ import { checkTimeoutKey,
   patchSession,
   readMetadataValue,
   recordAgentTurn,
+  setDecisionOutcome,
   setProjectMaxParallelSessions,
   setSessionPlan,
   transitionSessionStatus,
@@ -190,6 +191,7 @@ async function answer(session: Session, optionId = "accept") {
   const item = openDecision(session)!;
   const result = await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId, text: "note" });
   expect(result.ok).toBe(true);
+  return result;
 }
 
 /** A log line that says "weakening" always needs a person, so Security's approval of it becomes an escalation. */
@@ -313,7 +315,7 @@ describe("an acceptance carries forward", () => {
   it("lists each carried acceptance in the next digest once", async () => {
     // A fixed clock, so no step falls on the other side of midnight UTC.
     vi.useFakeTimers({ toFake: ["Date"] });
-    vi.setSystemTime(new Date("2026-12-24T12:00:00.000Z"));
+    vi.setSystemTime(new Date("2026-12-27T12:00:00.000Z"));
     const { session, commitId } = await accepted();
     commit({ "tests/a.test.ts": "it();\n" });
     await turn(session);
@@ -351,12 +353,12 @@ describe("a carried acceptance needs every owner to have judged the checked comm
     handOver();
     const deps = { runner, hasScript: () => true, gitMode: "real" as const };
     const owner = { repoRoot: "/nonexistent", oneShot: async (input: ClaudeOneShotInput) => ({ ok: true as const, text: JSON.stringify(whoIs(input) === "Security" ? unchanged : { decision: "approve", summary: "Fine." }), costUsd: 0.01 }) };
-    const checked = await checkFinishedTurn(session.id, { endedAt, lastText: "All done." }, deps);
+    const checked = await checkFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, endedAt, lastText: "All done." }, deps);
     if (!checked.proceed) throw new Error(checked.result.action);
     const review = await reviewFinishedWork(session.id, runner, { ...owner, gitMode: "real" });
     expect(review.status).toBe("escalate");
     if (review.status !== "none") edit(review.decisions[0]);
-    const result = await concludeFinishedTurn(session.id, { endedAt, lastText: "All done." }, checked.inspection, review, deps);
+    const result = await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, endedAt, lastText: "All done." }, checked.inspection, review, deps);
     return { session, result };
   }
 
@@ -455,6 +457,8 @@ describe("it asks again, showing what changed since", () => {
     expect(detail).toContain(commitId.slice(0, 12));
     expect(detail).toContain("+export const three = 4;");
     expect(detail).not.toContain("+export const two = 22;");
+    // The answer settles the whole review, so what the owner recommends is there to read too.
+    expect(detail).toContain("Only approve this if you really want the policy relaxed");
   });
 
   it("for a moved unchanged line", async () => {
@@ -564,11 +568,39 @@ describe("it asks again, showing what changed since", () => {
     expect(latestAcceptance(session)).toBeUndefined();
   });
 
+  it.each<[string, string, string]>([
+    ["the operator's", "u-operator", "2031-01-01T00:00:00.000Z"],
+    ["the operator's, given through the admin account it used then", "u-admin", "2026-12-26T03:15:59.999Z"],
+    ["of an account that is gone", "u-gone", "2031-01-01T00:00:00.000Z"]
+  ])("when the only yes is %s", async (_name, answeredByUserId, answeredAt) => {
+    const session = newSession();
+    commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22"), [LOG]: `${read(LOG)}${WEAKENING}` }, "work");
+    await turn(session, { security: APPROVE });
+    const item = openDecision(session)!;
+    answerDecisionItem(item.id, { optionId: "accept", answeredByUserId, answeredAt });
+    setDecisionOutcome(item.id, "Work accepted; the session is completed.");
+    expect(latestAcceptance(session)).toBeUndefined();
+    commit({ "tests/a.test.ts": "it();\n" });
+    expect((await turn(session)).action).toBe("asked");
+    expect(carried()).toEqual([]);
+  });
+
   it("when the latest answer has no answering user", async () => {
     const { session } = await accepted();
     commit({ [CODE]: "export const changed = 1;\n" });
     await turn(session);
-    answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId: "", answeredAt: "2031-01-01T00:00:00.000Z" });
+    const item = openDecision(session)!;
+    answerDecisionItem(item.id, { optionId: "accept", answeredByUserId: "", answeredAt: "2031-01-01T00:00:00.000Z" });
+    setDecisionOutcome(item.id, "Work accepted; the session is completed.");
+    expect(latestAcceptance(session)).toBeUndefined();
+  });
+
+  it("when a person's yes did nothing, because the session was stopped", async () => {
+    const session = newSession();
+    commit({ [CODE]: GATE_BASE.replace("two = 2", "two = 22"), [LOG]: `${read(LOG)}${WEAKENING}` }, "work");
+    await turn(session, { security: APPROVE });
+    transitionSessionStatus(session.id, "failed");
+    expect(await answer(session)).toMatchObject({ outcome: expect.stringContaining("nothing to do") });
     expect(latestAcceptance(session)).toBeUndefined();
   });
 
@@ -626,7 +658,7 @@ describe("work that touches a protected file is never carried", () => {
     commit({ "tests/a.test.ts": "it();\n" });
     expect((await turn(session)).action).toBe("asked");
     // answerDecision reads git in the test mode, so the continuation is run with real git to record the acceptance.
-    const item = openDecision(session)!;
+    const item = answerDecisionItem(openDecision(session)!.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() })!;
     handOver();
     await runDecisionContinuation(item, item.decision!.options.find((option) => option.id === "accept")!, undefined, { id: "u-admin", role: "admin" }, { gitMode: "real" });
     expect(getSessionById(session.id)!.status).toBe("completed");

@@ -282,6 +282,52 @@ describe("change delivery as a workflow", () => {
     expect(seen).toHaveLength(reviews);
   });
 
+  it.each([["no marker, as before there was one", undefined], ["an older one", 0]])("runs the finished reviews of a turn once more when they were made another way (%s), and never a third time", async (_case, method) => {
+    installOwners();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const owners = { architect: approve, security: approve };
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts(owners, seen), ["lib/mock-db.ts"]));
+    const once = seen.length;
+    const run = () => deliveryRunsFor(session.id)[0];
+    const interrupted = () => {
+      transitionSessionStatus(session.id, "executing");
+      updateRun(run().id, (fresh) => {
+        fresh.status = "running";
+        fresh.states.acceptance = { status: "running", attempts: 1, rounds: 0 };
+      });
+    };
+    interrupted();
+    updateRun(run().id, (fresh) => {
+      for (const step of ["architect_review", "security_review"]) fresh.states[step].data = { ...fresh.states[step].data, method };
+    });
+    const reports = () => listThread(run().id).filter((message) => message.kind === "step" && message.stepId === "develop").length;
+    const before = reports();
+    for (let restart = 0; restart < 3; restart += 1) {
+      expect(await evaluateFinishedSession(session.id, deps(ownerVerdicts(owners, seen), ["lib/mock-db.ts"]))).toMatchObject({ action: "accepted" });
+      expect(seen).toHaveLength(2 * once);
+      interrupted();
+    }
+    expect(reports()).toBe(before);
+  });
+
+  it("runs only the review an earlier version of the app finished again, not the one made the present way", async () => {
+    installOwners();
+    const session = executingSession();
+    const seen: ClaudeOneShotInput[] = [];
+    const owners = { architect: approve, security: approve };
+    await evaluateFinishedSession(session.id, deps(ownerVerdicts(owners, seen), ["lib/mock-db.ts"]));
+    expect(seen).toHaveLength(2);
+    transitionSessionStatus(session.id, "executing");
+    updateRun(deliveryRunsFor(session.id)[0].id, (fresh) => {
+      fresh.status = "running";
+      fresh.states.acceptance = { status: "running", attempts: 1, rounds: 0 };
+      delete fresh.states.security_review.data!.method;
+    });
+    expect(await evaluateFinishedSession(session.id, deps(ownerVerdicts(owners, seen), ["lib/mock-db.ts"]))).toMatchObject({ action: "accepted" });
+    expect(seen).toHaveLength(3);
+  });
+
   it("keeps every review when the workflow is switched off", async () => {
     installOwners();
     const saved = saveDefinition({ ...getDefinition(PROJECT, "change-delivery")!, enabled: false }, "test", "off");
@@ -643,13 +689,16 @@ describe("requests of several owners in a workflow run", () => {
   it.each([
     ["escalates", escalation],
     ["is unavailable", undefined]
-  ])("asks a person, and sends nothing back, when one owner step asks for changes and another %s", async (_case, architect) => {
+  ])("sends the work back once, with both, when one owner step asks for changes and another %s", async (_case, architect) => {
     installOwners();
     const session = executingSession();
     const result = await evaluateFinishedSession(session.id, deps(ownerVerdicts({ architect, security: () => changes("Use the helper.") }), ["lib/mock-db.ts"]));
-    expect(result).toMatchObject({ action: "asked" });
-    expect(startAgent).not.toHaveBeenCalled();
-    expect(listThread(deliveryRunsFor(session.id)[0].id).filter((message) => message.kind === "handback")).toEqual([]);
+    expect(result).toMatchObject({ action: "owner_changes_requested" });
+    expect(startAgent).toHaveBeenCalledTimes(1);
+    // The thread is what the next round's reviewers are shown.
+    const [sent, ...more] = listThread(deliveryRunsFor(session.id)[0].id).filter((message) => message.kind === "handback");
+    expect(more).toEqual([]);
+    expect(sent.reasons).toEqual(["Security: Use the helper.", expect.stringMatching(/^Architect (asked for a person: ESCALATION-TEXT|could not review it: ).*\[For a person, who is asked when your work returns\./)]);
   });
 
   it("asks a person about a marked reversal: the owner step escalates and nothing is sent back", async () => {

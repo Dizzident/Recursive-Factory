@@ -29,7 +29,7 @@ import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { writeCiBranch } from "@/lib/ci-watch/state";
 import { pipelineScope } from "@/lib/list-scope";
-import { countImprovementTasks, createImprovementTaskFromPlaybook, createProject, getImprovementTask, listUsers } from "@/lib/mock-db";
+import { CI_WATCH_SOURCE, countImprovementTasks, createImprovementTaskFromPlaybook, createProject, getImprovementTask, listUsers } from "@/lib/mock-db";
 import { buildParallelSummary } from "@/lib/parallel/summary";
 import { collectImprovementQueue } from "@/lib/playbooks/collectors/improvement-queue";
 import { markUntrusted } from "@/lib/untrusted-text";
@@ -41,6 +41,7 @@ let secret: string;
 function ciTask(projectId: string, mark: string) {
   return createImprovementTaskFromPlaybook({
     projectId,
+    sourceSessionId: CI_WATCH_SOURCE,
     title: `Fix failing CI on main (${mark})`,
     detail: `CI note: ${mark}-note ${SHA} ${RUN_URL}`,
     recommendation: `Run: ${RUN_URL}\nCommit: ${SHA}\n${markUntrusted(`${mark}-excerpt`)}`,

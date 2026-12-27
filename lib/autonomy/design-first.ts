@@ -1,11 +1,12 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { mergeMayCome } from "@/lib/autonomy/slice-order";
 import { runGit, type GitRuntimeMode } from "@/lib/git-runtime";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createAttentionItem, createImprovementTaskFromPlaybook, getImprovementTask, getProjectMaxParallelSessions, getSessionById, listImprovementTasks, mergeAskBeforeStart, patchImprovementTask } from "@/lib/mock-db";
 import { askForRisk } from "@/lib/playbooks/output";
 import { redactText } from "@/lib/playbooks/text";
 import { sharedCheckoutPath } from "@/lib/session-workspace";
-import type { ImprovementTask, IntegrationState, Session } from "@/lib/types";
+import type { ImprovementTask, Session } from "@/lib/types";
 
 /**
  * Design first (docs/decisions/0043-design-first.md). A task marked design first is not built in one go: its session writes a
@@ -47,9 +48,13 @@ export function designBriefLines(): string[] {
 
 /** What a slice task's session is told about the design it builds part of. */
 export function sliceBriefLines(design: NonNullable<ImprovementTask["design"]>): string[] {
+  const missing = design.goOnWithout ?? [];
+  const before = missing.length
+    ? `Not merged: ${missing.map((skip) => `slice ${skip.slice} (${skip.why})`).join("; ")}. The answer to a question was to go on without ${missing.length === 1 ? "it" : "them"}: do not assume that code exists, check what is there, and say in the plan what is missing for this slice. The other earlier slices are merged.`
+    : "Earlier slices are merged.";
   return [
     "",
-    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. Earlier slices are merged or queued before it.`,
+    `This is slice ${design.slice} ("${design.title}") of the design in ${design.record}, from ${design.fromTaskId}. Read the record first and build only this slice, as the design describes it. ${before}`,
     "The owners reviewed and accepted this design when it was merged. Plan reviewers: check that the plan follows the design and is sound; a problem that blocks it still goes back as usual."
   ];
 }
@@ -172,37 +177,47 @@ function sliceMarks(design: ImprovementTask, text: string): Pick<ImprovementTask
   return { askBeforeStart: mergeAskBeforeStart(askBeforeStart, askForRisk([text, ...carried].filter(Boolean).join("\n"))), askPlanApproval };
 }
 
-const SENT_BACK = new Set<string | undefined>(["conflict", "checks_failed", "changes_requested"] satisfies Array<IntegrationState["status"]>);
-
-/**
- * Whether accepted work may still be merged. Work without a state was never queued. Work that was sent back is queued
- * again when it is accepted, but not once the project runs one session at a time. Escalated work has its own question.
- */
-function mergeMayCome(session: Session): boolean {
-  const state = session.integrationState;
-  return state !== undefined && !(SENT_BACK.has(state.status) && getProjectMaxParallelSessions(session.projectId) <= 1);
+/** The parts of the notice that differ: reads after "accepted. ", what to do before the slices are started, and what the task page says. */
+interface NoSlices {
+  why: string;
+  first: string;
+  problem: string;
 }
 
 /**
- * An accepted design that no merge will come for: its slices would never be made and nobody would know. A person is told once (`designSlices` is set last, and a repeat of the item is folded into the open one).
- * The app does not make the tasks itself: they would be planned against code without the design's record.
+ * The work counts as merged, but no merge commit is on record: a person stated a merge by hand, or git had nothing to
+ * combine. What the design added cannot be told apart then, so the app reads no record and makes no tasks.
  */
-function reportUnmergedDesign(task: ImprovementTask, session: Session): void {
-  const projectId = session.projectId;
+const mergeUnknown = (session: Session): NoSlices => ({
+  why: `${session.integrationState?.mergedByHand ? "A person stated that it was merged by hand" : "Its work was in the merged code already"}, so the app does not know which merge brought it in and cannot read its slices from there`,
+  first: "Open the session and check that the design record is in the merged code.",
+  problem: "The design counts as merged, but the app did not merge it itself."
+});
+
+function unmerged(session: Session): NoSlices {
   const why =
-    getProjectMaxParallelSessions(projectId) > 1
+    getProjectMaxParallelSessions(session.projectId) > 1
       ? "The app did not merge its branch"
       : "This project runs one session at a time, and then the app does not merge accepted work";
+  return { why, first: "Open the session and merge its branch into the main branch.", problem: "The design was accepted, but the app did not merge it." };
+}
+
+/**
+ * An accepted design whose slices the app will not make, and nobody would know. A person is told once (`designSlices` is set last, and a repeat of the item is folded into the open one).
+ * The app does not make the tasks itself: they would be planned against code without the design's record.
+ */
+function reportNoSlices(task: ImprovementTask, session: Session, { why, first, problem }: NoSlices): void {
+  const projectId = session.projectId;
   const ask = task.askBeforeStart || task.askPlanApproval ? " This design was marked so that a person is always asked: check with a person before you start each of them." : "";
   createAttentionItem({
     projectId,
     severity: "warning",
     title: `Design accepted, but no build tasks were made: ${task.description}`,
     detail: `The design for "${task.description}" was accepted. ${why}, so the tasks that would build it were not created.`,
-    recommendation: `Open the session and merge its branch into the main branch. Then start a new session for each slice listed at the end of the design record, in that order, each one after the slice before it is merged.${ask}`,
+    recommendation: `${first} Then start a new session for each slice listed at the end of the design record, in that order, each one after the slice before it is merged.${ask}`,
     link: `/projects/${projectId}/sessions/${session.id}`
   });
-  patchImprovementTask(task.id, { designSlices: { taskIds: [], problem: "The design was accepted, but the app did not merge it.", at: new Date().toISOString() } });
+  patchImprovementTask(task.id, { designSlices: { taskIds: [], problem, at: new Date().toISOString() } });
   recordAutopilotEvent({ projectId, ruleId: "task_dispatch", kind: "automatic", summary: `No slices from the design for ${task.id}`, outcome: `${why}. An inbox item says what to do.`, refs: { sessionId: session.id } });
 }
 
@@ -238,7 +253,7 @@ function reportMissingSlices(task: ImprovementTask, session: Session, record: st
     severity: "warning",
     title: `Design for ${task.id}: some slices were not queued`,
     detail: `The design for ${quoted(task.description)} was merged with its record ${record}. ${problem}`,
-    recommendation: `For each slice named here, check whether a task with the same title, open or finished, already covers it; such a task can also belong to another design. If none does, start a new session for that slice from its design record. Later slices may build on a missing one, and those that could be queued already are.${ask}`,
+    recommendation: `For each slice named here, check whether a task with the same title, open or finished, already covers it; such a task can also belong to another design. If none does, start a new session for that slice from its design record. Later slices of the same record wait for a missing one, and the app asks whether to go on without it.${ask}`,
     link: `/projects/${session.projectId}/sessions/${session.id}`
   });
   return problem;
@@ -249,8 +264,8 @@ function reportMissingSlices(task: ImprovementTask, session: Session, record: st
  * records the merge added and queues one task per slice (at most MAX_SLICES, first ones first). Safe to run on every
  * dispatcher pass: a task is handled once (`designSlices`), and each slice task has a review key, so a retry after a
  * crash creates nothing twice. A slice that is not queued (past the limit, in a second record, or an open task has
- * its title) is named in `designSlices.problem` and in one inbox item. An accepted design that will not be merged is reported instead. Returns
- * the ids of the tasks created.
+ * its title) is named in `designSlices.problem` and in one inbox item. An accepted design that will not be merged, or
+ * counts as merged without a merge commit, is reported instead. Returns the ids of the tasks created.
  */
 export function createDesignSlices(projectId: string, options: { read?: ReadDesignRecords; mode?: GitRuntimeMode } = {}): string[] {
   const read = options.read ?? readAddedDesignRecords;
@@ -258,9 +273,10 @@ export function createDesignSlices(projectId: string, options: { read?: ReadDesi
   const pending = listImprovementTasks("deployed").filter((task) => task.projectId === projectId && isDesignFirst(task) && !task.designSlices && task.dispatchSessionId);
   for (const task of pending) {
     const session = getSessionById(task.dispatchSessionId!);
-    const merged = session?.integrationState?.status === "merged" ? session.integrationState.mergedCommit : undefined;
+    const isMerged = session?.integrationState?.status === "merged";
+    const merged = isMerged ? session.integrationState!.mergedCommit : undefined;
     if (!merged) {
-      if (session?.status === "completed" && !mergeMayCome(session)) reportUnmergedDesign(task, session);
+      if (session?.status === "completed" && (isMerged || !mergeMayCome(session))) reportNoSlices(task, session, isMerged ? mergeUnknown(session) : unmerged(session));
       continue;
     }
     let files: DesignRecordFile[] | undefined;

@@ -1,17 +1,19 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { parseOneShotOutput } from "@/lib/claude/one-shot";
+import { ISOLATION_ARGS } from "@/lib/claude/one-shot-isolation";
 import { parsePlaybookReport, reportSchemaFor } from "@/lib/playbooks/schema";
 import {
   buildSmokeArgs,
   buildSmokeCases,
   buildSmokeChildEnv,
   evaluateResult,
+  REQUIRED_FLAGS,
   runSchemaSmoke,
   sanitizeResult,
   scanFixture,
@@ -20,6 +22,7 @@ import {
   type SmokeRunner
 } from "@/lib/playbooks/schema-smoke";
 import { PLAYBOOK_TEMPLATES } from "@/lib/playbooks/templates";
+import { writeFakeSmokeClaude } from "./smoke-fake-claude";
 // @ts-expect-error -- plain JavaScript on purpose: the script runs it before any app code can be loaded.
 import { checkHostGuards, SECRET_ENV_NAMES } from "../scripts/smoke-guards.mjs";
 
@@ -129,8 +132,11 @@ describe("smoke child environment and arguments", () => {
       "json",
       "--max-turns",
       "5",
+      ...ISOLATION_ARGS,
+      "--tools",
+      "",
       "--disallowedTools",
-      "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Read,Grep,Glob",
+      "Read,Grep,Glob,Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task,Agent,Skill,mcp__*",
       "--json-schema",
       JSON.stringify(REVIEWER.schema),
       "--max-budget-usd",
@@ -139,9 +145,6 @@ describe("smoke child environment and arguments", () => {
       "haiku",
       "--effort",
       "low",
-      "--tools",
-      "",
-      "--strict-mcp-config",
       "--verbose"
     ]);
   });
@@ -153,18 +156,7 @@ describe("smoke child environment and arguments", () => {
   });
 });
 
-const HELP = [
-  "--allowedTools <tools...>",
-  "--disallowedTools, --disallowed-tools <tools...>",
-  "--tools <tools...>",
-  "--strict-mcp-config  x",
-  "--verbose  x",
-  "--json-schema <schema>",
-  "--max-budget-usd <amount>",
-  "--model <model>",
-  "--effort <level>",
-  "--output-format <format>"
-].join("\n");
+const HELP = REQUIRED_FLAGS.map((flag) => `  ${flag}  x`).join("\n");
 
 const BASE = { summary: "Checked.", health: "ok", findings: [{ severity: "info", title: "t", detail: "d", recommendation: "r", kind: "info" }] };
 const GRADE = { runId: "pr-smoke-1", groundedness: 3, actionability: 3, signalToNoise: 3, completeness: 3, costEfficiency: 3, overall: 3, justification: "ok" };
@@ -173,7 +165,7 @@ const REVIEWER_OUTPUT = { ...BASE, grades: [GRADE], proposals: [PROPOSAL] };
 const TRIAGE_OUTPUT = { ...BASE, triage: ["fb-smoke-1", "fb-smoke-2"].map((feedbackId) => ({ feedbackId, theme: "t", concerns: "c" })) };
 
 const OWNER_OUTPUTS = [
-  { summary: "s", findings: [{ title: "t", why: "w", evidence: ["lib/a.ts"], priority: 50, size: "small" }], comments: [{ taskId: "it-501", action: "raise", reason: "r" }] },
+  { summary: "s", findings: [{ title: "t", why: "w", evidence: ["lib/a.ts"], severity: "info", priority: 50, size: "small" }], comments: [{ taskId: "it-501", action: "raise", reason: "r" }] },
   { summary: "s", responses: [{ ref: "F1", stance: "object", reason: "r" }] },
   { summary: "s", ranked: [{ ref: "F1", action: "create", reason: "r", priority: 50 }] },
   { decision: "approve", summary: "s", ownersChat: "c" }
@@ -186,12 +178,10 @@ function cli(output: unknown, result: Record<string, unknown> = {}, init: unknow
   return { code: 0, stdout: JSON.stringify(init ? [init, event] : [event]) };
 }
 
-/** Answers --help, then the probe, reviewer, triage and owner calls. */
-function fakeRunner(overrides: { help?: string; probe?: RunnerResult; reviewer?: RunnerResult; triage?: RunnerResult } = {}) {
+/** Answers the reviewer, triage and owner calls. */
+function fakeRunner(overrides: { reviewer?: RunnerResult; triage?: RunnerResult } = {}) {
   const calls: Array<{ args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];
   const answers = [
-    { code: 0, stdout: overrides.help ?? HELP },
-    overrides.probe ?? cli({ ok: true }),
     overrides.reviewer ?? cli(REVIEWER_OUTPUT),
     overrides.triage ?? cli(TRIAGE_OUTPUT),
     ...OWNER_OUTPUTS.map((output) => cli(output))
@@ -225,14 +215,9 @@ describe("smoke run", () => {
   it("passes and records every fixture", async () => {
     const { outcome, calls, written } = await smoke();
     expect(outcome).toEqual({ ok: true });
-    expect(calls.map((call) => call.args)).toEqual([
-      ["--help"],
-      buildSmokeArgs({ type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] }),
-      buildSmokeArgs(REVIEWER.schema),
-      buildSmokeArgs(TRIAGE.schema),
-      ...buildSmokeCases().slice(2).map((smokeCase) => buildSmokeArgs(smokeCase.schema))
-    ]);
-    expect(calls[2].env).toEqual({ PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "login-value" });
+    expect(calls.map((call) => call.args)).toEqual(buildSmokeCases().map((smokeCase) => buildSmokeArgs(smokeCase.schema)));
+    expect(calls[0].env).toMatchObject({ PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: "login-value", HOME: expect.stringMatching(/\/rf-one-shot-[^/]+\/[0-9a-f]{32}$/) });
+    expect(calls[0].env).not.toHaveProperty("RF_DB_PATH");
     expect(Object.keys(written)).toEqual(buildSmokeCases().map((smokeCase) => smokeCase.fixture));
     expect(written[REVIEWER.fixture]).not.toContain('"init"');
   });
@@ -243,20 +228,14 @@ describe("smoke run", () => {
     expect(written).toEqual({});
   });
 
-  it("makes no call with a schema when help lacks a flag", async () => {
-    const { outcome, calls } = await smoke({ help: HELP.replace("--tools <tools...>", "") });
-    expect(outcome.ok).toBe(false);
-    expect(calls).toHaveLength(1);
-  });
-
   it.each([
     ["no init event", null],
     ["a Read tool", { ...INIT, tools: ["StructuredOutput", "Read"] }],
     ["an MCP server", { ...INIT, mcp_servers: [{ name: "x" }] }]
-  ])("runs no case when the probe shows %s", async (_label, init) => {
-    const { outcome, calls, written } = await smoke({ probe: cli({ ok: true }, {}, init) });
+  ])("stops at the first call that shows %s", async (_label, init) => {
+    const { outcome, calls, written } = await smoke({ reviewer: cli(REVIEWER_OUTPUT, {}, init) });
     expect(outcome).toMatchObject({ ok: false, failure: { kind: "tools_available" } });
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
     expect(written).toEqual({});
   });
 
@@ -289,6 +268,21 @@ describe("smoke run", () => {
     const bad = { ...OWNER_OUTPUTS[0], comments: [{ taskId: "nope", action: "raise", reason: "r" }] };
     expect(evaluateResult(review, { structured_output: bad })).toMatchObject({ kind: "dropped_entries" });
     expect(evaluateResult(review, { structured_output: OWNER_OUTPUTS[0] })).toBeUndefined();
+  });
+
+  it("answers the owner cases with samples that hold every field their schemas require", () => {
+    type Schema = { type?: string; required?: string[]; properties?: Record<string, Schema>; items?: Schema; enum?: unknown[] };
+    const missing = (schema: Schema, value: unknown, at: string): string[] => {
+      if (schema.type === "array") return (value as unknown[]).flatMap((entry, index) => missing(schema.items ?? {}, entry, `${at}[${index}]`));
+      if (schema.enum && !schema.enum.includes(value)) return [`${at} is ${String(value)}`];
+      if (schema.type !== "object") return [];
+      const fields = value as Record<string, unknown>;
+      return [...(schema.required ?? []).filter((name) => !(name in fields)).map((name) => `${at}.${name}`), ...Object.entries(fields).flatMap(([name, field]) => missing(schema.properties?.[name] ?? {}, field, `${at}.${name}`))];
+    };
+    const cases = buildSmokeCases().filter((smokeCase) => ["owners-joint-review", "owners-joint-reply", "owners-joint-chair"].includes(smokeCase.name));
+    expect(cases).toHaveLength(3);
+    cases.forEach((smokeCase, index) => expect(missing(smokeCase.schema as Schema, OWNER_OUTPUTS[index], smokeCase.name)).toEqual([]));
+    expect(cases[0]!.prompt).toContain('severity "info"');
   });
 
   it("records nothing when a fixture fails the scan", async () => {
@@ -389,19 +383,10 @@ describe("smoke script", () => {
     const [bin, home, tmp] = ["bin", "home", "tmp"].map((name) => join(dir, name));
     [bin, home, tmp].forEach((path) => mkdirSync(path));
     const seen = join(dir, "seen.jsonl");
-    const answers = [cli({ ok: true }), cli(REVIEWER_OUTPUT), cli(TRIAGE_OUTPUT), ...OWNER_OUTPUTS.map((output) => cli(output))].map((answer) => answer.stdout);
-    writeFileSync(
-      join(bin, "claude"),
-      `#!${process.execPath}
-const { appendFileSync, readFileSync, existsSync } = require("node:fs");
-const before = existsSync(${JSON.stringify(seen)}) ? readFileSync(${JSON.stringify(seen)}, "utf8").trim().split("\\n").length : 0;
-appendFileSync(${JSON.stringify(seen)}, JSON.stringify(Object.keys(process.env)) + "\\n");
-process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} : ${JSON.stringify(answers)}[before - 1]);
-`
-    );
-    chmodSync(join(bin, "claude"), 0o755);
+    const answers = [cli(REVIEWER_OUTPUT), cli(TRIAGE_OUTPUT), ...OWNER_OUTPUTS.map((output) => cli(output))].map((answer) => answer.stdout);
+    writeFakeSmokeClaude(join(bin, "claude"), seen, answers);
 
-    const env = { PATH: bin, HOME: home, TMPDIR: tmp, RF_DB_PATH: join(dir, "sentinel-db", "app.db"), RF_LOG_DIR: join(dir, "sentinel-logs") };
+    const env = { PATH: bin, HOME: home, CLAUDE_CODE_OAUTH_TOKEN: "made-up", TMPDIR: tmp, RF_DB_PATH: join(dir, "sentinel-db", "app.db"), RF_LOG_DIR: join(dir, "sentinel-logs") };
     const fixtures = () => readdirSync(FIXTURES).map((name) => `${name}:${readFileSync(join(FIXTURES, name), "utf8")}`);
     const before = fixtures();
     const refusals = checkHostGuards({ env, repoRoot: ROOT });
@@ -412,11 +397,15 @@ process.stdout.write(process.argv.includes("--help") ? ${JSON.stringify(HELP)} :
       expect(run.stderr).toContain("refused:");
       expect(existsSync(seen)).toBe(false);
     } else {
-      expect(run.stderr).toBe("");
-      expect(run.status).toBe(0);
-      const calls = readFileSync(seen, "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]);
-      expect(calls).toHaveLength(8);
-      expect(calls.flat().filter((name) => name.startsWith("RF_"))).toEqual([]);
+      // Not a pass: this account's own home was not planted, so one line of each of two calls is open.
+      expect(run.stderr).toContain("failed (not_confirmed): nothing failed, but 2 checks are not confirmed");
+      expect(run.status).toBe(1);
+      const starts = readFileSync(seen, "utf8").trim().split("\n").map((line) => JSON.parse(line) as { env: string[] });
+      // --version, --help and the paid calls.
+      expect(starts).toHaveLength(2 + 9);
+      expect(run.stdout).toContain("Cost: 9 real calls");
+      expect(run.stdout.indexOf("Cost:")).toBeLessThan(run.stdout.indexOf("ok "));
+      expect(starts.flatMap(({ env: names }) => names).filter((name) => name.startsWith("RF_"))).toEqual([]);
     }
     expect(existsSync(env.RF_LOG_DIR)).toBe(false);
     expect(existsSync(join(dir, "sentinel-db"))).toBe(false);

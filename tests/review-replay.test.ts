@@ -8,9 +8,12 @@ import { dirname, join } from "node:path";
 import Database from "better-sqlite3";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { ISOLATION_ARGS } from "@/lib/claude/one-shot-isolation";
+import { writeProjectClaudeOAuthToken } from "@/lib/claude/oauth-token-store";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { projectLoginKey, recordProjectLogin } from "@/lib/claude/one-shot-login";
 import { getDb, resolveDatabasePath } from "@/lib/db/connection";
-import { installOwnerTemplatesForProject, listPlaybooks } from "@/lib/mock-db";
+import { installOwnerTemplatesForProject, listPlaybooks, readMetadataValue } from "@/lib/mock-db";
 import { bookLedger, checkReplay, freezeReplay, openReplay, pendingReviews, preparePrivateClone, readResults, replayReport, runBatch, spentUsd } from "@/lib/playbooks/review-replay";
 import type { ReplayOptions, ReplayPaths } from "@/lib/playbooks/review-replay";
 import { ensureProjectUnixIdentity } from "@/lib/project-user-runtime";
@@ -63,7 +66,7 @@ type Row = { type: string; id: string; value: Record<string, unknown> };
 
 function liveRows(rows: Row[]) {
   const db = new Database(paths.liveDb);
-  db.exec("CREATE TABLE IF NOT EXISTS records (type TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (type, id))");
+  db.exec("CREATE TABLE IF NOT EXISTS metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL); CREATE TABLE IF NOT EXISTS records (type TEXT NOT NULL, id TEXT NOT NULL, json TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (type, id))");
   for (const row of rows) db.prepare("INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?, ?)").run(row.type, row.id, JSON.stringify(row.value), minute(0), minute(0));
   db.close();
 }
@@ -350,15 +353,19 @@ describe("the bundled script", () => {
     return { bin, calls: () => readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]) };
   }
 
-  const HELP = "--model --effort --max-budget-usd --json-schema --allowedTools --disallowedTools --append-system-prompt --no-session-persistence --restricted --strict-mcp-config";
+  const HELP = "--model --effort --max-budget-usd --json-schema --allowedTools --disallowedTools --append-system-prompt --no-session-persistence --tools --restricted --strict-mcp-config --safe-mode --setting-sources --disable-slash-commands --settings"
+    .split(" ")
+    .map((flag) => `  ${flag} <x>`)
+    .join("\n");
 
-  function start(claude: { bin: string }, ...args: string[]) {
+  const start = (claude: { bin: string }, ...args: string[]) => startWith(claude, {}, ...args);
+  function startWith(claude: { bin: string }, extra: Record<string, string>, ...args: string[]) {
     const data = dirname(paths.liveDb);
     const code = dirname(dirname(liveRepo));
     const temp = makePassableTempDir("rf-replay-tmp-");
     const result = spawnSync(process.execPath, [join(bundle.dir, "dist", "replay-owner-reviews.js"), "--project", PROJECT, "--sessions", "s-9001", ...args], {
       encoding: "utf8",
-      env: { PATH: `${claude.bin}:${process.env.PATH}`, NODE_ENV: "production", TMPDIR: temp, RF_DB_PATH: paths.liveDb, RF_RUNTIME_DATA_ROOT: data, RF_SOURCE_CODE_ROOT: code, RF_USER_HOME_ROOT: makePassableTempDir("rf-replay-home-") }
+      env: { PATH: `${claude.bin}:${process.env.PATH}`, NODE_ENV: "production", CLAUDE_CODE_OAUTH_TOKEN: "test-login", TMPDIR: temp, RF_DB_PATH: paths.liveDb, RF_RUNTIME_DATA_ROOT: data, RF_SOURCE_CODE_ROOT: code, RF_USER_HOME_ROOT: makePassableTempDir("rf-replay-home-"), ...extra }
     });
     return { ...result, leftovers: readdirSync(temp) };
   }
@@ -387,13 +394,32 @@ describe("the bundled script", () => {
     expect(after("--max-budget-usd")).toBe("1.5");
     expect(after("--allowedTools")).toBe("Read,Grep,Glob");
     for (const tool of ["Bash", "Edit", "Write"]) expect(after("--disallowedTools").split(",")).toContain(tool);
-    expect(args).toEqual(expect.arrayContaining(["--restricted", "--strict-mcp-config", "--no-session-persistence"]));
+    expect(args).toEqual(expect.arrayContaining([...ISOLATION_ARGS, "--no-session-persistence"]));
     expect(args).not.toContain("--fallback-model");
     expect(liveContent().rest).toEqual(before);
     expect(liveContent().ledger).toEqual([expect.objectContaining({ source: "review_replay", costUsd: 0.25 })]);
     expect(result.leftovers).toEqual([]);
     expect(start(claude, "--report").stdout).toContain("Verdicts: 1 of 1 the same.");
     expect(claude.calls()).toHaveLength(1);
+  }, 60_000);
+
+  it("uses the project's stored login only as far as the app does: with the app's record of saving it", () => {
+    const claude = fakeClaude(HELP);
+    const homes = makePassableTempDir("rf-replay-login-");
+    const token = `sk-ant-oat01-${"m".repeat(30)}`;
+    vi.stubEnv("RF_USER_HOME_ROOT", homes);
+    writeProjectClaudeOAuthToken({ ...ensureProjectUnixIdentity(PROJECT), token });
+    const env = { CLAUDE_CODE_OAUTH_TOKEN: "", RF_USER_HOME_ROOT: homes, APP_ENCRYPTION_KEY: "made-up" };
+    expect(startWith(claude, env).stdout).toContain("the app has no record of saving");
+    expect(claude.calls()).toEqual([]);
+    vi.stubEnv("APP_ENCRYPTION_KEY", "made-up");
+    recordProjectLogin(PROJECT, token);
+    const record = readMetadataValue(projectLoginKey(PROJECT))!;
+    const live = new Database(paths.liveDb);
+    live.prepare("INSERT INTO metadata (key, value) VALUES (?, ?)").run(projectLoginKey(PROJECT), record);
+    live.close();
+    startWith(claude, env, "--delete");
+    expect(startWith(claude, env).stdout).toContain("s-9001 pr-s-9001: approve");
   }, 60_000);
 
   it("runs once at a time: the lock is taken in one step and goes with its process", () => {
@@ -416,7 +442,7 @@ describe("the bundled script", () => {
   }, 60_000);
 
   it("starts no review when the CLI does not list a flag it needs", () => {
-    const claude = fakeClaude(HELP.replace("--restricted", ""));
+    const claude = fakeClaude(HELP.replace("--restricted <x>", "--other  like --restricted"));
     const result = start(claude);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("does not list --restricted");

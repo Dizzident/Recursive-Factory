@@ -18,7 +18,11 @@ const read = (path: string) => readFileSync(resolve(root, path), "utf8");
 
 let server: Server;
 let openPort = 0;
-let closedPort = 0;
+/**
+ * Never listened on. A port that was free a moment ago is not enough: a test file running beside this one can be given it,
+ * and the blocked probe then connects.
+ */
+const CLOSED_PORT = 1;
 
 const listen = () =>
   new Promise<Server>((done) => {
@@ -29,9 +33,6 @@ const listen = () =>
 beforeAll(async () => {
   server = await listen();
   openPort = (server.address() as AddressInfo).port;
-  const other = await listen();
-  closedPort = (other.address() as AddressInfo).port;
-  await new Promise((done) => other.close(done));
 });
 
 afterAll(async () => {
@@ -52,6 +53,8 @@ type Topology = {
   noPort?: boolean;
   /** What `docker exec` does instead of running the probe. */
   exec?: { output: string; status: number };
+  /** Like `exec`, but only for the probe of the published address. */
+  publishedExec?: { output: string; status: number };
   /** The name the outbound probe resolves instead, to get a DNS error. */
   outboundName?: string;
 };
@@ -85,6 +88,7 @@ const at = args.indexOf("-e");
 const [snippet, address, port] = args.slice(at + 1);
 const run = args[0] === "run";
 if (!run && t.exec) { process.stdout.write(t.exec.output); process.exit(t.exec.status); }
+if (!run && t.publishedExec && t.published === address + ":" + port) { process.stdout.write(t.publishedExec.output); process.exit(t.publishedExec.status); }
 const sources = run ? [args[args.indexOf("--network") + 1]] : t.hostNetworks;
 let reachable = false;
 let name = "127.0.0.1";
@@ -101,7 +105,7 @@ function fakes(topology: Topology) {
   const dir = makeTempDir("rf-network-");
   writeFileSync(join(dir, "fake.js"), FAKE);
   writeFileSync(join(dir, "topology.json"), JSON.stringify(topology));
-  writeFileSync(join(dir, "ports.json"), JSON.stringify({ open: openPort, closed: closedPort }));
+  writeFileSync(join(dir, "ports.json"), JSON.stringify({ open: openPort, closed: CLOSED_PORT }));
   writeFileSync(join(dir, "calls.log"), "");
   for (const tool of ["compose", "docker"]) {
     writeFileSync(join(dir, tool), `#!/bin/sh\nexec "${process.execPath}" "${join(dir, "fake.js")}" ${tool} "$@"\n`);
@@ -185,6 +189,69 @@ describe("the agent host network check", { timeout: 60_000 }, () => {
   });
 });
 
+// The project owner accepted exactly this address and port on 2026-12-25. These tests pin it: widening it must change them.
+describe("the one published address the project owner accepted", { timeout: 60_000 }, () => {
+  const ACCEPTED: Partial<Topology> = { published: "10.67.67.251:3100", publishedReachable: true };
+
+  it("passes when only the accepted address and port connect, and says so", () => {
+    const result = check(ACCEPTED);
+    expect(result.out).not.toContain("FAIL");
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("PASS: the project owner accepted that the agent host may reach the published address (10.67.67.251 port 3100): CONNECTED");
+    expect(result.out).toContain("passed with the one accepted exception: agent sessions may connect to the app at 10.67.67.251 port 3100.");
+    // Every other probe still ran and expected what it did before.
+    expect(result.out).toContain(`PASS: agent host cannot reach the app (${APP_IP} port 3000): BLOCKED`);
+    expect(result.out).toContain(`PASS: agent host cannot reach the published port through its gateway (${GATEWAY} port 3100): BLOCKED`);
+  });
+
+  it("also passes when the accepted address is blocked", () => {
+    const result = check({ ...ACCEPTED, publishedReachable: false });
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("(10.67.67.251 port 3100): BLOCKED ECONNREFUSED");
+  });
+
+  it.each([
+    ["another port", "10.67.67.251:3000"],
+    ["a port that starts the same", "10.67.67.251:31000"],
+    ["a port that ends the same", "10.67.67.251:13100"],
+    ["another address on the same port", "10.67.67.250:3100"],
+    ["an address that starts the same", "10.67.67.2:3100"],
+    ["an address that ends the same", "110.67.67.251:3100"],
+    ["an address that differs where the dots are", "10.67.67x251:3100"],
+    ["the address written as IPv6", "[::ffff:10.67.67.251]:3100"]
+  ])("fails when %s connects", (_name, published) => {
+    const result = check({ published, publishedReachable: true });
+    expect(result.status).toBe(1);
+    expect(result.out).toMatch(/^FAIL: agent host cannot reach the published address .*: CONNECTED$/m);
+    expect(result.out).not.toContain("check passed");
+  });
+
+  it("takes no other address from the environment", () => {
+    const { env } = fakes({ ...SEPARATE, published: "10.0.0.5:8123", publishedReachable: true });
+    const result = spawnSync("bash", [resolve(root, "scripts/check-agent-host-network.sh")], {
+      env: { ...env, ACCEPTED_ADDRESS: "10.0.0.5", ACCEPTED_PORT: "8123" },
+      encoding: "utf8",
+      timeout: 60_000
+    });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toMatch(/FAIL: .*published address \(10\.0\.0\.5 port 8123\): CONNECTED/);
+  });
+
+  it.each<[string, Partial<Topology>, RegExp]>([
+    ["the app's own address connects too", { hostNetworks: ["rf_default"] }, /^FAIL: agent host cannot reach the app .*: CONNECTED$/m],
+    ["the gateway connects too", { gatewayReachable: true }, /^FAIL: .*through its gateway .*port 3100\): CONNECTED$/m],
+    ["outbound access is blocked", { outboundBlocked: true }, /^FAIL: agent host still has outbound access .*BLOCKED/m],
+    ["the control cannot connect", { controlBlocked: true }, /^FAIL: the control could not connect/m],
+    ["the accepted probe gives no network result", { publishedExec: { output: "hello\n", status: 0 } }, /^FAIL: .*10\.67\.67\.251 port 3100\): the probe did not run/m],
+    ["the accepted probe fails after printing", { publishedExec: { output: "CONNECTED\n", status: 1 } }, /^FAIL: .*10\.67\.67\.251 port 3100\): the probe did not run/m]
+  ])("still fails when %s", (_name, changes, message) => {
+    const result = check({ ...ACCEPTED, ...changes });
+    expect(result.status).toBe(1);
+    expect(result.out).toMatch(message);
+    expect(result.out).not.toContain("check passed");
+  });
+});
+
 describe("the agent host deploy runs the network check", { timeout: 60_000 }, () => {
   it("passes on separate networks, after the conversations are resumed", () => {
     const result = runScript("deploy-agent-host.sh", SEPARATE);
@@ -193,6 +260,18 @@ describe("the agent host deploy runs the network check", { timeout: 60_000 }, ()
     const resumed = result.calls.findIndex((call) => call.includes("resume-all"));
     expect(resumed).toBeGreaterThan(-1);
     expect(result.calls.indexOf("compose ps -q agent-host")).toBeGreaterThan(resumed);
+  });
+
+  it("reports success when the only connection is the accepted address", () => {
+    const result = runScript("deploy-agent-host.sh", { ...SEPARATE, published: "10.67.67.251:3100", publishedReachable: true });
+    expect(result.status).toBe(0);
+    expect(result.out).toContain("Done:");
+  });
+
+  it("fails when another published address connects", () => {
+    const result = runScript("deploy-agent-host.sh", { ...SEPARATE, published: "10.67.67.250:3100", publishedReachable: true });
+    expect(result.status).toBe(1);
+    expect(result.out).not.toContain("Done:");
   });
 
   it("fails on a shared network, saying the host is already replaced", () => {

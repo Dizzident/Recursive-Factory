@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -60,6 +60,12 @@ const ciTasks = () => listImprovementTasks("all").filter((task) => task.sourceSe
 const green = (id: number, createdAt: string, sha = SHA_B) => github.add(repo, INTEGRATION, { id, createdAt, sha });
 
 describe("CI watch", () => {
+  it("is the only maker of tasks that says they come from it", () => {
+    const files = ["lib", "app", "scripts"].flatMap((folder) => readdirSync(folder, { recursive: true, encoding: "utf8" }).map((file) => join(folder, file)));
+    const makers = files.filter((file) => /\.(tsx?|mjs)$/.test(file) && /sourceSessionId: *(CI_WATCH_SOURCE|.ci-watch)/.test(readFileSync(file, "utf8")));
+    expect(makers).toEqual(["lib/ci-watch/watch.ts"]);
+  });
+
   it("queues one priority task with redacted, marked excerpts that choose no branch", async () => {
     github.fail(repo, INTEGRATION, { id: 1 }, vitestLog(["create branch `rf/x`"], ["from branch main", `value ${TOKEN}`, "token: abc123abc123"]));
     await expect(watch()).resolves.toMatchObject({ queued: 1 });

@@ -1,4 +1,6 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
+import { keepForPerson, settleAgentQuestion, settleOtherQuestions, settleShown } from "@/lib/autonomy/carried-escalations";
+import { ACCEPTED_OUTCOME, answererKind, NOTE_SENT_OUTCOME } from "@/lib/autonomy/who-accepted";
 import { isQuestionKey } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion } from "@/lib/autonomy/decisions";
 import type { Answerer } from "@/lib/autonomy/decisions";
@@ -84,28 +86,36 @@ export async function runDecisionContinuation(
       }
       if (option.id === "accept") {
         // Before the transition, which queues the integration that reads it.
-        const branchUnmoved = markPersonAccepted(session, action.reviewedCommit, deps.gitMode);
-        transitionSession(action.sessionId, "completed", { actorUserId: user.id });
+        const by = answererKind(item.decision!.answer);
+        const personLeft = settleShown(item, true);
+        settleOtherQuestions(item, action.sessionId);
+        const branchUnmoved = markAccepted(session, action.reviewedCommit, by, deps.gitMode);
+        transitionSession(action.sessionId, "completed", { actorUserId: user.id, decisionId: item.id });
         // The key finished-work gave the question of the session's latest turn.
         const latestTurn = isQuestionKey(item.decision!.dedupeKey, `accept:${session.id}:${session.agentTurn?.endedAt}`);
-        recordAcceptedSecurityChange(session, action, { branchUnmoved, latestTurn, answeredByKind: item.decision!.answer?.answeredByKind }, deps.gitMode);
-        return "Work accepted; the session is completed and its branch was published for review.";
+        recordAcceptedSecurityChange(session, action, { branchUnmoved, latestTurn, answeredByKind: by }, deps.gitMode);
+        return `${ACCEPTED_OUTCOME}; the session is completed and its branch was published for review.${personLeft ? " Something in it needs a person, so it is not combined before one has answered." : ""}`;
       }
       if (option.id === "keep_going") {
         // Sent back: what was approved no longer stands.
         patchSession(action.sessionId, { reviewRecord: undefined });
-        return tellAgent(item, `accept:${action.sessionId}`, action.sessionId, text, "Your note was sent to the agent.");
+        return tellAgent(item, `accept:${action.sessionId}`, action.sessionId, text, `${NOTE_SENT_OUTCOME} to the agent.`, () => {
+          settleShown(item);
+          settleOtherQuestions(item, action.sessionId);
+        });
       }
+      settleShown(item);
       return stopSession(action.sessionId);
     }
     case "integration_review": {
       const { answerIntegrationReview } = await import("@/lib/integration");
-      return answerIntegrationReview(action.sessionId, action.tree, option.id);
+      return answerIntegrationReview(action.sessionId, action.tree, option.id, { mode: deps.gitMode }, item);
     }
     case "agent_question": {
       if (option.id === "answer") {
-        return tellAgent(item, `agent_question:${action.sessionId}`, action.sessionId, text, "Your answer was sent to the agent.");
+        return tellAgent(item, `agent_question:${action.sessionId}`, action.sessionId, text, "Your answer was sent to the agent.", () => settleAgentQuestion(item));
       }
+      settleAgentQuestion(item);
       return stopSession(action.sessionId);
     }
     case "resume_session": {
@@ -214,10 +224,10 @@ export async function runDecisionContinuation(
 }
 
 /**
- * Sends an answer to the agent. When it does not arrive nothing sends it later, and the turn it is about is never looked
+ * Sends an answer to the agent, after what it leaves for a person was kept. When it does not arrive nothing sends it later, and the turn it is about is never looked
  * at again, so the question is opened once more, while the session still waits after that same turn.
  */
-async function tellAgent(item: AttentionItem, key: string, sessionId: string, text: string | undefined, sent: string): Promise<string> {
+async function tellAgent(item: AttentionItem, key: string, sessionId: string, text: string | undefined, sent: string, onSent?: () => void): Promise<string> {
   const askAgain = (): boolean => {
     const session = getSessionById(sessionId);
     const base = `${key}:${session?.agentTurn?.endedAt}`;
@@ -225,6 +235,7 @@ async function tellAgent(item: AttentionItem, key: string, sessionId: string, te
     reopenQuestion(item, base);
     return true;
   };
+  keepForPerson(item);
   let started: Awaited<ReturnType<typeof startAgentInBackground>>;
   try {
     started = await startAgentInBackground({ sessionId, message: text });
@@ -232,16 +243,20 @@ async function tellAgent(item: AttentionItem, key: string, sessionId: string, te
     askAgain();
     throw error;
   }
-  if (started.ok) return sent;
+  if (started.ok) {
+    onSent?.();
+    return sent;
+  }
   return `Could not reach the agent: ${started.reason}${askAgain() ? " The question is open again; your text was not kept in it." : ""}`;
 }
 
 /**
- * A person accepted the finished work: recorded only while the session's branch is still at the commit the decision was
- * raised for, so work added since is reviewed again at integration. Returns whether the branch is still there; false
- * when that cannot be told.
+ * The finished work was accepted: recorded only while the session's branch is still at the commit the decision was
+ * raised for, so work added since is reviewed again at integration. Only a person's yes is recorded as one, and only it
+ * lifts what waits for one (`reacceptanceRequired`); the operator's is kept apart, and any other account's is not kept.
+ * Returns whether the branch is still there; false when that cannot be told.
  */
-function markPersonAccepted(session: Session, reviewedCommit: string | undefined, mode?: GitRuntimeMode): boolean {
+function markAccepted(session: Session, reviewedCommit: string | undefined, by: ActorKind, mode?: GitRuntimeMode): boolean {
   if (!reviewedCommit) return false;
   try {
     const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
@@ -251,7 +266,9 @@ function markPersonAccepted(session: Session, reviewedCommit: string | undefined
     return false;
   }
   const record = session.reviewRecord;
-  if (record && record.commit === reviewedCommit) {
+  if (record && record.commit === reviewedCommit && by === "operator") {
+    patchSession(session.id, { reviewRecord: { ...record, operatorAccepted: true } });
+  } else if (record && record.commit === reviewedCommit && by === "person") {
     const state = session.integrationState;
     patchSession(session.id, {
       reviewRecord: { ...record, personAccepted: true },

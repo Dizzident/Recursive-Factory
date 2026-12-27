@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { dirname, join } from "node:path";
 import { existsSync } from "node:fs";
 import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
@@ -82,6 +82,7 @@ import type {
   GithubAuthorization,
   AgentTurnState,
   AutopilotAuditEntry,
+  DecisionAction,
   DecisionRecord,
   DecisionRule,
   ImprovementTask,
@@ -108,7 +109,7 @@ import type {
   PlaybookEffort,
   RoleModelSetting
 } from "@/lib/types";
-import { MAX_ATTENTION_VERSION_CHARS } from "@/lib/types";
+import { MAX_ATTENTION_VERSION_CHARS, type DelegateProposal } from "@/lib/types";
 import { allowedTaskActions } from "@/lib/improvement-actions";
 
 import { emitWorkflowSignal } from "@/lib/workflows/signals";
@@ -565,8 +566,20 @@ export const ciStateKey = (projectId: string) => `ci_state:${projectId}`;
 export const testRerunsKey = (projectId: string) => `test_reruns:${projectId}`;
 /** Holds the end time of the session's last turn whose finished-work check timed out. */
 export const checkTimeoutKey = (sessionId: string) => `check_timeout:${sessionId}`;
+/** The owners' last counted reviews of a session's finished work (lib/playbooks/review-reuse.ts); deleted with the project. */
+export const ownerReviewsKey = (sessionId: string) => `owner_reviews:${sessionId}`;
 /** The Team Manager's record of one project (lib/team-manager/store.ts). */
 export const teamManagerStateKey = (projectId: string) => `team_manager_state:${projectId}`;
+
+/** Metadata key of a project's "hold new tasks" switch (lib/dispatch/pause.ts); deleted with the project. */
+export const newTaskHoldKey = (projectId: string) => `new_tasks_held:${projectId}`;
+/** The holds its queued tasks had before that switch was written on each of them for a rollback; deleted with the project. */
+export const holdsBeforeRollbackKey = (projectId: string) => `holds_before_rollback:${projectId}`;
+
+/** Metadata key of how many tasks the owners' own reviews filed today (lib/playbooks/filing-cap.ts); deleted with the project. */
+export const ownerTasksFiledKey = (projectId: string) => `owner_tasks_filed:${projectId}`;
+/** The owners' findings that got no task because of a limit (lib/playbooks/filing-cap.ts); deleted with the project. */
+export const ownerFindingsLeftKey = (projectId: string) => `owner_findings_left:${projectId}`;
 
 /** Metadata key of the commit the app's last integration merge left rf/integration at (lib/autonomy/acceptance-carry.ts). */
 export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
@@ -583,6 +596,15 @@ function setMetadata(key: string, value: string): void {
 
 function deleteMetadata(key: string): void {
   db().prepare("DELETE FROM metadata WHERE key = ?").run(key);
+}
+
+/** The stored reviews of sessions that no longer exist: a deleted project's, and any an older version of the app left behind. */
+function deleteOrphanedOwnerReviews(): void {
+  const prefix = ownerReviewsKey("");
+  // ':' + 1 is ';', so the range is exactly the keys with this prefix.
+  db()
+    .prepare("DELETE FROM metadata WHERE key >= ? AND key < ? AND substr(key, ?) NOT IN (SELECT id FROM records WHERE type = ?)")
+    .run(prefix, `${prefix.slice(0, -1)};`, prefix.length + 1, TYPE_SESSION);
 }
 
 function getMetadata(key: string): string | undefined {
@@ -3314,6 +3336,7 @@ export async function deleteProjectWithOptions(input: {
         deleteRecord(TYPE_SESSION, session.id);
         deleteMetadata(checkTimeoutKey(session.id));
       }
+      deleteOrphanedOwnerReviews();
 
       if (parentRepository) {
         deleteRecord(TYPE_PARENT_REPOSITORY, parentRepository.id);
@@ -3336,6 +3359,10 @@ export async function deleteProjectWithOptions(input: {
       deleteMetadata(ciStateKey(input.projectId));
       deleteMetadata(testRerunsKey(input.projectId));
       deleteMetadata(teamManagerStateKey(input.projectId));
+      deleteMetadata(newTaskHoldKey(input.projectId));
+      deleteMetadata(holdsBeforeRollbackKey(input.projectId));
+      deleteMetadata(ownerTasksFiledKey(input.projectId));
+      deleteMetadata(ownerFindingsLeftKey(input.projectId));
       deleteDerivedRecordsForProject(input.projectId);
       deleteRepositoriesForProject(input.projectId);
       deleteRecord(TYPE_PROJECT, input.projectId);
@@ -4381,7 +4408,7 @@ export function pushSessionWork(
 export function transitionSessionStatus(
   sessionId: string,
   status: "refining" | "approved" | "executing" | "completed" | "failed",
-  options?: { errorSummary?: string; skipReflection?: boolean; endReason?: Session["endReason"] }
+  options?: { errorSummary?: string; skipReflection?: boolean; endReason?: Session["endReason"]; decisionId?: string }
 ): Session | undefined {
   const session = getSessionById(sessionId);
   // A plan the app closed stays closed: nothing may reopen, complete or fail it again.
@@ -4400,6 +4427,9 @@ export function transitionSessionStatus(
     status,
     // Set when the session first fails; a repeat failure keeps what is there, and any other status clears it.
     endReason: status !== "failed" ? undefined : session.status === "failed" ? session.endReason : options?.endReason,
+    completedByDecisionId: status === "completed" ? (options?.decisionId ?? null) : undefined,
+    // Opened again: a check of its last turn that is still running must not conclude it (lib/autonomy/finished-work.ts).
+    ...(status === "executing" && (session.status === "completed" || session.status === "failed") && session.agentTurn ? { agentTurn: { ...session.agentTurn, id: randomUUID() } } : {}),
     updatedAt: new Date().toISOString()
   };
 
@@ -5120,6 +5150,9 @@ function deletePlaybookDataForProject(projectId: string): void {
   for (const item of listRecords<AttentionItem>(TYPE_ATTENTION_ITEM).filter((row) => row.projectId === projectId)) {
     deleteRecord(TYPE_ATTENTION_ITEM, item.id);
   }
+  for (const proposal of listDelegateProposals(projectId)) {
+    deleteDelegateProposal(proposal.id);
+  }
   for (const usage of listRecords<ClaudeUsageRecord>(TYPE_CLAUDE_USAGE).filter((row) => row.projectId === projectId)) {
     deleteRecord(TYPE_CLAUDE_USAGE, usage.id);
   }
@@ -5475,7 +5508,7 @@ const MAX_ATTENTION_KEY_CHARS = 64;
 
 /**
  * Creates an item, or refreshes an open one instead of piling up duplicates. It folds only into an open item of the same
- * project and members-only flag, with an identical title (ignoring case), that is not a decision, and of the same origin:
+ * project and members-only and person-only flags, with an identical title (ignoring case), not a decision, of the same origin:
  * a playbook's call (`sourcePlaybookId`) only into a playbook's item, the app's own only into the app's own. An ordinary
  * finding also never folds into an app notice (`appNotice`).
  *
@@ -5486,7 +5519,8 @@ const MAX_ATTENTION_KEY_CHARS = 64;
  * A playbook's refresh shows the newest text and keeps the replaced one in `history`; the app's own keyless alerts (no
  * `sourcePlaybookId`) are overwritten as before. `createdAt` stays and severity never drops.
  *
- * `key` and `adoptItemId` are for the disk alert (`lib/maintenance/disk-alert.ts`) and are ignored on a playbook's call
+ * `key` is for the disk alert (`lib/maintenance/disk-alert.ts`) and the notice about a stored Claude login
+ * (`lib/claude/one-shot-login.ts`), `adoptItemId` for the disk alert. Both are ignored on a playbook's call
  * or an app notice. A keyed call never folds by title alone: it folds into the open app alert with the same key, or
  * into the keyless `adoptItemId` item with the same title, and keeps the replaced wording in `history`. A keyless call
  * never folds into a keyed item.
@@ -5501,6 +5535,8 @@ export function createAttentionItem(input: {
   sourceRunId?: string;
   sourcePlaybookId?: string;
   membersOnly?: boolean;
+  /** Only a person's account may acknowledge or dismiss it (`resolveAttentionItem`). */
+  personOnly?: boolean;
   /** A notice the app raises for a playbook: the digest and a run that did not finish. */
   appNotice?: boolean;
   /** The condition this alert reports; an invalid key is ignored. */
@@ -5531,7 +5567,8 @@ export function createAttentionItem(input: {
       item.status === "open" &&
       item.kind !== "decision" &&
       item.projectId === input.projectId &&
-      Boolean(item.membersOnly) === Boolean(input.membersOnly)
+      Boolean(item.membersOnly) === Boolean(input.membersOnly) &&
+      Boolean(item.personOnly) === Boolean(input.personOnly)
   );
   const sameTitle = (item: AttentionItem) => item.title.toLowerCase() === title.toLowerCase();
   const ownAlert = (item: AttentionItem) => !item.sourcePlaybookId && !isNotice(item);
@@ -5590,6 +5627,7 @@ export function createAttentionItem(input: {
     sourceRunId: input.sourceRunId,
     sourcePlaybookId: input.sourcePlaybookId,
     ...(input.membersOnly ? { membersOnly: true } : {}),
+    ...(input.personOnly ? { personOnly: true } : {}),
     ...(input.appNotice ? { appNotice: true } : {}),
     ...(key ? { key } : {}),
     textRedacted: true,
@@ -5608,6 +5646,9 @@ export function resolveAttentionItem(itemId: string, status: "acknowledged" | "d
   if (!userId || !item || item.kind === "decision") {
     return undefined;
   }
+  if (item.personOnly && getUserById(userId)?.kind !== "person") {
+    return undefined;
+  }
   const updated: AttentionItem = { ...withoutHistory(item), status, acknowledgedByUserId: userId, updatedAt: new Date().toISOString() };
   upsertRecord(TYPE_ATTENTION_ITEM, itemId, updated);
   return updated;
@@ -5621,6 +5662,14 @@ export function closeSystemAlert(itemId: string): void {
   const item = getAttentionItem(itemId);
   if (item?.membersOnly && item.kind !== "decision" && item.status === "open") {
     upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...withoutHistory(item), status: "acknowledged", updatedAt: new Date().toISOString() });
+  }
+}
+
+/** System only: closes the project's open alert with this key, whose cause is gone, recording no user. Only the app's own alerts have a key. */
+export function closeKeyedAlert(projectId: string, key: string): void {
+  for (const item of listRecords<AttentionItem>(TYPE_ATTENTION_ITEM)) {
+    if (item.projectId !== projectId || item.key !== key || item.kind === "decision" || item.status !== "open") continue;
+    upsertRecord(TYPE_ATTENTION_ITEM, item.id, { ...withoutHistory(item), status: "acknowledged", updatedAt: new Date().toISOString() });
   }
 }
 
@@ -5646,7 +5695,7 @@ export function listOpenImprovementTasksForProject(projectId: string): Improveme
  */
 export function createImprovementTaskFromPlaybook(input: {
   projectId: string;
-  /** The playbook run that raised it; without one the CI watch did. */
+  /** The playbook run that raised it. */
   runId?: string;
   title: string;
   detail: string;
@@ -5661,7 +5710,7 @@ export function createImprovementTaskFromPlaybook(input: {
   askBeforeStart?: ImprovementTask["askBeforeStart"];
   /** A task with this key already exists: it is returned, whatever its status, and nothing is created. */
   reviewKey?: string;
-  /** Where the task came from when no playbook run raised it, for example the design session of a slice task. */
+  /** Where it came from when no playbook run raised it: a design session, or `CI_WATCH_SOURCE` (the CI watch only). */
   sourceSessionId?: string;
   /** For a slice of a merged design (lib/autonomy/design-first.ts), stored in the same write as the task. */
   design?: ImprovementTask["design"];
@@ -5681,7 +5730,7 @@ export function createImprovementTaskFromPlaybook(input: {
   const timestamp = new Date().toISOString();
   const task: ImprovementTask = {
     id: nextImprovementTaskId(),
-    sourceSessionId: input.runId ? `playbook-run:${input.runId}` : input.sourceSessionId ?? CI_WATCH_SOURCE,
+    sourceSessionId: input.runId ? `playbook-run:${input.runId}` : input.sourceSessionId ?? "app",
     ...(input.runId ? { sourcePlaybookRunId: input.runId } : {}),
     projectId: input.projectId,
     type: "application_update",
@@ -6222,6 +6271,14 @@ export function setDecisionOutcome(itemId: string, outcome: string): void {
   }
 }
 
+/** Adds the app's own notes to a question about finished work. */
+export function patchAcceptQuestion(itemId: string, patch: Pick<Extract<DecisionAction, { type: "accept_work" }>, "pointsKept">): void {
+  const item = getAttentionItem(itemId);
+  if (item?.decision?.action.type === "accept_work") {
+    upsertRecord(TYPE_ATTENTION_ITEM, itemId, { ...item, decision: { ...item.decision, action: { ...item.decision.action, ...patch } } });
+  }
+}
+
 /** Withdraws an open decision whose question no longer applies (the work was handled another way). */
 export function withdrawDecisionItem(itemId: string): void {
   const item = getAttentionItem(itemId);
@@ -6230,12 +6287,12 @@ export function withdrawDecisionItem(itemId: string): void {
   }
 }
 
-export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "updatedAt">): Session | undefined {
+export function recordAgentTurn(sessionId: string, turn: Omit<AgentTurnState, "updatedAt" | "id">): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
     return undefined;
   }
-  const updated: Session = { ...session, agentTurn: { ...turn, updatedAt: new Date().toISOString() } };
+  const updated: Session = { ...session, agentTurn: { ...turn, id: randomUUID(), updatedAt: new Date().toISOString() } };
   upsertRecord(TYPE_SESSION, sessionId, updated);
   return updated;
 }
@@ -6322,7 +6379,7 @@ export function clearRoleSettingsFailures(projectId: string, role: ModelRole, mo
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {
@@ -6356,7 +6413,7 @@ export function mergeAskBeforeStart(current: ImprovementTask["askBeforeStart"], 
 
 export function patchImprovementTask(
   taskId: string,
-  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "startApproval" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices">>
+  patch: Partial<Pick<ImprovementTask, "status" | "dispatchSessionId" | "dispatchAttempts" | "dispatchState" | "holdUntil" | "holdReason" | "planTimeoutHoldUntil" | "spendApprovedAt" | "startApproval" | "priority" | "ownerNotes" | "ownerReplans" | "mergedIntoTaskId" | "closedAsFixedByTaskId" | "suspectedFixedByTaskId" | "triageKept" | "reflectionText" | "askBeforeStart" | "askPlanApproval" | "planAlone" | "gaveWayAt" | "requeuedAfter" | "designFirst" | "designSlices" | "design">>
 ): ImprovementTask | undefined {
   const task = getImprovementTask(taskId);
   if (!task) {
@@ -6896,6 +6953,95 @@ export function pageRepositories(scope: ListScope, projectId: string, filters: L
     ]
   };
   return pageSegments([segment], page, (row) => toProjectRepository(row as Parameters<typeof toProjectRepository>[0]));
+}
+
+// --- The delegate's trial (lib/delegate): its switch and its proposals. A proposal is never an answer. ---
+
+const TYPE_DELEGATE_PROPOSAL = "delegate_proposal";
+export const ONLY_PERSON_STARTS_DELEGATE = "Only a person can switch the assistant's trial on.";
+export const WHO_STOPS_DELEGATE = "Only a person or the operator can switch the assistant's trial off.";
+export const DELEGATE_NOT_ISOLATED = "The assistant's trial cannot start: its call would not be cut off from the project's files.";
+
+let delegateCallLacks: (() => readonly string[]) | undefined;
+/** Set by lib/delegate/isolation.ts, which this file cannot import. While nothing has set it, the trial cannot start. Not on globalThis on purpose: a second copy of this module without it refuses. */
+export function setDelegateIsolationCheck(missing: () => readonly string[]): void {
+  delegateCallLacks = missing;
+}
+
+/**
+ * Switches the trial on or off. It spends money, so only a person may switch it on, and only while its call would be cut
+ * off from what the project's agents can write; the operator may stop it too. The checks are here, where every caller
+ * passes. Whether the account may change this project's policy is the caller's check.
+ */
+export function setDelegateTrial(projectId: string, on: boolean, userId: string): { ok: true; project: Project } | { ok: false; error: string } {
+  const user = getUserById(userId);
+  if (on && !isActivePerson(userId)) return { ok: false, error: ONLY_PERSON_STARTS_DELEGATE };
+  if (!user?.active || (user.kind !== "person" && user.kind !== "operator")) return { ok: false, error: WHO_STOPS_DELEGATE };
+  if (on && delegateCallLacks?.().length !== 0) return { ok: false, error: DELEGATE_NOT_ISOLATED };
+  const project = getProjectById(projectId);
+  if (!project) return { ok: false, error: "Project does not exist." };
+  const timestamp = new Date().toISOString();
+  const updated: Project = { ...project, delegateTrial: { on: on === true, updatedAt: timestamp, updatedByUserId: userId }, updatedAt: timestamp };
+  // The audit entry is written here and not in the page's action, so that a switch by a script is listed too.
+  db().transaction(() => {
+    upsertRecord(TYPE_PROJECT, projectId, updated);
+    appendAutopilotAudit({
+      projectId,
+      actor: userId,
+      ruleId: "delegate_trial",
+      kind: "recorded",
+      summary: `Switched the assistant's trial ${on === true ? "on" : "off"}`,
+      outcome: on === true ? "It proposes answers to routine questions and answers none." : "It makes no more proposals."
+    });
+  })();
+  return { ok: true, project: updated };
+}
+
+/**
+ * Every stored proposal, those for open questions included. Only lib/delegate reads this: a page shows
+ * `settledProposals` (lib/delegate/agreement.ts), so that nobody sees a proposal before answering.
+ */
+export function listDelegateProposals(projectId: string): DelegateProposal[] {
+  return listRecords<DelegateProposal>(TYPE_DELEGATE_PROPOSAL).filter((row) => row.projectId === projectId);
+}
+
+/** One record per question. The kind of account that proposed is written here, whatever the caller passes. */
+export function saveDelegateProposal(input: Omit<DelegateProposal, "id" | "proposedByKind" | "mustAskMark" | "createdAt" | "updatedAt">): DelegateProposal {
+  const id = `dp-${input.decisionId}`;
+  const timestamp = new Date().toISOString();
+  const existing = getRecord<DelegateProposal>(TYPE_DELEGATE_PROPOSAL, id);
+  // Only `markDelegateQuestion` sets or removes a person's mark.
+  const saved: DelegateProposal = { ...input, id, proposedByKind: "delegate", mustAskMark: existing?.mustAskMark, createdAt: existing?.createdAt ?? timestamp, updatedAt: timestamp };
+  upsertRecord(TYPE_DELEGATE_PROPOSAL, id, saved);
+  return saved;
+}
+
+/**
+ * A person says afterwards that an answered question was one only a person decides, or takes that back. It is written on
+ * the proposal, so the question and its answer stay as they are. Whether the account may change this project's policy is
+ * the caller's check.
+ */
+export function markDelegateQuestion(projectId: string, decisionId: string, mustAsk: boolean, userId: string): boolean {
+  const proposal = getRecord<DelegateProposal>(TYPE_DELEGATE_PROPOSAL, `dp-${decisionId}`);
+  if (!isActivePerson(userId) || proposal?.projectId !== projectId || getAttentionItem(decisionId)?.status !== "answered") return false;
+  const timestamp = new Date().toISOString();
+  db().transaction(() => {
+    upsertRecord(TYPE_DELEGATE_PROPOSAL, proposal.id, { ...proposal, mustAskMark: mustAsk ? { at: timestamp, byUserId: userId } : undefined, updatedAt: timestamp });
+    appendAutopilotAudit({
+      projectId,
+      actor: userId,
+      ruleId: "delegate_trial",
+      kind: "recorded",
+      summary: mustAsk ? "Marked an answered question of the assistant's trial as one only a person decides" : "Removed the mark that only a person decides an answered question of the assistant's trial",
+      outcome: "The question's answer is not changed.",
+      refs: { decisionId }
+    });
+  })();
+  return true;
+}
+
+export function deleteDelegateProposal(id: string): void {
+  deleteRecord(TYPE_DELEGATE_PROPOSAL, id);
 }
 
 export function resetDatabaseForTests(): void {

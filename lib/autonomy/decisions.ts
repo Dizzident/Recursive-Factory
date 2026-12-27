@@ -5,7 +5,9 @@ import { answerMayBeInProgress, latestQuestion } from "@/lib/autonomy/decision-k
 import { canChangePolicy, loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildRecommendation } from "@/lib/autonomy/recommendation";
 import type { AdviceBasis } from "@/lib/autonomy/recommendation";
+import { MERGED_BY_HAND, whyPersonAccepts } from "@/lib/autonomy/who-accepted";
 import { getRuntimeSessionById } from "@/lib/claude/runtime-session-repo";
+import { offerToDelegate } from "@/lib/delegate/trial";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
@@ -104,6 +106,7 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
     refs: { decisionId: item.id }
   });
   logger.info("decision requested", { projectId: draft.projectId, decisionId: item.id, ruleId: draft.ruleId, dedupeKey: draft.dedupeKey });
+  offerToDelegate(draft.projectId);
   return { item, created: true };
 }
 
@@ -137,7 +140,7 @@ export function reopenQuestion(item: AttentionItem, base: string): AttentionItem
     severity: item.severity,
     link: item.link,
     membersOnly: item.membersOnly,
-    decision: { ...decision, dedupeKey: nextKey }
+    decision: { ...decision, dedupeKey: nextKey, reopens: item.id }
   });
   recordAutopilotEvent({
     projectId: item.projectId,
@@ -148,6 +151,7 @@ export function reopenQuestion(item: AttentionItem, base: string): AttentionItem
     refs: { decisionId: again.id }
   });
   logger.info("decision asked again", { projectId: item.projectId, decisionId: again.id, earlierDecisionId: item.id, ruleId: decision.ruleId });
+  offerToDelegate(item.projectId);
   return again;
 }
 
@@ -200,21 +204,50 @@ export function canAnswerDecision(caller: Answerer, item: AttentionItem): boolea
   if (item.decision.action.type === "workflow_change") {
     return user.role === "admin";
   }
-  // Closing a task changes the improvement queue, which only power users, admins and the project's operator manage.
-  if (item.decision.action.type === "close_task") {
+  // Closing a task, or letting slices of a design go on or dropping them, changes the improvement queue, which only power users, admins and the project's operator manage.
+  if (item.decision.action.type === "close_task" || isSliceQuestion(item)) {
     return user.role === "admin" || ((user.role === "power_user" || user.kind === "operator") && hasProjectAccess(user.id, item.projectId));
   }
   return user.role === "admin" || hasProjectAccess(user.id, item.projectId);
 }
+
+/** Later slices of a design wait for one that will not be merged (lib/autonomy/slice-order.ts). */
+const isSliceQuestion = (item: AttentionItem): boolean => item.decision?.action.type === "record_only" && item.decision.action.topic === "earlier_slice";
 
 /** The person who asked for a workflow change may approve it only when there is no other active administrator. */
 function isOwnRequest(userId: string, action: DecisionAction): boolean {
   return action.type === "workflow_change" && action.requestedByUserId === userId && listUsers().some((user) => user.role === "admin" && user.active && user.id !== userId);
 }
 
+/** Why this account may not give this one answer, where it may answer the question. Read by `answerDecision` and by the page that offers the answers. */
+function whyOptionRefused(userId: string, item: AttentionItem, optionId: string): { error: "forbidden" | "needs_person"; why: string } | undefined {
+  const { action } = item.decision!;
+  if (optionId === "approve" && isOwnRequest(userId, action)) {
+    return { error: "forbidden", why: "You asked for this change, so another administrator decides about it." };
+  }
+  if (getUserById(userId)?.kind === "person") {
+    return undefined;
+  }
+  // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
+  // nothing, so other accounts than a person's may still do that.
+  const why = action.type === "integration_review" && optionId === MERGED_BY_HAND ? "It records a person's own statement that the work was merged by hand." : optionId === "accept" ? whyPersonAccepts(item.decision) : undefined;
+  return why ? { error: "needs_person", why } : undefined;
+}
+
+/** What to say in place of an answer's button when this account may not give the answer; undefined when it may. */
+export function whyCannotAnswer(userId: string, item: AttentionItem, optionId: string): string | undefined {
+  if (!canAnswerDecision({ id: userId }, item)) {
+    return "Your account may not answer this question.";
+  }
+  const refused = whyOptionRefused(userId, item, optionId);
+  return refused && (refused.error === "needs_person" ? `Only a person can give this answer. ${refused.why}` : refused.why);
+}
+
 export type AnswerResult =
   | { ok: true; alreadyAnswered: boolean; item: AttentionItem; outcome?: string }
-  | { ok: false; error: "not_found" | "forbidden" | "invalid_option" | "text_required" };
+  | { ok: false; error: "not_found" | "forbidden" | "invalid_option" | "text_required" }
+  /** Only a person may give this answer; the question stays open. */
+  | { ok: false; error: "needs_person"; why: string };
 
 /**
  * Answers a decision and continues the flow it was blocking. Safe to call twice: the first answer wins and the second
@@ -240,7 +273,12 @@ export async function answerDecision(input: {
   if (!option) {
     return { ok: false, error: "invalid_option" };
   }
-  if (option.id === "approve" && isOwnRequest(input.user.id, item.decision.action)) {
+  const refused = whyOptionRefused(input.user.id, item, option.id);
+  if (refused?.error === "needs_person") {
+    logger.info("an answer was refused: only a person may give it", { projectId: item.projectId, decisionId: item.id, userId: input.user.id });
+    return { ok: false, error: refused.error, why: refused.why };
+  }
+  if (refused) {
     return { ok: false, error: "forbidden" };
   }
   // Free text goes on to an agent or a log: anything that looks like a secret is stripped first.
@@ -263,8 +301,13 @@ export async function answerDecision(input: {
 
   let outcome: string;
   try {
-    const { runDecisionContinuation } = await import("@/lib/autonomy/continuations");
-    outcome = await runDecisionContinuation(answered, option, text, input.user);
+    if (isSliceQuestion(answered)) {
+      const { answerSliceQuestion } = await import("@/lib/autonomy/slice-order");
+      outcome = answerSliceQuestion(answered, option.id);
+    } else {
+      const { runDecisionContinuation } = await import("@/lib/autonomy/continuations");
+      outcome = await runDecisionContinuation(answered, option, text, input.user);
+    }
   } catch (error) {
     outcome = "The answer was recorded, but continuing failed. See the logs.";
     logger.error("decision continuation failed", {

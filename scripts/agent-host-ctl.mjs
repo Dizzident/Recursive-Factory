@@ -6,7 +6,7 @@
 //
 // Commands (JSON on stdout, exit code 0 = success):
 //   status               host health (reachable, version, protocol, uptime, conversation counts)
-//   drain [timeoutSec]   stop new work, pause every conversation at a turn boundary (default wait 600 s per turn)
+//   drain [timeoutSec]   stop new work, pause every conversation with a turn running at its end (default wait 600 s per turn)
 //   resume-all           resume the conversations a drain paused (also cancels a drain on the same host)
 //   wait-ready [sec]     wait until the host answers and is not draining (default 120 s)
 // scripts/deploy-agent-host.sh calls these in order; agents never run them.

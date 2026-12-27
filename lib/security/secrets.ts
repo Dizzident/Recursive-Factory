@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes } from "node:crypto";
 import { getLogger } from "@/lib/logging/logger";
 
 let warnedDevKey = false;
@@ -46,6 +46,11 @@ export function encryptSecret(plaintext: string): EncryptedSecret {
     authTag: authTag.toString("base64"),
     version: 1
   };
+}
+
+/** Recognises a value later without storing it. `purpose` keeps the fingerprints of different uses apart. */
+export function keyedFingerprint(purpose: string, value: string): string {
+  return createHmac("sha256", deriveKeyBytes()).update(`${purpose}\0${value}`).digest("base64");
 }
 
 export function decryptSecret(encrypted: EncryptedSecret): string {

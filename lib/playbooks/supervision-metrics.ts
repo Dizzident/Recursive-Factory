@@ -1,3 +1,4 @@
+import { answererKind } from "@/lib/autonomy/who-accepted";
 import { listAttentionItems, listAutopilotAudit, listPlaybooks, listSessionsForProject } from "@/lib/mock-db";
 import { supervisedSteps } from "@/lib/playbooks/builder-instructions";
 
@@ -25,7 +26,7 @@ export function countSupervision(projectId: string, from: string, to: string): S
     planRevisions: audit.filter((entry) => entry.summary.startsWith("Revised the plan of ")).length,
     sendBacks: audit.filter((entry) => entry.summary.startsWith("Sent ") && entry.summary.endsWith("back to the owners' requested changes")).length,
     personDecisions: listAttentionItems({ projectIds: [projectId] }).filter(
-      (item) => item.kind === "decision" && item.decision?.answer?.answeredByUserId && within(item.decision.answer.answeredAt)
+      (item) => item.kind === "decision" && answererKind(item.decision?.answer) === "person" && within(item.decision!.answer!.answeredAt)
     ).length
   };
 }

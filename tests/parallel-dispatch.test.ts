@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
@@ -39,6 +39,8 @@ function setGlobalCap(globalMaxParallelSessions: number) {
   const current = getSystemSettings();
   updateSystemSettings({ storagePath: current.sourceCodeRoot, githubAppSettings: current.githubAppSettings, globalMaxParallelSessions });
 }
+
+afterEach(() => vi.unstubAllEnvs());
 
 beforeEach(() => {
   clearBusyProject();
@@ -161,17 +163,17 @@ describe("keeping parallel sessions on unrelated areas", () => {
     setProjectMaxParallelSessions(PROJECT, 3);
     // Five tasks in one area become two batches (4 + 1) with the same area: only one may run.
     for (const name of ["one", "two", "three", "four", "five"]) {
-      task(`Fix ${name} in lib/git-runtime.ts`);
+      task(`Fix ${name} in lib/git-base.ts`);
     }
     task("Tidy lib/other/area.ts");
     const result = await dispatchProject(PROJECT, { planRunner: plan(), startAgent });
-    // Two sessions are planned (the git-runtime plan is risky, so it waits for approval); the second git-runtime batch waits.
+    // Two sessions are planned; the second git-base batch waits.
     expect(result).toMatchObject({ status: "dispatched" });
     expect(listSessionsForProject(PROJECT).filter((session) => session.dispatchedTaskIds?.length)).toHaveLength(2);
     const waiting = getWaitingBatches(PROJECT);
     expect(waiting).toHaveLength(1);
-    expect(waiting[0].reason).toMatch(/lib\/git-runtime/);
-    expect(waiting[0].areas).toEqual(["lib/git-runtime"]);
+    expect(waiting[0].reason).toMatch(/lib\/git-base/);
+    expect(waiting[0].areas).toEqual(["lib/git-base"]);
   });
 
   it("runs an unknown-area batch beside a known one", async () => {
@@ -194,6 +196,7 @@ describe("keeping parallel sessions on unrelated areas", () => {
   });
 
   it("does not hold work back because tasks mention shared documents", async () => {
+    vi.stubEnv("RF_PROCESS_TASK_PERCENT", "100"); // or the first task would wait for the other two
     setProjectMaxParallelSessions(PROJECT, 3);
     task("Guidance in AGENTS.md", "Add a line to AGENTS.md about scratch files and tick IMPLEMENTATION_PLAN.md");
     task("Tidy lib/aaa/one.ts", "Fix lib/aaa/one.ts; read AGENTS.md first and update IMPLEMENTATION_PLAN.md");
