@@ -413,7 +413,7 @@ describe("the change-log follow-up", () => {
       const calledOrdinary = async (sessionId: string) => {
         const files = ["Dockerfile"];
         const [match] = ownerMatches(PROJECT, files);
-        const verdict = { decision: "escalate", summary: "Unsure.", recommendation: "Look.", question: ORDINARY };
+        const verdict = { decision: "escalate", summary: "Unsure.", recommendation: "Look.", question: ORDINARY, unnamedLoosenings: [] };
         const change = { files, diffs: { Dockerfile: "diff --git a/Dockerfile b/Dockerfile\n@@ -1,1 +1,1 @@\n-FROM a\n+FROM b\n" } };
         return (await reviewChangeAsOwner(sessionId, match, change, { oneShot: verdictsBy({ Security: verdict }), repoRoot: "/nonexistent" })).calledOrdinary;
       };

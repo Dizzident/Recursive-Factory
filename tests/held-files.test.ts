@@ -23,6 +23,7 @@ import {
   pushSessionWork,
   transitionSessionStatus
 } from "@/lib/mock-db";
+import { recordPublishCheck } from "@/lib/must-ask/publish";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { cleanupSessionWorktree, sweepFinishedWorktrees } from "@/lib/session-workspace";
 import { makePassableTempDir, makeTempDir, removeTempDirs } from "./temp";
@@ -101,7 +102,16 @@ function sessionWithWork(files: Record<string, string | null>) {
 
 const held = (id: string) => getSessionById(id)!.branchPush?.held;
 const decisions = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.kind === "decision" && item.decision?.dedupeKey.startsWith("held-files:"));
-const complete = (id: string) => transitionSession(id, "completed", { actorUserId: ADMIN.id });
+/** The app's check before a push (lib/must-ask/publish.ts), at the commit the branch is at: nothing here holds a secret. */
+const checked = (id: string) => {
+  const session = getSessionById(id)!;
+  const at = session.worktreePath && existsSync(session.worktreePath) ? git(session.worktreePath, "rev-parse", "HEAD") : git(shared(), "rev-parse", `refs/heads/${session.branchName}`);
+  recordPublishCheck(id, { commit: at, from: at, effects: [] });
+};
+const complete = (id: string) => {
+  checked(id);
+  return transitionSession(id, "completed", { actorUserId: ADMIN.id });
+};
 const branchExists = (branch: string) => git(shared(), "branch", "--list", branch) !== "";
 
 beforeEach(() => {
@@ -174,7 +184,7 @@ describe.skipIf(process.getuid?.() === 0)("a session whose push held files back"
     onMain({ ".github/workflows/ci.yml": "ci 3\n" });
     expect(cleanupSessionWorktree(work.id, { mode: "real" })).toBe("removed");
     // A later push does not call the old version held either.
-    const later = pushSessionWork(work.id, ADMIN.id);
+    const later = (checked(work.id), pushSessionWork(work.id, ADMIN.id));
     expect(later?.status).toBe("pushed");
     expect(later?.held).toBeUndefined();
   });
@@ -225,27 +235,27 @@ describe.skipIf(process.getuid?.() === 0)("a session whose push held files back"
     complete(work.id);
     const before = held(work.id);
     git(work.worktree, "config", "http.proxy", "http://127.0.0.1:9");
-    expect(pushSessionWork(work.id, ADMIN.id)).toMatchObject({ status: "failed", held: before });
+    expect((checked(work.id), pushSessionWork(work.id, ADMIN.id))).toMatchObject({ status: "failed", held: before });
     git(work.worktree, "config", "--unset", "http.proxy");
     git(work.worktree, "checkout", "-q", "--detach");
-    expect(pushSessionWork(work.id, ADMIN.id)).toMatchObject({ status: "skipped", held: before });
+    expect((checked(work.id), pushSessionWork(work.id, ADMIN.id))).toMatchObject({ status: "skipped", held: before });
     // Another branch pushed cleanly says nothing about the one that holds the files.
     git(work.worktree, "checkout", "-q", "-B", parent().defaultBranch === "main" ? "other" : "other2", `origin/${parent().defaultBranch}`);
     patchSession(work.id, { branchName: git(work.worktree, "rev-parse", "--abbrev-ref", "HEAD") });
     commit(work.worktree, { "other.txt": "x\n" });
-    expect(pushSessionWork(work.id, ADMIN.id)).toMatchObject({ status: "pushed", held: before });
+    expect((checked(work.id), pushSessionWork(work.id, ADMIN.id))).toMatchObject({ status: "pushed", held: before });
   });
 
   it("asks again only when the held content changes, and not once the default branch has it", () => {
     const work = sessionWithWork({ "code.txt": "work\n", ".github/workflows/ci.yml": "ci 2\n" });
     complete(work.id);
-    raiseSessionHeldFiles(work.id, pushSessionWork(work.id, ADMIN.id));
+    raiseSessionHeldFiles(work.id, (checked(work.id), pushSessionWork(work.id, ADMIN.id)));
     expect(decisions()).toHaveLength(1);
     commit(work.worktree, { ".github/workflows/ci.yml": "ci 3\n" });
-    raiseSessionHeldFiles(work.id, pushSessionWork(work.id, ADMIN.id));
+    raiseSessionHeldFiles(work.id, (checked(work.id), pushSessionWork(work.id, ADMIN.id)));
     expect(decisions()).toHaveLength(2);
     onMain({ ".github/workflows/ci.yml": "ci 3\n" });
-    raiseSessionHeldFiles(work.id, pushSessionWork(work.id, ADMIN.id));
+    raiseSessionHeldFiles(work.id, (checked(work.id), pushSessionWork(work.id, ADMIN.id)));
     expect(decisions()).toHaveLength(2);
     expect(held(work.id)).toBeUndefined();
   });

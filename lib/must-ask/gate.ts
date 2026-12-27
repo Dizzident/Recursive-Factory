@@ -38,6 +38,11 @@ export function ownSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
  * thing itself. `tree` and `commit`: a merge, of `commit` with this result; without them, the session's work at `to`.
  */
 export async function openMustAsk(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string; commit?: string } | undefined, options: { /** Only a person's yes takes an effect away, not the owners' settlement. */ personOnly?: boolean } = {}): Promise<MustAskEffect[]> {
+  return (await mustAskOfChange(session, git, change, options)).open;
+}
+
+/** `openMustAsk`, with everything it found before any yes (`effects`), as the check before a push stores it (publish.ts). */
+export async function mustAskOfChange(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string; commit?: string } | undefined, options: { personOnly?: boolean } = {}): Promise<{ effects: MustAskEffect[]; open: MustAskEffect[] }> {
   let effects: MustAskEffect[] | undefined;
   try {
     const files = change && (await readChangedFiles(git, change.from, change.to));
@@ -55,11 +60,11 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
       fingerprint: createHash("sha256").update(JSON.stringify(["unread", session.id, change ? [change.from, change.tree ?? change.to] : (getSessionById(session.id)?.agentTurn?.endedAt ?? null)])).digest("hex").slice(0, 32)
     }
   ];
-  const at = change?.tree === undefined ? { commit: change?.to ?? "" } : { commit: change.commit ?? "", tree: change.tree };
+  const at = change?.tree === undefined ? { commit: change?.to ?? "" } : { commit: change.commit ?? "", tree: change.tree, base: change.from };
   const answered = mergeYeses(session.projectId, { sessionId: session.id, ...at }, options.personOnly);
   const open = effects.filter(({ fingerprint }) => !answered.has(fingerprint));
   logger.info("change checked against the must-ask list", { projectId: session.projectId, sessionId: session.id, effects: effects.map(({ key }) => key), open: open.length });
-  return open;
+  return { effects, open };
 }
 
 /** What a session keeps about its merges that were held, whatever happens to it next. */
@@ -102,6 +107,20 @@ export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optio
   const session = getSessionById(action.sessionId);
   const held = session?.integrationState?.personMustAccept || session?.integrationState?.reacceptanceRequired;
   return Boolean(held && ruleId.startsWith("hard_stop:")) || !mayReaccept(session, kind);
+}
+
+/**
+ * What a question asked before the app could check the work carries: the work could not be read, so its branch may hold
+ * anything, and only a person may let it be published (`needsPersonToChoose`). For this turn of the agent only.
+ */
+export function uncheckedEffect(session: Pick<Session, "id">, turnEndedAt: string | undefined): MustAskEffect {
+  const key = "unread:change";
+  return {
+    item: "rules",
+    key,
+    what: "The app could not check this work, so it cannot tell whether publishing its branch makes something public that needs you.",
+    fingerprint: createHash("sha256").update(JSON.stringify(["unchecked", session.id, turnEndedAt ?? null])).digest("hex").slice(0, 32)
+  };
 }
 
 /** The part of a question that says what would happen, one sentence each. All of them: a yes covers every one. */

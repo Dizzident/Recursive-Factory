@@ -17,7 +17,8 @@ import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-ru
 import { deleteDerivedRecordsForProject, deleteDerivedRecordsForRepository } from "@/lib/git-derived-records";
 import { isAppWrittenPath } from "@/lib/records/app-written";
 import { describeDocChange } from "@/lib/playbooks/doc-change";
-import { removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
+import { PUSH_BRANCH_MOVED, removeGitMirrors, type GitHubRepository } from "@/lib/git-network";
+import { NOT_CHECKED_YET, publishRefusal } from "@/lib/must-ask/publish";
 
 import { demoNow, seededIso } from "@/lib/demo-seed";
 import { getDb } from "@/lib/db/connection";
@@ -4438,6 +4439,15 @@ export function pushSessionWork(
     });
   }
 
+  // Nothing is pushed while something a push publishes has no person's yes for exactly the commit the app checked; and
+  // then only that commit (lib/must-ask/publish.ts). The app checks a version it has not checked yet on its next pass
+  // (`retryRefusedPushes`, lib/autonomy/publish-check.ts), so completed work never stays unpushed with nobody told.
+  const allowed = publishRefusal(sessionId);
+  if ("refused" in allowed) {
+    logger.info("session branch push skipped", { ...context, reason: allowed.refused.reason });
+    return recordSessionBranchPush(sessionId, { status: "skipped", reason: allowed.refused.reason, actorUserId, message: allowed.refused.message });
+  }
+
   // A session with its own worktree pushes from there; if the worktree was already removed, its branch (which lives in
   // the shared checkout's object store) is pushed from the shared checkout by name. Never whatever the shared HEAD is.
   const sharedRepositoryPath = join(getSystemSettings().sourceCodeRoot, project.id, "repo");
@@ -4453,9 +4463,15 @@ export function pushSessionWork(
     defaultBranch: parentRepository.defaultBranch,
     fallbackBranch: sessionFallbackBranch(sessionId),
     reviewBranches: session.branchName ? [session.branchName] : [],
+    expectedCommit: allowed.commit,
     accessToken: authorization.accessToken
   });
 
+  if (!result.ok && result.errorDescription === PUSH_BRANCH_MOVED) {
+    // The branch moved on since the app checked it: the new version is checked on the next pass.
+    logger.info("session branch push skipped", { ...context, reason: "unchecked", moved: true });
+    return recordSessionBranchPush(sessionId, { status: "skipped", reason: "unchecked", actorUserId, message: NOT_CHECKED_YET });
+  }
   if (!result.ok) {
     logger.warn("session branch push failed", { ...context, error: result.error, errorDescription: result.errorDescription });
     return recordSessionBranchPush(sessionId, { status: "failed", message: `Push failed: ${result.errorDescription}` });
@@ -6662,7 +6678,7 @@ export function clearRoleSettingsFailures(projectId: string, role: ModelRole, mo
 
 export function patchSession(
   sessionId: string,
-  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt" | "reportedLoosenings">>
+  patch: Partial<Pick<Session, "dispatchedTaskIds" | "autoStart" | "type" | "worktreePath" | "baseCommit" | "baseBranch" | "branchName" | "integrationState" | "branchPush" | "areas" | "waitReason" | "priorWork" | "instructionCandidates" | "dependencyInstall" | "planJob" | "reviewRecord" | "carriedEscalations" | "waitingSince" | "closedReason" | "agentModel" | "costNoticeAt" | "reportedLoosenings" | "publishCheck">>
 ): Session | undefined {
   const session = getSessionById(sessionId);
   if (!session) {

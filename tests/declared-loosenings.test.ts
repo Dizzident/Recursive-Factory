@@ -17,7 +17,7 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getSessionById, installOwnerTemplatesForProject, listPlaybooks, patchSession, setSessionPlan } from "@/lib/mock-db";
 import { diffHardStopPaths, ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
-import { DECLARED_LOOSENINGS } from "@/lib/playbooks/weakening-clearance";
+import { DECLARED_LOOSENINGS, declaredItem } from "@/lib/playbooks/weakening-clearance";
 import { ITEM_CUT, LIST_CUT, declaredLoosenings, listUnder, planLoosenings, reportLoosenings, wasCut } from "@/lib/records/loosenings";
 import type { Session } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
@@ -209,6 +209,31 @@ describe("Security compares the named loosenings with the diff", () => {
     const fresh = sessionNaming(["The cap goes from 3 to 5"], []);
     const newLoosening = await review(fresh, { decision: "approve", summary: "Fine.", unnamedLoosenings: [], weakeningVerdicts: [{ file: DECLARED_LOOSENINGS, verdict: "weakens", reason: "It is built.", changeLog: "new_loosening" }] });
     expect(newLoosening.decision.decision).toBe("escalate");
+  });
+
+  it("marks named loosenings for the owners only with Security's own verdict on each, over a whole comparison that found none unnamed", async () => {
+    const answer = (more: object = {}) => ({
+      decision: "approve",
+      summary: "Fine.",
+      unnamedLoosenings: [],
+      weakeningVerdicts: [
+        { file: DECLARED_LOOSENINGS, verdict: "weakens", reason: "Both are built.", changeLog: "new_loosening", exploit: "not_exploitable", exploitReason: "Neither lets anybody past a rule." },
+        { file: declaredItem(1), verdict: "weakens", reason: "Built.", exploit: "not_exploitable", exploitReason: "It shows more rows to the same people." },
+        { file: declaredItem(2), verdict: "weakens", reason: "Built.", exploit: "not_exploitable", exploitReason: "A retry repeats the same request." }
+      ],
+      ...more
+    });
+    const NAMES = ["The widget list shows 50 rows instead of 20", "A failed widget save is tried again twice"];
+    const marked = await review(sessionNaming(NAMES, []), answer());
+    expect(marked.prompt).toContain(`file \`${DECLARED_LOOSENINGS}#<its number>\``);
+    expect(marked.prompt).toContain(`1. ${NAMES[0]}`);
+    expect(marked.decision.ownersMaySettle?.entries).toEqual([{ file: DECLARED_LOOSENINGS, loosened: `1. ${NAMES[0]} | 2. ${NAMES[1]}`, reason: "1. It shows more rows to the same people. | 2. A retry repeats the same request." }]);
+    // Security's comparison finds what the harmless names do not cover.
+    const contradicted = await review(sessionNaming(NAMES, []), answer({ unnamedLoosenings: [{ what: "The save no longer checks the owner.", exploitable: "no" }] }));
+    expect(contradicted.decision.ownersMaySettle).toBeUndefined();
+    // A named loosening that names the policy, however harmless Security calls it.
+    const policy = await review(sessionNaming([NAMES[0], "The policy asks less often"], []), answer());
+    expect(policy.decision.ownersMaySettle).toBeUndefined();
   });
 
   it("clears a named loosening Security says is not built", async () => {

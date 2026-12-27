@@ -7,7 +7,7 @@ import { pointsOf } from "@/lib/autonomy/carried-escalations";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
-import { getPlaybookRun, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listPlaybookRuns, listPlaybooks } from "@/lib/mock-db";
+import { getPlaybookRun, getSessionById, installOwnerTemplatesForProject, listAttentionItems, listPlaybookRuns, listPlaybooks, patchSession } from "@/lib/mock-db";
 import { MAX_REVIEW_PASSES, ownerMatches, reviewChangeAsOwner, reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import type { ChangeSet, PreviousRound } from "@/lib/playbooks/owner-review";
 import { MAX_MATERIAL_CHARS } from "@/lib/playbooks/owner-run";
@@ -149,12 +149,36 @@ describe("no further pass", () => {
 
 describe("an owner's own question for a person", () => {
   const big = (file: string) => sized(file, 60_000);
-  const OWN: Verdict = { ...ASK, question: ORDINARY };
+  const OWN: Verdict = { ...ASK, question: ORDINARY, unnamedLoosenings: [] };
   const listed = (more: object) => ({ ...ASK, question: { ...ORDINARY, ...more } });
   const harmless = { what: "A list has no limit any more.", harmless: true, reason: "The page is cut by its own limit." };
 
   it("is the operator's to answer when it was shown everything and called it ordinary", async () => {
     expect((await review(change(1, 300), [OWN])).decision).toMatchObject({ decision: "escalate", calledOrdinary: true });
+  });
+
+  it("is Security's own only where it compared the diff with the named loosenings, found none unnamed and saw the whole list", async () => {
+    const { unnamedLoosenings: _compared, ...silent } = OWN;
+    // No comparison given.
+    expect((await review(change(1, 300), [silent])).decision.calledOrdinary).toBeUndefined();
+    // One it found unnamed, even one it calls harmless.
+    const plain = await review(change(1, 300), [{ ...OWN, unnamedLoosenings: [{ what: "A list has no limit any more.", exploitable: "no" }] }]);
+    expect(plain.decision.calledOrdinary).toBeUndefined();
+    for (const exploitable of ["yes", "unsure"]) {
+      const { decision } = await review(change(1, 300), [{ ...OWN, unnamedLoosenings: [{ what: "The sign-in check is skipped for tests.", exploitable }] }]);
+      expect(decision.calledOrdinary).toBeUndefined();
+      expect(pointsOf({ status: "escalate", decisions: [decision], summary: "", recommendation: "" })).toMatchObject([{ needsPerson: true }]);
+    }
+    // A list of named loosenings it was not shown whole.
+    const session = executingSession();
+    patchSession(session.id, { reportedLoosenings: { turnEndedAt: new Date().toISOString(), loosenings: Array.from({ length: 200 }, (_, index) => `Loosening ${index} ${"x".repeat(60)}`) } });
+    const of = change(1, 300);
+    const match = ownerMatches(PROJECT, of.files).find((entry) => entry.playbook.id === named("Security").id)!;
+    const cut = await reviewChangeAsOwner(session.id, match, of, { oneShot: (async () => ({ ok: true as const, text: JSON.stringify(OWN), costUsd: 0.01 })) as never, repoRoot: "/nonexistent" }, "", undefined, { coverUnseen: true });
+    expect(cut.calledOrdinary).toBeUndefined();
+    // Another owner is not asked to compare.
+    const notes = add(change(0, 0), "docs/architecture/notes.md", diffOf("docs/architecture/notes.md", ["+Notes."]));
+    expect((await review(notes, [silent], true, "Architect")).decision.calledOrdinary).toBe(true);
   });
 
   it("waits for a person when anything is listed as made weaker, also when Security calls it harmless", async () => {

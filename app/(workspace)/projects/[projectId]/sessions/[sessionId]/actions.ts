@@ -5,16 +5,15 @@ import { notFound, redirect } from "next/navigation";
 import { requireProjectAccess } from "@/lib/access-control";
 import { requireSessionUser } from "@/lib/auth";
 import { releaseRejectedSession } from "@/lib/autonomy/dispatcher";
+import { checkThenPush } from "@/lib/autonomy/publish-check";
 import { runLoggedAction } from "@/lib/actions/run-action";
 import { scheduleSessionReflection } from "@/lib/claude/session-reflection";
 import { canRetryIntegration, enqueueIntegration } from "@/lib/integration";
 import { getLogger } from "@/lib/logging/logger";
 import { queuePlanJob } from "@/lib/plan-job";
-import { raiseSessionHeldFiles } from "@/lib/held-files-decision";
 import {
   getProjectById,
   getSessionById,
-  pushSessionWork,
   recordSessionEnd,
   updateSessionReflectionStatus
 } from "@/lib/mock-db";
@@ -160,9 +159,9 @@ export async function pushSessionBranchAction(formData: FormData) {
         setMeta({ rejected: "not_completed", sessionStatus: session.status });
         redirect(basePath);
       }
-      const outcome = pushSessionWork(sessionId, user.id);
-      raiseSessionHeldFiles(sessionId, outcome);
-      setMeta({ pushStatus: outcome?.status });
+      // The app checks the version it would push first, and asks a person where something needs their yes.
+      const outcome = await checkThenPush(sessionId, user.id);
+      setMeta({ pushStatus: outcome?.status, pushReason: outcome?.reason });
       redirect(basePath);
     }
   );

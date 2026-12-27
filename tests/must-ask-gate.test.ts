@@ -662,7 +662,7 @@ describe("whose yes counts, and for what", () => {
     /** Whether a person's yes covers everything the session's hold waits for, at exactly its commit and result. */
     const allowedFor = (id: string) => {
       const held = hold(id);
-      const yes = mergeYeses(PROJECT, { sessionId: id, commit: held.commit!, tree: held.tree });
+      const yes = mergeYeses(PROJECT, { sessionId: id, commit: held.commit!, tree: held.tree, ...(held.base ? { base: held.base } : {}) });
       return held.effects.every(({ fingerprint }) => yes.has(fingerprint));
     };
     const ESCALATED = { quality: "escalates" } as const;
@@ -1575,8 +1575,15 @@ describe("whose yes counts, and for what", () => {
       it("carries it in when the owners look at the new result and name nothing new, for one merge, at the front of the queue", async () => {
         const { work, item } = await allowedThenMoved(ESCALATED);
         expect(Date.parse(getSessionById(work.id)!.integrationState!.queuedAt)).toBeLessThan(Date.parse("2000-01-01"));
+        // Other work was merged meanwhile: rf/integration is no longer the commit the yes was given with. That alone does
+        // not ask the person again (point 6 of the review of batch 2: the commit of rf/integration counts only beside the
+        // same commit and result).
+        expect(hold(work.id).base).toBeDefined();
+        expect(hold(work.id).base).not.toBe(git(shared(), "rev-parse", "refs/heads/rf/integration"));
+        const asked = mainDoor().length;
         calls = 0;
         await integrateWith(fakeOwners(ESCALATED));
+        expect(mainDoor()).toHaveLength(asked);
         expect(calls).toBeGreaterThan(0);
         expect(status(work.id)).toBe("merged");
         expect(getSessionById(work.id)!.integrationState!.carriedYes).toEqual([item.id]);

@@ -22,6 +22,7 @@ import {
   pushSessionWork,
   transitionSessionStatus
 } from "@/lib/mock-db";
+import { recordPublishCheck } from "@/lib/must-ask/publish";
 import { transitionSession } from "@/lib/session-lifecycle";
 import { cleanupSessionWorktree, sweepFinishedWorktrees } from "@/lib/session-workspace";
 import { makePassableTempDir, makeTempDir, removeTempDirs } from "./temp";
@@ -100,7 +101,16 @@ function sessionWithWork(files: Record<string, string | null>) {
 
 const held = (id: string) => getSessionById(id)!.branchPush?.held;
 const decisions = () => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.kind === "decision" && item.decision?.dedupeKey.startsWith("held-files:"));
-const complete = (id: string) => transitionSession(id, "completed", { actorUserId: ADMIN.id });
+/** The app's check before a push (lib/must-ask/publish.ts), at the commit the branch is at: nothing here holds a secret. */
+const checked = (id: string) => {
+  const session = getSessionById(id)!;
+  const at = session.worktreePath && existsSync(session.worktreePath) ? git(session.worktreePath, "rev-parse", "HEAD") : git(shared(), "rev-parse", `refs/heads/${session.branchName}`);
+  recordPublishCheck(id, { commit: at, from: at, effects: [] });
+};
+const complete = (id: string) => {
+  checked(id);
+  return transitionSession(id, "completed", { actorUserId: ADMIN.id });
+};
 const branchExists = (branch: string) => git(shared(), "branch", "--list", branch) !== "";
 
 beforeEach(() => {
@@ -139,13 +149,13 @@ describe.skipIf(process.getuid?.() === 0)("held files of more than one branch", 
     patchSession(work.id, { branchName: other });
     git(work.worktree, "checkout", "-q", "-b", other, `origin/${parent().defaultBranch}`);
     commit(work.worktree, { "b.txt": "b\n", ".github/workflows/second.yml": "second\n" });
-    pushSessionWork(work.id, ADMIN.id);
+    (checked(work.id), pushSessionWork(work.id, ADMIN.id));
     expect(held(work.id)).toMatchObject({ branch: other, earlier: [{ branch: work.branch }] });
 
     onMain({ ".github/workflows/second.yml": "second\n" });
     expect(cleanupSessionWorktree(work.id, { mode: "real" })).toBe("kept_held_files");
     // A clean push of the second branch drops only what that branch held.
-    pushSessionWork(work.id, ADMIN.id);
+    (checked(work.id), pushSessionWork(work.id, ADMIN.id));
     expect(held(work.id)?.branch).toBe(work.branch);
     expect(cleanupSessionWorktree(work.id, { mode: "real" })).toBe("kept_held_files");
 
@@ -158,7 +168,7 @@ describe.skipIf(process.getuid?.() === 0)("held files of more than one branch", 
     complete(work.id);
     rmSync(join(work.worktree, "a.txt"));
     commit(work.worktree, {});
-    const push = pushSessionWork(work.id, ADMIN.id);
+    const push = (checked(work.id), pushSessionWork(work.id, ADMIN.id));
     expect(push).toMatchObject({ status: "skipped", reason: "held_only" });
     expect(push?.message).toContain("earlier review branch on GitHub was not updated");
   });

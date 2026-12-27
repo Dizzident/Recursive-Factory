@@ -42,7 +42,7 @@ import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { MAX_APPROVAL_NOTE_CHARS, listPersonPlanApprovals } from "@/lib/playbooks/plan-decisions";
 import { classifyDiffPolicyChange, saysWeakening, splitDiffLines } from "@/lib/playbooks/policy-diff";
-import { DECLARED_LOOSENINGS, decideWeakening, onlyForOwners, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
+import { DECLARED_LOOSENINGS, NAMES_WHAT_OWNERS_NEVER_SETTLE, decideWeakening, keepsNamedLooseningsFromOwners, onlyForOwners, weakeningQuestion } from "@/lib/playbooks/weakening-clearance";
 import { declaredLoosenings, namedLoosenings, wasCut } from "@/lib/records/loosenings";
 import type { DeclaredLoosenings } from "@/lib/records/loosenings";
 import type { DocumentFinding, WeakeningVerdict } from "@/lib/playbooks/weakening-clearance";
@@ -207,6 +207,23 @@ export function diffHardStopPaths(files: readonly string[]): string[] {
       // git quotes a path with unusual characters, hence the closing quote.
       /(^|\/)\.gitattributes"?$/i.test(file)
   );
+}
+
+/**
+ * Whether the owners may settle the loosenings a session named (owner, in chat on 2026-12-26 at 13:31 UTC; decision 0060),
+ * on top of what `decideWeakening` and `settleWeakeningByOwners` require: Security compared the whole diff with them and
+ * found none unnamed, over a list it was shown whole; the change touches none of the files the owners never settle,
+ * the deciding code included; and no named loosening names, in words or by a path, what they never settle.
+ */
+export function namedLooseningsMayBeSettled(input: { named: readonly string[]; files: readonly string[]; unnamed: OwnerDecisionSummary["unnamedLoosenings"]; listCut: boolean }): boolean {
+  if (!input.named.length || input.unnamed === undefined || input.unnamed.length > 0 || input.listCut) return false;
+  if (diffHardStopPaths(input.files).length || input.files.some((file) => keepsNamedLooseningsFromOwners(file))) return false;
+  const deciding = [...GATE_CODE_FILES].map((file) => file.split("/").pop()!.replace(/\.[^.]+$/, "").toLowerCase());
+  return input.named.every((words) => {
+    const paths = words.match(/[\w./-]+\.[A-Za-z]{1,5}\b/g) ?? [];
+    const lower = words.toLowerCase();
+    return !NAMES_WHAT_OWNERS_NEVER_SETTLE.test(words) && !diffHardStopPaths(paths).length && !paths.some((path) => keepsNamedLooseningsFromOwners(path)) && !deciding.some((name) => lower.includes(name));
+  });
 }
 
 type ReadGit = (args: string[]) => Promise<AsyncRunResult>;
@@ -428,8 +445,9 @@ export function settleWeakeningByOwners(decisions: OwnerDecisionSummary[], conte
     if (!context.mustAskFree) return "the change also does something on the list of what only you decide, or could not be read whole";
     const disagree = others.filter((decision) => decision.decision !== "approve" || decision.unseen?.length || decision.weakens?.length || decision.folderUnverified || decision.reversal || decision.sensitiveCode);
     if (disagree.length) return `${disagree.map((decision) => decision.ownerName).join(", ")} did not approve it without a doubt`;
-    // Also when no other owner looked at the change at all.
-    if (!files.length || !files.every((file) => others.some((decision) => decision.files?.includes(file)))) return "no other owner was shown every loosened file";
+    // Also when no other owner looked at the change at all. The loosenings a session named are in no file: another owner
+    // must have looked at the change, and each saw all of its area (above).
+    if (!files.length || !others.length || !files.every((file) => file === DECLARED_LOOSENINGS || others.some((decision) => decision.files?.includes(file)))) return "no other owner was shown every loosened file";
     return undefined;
   })();
   if (why) {
@@ -1357,7 +1375,8 @@ export async function reviewChangeAsOwner(
     verdicts: decision.weakeningVerdicts,
     materialCut,
     citable: stillCitable,
-    notAllShown
+    notAllShown,
+    ...(isSecurityOwner && named.length ? { declared: { count: named.length, mayBeSettled: namedLooseningsMayBeSettled({ named, files: change.files, unnamed: decision.unnamedLoosenings, listCut: Boolean(looseningAsk?.cut) }) } } : {})
   });
   // Without an approval the work is not accepted anyway; only Security's own doubt then turns it into a person's question.
   const remaining = approved ? verdict.remaining : verdict.remaining.filter((entry) => entry.verdict);
@@ -1417,7 +1436,10 @@ export async function reviewChangeAsOwner(
     decision.recommendation = "Only approve this if you really want the policy relaxed; otherwise ask for the change to be reverted.";
     if (settleable) decision.ownersMaySettle = { entries: remaining.map((entry) => ({ file: entry.file, loosened: entry.ownersMay!.loosened, reason: entry.ownersMay!.reason })), cleared: verdict.cleared };
   }
-  if (ownAnswer === "escalate" && !notAllShown && !materialCut && !unseen.length && !cutShort.length && !weakens.length && !decision.security?.weakened.length && !decision.folderUnverified && decision.question?.ordinary && decision.question.loosening === "none") decision.calledOrdinary = true;
+  // Security's question is ordinary only where it compared the whole diff with the loosenings the session named and found
+  // none unnamed: a list that is absent, not empty, or that it was not shown whole leaves it to a person.
+  const comparedClean = !isSecurityOwner || (decision.unnamedLoosenings !== undefined && decision.unnamedLoosenings.length === 0 && !looseningAsk?.cut);
+  if (ownAnswer === "escalate" && comparedClean && !notAllShown && !materialCut && !unseen.length && !cutShort.length && !weakens.length && !decision.security?.weakened.length && !decision.folderUnverified && decision.question?.ordinary && decision.question.loosening === "none") decision.calledOrdinary = true;
   // A count only: a file name is the change's own text.
   if (unseen.length && passes.length === 1) decision.summary = `Partial review (${unseen.length} file${unseen.length === 1 ? "" : "s"} in this owner's area not shown in full). ${decision.summary}`;
   recordDecision(projectId, sessionId, match.playbook as Playbook, decision, `session ${sessionId}`);

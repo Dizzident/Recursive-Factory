@@ -77,7 +77,8 @@ const says = (shown: ReviewPoint, point: ReviewPoint) => samePoint(shown, point)
 
 /** A question for a person is anybody's to answer only when its owner called it ordinary; a request or a missing review only when nothing in it says otherwise. */
 function marksOf(decision: OwnerDecisionSummary): Pick<ReviewPoint, "needsPerson" | "calledOrdinary"> {
-  const named = decision.weakens?.length || decision.security?.weakened.length || decision.hardStops?.some(({ finding }) => finding !== "mentions_only") || decision.question?.loosening === "some" || decision.question?.namesStop;
+  // A loosening Security found unnamed and called exploitable, or was unsure of, is for a person whatever else it said.
+  const named = decision.weakens?.length || decision.security?.weakened.length || decision.hardStops?.some(({ finding }) => finding !== "mentions_only") || decision.question?.loosening === "some" || decision.question?.namesStop || decision.unnamedLoosenings?.some(({ exploitable }) => exploitable !== "no");
   if (named || (decision.decision === "escalate" && !decision.calledOrdinary)) return { needsPerson: true };
   return decision.calledOrdinary ? { calledOrdinary: true } : {};
 }

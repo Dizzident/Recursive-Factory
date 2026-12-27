@@ -54,6 +54,7 @@ function personYeses(projectId: string): Array<{ item: AttentionItem; fingerprin
 function yesAbout(item: AttentionItem, fingerprint: string): { sessionId: string; commit?: string } | undefined {
   const action = item.decision?.action;
   if (action?.type === "accept_work") return { sessionId: action.sessionId, ...(action.reviewedCommit ? { commit: action.reviewedCommit } : {}) };
+  if (action?.type === "record_only" && action.topic === "publish") return { sessionId: action.sessionId, commit: action.commit };
   if (action?.type !== "record_only" || action.topic !== "main_door") return undefined;
   const held = action.groups?.find(({ fingerprints }) => fingerprints.includes(fingerprint))?.held;
   return held ? { sessionId: held.sessionId, ...(held.commit ? { commit: held.commit } : {}) } : undefined;
@@ -116,14 +117,18 @@ function settled(projectId: string): Array<{ sessionId: string; fingerprint: str
  * The effects a yes covers at the merge of the session's `commit` into rf/integration with the result `tree`, or, without
  * a tree, at the push of its finished work at `commit`. `personOnly`: not what the owners settled.
  */
-export function mergeYeses(projectId: string, at: { sessionId: string; commit: string; tree?: string }, personOnly = false): Set<string> {
+export function mergeYeses(projectId: string, at: { sessionId: string; commit: string; tree?: string; base?: string }, personOnly = false): Set<string> {
   const state = getSessionById(at.sessionId)?.integrationState;
   // Once: the merge that was made used them.
   if (state?.status === "merged") return new Set();
-  const exact = (hold: { commit?: string; tree: string } | undefined) => Boolean(hold?.commit) && hold!.commit === at.commit && hold!.tree === at.tree;
+  // A person's yes to a held merge is of exactly that change: the commit, the result and the commit of rf/integration it
+  // was combined with. A hold or a merge without the last is not matched.
+  const exact = (hold: { commit?: string; tree: string; base?: string } | undefined) => Boolean(hold?.commit) && hold!.commit === at.commit && hold!.tree === at.tree && Boolean(at.base) && hold!.base === at.base;
   const covered = personYeses(projectId).flatMap(({ item, fingerprint }) => {
     const action = item.decision!.action;
     if (action.type === "accept_work") return action.sessionId === at.sessionId && action.reviewedCommit === at.commit ? [fingerprint] : [];
+    // The question before a push of completed work (lib/must-ask/publish.ts): for exactly that commit, never at a merge.
+    if (action.type === "record_only" && action.topic === "publish") return at.tree === undefined && action.sessionId === at.sessionId && action.commit === at.commit ? [fingerprint] : [];
     if (action.type !== "record_only" || action.topic !== "main_door" || at.tree === undefined) return [];
     // Every held merge of the question that showed this effect, not only the first: the same change in two held merges
     // was allowed for each.

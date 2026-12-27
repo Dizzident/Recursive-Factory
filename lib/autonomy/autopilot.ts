@@ -1,6 +1,7 @@
 import { reconcileHost } from "@/lib/agent-host/reconcile";
 import { startWaitingSessions } from "@/lib/autonomy/dispatcher";
 import { scanFinishedSessions } from "@/lib/autonomy/finished-work";
+import { retryRefusedPushes } from "@/lib/autonomy/publish-check";
 import { routePendingProposals } from "@/lib/autonomy/proposals";
 import { recoverInterruptedSessions } from "@/lib/autonomy/recovery";
 import { getLogger, serializeError } from "@/lib/logging/logger";
@@ -48,6 +49,8 @@ export function runAutopilotScan(): Promise<ScanSummary | undefined> {
     await reconcileHost().catch((error) => logger.error("agent host reconcile failed", { error: serializeError(error) }));
     const recovered = await recoverInterruptedSessions();
     const finished = await scanFinishedSessions();
+    // Completed work whose push waits for the app's check of that version, or for a yes that has come since.
+    await retryRefusedPushes().catch((error) => logger.error("could not push work the app held back", { error: serializeError(error) }));
     const proposals = routePendingProposals();
     const started = await startWaitingSessions();
     resumeIntegrations();

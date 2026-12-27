@@ -15,10 +15,13 @@ import {
   sessionFallbackBranch,
   transitionSessionStatus
 } from "@/lib/mock-db";
+import { recordPublishCheck } from "@/lib/must-ask/publish";
 
 function completedSession() {
   const session = createSession({ projectId: "p-recursive-core", userId: "u-admin", initialPrompt: "Add caching" });
   transitionSessionStatus(session.id, "completed");
+  // The app's check before a push (lib/must-ask/publish.ts): nothing in this work is published unasked.
+  recordPublishCheck(session.id, { commit: "c".repeat(40), from: "b".repeat(40), effects: [] });
   return session.id;
 }
 

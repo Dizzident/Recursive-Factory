@@ -1963,7 +1963,7 @@ export function waitingWork(projectId: string): WaitingWork[] {
       if (state.status === "awaiting_review" && state.heldTree) found.set(session.id, { sessionId: session.id, ...(commit ? { commit } : {}), what: [OLD_HOLD_WHAT], no });
       continue;
     }
-    const answered = held.commit ? mergeYeses(projectId, { sessionId: session.id, commit: held.commit, tree: held.tree }) : new Set<string>();
+    const answered = held.commit ? mergeYeses(projectId, { sessionId: session.id, commit: held.commit, tree: held.tree, ...(held.base ? { base: held.base } : {}) }) : new Set<string>();
     const open = held.effects.filter((effect) => answeredByNoYes(effect) || !answered.has(effect.fingerprint));
     if (held.effects.length && !open.length) continue;
     found.set(session.id, { sessionId: session.id, ...(held.commit ? { commit: held.commit } : {}), what: [...new Set(open.map(({ what }) => redactText(what)))].slice(0, 6), no });
@@ -2194,7 +2194,7 @@ export function endedWorkIn(projectId: string, sessionId: string, commit: string
     if (other.id === sessionId || other.status !== "failed" || !state || state.status === "merged" || !held?.effects.length || saidNo(other, noes)) return [];
     const at = held.commit ?? state.triedCommit ?? state.heldSince?.commit;
     if (!at || !containsSurely(git, commit, at) || (tip && containsSurely(git, tip, at))) return [];
-    const answered = held.commit ? mergeYeses(projectId, { sessionId: other.id, commit: held.commit, tree: held.tree }) : new Set<string>();
+    const answered = held.commit ? mergeYeses(projectId, { sessionId: other.id, commit: held.commit, tree: held.tree, ...(held.base ? { base: held.base } : {}) }) : new Set<string>();
     // What the app or an owner could not check about that merge is checked again on this one, which holds its content.
     return held.effects.filter((effect) => isHoldReason(effect) && !answeredByNoYes(effect) && holdReasonKind(effect) !== "not_reviewed" && !answered.has(effect.fingerprint));
   });

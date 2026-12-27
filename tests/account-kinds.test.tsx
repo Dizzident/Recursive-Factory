@@ -74,6 +74,7 @@ import {
   updateUserRole,
   updatePlaybook
 } from "@/lib/mock-db";
+import { recordPublishCheck } from "@/lib/must-ask/publish";
 import { createAuthorizationCode, exchangeAuthorizationCode, getUserFromAccessToken, introspectAccessToken, refreshAccessToken } from "@/lib/oauth";
 import { SECURITY_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { approveProposal } from "@/lib/playbooks/proposals";
@@ -656,6 +657,8 @@ describe("work the operator accepts is still published", () => {
     const session = createSession({ projectId, userId: "u-admin", initialPrompt: "Do it" });
     setSessionPlan(session.id, "Steps:\n1. Do it");
     transitionSessionStatus(session.id, "executing");
+    // The app's check before a push (lib/must-ask/publish.ts): nothing in this work is published unasked.
+    recordPublishCheck(session.id, { commit: "c".repeat(40), from: "b".repeat(40), effects: [] });
     return session.id;
   }
 

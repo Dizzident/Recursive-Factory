@@ -27,6 +27,7 @@ import {
   transitionSessionStatus,
   updateSessionClaudeRuntime
 } from "@/lib/mock-db";
+import { recordPublishCheck } from "@/lib/must-ask/publish";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import {
   cleanupSessionWorktree,
@@ -71,6 +72,8 @@ function fakeChild() {
 function newSession(prompt = "Add a toggle") {
   const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: prompt });
   setSessionPlan(session.id, "Steps:\n1. Add it");
+  // The app's check before a push (lib/must-ask/publish.ts): nothing in this work is published unasked.
+  recordPublishCheck(session.id, { commit: "c".repeat(40), from: "b".repeat(40), effects: [] });
   return session;
 }
 
