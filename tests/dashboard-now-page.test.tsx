@@ -36,15 +36,16 @@ vi.mock("@/lib/claude/runtime-session-service", async (original) => ({
 }));
 
 import DashboardPage from "@/app/(workspace)/dashboard/page";
-import { MAIN_MOVE_INTERVAL_MS, NOTHING_NEW_REASON } from "@/lib/auto-update/main-move";
+import { NOTHING_NEW_REASON, NOTHING_TAKES_IT_OUT_REASON } from "@/lib/auto-update/main-move";
 import type { MainMoveRecord } from "@/lib/auto-update/main-move";
 import { applyPolicyChange } from "@/lib/autonomy/policy-store";
 import { loginWithInternalOAuth } from "@/lib/auth";
-import { describeNow, MAIN_MOVE_QUIET_LIMIT_MS, RUN_OVERDUE_GRACE_MS } from "@/lib/dashboard/now";
+import { describeNow } from "@/lib/dashboard/now";
 import { readNow } from "@/lib/dashboard/now-facts";
 import { UPDATER_OUTCOMES } from "@/lib/host-updater/status";
 import type { UpdaterOutcome } from "@/lib/host-updater/status";
-import { holdReason } from "@/lib/must-ask/hold-reasons";
+import { holdReason, refusedCarryDetail } from "@/lib/must-ask/hold-reasons";
+import type { RefusedCommit } from "@/lib/must-ask/held-noes";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import { makeTempDir } from "./temp";
 import { noteCheckRunning } from "@/lib/check-activity";
@@ -59,8 +60,12 @@ import {
   createInvestigation,
   createPlaybookRun,
   createProject,
+  answerDecisionItem,
+  createAttentionItem,
   createSession,
+  getInterventionPolicy,
   mainDoorRevertsKey,
+  mainDoorUnfinishedKey,
   mainMoveKey,
   newTaskHoldKey,
   patchImprovementTask,
@@ -153,10 +158,43 @@ function quiesce(untilMinutes: number) {
   writeFileSync(join(updaterDir(), "quiesce.json"), JSON.stringify({ since: updaterTime(1), until: new Date(Date.now() + untilMinutes * 60_000).toISOString().replace(/\.\d{3}Z$/, "Z") }));
 }
 
-/** An undo filed for a person's no to a session's work, as `undoForNo` (lib/must-ask/main-door.ts) leaves it, not done yet. */
-function undoFiled(sessionId: string, filedMinutesAgo = 90) {
-  writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId, commit: COMMIT, at: minutesAgo(filedMinutesAgo + 5), decisionId: "d-1", undoFiled: { step: COMMIT, at: minutesAgo(filedMinutesAgo) } }]));
+/**
+ * An undo filed for a no to a session's work, as `undoForNo` (lib/must-ask/main-door.ts) leaves it, not done yet. `by`: who
+ * said no (u-power is a person; null: not known to be a person). `refusal`: more of the refusal record.
+ */
+function undoFiled(sessionId: string, filedMinutesAgo = 90, by: string | null = "u-power", refusal: Partial<RefusedCommit> = {}) {
+  writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId, commit: COMMIT, at: minutesAgo(filedMinutesAgo + 5), ...(by ? { by } : {}), decisionId: "d-1", undoFiled: { step: COMMIT, at: minutesAgo(filedMinutesAgo) }, ...refusal }]));
   writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify([{ decisionId: "d-1", files: [], culprits: [COMMIT], what: ["A change you said no to."], tries: 0, noOf: { sessionId, commit: COMMIT } }]));
+}
+
+/** A part of an answer to the day's question still to be carried out, which still stands (`stillStands`, lib/must-ask/main-door.ts). */
+function unfinishedAnswer(sessionId: string, choice: "allow" | "send_back") {
+  const item = createDecisionItem({
+    projectId: CORE,
+    title: "Finished work waits before going live",
+    detail: "May it go live?",
+    severity: "warning",
+    decision: {
+      question: "May it go live?",
+      options: [{ id: "allow", label: "Allow", description: "d" }, { id: "undo-0", label: "Undo 1", description: "d" }],
+      ruleId: "owner_review",
+      dedupeKey: `main-door:${sessionId}`,
+      batchId: "b-2",
+      action: { type: "record_only", topic: "main_door", main: COMMIT, tip: COMMIT, files: [], culprits: [], groups: [{ files: [], culprits: [], fingerprints: [], held: { sessionId, tree: "t-1", commit: COMMIT } }] }
+    }
+  });
+  answerDecisionItem(item.id, { optionId: choice === "allow" ? "allow" : "undo-0", answeredByUserId: "u-power", answeredAt: minutesAgo(5) });
+  writeMetadataValue(mainDoorUnfinishedKey(CORE), JSON.stringify([{ decisionId: item.id, group: 0, sessionId, tree: "t-1", commit: COMMIT, choice, tries: 1 }]));
+}
+
+/** Kept-out work sent back while it held refused work, done again as a new task (`redoWithout`, lib/must-ask/main-door.ts). */
+function redoneWithoutRefused() {
+  const [old] = tasks(1);
+  const id = integrating("escalated", CORE, 20, undefined, { reacceptanceRequired: true, personNo: { at: minutesAgo(10), commits: [COMMIT], keepOut: true } });
+  const redo = createImprovementTaskFromPlaybook({ projectId: CORE, title: "Do again without work that was said no to: Task 0", detail: "d", recommendation: "r", sourceSessionId: "app", triageKept: true, reviewKey: `redo-without:${id}:${COMMIT}` })!;
+  patchSession(id, { dispatchedTaskIds: [old!.id] });
+  patchImprovementTask(old!.id, { status: "rejected", closedAsFixedByTaskId: redo.id } as never);
+  return id;
 }
 
 function mainMove(record: MainMoveRecord) {
@@ -165,10 +203,13 @@ function mainMove(record: MainMoveRecord) {
 }
 
 /** Finished work held for the day's question with this reason (`mustAskHeld`, lib/integration.ts). */
-function heldForDay(kind: "not_reviewed" | "unchecked" | "carries_refused", extra: Partial<IntegrationState> = {}) {
-  const effect = holdReason(kind, { detail: "Session s-x, commit c." });
+function heldForDay(kind: "needs_person" | "not_reviewed" | "unchecked" | "carries_refused", extra: Partial<IntegrationState> = {}, detail = refusedCarryDetail("s-x", COMMIT)) {
+  const effect = holdReason(kind, { detail });
   return integrating("awaiting_review", CORE, 30, undefined, { heldTree: "t-1", mustAskHeld: { tree: "t-1", effects: [effect], commit: COMMIT }, heldSince: { first: minutesAgo(60), commit: COMMIT, since: minutesAgo(60) }, ...extra });
 }
+
+/** Older than the owners' two days (`OWNERS_WAIT_DAYS`): asked anyway. */
+const longHeld = { heldSince: { first: minutesAgo(3 * 24 * 60), commit: COMMIT, since: minutesAgo(3 * 24 * 60) } };
 
 /** Plain text of the page, tags removed, so a sentence split over elements still reads as one. */
 async function page() {
@@ -742,67 +783,136 @@ describe("what a member without the pipeline sees", () => {
 describe("what the second batch records, read from the stored records", () => {
   beforeEach(() => signIn("power"));
 
-  it("says work a person said no to is being taken out again, from the door's own list of waiting work, and since when", async () => {
+  it("says refused work is being taken out again, from the door's own undo requests, and since when", async () => {
     const refused = completed();
     undoFiled(refused, 90);
     const { panel } = await page();
     expect(panel).toMatch(new RegExp(`Work of ${refused} that a person said no to is being taken out of the shared version again since (\\d+ \\w+ \\d+, )?\\d\\d:\\d\\d UTC \\(1 hour 30 minutes\\)\\.`));
-    expect(panel).not.toContain("A change a person said no to is being taken out");
+    expect(panel).not.toContain("kept out before is being taken out");
   });
 
-  it("says an undo that names no session is being taken out, without a time it does not know", async () => {
-    writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify([{ decisionId: "d-2", group: 0, files: ["a.ts"], culprits: [COMMIT], what: ["x"], tries: 0 }]));
-    expect((await page()).panel).toContain("A change a person said no to is being taken out of the shared version again.");
+  it("says \"kept out before\", not \"a person said no to\", where the no was not a person's", async () => {
+    const kept = completed();
+    undoFiled(kept, 90, null);
+    const { panel } = await page();
+    expect(panel).toContain(`Work of ${kept} that was kept out before is being taken out of the shared version again since`);
+    expect(panel).not.toContain("a person said no to");
   });
 
-  it("says an agent has the task of taking out a change a person said no to", async () => {
+  it("says nothing of refused work whose undo stands, nor of an agent's task for it", async () => {
+    undoFiled(completed(), 90, "u-power", { undoneBy: "d".repeat(40) });
+    createImprovementTaskFromPlaybook({ projectId: CORE, title: "Undo", detail: "d", recommendation: "r", reviewKey: "main-door-undo:d-1:0:1", sourceSessionId: "app" });
+    const { panel } = await page();
+    expect(panel).not.toContain("taken out");
+    expect(panel).not.toContain("take out");
+  });
+
+  it("says an undo the app asked for itself as its notice does, and names undos without a session beside a session's", async () => {
+    const refused = completed();
+    undoFiled(refused, 90);
+    const requests = JSON.parse(mockDb.readMetadataValue(mainDoorRevertsKey(CORE))!) as unknown[];
+    writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify([...requests, { decisionId: "kept:1", files: [], culprits: [COMMIT], what: ["x"], tries: 0, only: true }, { decisionId: "d-2", group: 0, files: ["a.ts"], culprits: [COMMIT], what: ["x"], tries: 0 }]));
+    const { panel } = await page();
+    expect(panel).toContain(`Work of ${refused} that a person said no to is being taken out of the shared version again`);
+    expect(panel).toContain("Work that must not go live is being taken out of the shared version again.");
+    expect(panel).toContain("A change that was kept out before is being taken out of the shared version again.");
+  });
+
+  it("says there is a task for an agent to take out a change, a person's no only where its refusal says so", async () => {
     createImprovementTaskFromPlaybook({ projectId: CORE, title: "Take out a change the project's owner said no to: x", detail: "d", recommendation: "r", reviewKey: "main-door-undo:d-1:0:1", labels: ["undo"], triageKept: true, sourceSessionId: "app" });
-    expect((await page()).panel).toMatch(/An agent has the task of taking out a change a person said no to since \d\d:\d\d UTC/);
+    expect((await page()).panel).toMatch(/There is a task for an agent to take out a change that was kept out before, since \d\d:\d\d UTC/);
+    writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId: "s-x", commit: COMMIT, at: minutesAgo(100), by: "u-power", decisionId: "d-1" }]));
+    expect((await page()).panel).toMatch(/There is a task for an agent to take out a change a person said no to, since \d\d:\d\d UTC/);
+    // A no whose work is live already names its session and commit in the task's key.
+    writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId: "s-x", commit: COMMIT, at: minutesAgo(100), by: "u-power", decisionId: "d-9" }]));
+    createImprovementTaskFromPlaybook({ projectId: CORE, title: "Take out", detail: "d", recommendation: "r", reviewKey: `main-door-undo:person-no:s-x:${COMMIT}:0:1`, sourceSessionId: "app" });
+    expect((await page()).panel).toContain("There are 2 tasks for agents to take out changes that were kept out before, the first since");
   });
 
-  it("says a move of main under way, waiting with its reason, or stopped, only while the rule is Automatically, and nothing for a try that found nothing new", async () => {
+  it("says a move of main only while the rule is Automatically, reads the rule without writing one, and says nothing for a try that found nothing new", async () => {
     writeMetadataValue(mainMoveKey(CORE), JSON.stringify({ phase: "waiting", at: minutesAgo(5), reason: "the tests on GitHub have not passed yet for the newest work" }));
+    const before = JSON.stringify(getInterventionPolicy(CORE) ?? null);
     expect((await page()).panel).not.toContain("main branch");
+    expect(JSON.stringify(getInterventionPolicy(CORE) ?? null)).toBe(before);
     mainMove({ phase: "waiting", at: minutesAgo(5), reason: "the tests on GitHub have not passed yet for the newest work" });
     let { panel } = await page();
     expect(panel).toContain("Finished work has not gone to the main branch yet. The app recorded why at");
     expect(panel).toContain("the tests on GitHub have not passed yet for the newest work");
     mainMove({ phase: "waiting", at: minutesAgo(5), reason: NOTHING_NEW_REASON });
     expect((await page()).panel).not.toContain("main branch");
-    mainMove({ phase: "refused", at: minutesAgo(5), reason: "GitHub did not accept the change" });
-    ({ panel } = await page());
-    expect(panel).toContain("Finished work did not go to the main branch: the app stopped at");
+    for (const reason of ["no GitHub connection for the project's organisation", "GitHub could not be read: The network is down."]) {
+      mainMove({ phase: "waiting", at: minutesAgo(5), reason });
+      ({ panel } = await page());
+      expect(panel).toContain("The app could not check whether finished work can go to the main branch. It recorded why at");
+      expect(panel).not.toContain("has not gone to the main branch");
+    }
     mainMove({ phase: "pushing", at: minutesAgo(1) });
-    expect((await page()).panel).toContain("Finished work is being put on the main branch since");
+    expect((await page()).panel).toContain("Putting finished work on the main branch started at");
   });
 
-  it("keeps its limit for a push in step with the move's hour", () => {
-    expect(MAIN_MOVE_QUIET_LIMIT_MS).toBe(MAIN_MOVE_INTERVAL_MS + RUN_OVERDUE_GRACE_MS);
+  it("says nothing of main for a project with no stored rule, and does not store one", () => {
+    const other = "p-no-policy";
+    expect(getInterventionPolicy(other)).toBeUndefined();
+    writeMetadataValue(mainMoveKey(other), JSON.stringify({ phase: "refused", at: minutesAgo(5), reason: "GitHub did not accept the change" }));
+    const viewer = { userId: "u-power", members: { projectIds: null }, inbox: { projectIds: null }, pipeline: { projectIds: null } } as never;
+    const panel = describeNow(readNow([{ id: other, name: "Other" }], viewer), new Date());
+    expect(JSON.stringify(panel)).not.toContain("main branch");
+    expect(getInterventionPolicy(other)).toBeUndefined();
   });
 
-  it("says which finished work waits for a yes in the day's question, which no answer lets in, and which waits behind it, each once", async () => {
-    const yes = heldForDay("not_reviewed");
-    const unchecked = heldForDay("unchecked");
+  it("links a stopped move of main to its notice on the Dashboard, and says the operator has to take out what nothing takes out any more", async () => {
+    const { item: notice } = createAttentionItem({ projectId: CORE, severity: "warning", title: "Finished work did not go to the main branch", detail: "d", key: "main-move/refused" });
+    mainMove({ phase: "refused", at: minutesAgo(5), reason: "GitHub did not accept the change" });
+    let { panel, html } = await page();
+    expect(panel).toContain("Finished work did not go to the main branch: the app stopped at");
+    expect(html).toContain(`href="/dashboard?att_q=${notice.id}#attention"`);
+    mainMove({ phase: "refused", at: minutesAgo(5), reason: NOTHING_TAKES_IT_OUT_REASON });
+    ({ panel, html } = await page());
+    expect(panel).toContain("Finished work does not go to the main branch: the shared version holds work that was kept out before, and neither the app nor an agent could take it out. The operator has to take it out before anything after it goes there.");
+    expect(panel).not.toContain("a person said no to");
+    expect(html).toContain(`href="/dashboard?att_q=${notice.id}#attention"`);
+  });
+
+  it("sorts held work by the day's question's own conditions, says each once, and says where an answer is still to be carried out", async () => {
+    const yes = heldForDay("needs_person");
+    const owners = heldForDay("not_reviewed");
+    const ownersLong = heldForDay("not_reviewed", longHeld);
+    const retrying = heldForDay("unchecked", { unchecked: { failures: 2 } });
+    const unchecked = heldForDay("unchecked", { unchecked: { failures: 3 } });
     const refused = heldForDay("carries_refused");
     const behind = integrating("awaiting_review", CORE, 20, undefined, { waitsFor: { sessionId: yes, commit: COMMIT, what: ["x"], in: "b".repeat(40) } });
+    // A carried refusal that is a person's is said so; one whose refusal is gone or not a person's is "kept out before".
+    writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId: "s-x", commit: COMMIT, at: minutesAgo(100), by: "u-power", decisionId: "d-3" }]));
+    const keptBefore = heldForDay("carries_refused", {}, refusedCarryDetail("s-y", COMMIT));
+    const answered = heldForDay("needs_person");
+    unfinishedAnswer(answered, "allow");
     const { panel } = await page();
-    expect(panel).toContain(`The finished work of ${yes} waits for a person's yes in the day's question before it is added to the shared version, held since`);
-    expect(panel).toContain(`The finished work of ${unchecked} is held because the app could not check everything about it.`);
+    expect(panel).toContain(`The finished work of ${yes} and ${ownersLong} waits for a person's yes in the day's question before they are added to the shared version, the first held since`);
+    expect(panel).toContain(`The finished work of ${owners} is held for a person's yes, but an owner could not look at it yet and tries again first.`);
+    expect(panel).toContain(`The finished work of ${retrying} is held because the app could not check everything about it. The app tries to check it again by itself.`);
+    expect(panel).toContain(`The finished work of ${unchecked} is held because the app could not check everything about it, even after trying again.`);
     expect(panel).toContain(`The finished work of ${refused} contains work a person said no to, so it is held.`);
+    expect(panel).toContain(`The finished work of ${keptBefore} contains work that was kept out before, so it is held.`);
     expect(panel).toContain(`The finished work of ${behind} is not added yet: it contains work of ${yes} that still waits itself.`);
+    expect(panel).toContain(`The answer to the day's question about the finished work of ${answered} is still to be carried out. The app tries again by itself.`);
+    expect(panel).not.toContain(`${answered} waits for a person's yes`);
     // Not counted again as waiting for a person.
     expect(panel).not.toContain("accepted work waits for a person");
   });
 
-  it("says a person chose to keep work out", async () => {
+  it("says kept-out work sent back while it held refused work is done again without that part, and never who chose to keep it out", async () => {
+    redoneWithoutRefused();
     integrating("awaiting_review", CORE, 20, undefined, { reacceptanceRequired: true, personNo: { at: minutesAgo(10), commits: [COMMIT], keepOut: true } });
-    expect((await page()).panel).toContain("1 piece of finished work is kept out of the shared version until a person accepts it as finished again. A person chose to keep it out, so no agent is started for it.");
+    const { panel } = await page();
+    expect(panel).toContain("2 pieces of finished work are kept out of the shared version until a person accepts them as finished again. 1 of them is done again without the part that was refused.");
+    expect(panel).not.toContain("chose");
   });
 
-  it("says the server is getting ready to update the app, in every project", async () => {
+  it("says the server has asked the app to start nothing new, in every project, with no end promised", async () => {
     quiesce(45);
     const { panel } = await page();
-    expect(panel.match(/The server is getting ready to update the app: until/g)).toHaveLength(2);
+    expect(panel.match(/The server has asked the app to start nothing new so that it can update the app: /g)).toHaveLength(2);
+    expect(panel).not.toContain("at the latest");
   });
 
   it("says the server's own update state on the factory's project only", () => {
@@ -811,6 +921,9 @@ describe("what the second batch records, read from the stored records", () => {
     const panel = describeNow(readNow([{ id: TEMPLATE_PROJECT_ID, name: "Recursive Factory" }, { id: CORE, name: "Recursive Core" }], viewer), new Date());
     expect(panel.groups.map((group) => group.projectId)).toEqual([TEMPLATE_PROJECT_ID]);
     expect(panel.groups[0]!.lines[0]!.text).toBe("The server does not update the app by itself now, and only a person can change that. The Server Updates part of this project's page says why.");
+    updaterReport("switched_off");
+    const off = describeNow(readNow([{ id: TEMPLATE_PROJECT_ID, name: "Recursive Factory" }], viewer), new Date()).groups[0]!.lines[0]!;
+    expect(off).toMatchObject({ tone: "waiting", text: "Automatic updates of the app are switched off on the server, so it is not updated by itself." });
   });
 });
 
@@ -875,16 +988,27 @@ describe("the quiet sentence never hides work or waiting", () => {
   };
 
   // The second batch's records. Held work in the day's question, by kind, and what holds it otherwise.
-  const heldWork: Record<"yes" | "unchecked" | "refused" | "waitsBehind" | "keptOut" | "keptOutByChoice", Seed> = {
-    yes: () => void heldForDay("not_reviewed"),
-    unchecked: () => void heldForDay("unchecked"),
-    refused: () => void heldForDay("carries_refused"),
+  const heldWork: Record<"yes" | "ownersWaiting" | "retrying" | "unchecked" | "refused" | "keptBefore" | "answered" | "waitsBehind" | "keptOut" | "keptOutWithKeepOut" | "keptOutRedone", Seed> = {
+    yes: () => void heldForDay("needs_person"),
+    ownersWaiting: () => void heldForDay("not_reviewed"),
+    retrying: () => void heldForDay("unchecked", { unchecked: { failures: 1 } }),
+    unchecked: () => void heldForDay("unchecked", { unchecked: { failures: 3 } }),
+    answered: () => unfinishedAnswer(heldForDay("needs_person"), "send_back"),
+    keptOutRedone: () => void redoneWithoutRefused(),
+    refused: () => {
+      writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId: "s-x", commit: COMMIT, at: minutesAgo(100), by: "u-power", decisionId: "d-3" }]));
+      heldForDay("carries_refused");
+    },
+    keptBefore: () => void heldForDay("carries_refused"),
     waitsBehind: () => void integrating("awaiting_review", CORE, 20, undefined, { waitsFor: { sessionId: "s-other", what: ["x"], in: COMMIT } }),
     keptOut: () => void integrating("awaiting_review", CORE, 20, undefined, { reacceptanceRequired: true, personNo: { at: minutesAgo(10), commits: [COMMIT] } }),
-    keptOutByChoice: () => void integrating("awaiting_review", CORE, 20, undefined, { reacceptanceRequired: true, personNo: { at: minutesAgo(10), commits: [COMMIT], keepOut: true } })
+    keptOutWithKeepOut: () => void integrating("awaiting_review", CORE, 20, undefined, { reacceptanceRequired: true, personNo: { at: minutesAgo(10), commits: [COMMIT], keepOut: true } })
   };
-  const takingOut: Record<"undoForNo" | "undoNamingNoSession" | "agent", Seed> = {
+  const takingOut: Record<"undoForNo" | "undoForNoNotAPerson" | "undoneBy" | "appOwn" | "undoNamingNoSession" | "agent", Seed> = {
     undoForNo: () => undoFiled(completed()),
+    undoForNoNotAPerson: () => undoFiled(completed(), 90, null),
+    undoneBy: null, // done: the app's undo stands (a test below checks it says nothing)
+    appOwn: () => writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify([{ decisionId: "kept:1", files: [], culprits: [COMMIT], what: ["x"], tries: 0, only: true }])),
     undoNamingNoSession: () => writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify([{ decisionId: "d-2", files: [], culprits: [COMMIT], what: ["x"], tries: 0 }])),
     agent: () => void createImprovementTaskFromPlaybook({ projectId: CORE, title: "Undo", detail: "d", recommendation: "r", reviewKey: "main-door-undo:d-1:0:1", sourceSessionId: "app" })
   };
@@ -893,6 +1017,11 @@ describe("the quiet sentence never hides work or waiting", () => {
     waiting: () => mainMove({ phase: "waiting", at: minutesAgo(1), reason: "the tests on GitHub have not passed yet for the newest work" }),
     refused: () => mainMove({ phase: "refused", at: minutesAgo(1), reason: "GitHub did not accept the change" }),
     moved: null // done: nothing runs or waits
+  };
+  const mainMoveStops: Record<"nothingTakesItOut" | "noGitHubConnection" | "gitHubUnreadable", Seed> = {
+    nothingTakesItOut: () => mainMove({ phase: "refused", at: minutesAgo(1), reason: NOTHING_TAKES_IT_OUT_REASON }),
+    noGitHubConnection: () => mainMove({ phase: "waiting", at: minutesAgo(1), reason: "no GitHub connection for the project's organisation" }),
+    gitHubUnreadable: () => mainMove({ phase: "waiting", at: minutesAgo(1), reason: "GitHub could not be read: x" })
   };
   const serverUpdates: Record<"quiesced", Seed> = { quiesced: () => quiesce(30) };
   /** The updater's report, on the factory's own project (read through `readNow`, since no seeded member belongs to it). */
@@ -940,6 +1069,7 @@ describe("the quiet sentence never hides work or waiting", () => {
     ...Object.entries(heldWork).map(([value, seed]) => [`held work ${value}`, seed] as [string, Seed]),
     ...Object.entries(takingOut).map(([value, seed]) => [`taking out ${value}`, seed] as [string, Seed]),
     ...Object.entries(mainMovePhases).map(([value, seed]) => [`main move ${value}`, seed] as [string, Seed]),
+    ...Object.entries(mainMoveStops).map(([value, seed]) => [`main move stopped: ${value}`, seed] as [string, Seed]),
     ...Object.entries(serverUpdates).map(([value, seed]) => [`server update ${value}`, seed] as [string, Seed])
   ].flatMap(([name, seed]) => (seed ? [[name, seed] as [string, () => void]] : []));
 
@@ -977,6 +1107,13 @@ describe("the quiet sentence never hides work or waiting", () => {
     expect((await page()).panel).toBe(QUIET);
     applyPolicyChange(CORE, { preset: "balanced", overrides: {} }, "u-admin");
     writeMetadataValue(mainMoveKey(CORE), JSON.stringify({ phase: "refused", at: minutesAgo(1), reason: "x" }));
+    expect((await page()).panel).toBe(QUIET);
+  });
+
+  it("says nothing of refused work whose undo stands, though its undo request is still listed", async () => {
+    await signIn("power");
+    // A session record is not needed for either.
+    undoFiled("s-done", 90, "u-power", { undoneBy: "d".repeat(40) });
     expect((await page()).panel).toBe(QUIET);
   });
 });

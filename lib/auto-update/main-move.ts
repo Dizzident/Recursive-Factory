@@ -263,14 +263,14 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
   const actor = autopilotActorUserId(projectId);
   const authorization = parent && actor ? getGithubAuthorization(actor, parent.githubOrg) : undefined;
   if (!parent || !authorization) {
-    return finish(projectId, attempt, { state: "waiting", reason: "no GitHub connection for the project's organisation" }, now);
+    return finish(projectId, attempt, { state: "waiting", reason: NO_GITHUB_CONNECTION_REASON }, now);
   }
   const repository = `${parent.githubOrg}/${parent.githubRepoName}`;
   const git = { projectId, githubOrg: parent.githubOrg, githubRepoName: parent.githubRepoName, defaultBranch: parent.defaultBranch, accessToken: authorization.accessToken, mode: deps.mode };
 
   const inspected = (deps.inspect ?? inspectMainMove)({ ...git, source: INTEGRATION_BRANCH });
   if (!inspected.ok) {
-    return finish(projectId, attempt, { state: "waiting", reason: `GitHub could not be read: ${inspected.errorDescription ?? inspected.error}` }, now);
+    return finish(projectId, attempt, { state: "waiting", reason: `${GITHUB_UNREADABLE_REASON}: ${inspected.errorDescription ?? inspected.error}` }, now);
   }
   const { defaultTip, chain } = inspected.value;
   if (!chain.length) {
@@ -342,7 +342,7 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
       const refused = tipVerdict.reasons.includes(HOLDS_REFUSED);
       if (refused && !(door.refusalOpen?.(projectId) ?? true)) {
         logger.warn("the door to main holds work a person said no to, and nothing takes it out any more", { projectId, commit: tip });
-        return refuse(projectId, attempt, "the shared branch of finished work holds work a person said no to, and neither the app nor an agent could take it out, so the operator has to take it out before anything after it goes to the main branch", now, parent.defaultBranch);
+        return refuse(projectId, attempt, NOTHING_TAKES_IT_OUT_REASON, now, parent.defaultBranch);
       }
       return finish(projectId, attempt, { state: "waiting", reason: refused ? "the newest finished work holds work a person said no to, which the app is taking out" : "the newest finished work holds work that is still asked about or reviewed" }, now);
     }
@@ -409,3 +409,11 @@ export async function runMainMoves(deps: MainMoveDeps = {}): Promise<string> {
 
 /** The reason a try records when rf/integration holds nothing that main lacks: nothing waits (the Dashboard says nothing). */
 export const NOTHING_NEW_REASON = `${INTEGRATION_BRANCH} holds nothing new`;
+
+/** The reason a try records when refused work holds main back and nothing takes it out any more (`refusalWorkOpen`): the operator has to. */
+export const NOTHING_TAKES_IT_OUT_REASON =
+  "the shared branch of finished work holds work a person said no to, and neither the app nor an agent could take it out, so the operator has to take it out before anything after it goes to the main branch";
+
+/** The reasons a try records before it looks at anything: no GitHub connection, or GitHub could not be read (followed by ": " and what GitHub said). */
+export const NO_GITHUB_CONNECTION_REASON = "no GitHub connection for the project's organisation";
+export const GITHUB_UNREADABLE_REASON = "GitHub could not be read";

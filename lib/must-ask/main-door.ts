@@ -2809,3 +2809,21 @@ function rebuild(git: Git, tree: string | undefined, prefix: string, changes: Re
   const id = git.text(["mktree", "-z"], input)?.trim();
   return id && OBJECT_ID.test(id) ? id : undefined;
 }
+
+/**
+ * For the Dashboard's panel (lib/dashboard/now-facts.ts), read only. The undo requests waiting (`readReverts`), each with
+ * whose no it carries out (`noOf`) and whether the app asked for it itself (`only`, `askUndo`).
+ */
+export function undoRequestsForDashboard(projectId: string): Array<{ noOf?: { sessionId: string; commit: string }; only: boolean }> {
+  return readReverts(projectId).map((request) => ({ ...(request.noOf ? { noOf: { sessionId: request.noOf.sessionId, commit: request.noOf.commit } } : {}), only: request.only === true }));
+}
+
+/** For the Dashboard, read only: the parts of answers to the day's question still to be carried out that still stand and were not given up (`readUnfinished`, `stillStands`). */
+export function unfinishedAnswersForDashboard(projectId: string): Array<{ sessionId: string; choice: "allow" | "send_back" }> {
+  return readUnfinished(projectId).flatMap((entry) => (!entry.gaveUp && stillStands(projectId, entry) ? [{ sessionId: entry.sessionId, choice: entry.choice }] : []));
+}
+
+/** For the Dashboard, read only: the merges held for the day's question, by the same conditions the question uses (`heldMerges`). */
+export function heldMergesForDashboard(projectId: string, now: Date = new Date()): ReturnType<typeof heldMerges> {
+  return heldMerges(projectId, now);
+}

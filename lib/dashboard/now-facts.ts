@@ -5,9 +5,9 @@
  * Some of it is kept only in this process's memory (plans being written, checks running): after a restart it is empty,
  * and nothing is claimed for it.
  */
-import { NOTHING_NEW_REASON, readMainMoveRecord } from "@/lib/auto-update/main-move";
+import { GITHUB_UNREADABLE_REASON, NO_GITHUB_CONNECTION_REASON, NOTHING_NEW_REASON, NOTHING_TAKES_IT_OUT_REASON, readMainMoveRecord } from "@/lib/auto-update/main-move";
 import { getWaitingBatches, listBatchesBeingPlanned, SESSION_TASK_TYPES } from "@/lib/autonomy/dispatcher";
-import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { resolvePolicy } from "@/lib/autonomy/policy";
 import { runningChecks } from "@/lib/check-activity";
 import { backgroundJobState } from "@/lib/claude/background-jobs";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
@@ -23,10 +23,12 @@ import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   countAttentionItems,
   getImprovementTask,
+  getInterventionPolicy,
   getPlaybook,
   getSessionById,
   hasProjectAccess,
   improvementTaskProjectId,
+  listAttentionItems,
   listPlaybookRunsActiveOrSince,
   listSessionsAwaitingReflectionIn,
   listSessionsInIntegration,
@@ -35,9 +37,10 @@ import {
   pageInvestigations,
   pageSessions
 } from "@/lib/mock-db";
-import { carriesRefused, isUnchecked } from "@/lib/must-ask/hold-reasons";
+import { carriesRefused, refusedCarried } from "@/lib/must-ask/hold-reasons";
 import { readRefused } from "@/lib/must-ask/held-noes";
-import { hasRequestedReverts, waitingWork } from "@/lib/must-ask/main-door";
+import type { RefusedCommit } from "@/lib/must-ask/held-noes";
+import { heldMergesForDashboard, refusedByPerson, unfinishedAnswersForDashboard, undoRequestsForDashboard } from "@/lib/must-ask/main-door";
 import { isSlotReserved, planningSlotsHeld, planWaitsForPerson, slotReservedSince } from "@/lib/parallel/capacity";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type { ImprovementTask, PlaybookRun, Project, Session } from "@/lib/types";
@@ -131,10 +134,34 @@ export function countQueuedTasks(pipeline: ListScope, now: Date = new Date()): {
 }
 
 /**
- * A task that gives an agent the undo of a change a person said no to: made with this review key by `handToAgent`
- * (lib/must-ask/main-door.ts), which counts it as the agent at work while it is queued or being worked on.
+ * Whether kept-out work was sent back while it held refused work and is done again as a new task without that part:
+ * `redoWithout` (lib/must-ask/main-door.ts) closes its tasks as replaced by one whose review key is
+ * `redo-without:<session>:<refused commit>`.
  */
-const isUndoTask = (task: ImprovementTask) => task.sourceSessionId === "app" && (task.reviewKey ?? "").startsWith("main-door-undo:");
+function redoneWithoutRefused(session: Session): boolean {
+  return (session.dispatchedTaskIds ?? []).some((id) => {
+    const next = getImprovementTask(id)?.closedAsFixedByTaskId;
+    return Boolean(next && (getImprovementTask(next)?.reviewKey ?? "").startsWith(`redo-without:${session.id}:`));
+  });
+}
+
+/** A refusal that is done: the app's undo of it was found standing (`undoneBy`). */
+const refusalDone = (refusal: RefusedCommit) => Boolean(refusal.undoneBy);
+
+/**
+ * A task that gives an agent the undo of a refused change: made by `handToAgent` (lib/must-ask/main-door.ts) with the review
+ * key `main-door-undo:<question>:<group>:<try>`, where the question is the no's own (`decisionId` of its refusal) or, for a
+ * no whose work is live already, `person-no:<session>:<commit>`. Whether that no was a person's is taken from its refusal;
+ * one whose refusal cannot be found is not said to be a person's. Nothing for a task whose refusal is done.
+ */
+function undoTaskOf(task: ImprovementTask, refused: readonly RefusedCommit[]): { since: string; byPerson: boolean } | undefined {
+  const key = task.reviewKey ?? "";
+  if (task.sourceSessionId !== "app" || !key.startsWith("main-door-undo:")) return undefined;
+  const question = key.slice("main-door-undo:".length).split(":").slice(0, -2).join(":");
+  const refusal = refused.find((entry) => entry.decisionId === question || `person-no:${entry.sessionId}:${entry.commit}` === question);
+  if (refusal && refusalDone(refusal)) return undefined;
+  return { since: task.createdAt, byPerson: refusal ? refusedByPerson(refusal) : false };
+}
 
 /**
  * The project's queued tasks, by why they wait. Read for every member, so "nothing is waiting" is never said while
@@ -145,11 +172,16 @@ function readTasks(projectId: string, viewer: NowViewer, held: boolean, now: Dat
   const project: ListScope = { projectIds: [projectId], memberProjectIds: [projectId] };
   const visible = viewer.pipeline.projectIds === null || viewer.pipeline.projectIds.includes(projectId);
   const tasks: NowTasks = { visible, free: 0, switchHeld: 0, taken: 0, lost: 0, ownDate: { count: 0 }, declined: 0, blocked: 0, looksDone: 0, checkChanges: 0, recorded: [], undoTasks: [] };
+  const refused = readRefused(projectId);
+  const noteUndo = (task: ImprovementTask) => {
+    const undo = undoTaskOf(task, refused);
+    if (undo) tasks.undoTasks!.push(undo);
+  };
   const dates: string[] = [];
   const free = new Set<string>();
   for (const task of all((cursor) => pageImprovementTasks(project, { status: "queued" }, { limit: MAX_PAGE_SIZE, cursor }))) {
     if (improvementTaskProjectId(task) !== projectId) continue;
-    if (isUndoTask(task)) tasks.undoTasks!.push(task.createdAt);
+    noteUndo(task);
     const { wait, own, until } = taskWait(projectId, task, held, now);
     if (wait === "free") free.add(task.id);
     else if (wait === "switch") tasks.switchHeld += 1;
@@ -165,7 +197,7 @@ function readTasks(projectId: string, viewer: NowViewer, held: boolean, now: Dat
   // Worked on in a session: that session's own state is shown, unless its record is gone.
   for (const task of all((cursor) => pageImprovementTasks(project, { status: "testing" }, { limit: MAX_PAGE_SIZE, cursor }))) {
     if (improvementTaskProjectId(task) !== projectId) continue;
-    if (isUndoTask(task)) tasks.undoTasks!.push(task.createdAt);
+    noteUndo(task);
     if (!task.dispatchSessionId || !getSessionById(task.dispatchSessionId)) tasks.lost += 1;
   }
   tasks.free = free.size;
@@ -210,46 +242,61 @@ function plansBeingWritten(projectId: string, refining: Session[], runs: Playboo
 }
 
 /**
- * What `waitingWork` (lib/must-ask/main-door.ts) says of work whose undo, filed for a person's no, is not done yet. The
- * text is not exported there; tests/dashboard-now-page.test.tsx files such an undo and reads this line through the real
- * function, so a change of the words fails there.
+ * Refused work being taken out again, from the undo requests waiting: by session, with the earliest time known for each
+ * and whether every no behind it was a person's; and how many the app asked for itself or name no session. A refusal
+ * that is done says nothing.
  */
-export const UNDO_OPEN_WHAT = "A person said no to this work, and the app is taking it out again.";
-
-/** Work a person said no to that is being taken out again, by session, with the earliest time known for each. */
 function readTakingOut(projectId: string): NowTakingOut | undefined {
   const refused = readRefused(projectId);
-  const bySession = new Map<string, string | undefined>();
-  for (const work of waitingWork(projectId)) {
-    if (!work.no || !work.what.includes(UNDO_OPEN_WHAT)) continue;
-    const refusal = refused.find((entry) => entry.sessionId === work.sessionId && entry.commit === work.commit);
+  const bySession = new Map<string, { since?: string; byPerson: boolean }>();
+  let appOwn = 0;
+  let other = 0;
+  for (const request of undoRequestsForDashboard(projectId)) {
+    if (!request.noOf) {
+      if (request.only) appOwn += 1;
+      else other += 1;
+      continue;
+    }
+    const { sessionId, commit } = request.noOf;
+    const refusal = refused.find((entry) => entry.sessionId === sessionId && entry.commit === commit);
+    if (refusal && refusalDone(refusal)) continue;
     const at = refusal?.undoFiled?.at ?? refusal?.at;
-    const before = bySession.get(work.sessionId);
-    bySession.set(work.sessionId, before && (!at || before < at) ? before : at);
+    const before = bySession.get(sessionId);
+    const since = [before?.since, at].filter((time): time is string => Boolean(time)).sort()[0];
+    bySession.set(sessionId, { ...(since ? { since } : {}), byPerson: (before?.byPerson ?? true) && Boolean(refusal) && refusedByPerson(refusal!) });
   }
-  const undos = [...bySession].map(([sessionId, since]) => ({ sessionId, ...(since ? { since } : {}) }));
-  // An undo that names no session: from the day's question, or of a merge the app kept after a stop. Only "some" is known.
-  const other = !undos.length && hasRequestedReverts(projectId);
-  return undos.length || other ? { undos, other } : undefined;
+  const undos = [...bySession].map(([sessionId, value]) => ({ sessionId, ...value }));
+  return undos.length || appOwn || other ? { undos, appOwn, other } : undefined;
 }
 
 /** The last try at moving main, while the project's "Merging into main" rule is Automatically; a try that found nothing new says nothing. */
 function readMainMove(projectId: string): NowMainMove | undefined {
-  if (loadPolicy(projectId).rules.mergeToDefaultBranch !== "auto") return undefined;
+  // Read without writing: a project with no stored policy has the default one, which asks a person (`ensureInterventionPolicy`).
+  const policy = getInterventionPolicy(projectId);
+  if (!policy || resolvePolicy(policy).rules.mergeToDefaultBranch !== "auto") return undefined;
   const record = readMainMoveRecord(projectId);
   if (record.phase !== "pushing" && record.phase !== "waiting" && record.phase !== "refused") return undefined;
   if (record.phase === "waiting" && record.reason === NOTHING_NEW_REASON) return undefined;
-  return { phase: record.phase, ...(record.at ? { at: record.at } : {}), ...(record.reason ? { reason: record.reason } : {}) };
+  const at = record.at ? { at: record.at } : {};
+  if (record.phase === "refused") {
+    // The notice the stop left (`refuse`, lib/auto-update/main-move.ts), to link to where the Dashboard shows it.
+    const notice = listAttentionItems({ projectIds: [projectId], status: "open" }).find((item) => item.key === "main-move/refused");
+    const linked = notice ? { noticeId: notice.id } : {};
+    if (record.reason === NOTHING_TAKES_IT_OUT_REASON) return { phase: "refused", ...at, nothingTakesItOut: true, ...linked };
+    return { phase: "refused", ...at, ...(record.reason ? { reason: record.reason } : {}), ...linked };
+  }
+  const notChecked = record.phase === "waiting" && (record.reason === NO_GITHUB_CONNECTION_REASON || (record.reason ?? "").startsWith(`${GITHUB_UNREADABLE_REASON}:`));
+  return { phase: record.phase, ...at, ...(record.reason ? { reason: record.reason } : {}), ...(notChecked ? { notChecked: true as const } : {}) };
 }
 
 /**
  * The updater's outcomes after which it installs nothing until a person acts (each one's message on the project page,
  * `UPDATER_MESSAGES` in components/parallel-sessions-panel.tsx, tells the person who looks after the server to act).
  */
-const UPDATE_NEEDS_PERSON: ReadonlySet<UpdaterOutcome> = new Set(["stopped_after_failures", "needs_person", "no_record", "hand_deploy_seen", "main_rewritten", "disk_low", "nothing_running", "switched_off"]);
+const UPDATE_NEEDS_PERSON: ReadonlySet<UpdaterOutcome> = new Set(["stopped_after_failures", "needs_person", "no_record", "hand_deploy_seen", "main_rewritten", "disk_low", "nothing_running"]);
 
 /** The server's update state: the request to start nothing new for every project, and the factory's own report. */
-function readServerUpdate(projectIds: readonly string[], now: Date): { quiescedUntil?: string; updater?: NowServerUpdate["updater"] } {
+function readServerUpdate(projectIds: readonly string[], now: Date): NowServerUpdate {
   const quiesce = readQuiesceRequest(now.getTime());
   let updater: NowServerUpdate["updater"];
   if (projectIds.includes(TEMPLATE_PROJECT_ID)) {
@@ -258,10 +305,12 @@ function readServerUpdate(projectIds: readonly string[], now: Date): { quiescedU
       const { outcome, time } = status.report;
       if (status.stale) updater = { state: "stale", at: time };
       else if (outcome === "updating") updater = { state: "updating", at: time };
+      // Switched off on the server on purpose: a state to know of, not a fault.
+      else if (outcome === "switched_off") updater = { state: "switched_off", at: time };
       else if (UPDATE_NEEDS_PERSON.has(outcome)) updater = { state: "needs_person", at: time };
     }
   }
-  return { ...(quiesce ? { quiescedUntil: quiesce.until } : {}), ...(updater ? { updater } : {}) };
+  return { ...(quiesce ? { quiesced: true } : {}), ...(updater ? { updater } : {}) };
 }
 
 interface SharedReads {
@@ -269,7 +318,7 @@ interface SharedReads {
   runs: PlaybookRun[];
   reflecting: Session[];
   usageLimit?: NowUsageLimit;
-  serverUpdate: { quiescedUntil?: string; updater?: NowServerUpdate["updater"] };
+  serverUpdate: NowServerUpdate;
 }
 
 function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, now: Date, shared: SharedReads): ProjectNowFacts {
@@ -324,21 +373,42 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
   const sentBackIdle = integrating.filter((session) => session.status === "completed" && (SENT_BACK as readonly string[]).includes(status(session))).map((session) => session.id);
   const keptOutSessions = settled.filter((session) => session.integrationState!.reacceptanceRequired);
   const keptOut = keptOutSessions.length;
-  // The rest of the held work, each said once: waiting behind other work, held for the day's question, or held otherwise.
-  const heldForDay: NowHeldForDay = { yes: [], unchecked: [], refused: [] };
+  // The rest of the held work, each said once: waiting behind other work, held for the day's question by the question's
+  // own conditions (`heldMergesForDashboard`), an answer about it still to be carried out, or held otherwise.
+  const heldForDay: NowHeldForDay = { yes: [], ownersWaiting: [], retrying: [], unchecked: [], refused: [], keptBefore: [], answered: [] };
+  const refusedNow = readRefused(projectId);
+  const asked = new Map(heldMergesForDashboard(projectId, now).map((entry) => [entry.sessionId, entry]));
+  const unfinished = new Set(unfinishedAnswersForDashboard(projectId).map((entry) => entry.sessionId));
   const behind = new Map<string, string[]>();
   const firstHeld: string[] = [];
   let waitsForPerson = 0;
   for (const session of settled) {
     const state = session.integrationState!;
     if (state.reacceptanceRequired) continue;
-    const hold = state.status === "awaiting_review" && state.mustAskHeld && state.mustAskHeld.tree === state.heldTree ? state.mustAskHeld : undefined;
+    const hold = state.status === "awaiting_review" && state.heldTree && state.mustAskHeld?.tree === state.heldTree && state.mustAskHeld.effects.length ? state.mustAskHeld : undefined;
+    const entry = asked.get(session.id);
     if (state.status === "awaiting_review" && state.waitsFor) {
       behind.set(state.waitsFor.sessionId, [...(behind.get(state.waitsFor.sessionId) ?? []), session.id]);
-    } else if (hold) {
-      const kind = hold.effects.some(isUnchecked) ? "unchecked" : hold.effects.some(carriesRefused) ? "refused" : "yes";
-      heldForDay[kind].push(session.id);
-      if (state.heldSince?.first) firstHeld.push(state.heldSince.first);
+    } else if (hold && unfinished.has(session.id)) {
+      heldForDay.answered!.push(session.id);
+    } else if (hold && !entry) {
+      // Held for something the app could not check, fewer than UNCHECKED_ASK_AFTER times: not asked yet, tried again by itself.
+      heldForDay.retrying!.push(session.id);
+    } else if (hold && entry) {
+      const carried = hold.effects.filter(carriesRefused).map((effect) => refusedCarried(effect));
+      if (carried.length) {
+        // "a person said no to" only where every no it carries is a person's (`refusedByPerson`).
+        const byPerson = carried.every((found) => {
+          const refusal = found && refusedNow.find((one) => one.sessionId === found.sessionId && one.commit === found.commit);
+          return Boolean(refusal) && refusedByPerson(refusal as RefusedCommit);
+        });
+        (byPerson ? heldForDay.refused : heldForDay.keptBefore!).push(session.id);
+      } else if (entry.unchecked) heldForDay.unchecked.push(session.id);
+      else if (entry.waiting) heldForDay.ownersWaiting!.push(session.id);
+      else {
+        heldForDay.yes.push(session.id);
+        if (state.heldSince?.first) firstHeld.push(state.heldSince.first);
+      }
     } else {
       waitsForPerson += 1;
     }
@@ -373,7 +443,7 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
   const reflections = { running: [] as string[], queued: [] as string[], stale: [] as string[] };
   const takingOut = readTakingOut(projectId);
   const mainMove = readMainMove(projectId);
-  const serverUpdate: NowServerUpdate = { ...(shared.serverUpdate.quiescedUntil ? { quiescedUntil: shared.serverUpdate.quiescedUntil } : {}), ...(projectId === TEMPLATE_PROJECT_ID && shared.serverUpdate.updater ? { updater: shared.serverUpdate.updater } : {}) };
+  const serverUpdate: NowServerUpdate = { ...(shared.serverUpdate.quiesced ? { quiesced: true } : {}), ...(projectId === TEMPLATE_PROJECT_ID && shared.serverUpdate.updater ? { updater: shared.serverUpdate.updater } : {}) };
   for (const session of shared.reflecting) {
     const job = backgroundJobState(`reflection:${session.id}`);
     reflections[job ?? "stale"].push(session.id);
@@ -401,7 +471,7 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
     mergeQueue: { count: queued.length, firstSince: queued.map((session) => session.integrationState!.queuedAt).sort()[0] },
     mergeWaitsForPerson: waitsForPerson,
     keptOut,
-    keptOutByChoice: keptOutSessions.filter((session) => session.integrationState!.personNo?.keepOut).length,
+    keptOutRedone: keptOutSessions.filter((session) => redoneWithoutRefused(session)).length,
     heldForDay,
     waitsBehind: [...behind].map(([sessionId, waiting]) => ({ sessionId, waiting })),
     ...(takingOut ? { takingOut } : {}),

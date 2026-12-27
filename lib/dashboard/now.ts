@@ -25,13 +25,6 @@ export const MERGE_QUIET_LIMIT_MS = 90 * 60_000;
  */
 export const START_QUIET_LIMIT_MS = 20 * 60_000;
 
-/**
- * A push of main still recorded as under way this long after it started has most likely been cut off: the app tries
- * again once an hour (`MAIN_MOVE_INTERVAL_MS`, lib/auto-update/main-move.ts) and each try records its outcome, so a newer
- * record would have replaced it. The same grace as for a run is added.
- */
-export const MAIN_MOVE_QUIET_LIMIT_MS = 60 * 60_000 + 10 * 60_000;
-
 /** A run still marked as running this long past its own time limit has most likely been cut off. */
 export const RUN_OVERDUE_GRACE_MS = 10 * 60_000;
 
@@ -107,8 +100,11 @@ export interface NowTasks {
   checkChanges: number;
   /** Marked as in progress (`testing`) with no session recorded, or one whose record cannot be found. */
   lost: number;
-  /** When each open task that gives an agent the undo of a change a person said no to was made (lib/must-ask/main-door.ts). */
-  undoTasks?: string[];
+  /**
+   * Open tasks that give an agent the undo of a refused change (lib/must-ask/main-door.ts): when each was made, and whether
+   * the no it carries out was a person's (`refusedByPerson`). None for a refusal that is done (`undoneBy`, `passedBy`).
+   */
+  undoTasks?: Array<{ since: string; byPerson: boolean }>;
   /** What the dispatcher's last pass recorded as holding back waiting work (`getWaitingBatches`). */
   recorded: Array<{ title: string; reason: string }>;
 }
@@ -132,36 +128,61 @@ export interface NowMainMove {
   at?: string;
   /** The app's own reason, as stored. */
   reason?: string;
+  /** Waiting for a reason recorded before anything was looked at: no GitHub connection, or GitHub could not be read. */
+  notChecked?: true;
+  /** Stopped because refused work holds main back and nothing takes it out any more (`NOTHING_TAKES_IT_OUT_REASON`). */
+  nothingTakesItOut?: true;
+  /** The open notice the stop left on the Dashboard (key `main-move/refused`). */
+  noticeId?: string;
 }
 
 /**
- * Work a person said no to that the app is taking out of the shared version again (decision 0066): undos filed for a
- * person's no to a session's work and not done yet (`waitingWork`), with when the undo was filed, else when the person
- * said no (`readRefused`); and whether an undo is asked for that names no session (`hasRequestedReverts`).
+ * Refused work the app is taking out of the shared version again (decision 0066), from the undo requests waiting
+ * (`undoRequestsForDashboard`, lib/must-ask/main-door.ts): those filed for a no to a session's work, with when the undo
+ * was filed, else when the no was given, and whether that no was a person's (`readRefused`, `refusedByPerson`); how many
+ * the app asked for itself (`only`); and how many name neither. A refusal whose undo stands (`undoneBy`) is done and is
+ * not among them.
  */
 export interface NowTakingOut {
-  undos: Array<{ sessionId: string; since?: string }>;
-  other: boolean;
+  undos: Array<{ sessionId: string; since?: string; byPerson: boolean }>;
+  /** Asked for by the app itself: exactly a merge it made that must not go live. */
+  appOwn: number;
+  /** Naming no session and not the app's own: whose no it carries out is not known. */
+  other: number;
 }
 
-/** Finished work held for a person in the day's question (`mustAskHeld`), by whether a yes there can let it in. */
+/**
+ * Finished work held for a person in the day's question (`mustAskHeld`), sorted by the conditions the question itself uses
+ * (`heldMergesForDashboard`, lib/must-ask/main-door.ts).
+ */
 export interface NowHeldForDay {
-  /** A yes lets it in. */
+  /** Asked; a yes lets it in. */
   yes: string[];
-  /** Held because the app could not check everything about it: no answer lets it in. */
+  /** An owner could not look at it yet and tries again before a person is asked (`waiting`). */
+  ownersWaiting?: string[];
+  /** The app could not check everything about it and tries again by itself; not asked yet. */
+  retrying?: string[];
+  /** The app could not check everything about it after trying again: asked, but no answer lets it in. */
   unchecked: string[];
-  /** It contains work a person said no to: no answer lets it in. */
+  /** It contains work a person said no to (`refusedByPerson`): no answer lets it in. */
   refused: string[];
-  /** The earliest time one of them was first held (`heldSince.first`). */
+  /** It contains work that was kept out before, by a no that was not a person's or is not known: no answer lets it in. */
+  keptBefore?: string[];
+  /** A person's answer about it in the day's question is still to be carried out (`unfinishedAnswersForDashboard`). */
+  answered?: string[];
+  /** The earliest time one of the asked ones was first held (`heldSince.first`). */
   firstSince?: string;
 }
 
 /** The server's updates of the app (lib/host-updater): a request to start nothing new, and its last report. */
 export interface NowServerUpdate {
-  /** Until when the updater asked the app to start nothing new (`readQuiesceRequest`); holds for every project. */
-  quiescedUntil?: string;
-  /** Only on the factory's own project: an update running, one that only a person can let happen, or no recent report. */
-  updater?: { state: "updating" | "needs_person" | "stale"; at: string };
+  /** The updater asked the app to start nothing new (`readQuiesceRequest`); holds for every project. */
+  quiesced?: boolean;
+  /**
+   * Only on the factory's own project: an update running, automatic updates switched off on the server, one that only a
+   * person can let happen, or no recent report.
+   */
+  updater?: { state: "updating" | "switched_off" | "needs_person" | "stale"; at: string };
 }
 
 export interface ProjectNowFacts {
@@ -204,8 +225,11 @@ export interface ProjectNowFacts {
   mergeWaitsForPerson: number;
   /** Finished work kept out of the shared version until a person accepts it again. */
   keptOut: number;
-  /** Of those, the ones whose last no was "Keep it out" (`personNo.keepOut`): no agent is started for them. */
-  keptOutByChoice?: number;
+  /**
+   * Of those, the ones a person sent back while they held refused work, which are done again as a new task without that
+   * part (`redoWithout`, lib/must-ask/main-door.ts: their task is closed as replaced by one with a `redo-without:` key).
+   */
+  keptOutRedone?: number;
   heldForDay?: NowHeldForDay;
   /** Finished work held because it contains another session's work that still waits (`waitsFor`), by that session. */
   waitsBehind?: Array<{ sessionId: string; waiting: string[] }>;
@@ -458,41 +482,57 @@ function mainMoveLine(move: NowMainMove, now: Date): NowLine {
   const reason = move.reason ? quoteStored(move.reason) : "";
   const quotes = reason ? { quotes: [{ label: REASON_LABEL, text: reason }] } : {};
   const when = formatWhen(move.at, now);
+  const notice = move.noticeId ? { href: `/dashboard?att_q=${encodeURIComponent(move.noticeId)}#attention` } : {};
   if (move.phase === "pushing") {
-    const at = move.at ? new Date(move.at).getTime() : Number.NaN;
-    if (Number.isNaN(at) || now.getTime() - at > MAIN_MOVE_QUIET_LIMIT_MS) {
-      return {
-        tone: "attention",
-        text: `Putting finished work on the main branch ${when ? `started at ${when}, and nothing has been recorded about it since, more than ${MAIN_MOVE_QUIET_LIMIT_MS / 60_000} minutes ago` : "is marked as under way, but when it started cannot be read"}. It may have stopped.`
-      };
-    }
-    return { tone: "running", text: `Finished work is being put on the main branch${since(move.at, now)}.` };
+    // The push runs in one go (`fastForwardMain`, lib/git-runtime.ts), and its outcome is recorded at once: a record still
+    // saying "pushing" is one that was cut off.
+    return {
+      tone: "attention",
+      text: `Putting finished work on the main branch ${when ? `started at ${when}` : "is marked as started"}, and nothing has been recorded about it since. It may have stopped; the app tries again within about an hour.`
+    };
+  }
+  if (move.phase === "refused" && move.nothingTakesItOut) {
+    return {
+      tone: "attention",
+      text: `Finished work does not go to the main branch: the shared version holds work that was kept out before, and neither the app nor an agent could take it out. The operator has to take it out before anything after it goes there.${when ? ` The app stopped at ${when}.` : ""}`,
+      ...notice
+    };
   }
   if (move.phase === "refused") {
-    return { tone: "attention", text: `Finished work did not go to the main branch: the app stopped${when ? ` at ${when}` : ""} and left a notice that says why.`, href: "/projects/{project}/autonomy", ...quotes };
+    return { tone: "attention", text: `Finished work did not go to the main branch: the app stopped${when ? ` at ${when}` : ""} and left a notice that says why.`, ...notice, ...quotes };
+  }
+  if (move.notChecked) {
+    return { tone: "waiting", text: `The app could not check whether finished work can go to the main branch. It recorded why${when ? ` at ${when}` : ""}, and looks again about once an hour.`, ...quotes };
   }
   return { tone: "waiting", text: `Finished work has not gone to the main branch yet. The app recorded why${when ? ` at ${when}` : ""}, and looks again about once an hour.`, ...quotes };
 }
 
-/** Work a person said no to that is being taken out again, and the agents given that job. */
+/** "that a person said no to" only for a person's no (`refusedByPerson`); otherwise "that was kept out before". */
+const refusedBy = (byPerson: boolean) => (byPerson ? "that a person said no to" : "that was kept out before");
+
 function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | undefined, now: Date): NowLine[] {
   const lines: NowLine[] = [];
   for (const undo of (taking?.undos ?? []).slice(0, MAX_RUN_LINES)) {
-    lines.push({ tone: "waiting", text: `Work of ${undo.sessionId} that a person said no to is being taken out of the shared version again${since(undo.since, now)}.` });
+    lines.push({ tone: "waiting", text: `Work of ${undo.sessionId} ${refusedBy(undo.byPerson)} is being taken out of the shared version again${since(undo.since, now)}.` });
   }
-  const more = (taking?.undos.length ?? 0) - MAX_RUN_LINES;
-  if (more > 0) lines.push({ tone: "waiting", text: `Work of ${count(more, "more session", "more sessions")} that a person said no to is being taken out again.` });
-  if (taking?.other) lines.push({ tone: "waiting", text: "A change a person said no to is being taken out of the shared version again." });
-  const agents = [...(tasks?.undoTasks ?? [])].sort();
+  const more = (taking?.undos ?? []).slice(MAX_RUN_LINES);
+  if (more.length) lines.push({ tone: "waiting", text: `Work of ${count(more.length, "more session", "more sessions")} ${refusedBy(more.every((undo) => undo.byPerson))} is being taken out again.` });
+  // Asked for by the app itself, as its own notice says it (`noteClash`, lib/must-ask/main-door.ts).
+  if (taking?.appOwn) lines.push({ tone: "waiting", text: "Work that must not go live is being taken out of the shared version again." });
+  // Whose no it carries out is not known: never said to be a person's.
+  if (taking?.other) lines.push({ tone: "waiting", text: `${taking.other === 1 ? "A change that was kept out before is" : `${taking.other} changes that were kept out before are`} being taken out of the shared version again.` });
+  const agents = [...(tasks?.undoTasks ?? [])].sort((one, other) => (one.since < other.since ? -1 : one.since > other.since ? 1 : 0));
   if (agents.length) {
-    const first = since(agents[0], now);
+    const first = since(agents[0]!.since, now);
+    const person = agents.every((agent) => agent.byPerson);
+    const change = person ? "a person said no to" : "that was kept out before";
     lines.push({
       tone: "waiting",
       text: tasks?.visible
         ? agents.length === 1
-          ? `An agent has the task of taking out a change a person said no to${first}.`
-          : `${agents.length} agents have tasks of taking out changes a person said no to, the first${first}.`
-        : `Agents have the task of taking out a change a person said no to${first ? `, the first${first}` : ""}.`
+          ? `There is a task for an agent to take out a change ${change}${first ? `,${first}` : ""}.`
+          : `There are ${agents.length} tasks for agents to take out changes ${person ? "a person said no to" : "that were kept out before"}${first ? `, the first${first}` : ""}.`
+        : `There is at least one task for an agent to take out a change ${change}${first ? `, the first${first}` : ""}.`
     });
   }
   return lines;
@@ -502,6 +542,7 @@ function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | unde
 function heldLines(facts: ProjectNowFacts, now: Date): NowLine[] {
   const lines: NowLine[] = [];
   const held = facts.heldForDay;
+  const it = (ids: readonly string[]) => (ids.length === 1 ? "it" : "them");
   if (held?.yes.length) {
     const one = held.yes.length === 1;
     lines.push({
@@ -510,13 +551,26 @@ function heldLines(facts: ProjectNowFacts, now: Date): NowLine[] {
       href: "#decisions"
     });
   }
-  if (held?.unchecked.length) {
-    const one = held.unchecked.length === 1;
-    lines.push({ tone: "waiting", text: `The finished work of ${names(held.unchecked)} is held because the app could not check everything about ${one ? "it" : "them"}. The day's question asks about ${one ? "it" : "them"}, but no answer there lets ${one ? "it" : "them"} in.` });
+  if (held?.ownersWaiting?.length) {
+    lines.push({ tone: "waiting", text: `The finished work of ${names(held.ownersWaiting)} is held for a person's yes, but an owner could not look at ${it(held.ownersWaiting)} yet and tries again first.` });
   }
-  if (held?.refused.length) {
-    const one = held.refused.length === 1;
-    lines.push({ tone: "waiting", text: `The finished work of ${names(held.refused)} contains work a person said no to, so ${one ? "it is" : "they are"} held. The day's question asks about ${one ? "it" : "them"}, but no answer there lets ${one ? "it" : "them"} in.` });
+  if (held?.answered?.length) {
+    lines.push({ tone: "waiting", text: `The answer to the day's question about the finished work of ${names(held.answered)} is still to be carried out. The app tries again by itself.` });
+  }
+  if (held?.retrying?.length) {
+    lines.push({ tone: "waiting", text: `The finished work of ${names(held.retrying)} is held because the app could not check everything about ${it(held.retrying)}. The app tries to check ${it(held.retrying)} again by itself.` });
+  }
+  if (held?.unchecked.length) {
+    const them = it(held.unchecked);
+    lines.push({ tone: "waiting", text: `The finished work of ${names(held.unchecked)} is held because the app could not check everything about ${them}, even after trying again. The day's question asks about ${them}, but no answer there lets ${them} in.` });
+  }
+  for (const [ids, what] of [
+    [held?.refused ?? [], "work a person said no to"],
+    [held?.keptBefore ?? [], "work that was kept out before"]
+  ] as const) {
+    if (!ids.length) continue;
+    const one = ids.length === 1;
+    lines.push({ tone: "waiting", text: `The finished work of ${names([...ids])} contains ${what}, so ${one ? "it is" : "they are"} held. The day's question asks about ${it(ids)}, but no answer there lets ${it(ids)} in.` });
   }
   for (const behind of facts.waitsBehind ?? []) {
     lines.push({ tone: "waiting", text: `The finished work of ${names(behind.waiting)} is not added yet: ${behind.waiting.length === 1 ? "it contains" : "they contain"} work of ${behind.sessionId} that still waits itself.` });
@@ -527,16 +581,21 @@ function heldLines(facts: ProjectNowFacts, now: Date): NowLine[] {
 /** The server's updates of the app. */
 function serverUpdateLines(update: NowServerUpdate | undefined, now: Date): NowLine[] {
   const lines: NowLine[] = [];
-  if (update?.updater?.state === "updating") lines.push({ tone: "running", text: `The server is updating the app now. Its last step was recorded at ${formatWhen(update.updater.at, now)}.` });
-  const until = formatWhen(update?.quiescedUntil, now);
-  if (until) {
-    lines.push({ tone: "waiting", text: `The server is getting ready to update the app: until ${until} at the latest, nothing new starts, no finished work is added to the shared version and no review starts. Work already under way carries on.` });
+  const state = update?.updater?.state;
+  if (state === "updating") lines.push({ tone: "running", text: `The server is updating the app now. Its last step was recorded at ${formatWhen(update!.updater!.at, now)}.` });
+  // What the request stops, as lib/host-updater/quiesce.ts lists it; no end is promised, since the updater may end it sooner or ask again.
+  if (update?.quiesced) {
+    lines.push({
+      tone: "waiting",
+      text: "The server has asked the app to start nothing new so that it can update the app: no plan, session, review, check or workflow step starts, and no finished work is added to the shared version. Work already under way carries on; a person can still write to an agent, and investigations still start."
+    });
   }
-  if (update?.updater?.state === "needs_person") {
+  if (state === "switched_off") lines.push({ tone: "waiting", text: "Automatic updates of the app are switched off on the server, so it is not updated by itself.", href: "/projects/{project}" });
+  if (state === "needs_person") {
     lines.push({ tone: "attention", text: "The server does not update the app by itself now, and only a person can change that. The Server Updates part of this project's page says why.", href: "/projects/{project}" });
   }
-  if (update?.updater?.state === "stale") {
-    lines.push({ tone: "attention", text: `The server has not reported on updates since ${formatWhen(update.updater.at, now)}, so its automatic updates may have stopped.`, href: "/projects/{project}" });
+  if (state === "stale") {
+    lines.push({ tone: "attention", text: `The server has not reported on updates since ${formatWhen(update!.updater!.at, now)}, so its automatic updates may have stopped.`, href: "/projects/{project}" });
   }
   return lines;
 }
@@ -609,13 +668,9 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
     });
   }
   if (facts.keptOut) {
-    const chosen = facts.keptOutByChoice ?? 0;
-    const choice = !chosen
-      ? ""
-      : chosen === facts.keptOut
-        ? ` A person chose to keep ${chosen === 1 ? "it" : "them"} out, so no agent is started for ${chosen === 1 ? "it" : "them"}.`
-        : ` A person chose to keep ${chosen} of them out, so no agent is started for ${chosen === 1 ? "it" : "them"}.`;
-    lines.push({ tone: "waiting", text: `${count(facts.keptOut, "piece of finished work is", "pieces of finished work are")} kept out of the shared version until a person accepts ${facts.keptOut === 1 ? "it" : "them"} as finished again.${choice}` });
+    const redone = facts.keptOutRedone ?? 0;
+    const again = !redone ? "" : redone === facts.keptOut ? ` ${redone === 1 ? "It is" : "They are"} done again without the part that was refused.` : ` ${redone} of them ${redone === 1 ? "is" : "are"} done again without the part that was refused.`;
+    lines.push({ tone: "waiting", text: `${count(facts.keptOut, "piece of finished work is", "pieces of finished work are")} kept out of the shared version until a person accepts ${facts.keptOut === 1 ? "it" : "them"} as finished again.${again}` });
   }
   // The app tries to continue these on its own, but not always (lib/autonomy/recovery.ts postpones or asks a person), so no promise.
   if (facts.interrupted.length) {
