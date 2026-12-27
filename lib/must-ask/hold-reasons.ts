@@ -16,7 +16,7 @@ export const HOLD_KEY = "held:";
 /** How a file an owner's escalation names is written in its salt. */
 export const ESCALATION_FILE = "file:";
 
-export type HoldReasonKind = "escalated" | "unread" | "unanswered" | "needs_person" | "kept_out" | "not_reviewed" | "unchecked";
+export type HoldReasonKind = "escalated" | "unread" | "unanswered" | "needs_person" | "kept_out" | "not_reviewed" | "unchecked" | "carries_refused";
 
 /** The app's own sentence for each reason, for a person who does not program. */
 const WHAT: Record<HoldReasonKind, string> = {
@@ -26,7 +26,8 @@ const WHAT: Record<HoldReasonKind, string> = {
   needs_person: "This work needs your own yes, and you have not given it for this version.",
   kept_out: "You kept this work out before, or it could not be given back to an agent. If you allow it now, it is added.",
   not_reviewed: "No owner could look at this change.",
-  unchecked: "The app could not check everything about this change. It tries again by itself, and adds nothing meanwhile."
+  unchecked: "The app could not check everything about this change. It tries again by itself, and adds nothing meanwhile.",
+  carries_refused: "This work contains other work you said no to. It cannot be added while it contains that work."
 };
 
 /** The sentence when the reason names one owner. */
@@ -42,7 +43,8 @@ export const HOLD_RISKS: Record<HoldReasonKind, string> = {
   needs_person: "If this is wrong, work you did not accept goes in.",
   kept_out: "If you still do not want it, it goes in anyway.",
   not_reviewed: "Nobody but the agent that wrote it has looked at it.",
-  unchecked: "What the app could not check could be something that needs you."
+  unchecked: "What the app could not check could be something that needs you.",
+  carries_refused: "If it were added, work you said no to would go in with it."
 };
 
 /**
@@ -111,11 +113,17 @@ export function ownerMissing(held: { effects: readonly Pick<MustAskEffect, "key"
   return held.owners?.verdict === "not_run" || held.effects.some((effect) => holdReasonKind(effect) === "not_reviewed");
 }
 
-/** Reasons no yes in the day's question answers: the merge is checked again, by itself, until they are gone. */
 /** After this many failures in a row to check a held merge, it is in the day's question, with no yes (decision 0066). */
 export const UNCHECKED_ASK_AFTER = 3;
 
-export const answeredByNoYes = (effect: Pick<MustAskEffect, "key">): boolean => holdReasonKind(effect) === "unchecked";
+/** What the app could not check about a merge: checked again by itself, and asked about after UNCHECKED_ASK_AFTER failures. */
+export const isUnchecked = (effect: Pick<MustAskEffect, "key">): boolean => holdReasonKind(effect) === "unchecked";
+
+/** Work that contains other work a person said no to (decision 0066, "Held work carried in by other work"). */
+export const carriesRefused = (effect: Pick<MustAskEffect, "key">): boolean => holdReasonKind(effect) === "carries_refused";
+
+/** Reasons no yes in the day's question answers: what the app could not check, and work that contains work a person refused. */
+export const answeredByNoYes = (effect: Pick<MustAskEffect, "key">): boolean => isUnchecked(effect) || carriesRefused(effect);
 
 /**
  * The reasons of one held merge, bound to its session and the commit it would combine: a yes to the same reason of

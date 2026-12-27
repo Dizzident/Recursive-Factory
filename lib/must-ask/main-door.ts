@@ -60,7 +60,7 @@ import type { AttentionItem, DecisionAction, MergeOwners, Session } from "@/lib/
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { mustAskRule, ownSecrets } from "./gate";
-import { answeredByNoYes, HOLD_KEY, HOLD_RISKS, holdReasonKind, isHoldReason, ownerMissing, UNCHECKED_ASK_AFTER } from "./hold-reasons";
+import { answeredByNoYes, carriesRefused, HOLD_KEY, HOLD_RISKS, holdReasonKind, isHoldReason, isUnchecked, ownerMissing, UNCHECKED_ASK_AFTER } from "./hold-reasons";
 import { OWNER_WORDS_CHARS, ownerWords, QUOTE_MARKS } from "./owner-words";
 
 export { OWNER_WORDS_CHARS, ownerWords } from "./owner-words";
@@ -859,9 +859,10 @@ function heldMerges(projectId: string, now: Date): Array<{ sessionId: string; tr
     if (session.status !== "completed" || state?.status !== "awaiting_review" || !state.heldTree || held?.tree !== state.heldTree || !held.effects.length) return [];
     // What the app could not check is no question for a person at first: it checks it again by itself
     // (retryUncheckedHolds). After UNCHECKED_ASK_AFTER failures in a row it is asked, with no yes: only "Send it back" or
-    // "Not now" (decision 0066).
-    const unchecked = held.effects.some(answeredByNoYes);
-    if (unchecked && (state.unchecked?.failures ?? 0) < UNCHECKED_ASK_AFTER) return [];
+    // "Not now" (decision 0066). Work that contains work a person said no to is asked about so at once.
+    const refused = held.effects.some(carriesRefused);
+    const unchecked = refused || held.effects.some(isUnchecked);
+    if (!refused && unchecked && (state.unchecked?.failures ?? 0) < UNCHECKED_ASK_AFTER) return [];
     if (unchecked) return [{ sessionId: session.id, tree: held.tree, effects: held.effects, ...(held.commit ? { commit: held.commit } : {}), ...(held.base ? { base: held.base } : {}), waiting: false, unchecked: true as const }];
     // From the first hold of this commit, whatever the merge result did since: a moving rf/integration does not restart it.
     const first = state.heldSince;
@@ -1002,10 +1003,12 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
     const undoable = parts.flatMap((part, index) => (part.undo || part.held ? [index] : []));
     const all = parts.flatMap(({ effects }) => effects);
     const waiting = parts.filter(({ held: one }) => one).length;
-    // What the app could not check is offered no yes (decision 0066): only "Send it back" and "Not now".
+    // What the app could not check, and work that contains work the person said no to, is offered no yes (decision 0066):
+    // only "Send it back" and "Not now".
     const blocked = parts.flatMap((part, index) => ("unchecked" in part && part.unchecked ? [index] : []));
     const allowable = parts.length - blocked.length;
     const named = blocked.map((index) => index + 1).join(", ");
+    const why = blocked.every((index) => parts[index].effects.some(carriesRefused)) ? "it contains work you said no to" : blocked.some((index) => parts[index].effects.some(carriesRefused)) ? "the app could not check it, or it contains work you said no to" : "the app could not check it";
     const things = several ? `${parts.length} changes` : "A change";
     requestDecision({
       projectId,
@@ -1028,12 +1031,12 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
         ...(!allowable
           ? []
           : blocked.length
-            ? [{ id: "allow", label: "Allow the others", description: `All of it but ${named} may go ahead and go live. ${named} keeps waiting, because the app could not check it. A later change of the same thing asks you again.` }]
+            ? [{ id: "allow", label: "Allow the others", description: `All of it but ${named} may go ahead and go live. ${named} keeps waiting, because ${why}. A later change of the same thing asks you again.` }]
             : [{ id: "allow", label: several ? "Allow all" : "Allow it", description: `${several ? "All of it" : "It"} may go ahead and go live. A later change of the same thing asks you again.` }]),
         ...(several
           ? undoable.map((index) => {
               const rest = allowable - (blocked.includes(index) ? 0 : 1);
-              const keeps = blocked.filter((other) => other !== index).length ? ` What the app could not check (${blocked.filter((other) => other !== index).map((other) => other + 1).join(", ")}) keeps waiting.` : "";
+              const keeps = blocked.filter((other) => other !== index).length ? ` What cannot be allowed yet (${blocked.filter((other) => other !== index).map((other) => other + 1).join(", ")}) keeps waiting.` : "";
               return parts[index].held
                 ? rest
                   ? { id: `undo-${index}`, label: `Send ${index + 1} back, allow the rest`, description: `${index + 1} goes back to an agent, who works on it again; the rest may go ahead.${keeps}` }
@@ -1139,7 +1142,7 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
   return [
     // The app's own sentence first, so that an owner's words cannot hide what kind of change it is.
     `${number === undefined ? "" : `${number}. `}What changes: ${[...new Set(effects.map(({ what }) => redactText(what)))].join(" ")}${!part.held ? "" : effects.every(isHoldReason) ? " It is not added to the rest of the work yet: it waits for your answer." : " It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer."}`,
-    part.unchecked ? `The app could not check this change, after ${UNCHECKED_ASK_AFTER} tries or more. It cannot be allowed until the app can check it: you can send it back to an agent, or let it wait while the app keeps trying.` : "",
+    !part.unchecked ? "" : part.effects.some(carriesRefused) ? "It contains work you said no to before, so it cannot be allowed while it contains that work: you can send it back to an agent, or let it wait. If that work no longer has your no, the app checks this again by itself." : `The app could not check this change, after ${UNCHECKED_ASK_AFTER} tries or more. It cannot be allowed until the app can check it: you can send it back to an agent, or let it wait while the app keeps trying.`,
     waitedSince(projectId, part),
     allowedBefore(projectId, part),
     publishedBefore(projectId, git, part),
