@@ -205,10 +205,37 @@ function mergeOf(git: Git, step: string): { commit: string; tree: string } | und
  * Whether a yes covers an effect brought in by `culprits`, the steps since the commit judged from that changed its file
  * (all of them for an effect without a file): every one of them is a merge the yes was given for.
  */
-function covers(yes: DoorYes, culprits: readonly string[], merges: (step: string) => { commit: string; tree: string } | undefined): boolean {
+function covers(yes: DoorYes, culprits: readonly string[], merges: (step: string) => { commit: string; tree: string } | undefined, carried: (yes: DoorYes, step: string) => boolean): boolean {
   if (!culprits.length) return false;
   if (yes.steps) return culprits.every((step) => yes.steps!.includes(step));
-  return Boolean(yes.merge) && culprits.every((step) => merges(step)?.commit === yes.merge!.commit && merges(step)?.tree === yes.merge!.tree);
+  return Boolean(yes.merge) && culprits.every((step) => merges(step)?.commit === yes.merge!.commit && (merges(step)?.tree === yes.merge!.tree || carried(yes, step)));
+}
+
+/**
+ * The steps a held merge's yes carries into at the door (decision 0066, "A yes for one commit"), each worked out here and
+ * never taken from what the integration worker stored: a merge the app made itself of the very commit the yes was for,
+ * the only one of that commit on the line judged, made within the yes's CARRY_DAYS, and whose effects at the merge (from
+ * its first parent to it) are exactly those the person was shown. Keyed `step:yes index`.
+ */
+async function carriedSteps(projectId: string, git: Git, steps: readonly string[], yeses: readonly DoorYes[], merges: (step: string) => { commit: string; tree: string } | undefined): Promise<Set<string>> {
+  const found = new Set<string>();
+  const candidates = yeses.flatMap((yes, index) => (yes.carry && yes.merge ? steps.filter((step) => merges(step)?.commit === yes.merge!.commit && merges(step)?.tree !== yes.merge!.tree).map((step) => ({ yes, index, step })) : []));
+  if (!candidates.length) return found;
+  const made = madeByApp(projectId);
+  const atMerge = new Map<string, string | undefined>();
+  for (const { yes, index, step } of candidates) {
+    if (!made.has(step) || steps.filter((one) => merges(one)?.commit === yes.merge!.commit).length !== 1) continue;
+    const time = Number(git.text(["show", "-s", "--format=%ct", step])?.trim()) * 1000;
+    if (!Number.isFinite(time) || time > yes.carry!.until) continue;
+    if (!atMerge.has(step)) {
+      const parent = objectId(git, `${step}^1`);
+      const files = parent ? await readChangedFiles(git.read, parent, step) : undefined;
+      const effects = files ? [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())].filter((effect) => takesEffectAtMerge(effect)) : undefined;
+      atMerge.set(step, effects ? JSON.stringify([...new Set(effects.map(({ fingerprint }) => fingerprint))].sort()) : undefined);
+    }
+    if (atMerge.get(step) === JSON.stringify(yes.carry!.shown)) found.add(`${step}:${index}`);
+  }
+  return found;
 }
 
 /**
@@ -229,9 +256,11 @@ async function openEffects(projectId: string, git: Git, from: string, to: string
     if (!steps || !changed) return effects;
     const seen = new Map<string, ReturnType<typeof mergeOf>>();
     const merges = (step: string) => (seen.has(step) ? seen.get(step) : seen.set(step, mergeOf(git, step)).get(step));
+    const carriedInto = await carriedSteps(projectId, git, steps, yeses, merges);
+    const carried = (yes: DoorYes, step: string) => carriedInto.has(`${step}:${yeses.indexOf(yes)}`);
     return effects.filter((effect) => {
       const culprits = steps.filter((step) => (effect.path ? changed.get(step)!.includes(effect.path) : true));
-      return !matching(effect).some((yes) => covers(yes, culprits, merges));
+      return !matching(effect).some((yes) => covers(yes, culprits, merges, carried));
     });
   } catch (error) {
     logger.error("could not read the change at the door to main", { projectId, error: serializeError(error) });
@@ -742,6 +771,7 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
     // The app's own sentence first, so that an owner's words cannot hide what kind of change it is.
     `${number === undefined ? "" : `${number}. `}What changes: ${[...new Set(effects.map(({ what }) => redactText(what)))].join(" ")}${!part.held ? "" : effects.every(isHoldReason) ? " It is not added to the rest of the work yet: it waits for your answer." : " It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer."}`,
     waitedSince(projectId, part),
+    allowedBefore(projectId, part),
     publishedBefore(projectId, git, part),
     `What it does, as an owner describes it: ${owners.described}`,
     // Every piece of work that changed the same thing since the live version is part of it, and an undo takes it out too.
@@ -774,6 +804,18 @@ function waitedSince(projectId: string, part: Part): string {
   const days = heldDays(projectId, part);
   if (!days) return "";
   return `It has waited for you since ${days.first}${days.since !== days.first ? `; this version of it since ${days.since}` : ""}.`;
+}
+
+/**
+ * For a held merge a person allowed in an earlier version, whose yes did not carry into this one (`carriedYes`,
+ * lib/must-ask/spent.ts): when, and what is different now, in the app's own words.
+ */
+function allowedBefore(projectId: string, part: Part): string {
+  if (!part.held) return "";
+  const held = listSessionsForProject(projectId).find(({ id }) => id === part.held!.sessionId)?.integrationState?.mustAskHeld;
+  const earlier = held?.tree === part.held.tree && held.commit === part.held.commit ? held.earlier : undefined;
+  if (!earlier?.different.length) return "";
+  return `You allowed an earlier version of this work on ${earlier.day}. What is different now: ${earlier.different.map((line) => redactText(line)).join(" ")}`;
 }
 
 /** The first sentence of an owner's words. */

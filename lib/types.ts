@@ -361,7 +361,14 @@ export interface IntegrationState {
    * (the merge's second parent, absent in holds of older code); a yes counts for exactly this commit and tree, once
    * (lib/must-ask/spent.ts), and the hold is cleared when the work is merged. `owners`: their review of exactly this.
    */
-  mustAskHeld?: { tree: string; effects: MustAskEffect[]; commit?: string; owners?: MergeOwners };
+  mustAskHeld?: {
+    tree: string;
+    effects: MustAskEffect[];
+    commit?: string;
+    owners?: MergeOwners;
+    /** A person allowed an earlier version of this work (`day`), and that yes did not carry into this one: why, in plain words. */
+    earlier?: { day: string; different: string[] };
+  };
   /**
    * When the work was first held for the person (`first`, kept until it is merged, whatever its commit), and when its
    * present commit was first held (`since`): the owners' two days count from that, whatever the merge result does.
@@ -373,6 +380,8 @@ export interface IntegrationState {
    * checkout or the look at the git settings after the checks failed; the session stays queued and waits between tries.
    */
   unchecked?: { failures: number; noticed?: true; afterReview?: true };
+  /** The day's questions whose yes carried this session's commit into a merge with another result: each counts for one merge (lib/must-ask/spent.ts). */
+  carriedYes?: string[];
   /** Old-format questions about this session's hold that were queued again once, ever (`requeueOldHolds`, lib/integration.ts). */
   requeuedQuestions?: string[];
   /**

@@ -894,12 +894,13 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     const tree = treeOf(made.commit);
     patchSession(made.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit: made.work, effects: [effect], owners: approvedOwners(made.work, tree) } } });
     finished(made.id, made.work);
-    await allowAll();
+    const allowed = await allowAll();
     // Combined as allowed: the door lets it go.
     git(shared(), "update-ref", "refs/heads/rf/integration", made.commit);
     patchSession(made.id, { integrationState: { ...state(made.id), status: "merged", mergedCommit: made.commit, heldTree: undefined, mustAskHeld: undefined } });
     expect((await door(made.commit)).allowed).toBe(true);
-    // The same commit merged with another result (other work came first): asked again.
+    // The same commit merged by the app with another result (other work came first), with the very same effect: the yes
+    // carries into that one merge (decision 0066, "A yes for one commit"); a merge of it the app did not make: asked again.
     git(shared(), "update-ref", "refs/heads/rf/integration", main());
     moveIntegration({ "lib/first.ts": "export const first = 1;\n" });
     const repo = shared();
@@ -908,11 +909,26 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     const other = git(repo, "rev-parse", "HEAD");
     git(repo, "checkout", "-q", defaultBranch());
     git(repo, "update-ref", "refs/heads/rf/integration", other);
-    patchSession(made.id, { integrationState: { ...state(made.id), mergedCommit: other } });
     expect(treeOf(other)).not.toBe(tree);
     const verdict = await door(other);
     expect(verdict.allowed).toBe(false);
     expect(verdict.open.map(({ key }) => key)).toContain(`protected:${RULES}`);
+    patchSession(made.id, { integrationState: { ...state(made.id), mergedCommit: other } });
+    expect((await door(other)).open.map(({ key }) => key)).not.toContain(`protected:${RULES}`);
+    // The yes on day 8: that merge was made more than CARRY_DAYS after it, and it does not carry.
+    // (Given by another person, since the owner's account answered for the operator before 2026-12-26.)
+    const { answeredAt, answeredByUserId } = getAttentionItem(allowed.id)!.decision!.answer!;
+    const setAnswer = (by: string, at: string) => getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.answer.answeredByUserId', ?, '$.decision.answer.answeredAt', ?) WHERE id = ?").run(by, at, allowed.id);
+    const { id: member } = inviteUser(`member-${Date.now()}@t.invalid`, "standard");
+    setAnswer(member, new Date(Date.now() - 6 * 86_400_000).toISOString());
+    expect((await door(other)).open.map(({ key }) => key)).not.toContain(`protected:${RULES}`);
+    setAnswer(member, new Date(Date.now() - 8 * 86_400_000).toISOString());
+    expect((await door(other)).open.map(({ key }) => key)).toContain(`protected:${RULES}`);
+    setAnswer(answeredByUserId, answeredAt);
+    // A yes that showed one more effect than that merge has: the effects are not the same, and it does not carry.
+    const extra = { ...getAttentionItem(allowed.id)!.decision!.mustAsk![0], key: "protected:docs/security/other.md", fingerprint: "f".repeat(32), path: "docs/security/other.md" };
+    getDb().prepare("UPDATE records SET json = json_insert(json, '$.decision.mustAsk[#]', json(?), '$.decision.action.groups[0].fingerprints[#]', ?) WHERE id = ?").run(JSON.stringify(extra), extra.fingerprint, allowed.id);
+    expect((await door(other)).open.map(({ key }) => key)).toContain(`protected:${RULES}`);
     // Another commit with the very same result (the same files, written again as another commit): asked again too.
     git(repo, "update-ref", "refs/heads/rf/integration", main());
     const twin = git(repo, "commit-tree", `${made.work}^{tree}`, "-p", main(), "-m", "the same files again");

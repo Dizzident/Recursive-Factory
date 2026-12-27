@@ -64,8 +64,8 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
 
 /** What a session keeps about its merges that were held, whatever happens to it next. */
 export function keptHolds(state: IntegrationState | undefined): Partial<IntegrationState> {
-  const { holds, objectedOwnerIds, requeuedQuestions } = state ?? {};
-  return { ...(holds === undefined ? {} : { holds }), ...(objectedOwnerIds ? { objectedOwnerIds } : {}), ...(requeuedQuestions ? { requeuedQuestions } : {}) };
+  const { holds, objectedOwnerIds, requeuedQuestions, carriedYes } = state ?? {};
+  return { ...(holds === undefined ? {} : { holds }), ...(objectedOwnerIds ? { objectedOwnerIds } : {}), ...(requeuedQuestions ? { requeuedQuestions } : {}), ...(carriedYes ? { carriedYes } : {}) };
 }
 
 /** One more hold of a session's merge, and the owners who did not approve it. */

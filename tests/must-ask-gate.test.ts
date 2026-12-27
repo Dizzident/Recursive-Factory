@@ -17,7 +17,7 @@ import { startBlocker } from "@/lib/autonomy/dispatcher";
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, createSession, getAttentionItem, getSessionById, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
+import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
 import { answerMainDoor, applyRequestedReverts, carryOutAnswers, hasUnfinishedAnswers, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, sentBackNotDone, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { answerIntegrationReview, enqueueIntegration, resumeIntegrations, runIntegration } from "@/lib/integration";
@@ -27,7 +27,7 @@ import { requestDecision } from "@/lib/autonomy/decisions";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { mergeYeses } from "@/lib/must-ask/spent";
 import { PROJECT } from "./autonomy-helpers";
-import { fakeOwners } from "./gate-conformance/owners";
+import { approvesJudging, fakeOwners } from "./gate-conformance/owners";
 import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, githubMainIsMainTip, handOver, moveIntegration, repository, runner, shared } from "./gate-conformance/repository";
 
 const CAPS = "lib/autonomy/guards.ts";
@@ -576,7 +576,7 @@ describe("whose yes counts, and for what", () => {
 
     it("asks the person at once, with every owner's view, when the owner who could not look does so the next day", async () => {
       const work = await held(SECURITY_TOO);
-      await integrateWith(fakeOwners({ quality: "escalates", security: "fails" }));
+      await integrateWith(fakeOwners({ quality: "fails" }));
       patchSession(work.id, { integrationState: { ...getSessionById(work.id)!.integrationState!, updatedAt: new Date(Date.now() - 21 * 3_600_000).toISOString() } });
       resumeIntegrations();
       await integrateWith(fakeOwners({ quality: "escalates" }));
@@ -748,13 +748,11 @@ describe("whose yes counts, and for what", () => {
         // Not asked about again meanwhile.
         await raiseMainDoorQuestions(new Date(Date.now() + DAY), { mode: "real" });
         expect(mainDoor()).toEqual([]);
-        const tree = hold(order[1]).tree;
         await integrateWith(fakeOwners(ESCALATED));
-        // Queued and tried again with the others: the first one combined changes the result of the rest, which a yes to
-        // another result does not cover, so they are held again for their new result.
+        // Queued and tried again with the others; the first one combined changes the result of the rest, and the yes
+        // carries each in, since the owners name nothing new.
         expect(hasUnfinishedAnswers(PROJECT)).toBe(false);
-        expect(order.filter((id) => status(id) === "merged")).toHaveLength(1);
-        expect(status(order[1]) === "merged" || hold(order[1]).tree !== tree).toBe(true);
+        for (const id of order) expect(status(id)).toBe("merged");
         expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).map(({ title }) => title)).not.toContain(NOTICE);
       });
 
@@ -822,6 +820,126 @@ describe("whose yes counts, and for what", () => {
         await carryOutAnswers(PROJECT, real);
         expect(getSessionById(order[1])!.status).not.toBe("completed");
         expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain("It holds work a person sent back, which the app has not sent back to an agent yet.");
+      });
+    });
+
+    // Team-lead's rule of 2026-12-27 ("A yes for one commit"): a yes is for the commit, the must-ask effects shown and the
+    // reasons shown, and carries the commit into another result only where this merge shows nothing new.
+    describe("a yes for one commit, carried into another result", () => {
+      const ALLOWED_BEFORE = "You allowed an earlier version of this work on";
+      /** Two security documents beside the test configuration: an owner's escalation may name either as weakened. */
+      const NOTES = { "vitest.config.ts": "export default { test: {} };\n", "docs/security/notes-a.md": "# A\n\nMore care.\n", "docs/security/notes-b.md": "# B\n\nMore care.\n" };
+      /** Security's escalation, naming these of the two documents as weakened and the other as not. */
+      const escalating = (weakened: string[]) => ({ security: { decision: "escalate", summary: "A person should look.", recommendation: "Look.", unnamedLoosenings: [], weakeningVerdicts: ["docs/security/notes-a.md", "docs/security/notes-b.md"].map((file) => ({ file, verdict: weakened.includes(file) ? "weakens" : "does_not_weaken", reason: weakened.includes(file) ? "It drops a check." : "It adds care." })) } });
+      /** Held, shown in the day's question and allowed; then other work is combined first, so the result changes. */
+      async function allowedThenMoved(owners: Parameters<typeof fakeOwners>[0], files?: Record<string, string>, askAt = new Date()) {
+        const work = await held(files);
+        await integrateWith(fakeOwners(owners));
+        await raiseMainDoorQuestions(askAt, { mode: "real" });
+        const [item] = mainDoor();
+        expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+        const tree = hold(work.id).tree;
+        moveIntegration({ "lib/later.ts": "export const later = 1;\n" });
+        handOver();
+        return { work, item, tree };
+      }
+      const status = (id: string) => getSessionById(id)!.integrationState!.status;
+
+      it("carries it in when the owners look at the new result and name nothing new, for one merge, at the front of the queue", async () => {
+        const { work, item } = await allowedThenMoved(ESCALATED);
+        expect(Date.parse(getSessionById(work.id)!.integrationState!.queuedAt)).toBeLessThan(Date.parse("2000-01-01"));
+        calls = 0;
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(calls).toBeGreaterThan(0);
+        expect(status(work.id)).toBe("merged");
+        expect(getSessionById(work.id)!.integrationState!.carriedYes).toEqual([item.id]);
+      });
+
+      it("does not carry it when work in between changed what X uses and an owner then objects", async () => {
+        const { work } = await allowedThenMoved(ESCALATED);
+        await integrateWith(fakeOwners({ quality: "objects" }));
+        expect(getSessionById(work.id)!.status).not.toBe("completed");
+        expect(status(work.id)).not.toBe("merged");
+      });
+
+      it("does not carry it when another owner leaves it to the person, and asks again the next day saying what is different", async () => {
+        const calm = approvesJudging({ "docs/security/notes-a.md": "does_not_weaken", "docs/security/notes-b.md": "does_not_weaken" });
+        const second = await allowedThenMoved({ quality: "escalates", security: calm }, NOTES);
+        await integrateWith(fakeOwners({ quality: "escalates", ...escalating(["docs/security/notes-a.md"]) }));
+        expect(status(second.work.id)).toBe("awaiting_review");
+        expect(hold(second.work.id).earlier).toEqual({ day: new Date().toISOString().slice(0, 10), different: [expect.stringMatching(/^New since then: .*\(Security\)$/)] });
+        // Asked again, once a day: not the same day the person answered, and the next day with what is different.
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        expect(mainDoor()).toEqual([]);
+        await raiseMainDoorQuestions(new Date(Date.now() + DAY), { mode: "real" });
+        expect(mainDoor()).toHaveLength(1);
+        expect(mainDoor()[0].detail).toContain(ALLOWED_BEFORE);
+      });
+
+      it("judges what is new against what the person was shown, not the last try: two steps in between that each add a little", async () => {
+        const { work } = await allowedThenMoved(escalating(["docs/security/notes-a.md"]), NOTES);
+        await integrateWith(fakeOwners(escalating(["docs/security/notes-a.md", "docs/security/notes-b.md"])));
+        expect(status(work.id)).toBe("awaiting_review");
+        expect(hold(work.id).earlier?.different).toHaveLength(1);
+        // Tried again after one more step in between, with the same as the last try: still new against what was shown.
+        moveIntegration({ "lib/later-still.ts": "export const later = 2;\n" });
+        handOver();
+        enqueueIntegration(work.id);
+        await integrateWith(fakeOwners(escalating(["docs/security/notes-a.md", "docs/security/notes-b.md"])));
+        expect(status(work.id)).toBe("awaiting_review");
+        expect(hold(work.id).earlier?.different).toHaveLength(1);
+      });
+
+      it("carries it in when an owner names less than the person was shown", async () => {
+        const { work } = await allowedThenMoved(escalating(["docs/security/notes-a.md", "docs/security/notes-b.md"]), NOTES);
+        await integrateWith(fakeOwners(escalating(["docs/security/notes-a.md"])));
+        expect(status(work.id)).toBe("merged");
+      });
+
+      it("does not carry it when a change on the list is not the same in the new result", async () => {
+        const POLICY = "docs/security/policy.md";
+        repository({ ...cap(20), "vitest.config.ts": VITEST, [POLICY]: "# Policy\n\nOne rule.\n\nThe end.\n" });
+        const work = finishedSession({ files: { [POLICY]: "# Policy\n\nOne rule.\nAnother rule.\n\nThe end.\n" } });
+        await evaluate(work.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === work.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
+        handOver();
+        await integrateWith(fakeOwners());
+        expect(hold(work.id).effects.map(({ key }) => key)).toContain(`protected:${POLICY}`);
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        expect(await answerDecision({ itemId: mainDoor()[0].id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+        // Other work changes the same file elsewhere: the file X's merge makes is another one now.
+        moveIntegration({ [POLICY]: "# Policy\n\nOne rule.\n\nThe very end.\n" });
+        handOver();
+        await integrateWith(fakeOwners());
+        expect(status(work.id)).toBe("awaiting_review");
+        expect(hold(work.id).earlier?.different).toEqual([expect.stringMatching(/^This changed again since then: /)]);
+      });
+
+      it("does not carry it into a result no owner could look at, even where the person allowed one no owner could look at", async () => {
+        // Asked after the owners' 2 days, with "No owner has looked at this version", and allowed.
+        const { work } = await allowedThenMoved({ quality: "fails" }, undefined, new Date(Date.now() + 3 * DAY));
+        await integrateWith(fakeOwners({ quality: "fails" }));
+        expect(status(work.id)).toBe("awaiting_review");
+        expect(hold(work.id).earlier?.different).toEqual([expect.stringMatching(/^Your yes counts for another version only once the owners have looked at it: /)]);
+      });
+
+      it("carries a yes into one merge only", async () => {
+        const { work, item } = await allowedThenMoved(ESCALATED);
+        patchSession(work.id, { integrationState: { ...getSessionById(work.id)!.integrationState!, carriedYes: [item.id] } });
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(work.id)).toBe("awaiting_review");
+        expect(hold(work.id).earlier?.different).toEqual(["Your yes was used for adding it once already."]);
+      });
+
+      it("does not carry a yes on day 8", async () => {
+        const { work, item } = await allowedThenMoved(ESCALATED);
+        // Given by another person, since the owner's account answered for the operator before 2026-12-26.
+        const { id: member } = inviteUser(`member-${Date.now()}@t.invalid`, "standard");
+        getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.answer.answeredByUserId', ?, '$.decision.answer.answeredAt', ?) WHERE id = ?").run(member, new Date(Date.now() - 8 * DAY).toISOString(), item.id);
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(work.id)).toBe("awaiting_review");
+        expect(hold(work.id).earlier?.different).toEqual(["More than 7 days have passed since your yes."]);
       });
     });
 

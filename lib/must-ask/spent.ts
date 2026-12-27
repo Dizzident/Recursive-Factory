@@ -8,9 +8,12 @@
  *   where every step that changed its file since the commit judged from is one of them. Finished work's yes never does.
  */
 import { getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
+import { redactText } from "@/lib/playbooks/text";
 import type { AttentionItem } from "@/lib/types";
 
 import { allowedBy, personAnswered } from "./answers";
+import type { MustAskEffect } from "./effects";
+import { HOLD_KEY, holdReasonKind, isHoldReason, shownAlready } from "./hold-reasons";
 import { PLACES } from "./places";
 import { NO_EFFECT_ENTRY, NO_EFFECT_SETTLES } from "./settle";
 
@@ -19,6 +22,11 @@ export interface DoorYes {
   fingerprint: string;
   steps?: readonly string[];
   merge?: { commit: string; tree: string };
+  /**
+   * A held merge's yes may count for one merge of the same commit with another result (decision 0066), where the door
+   * finds that merge's effects at the merge itself to be exactly `shown`, and the merge was made by `until`.
+   */
+  carry?: { shown: string[]; until: number };
   /** The commit its question judged from, where the door judges from as well. */
   from?: string;
 }
@@ -80,6 +88,93 @@ export function mergeYeses(projectId: string, at: { sessionId: string; commit: s
   return new Set([...covered, ...owners.map(({ fingerprint }) => fingerprint)]);
 }
 
+/** How long a person's yes to a held merge may carry its commit into another merge result (decision 0066). */
+export const CARRY_DAYS = 7;
+/** At most this many differences are named when a yes does not carry. */
+const MAX_DIFFERENCES = 6;
+
+/** What a person allowed for a held merge: the question, when, and what it showed for that merge. */
+interface HeldYes {
+  item: AttentionItem;
+  day: string;
+  answeredAt: number;
+  shown: MustAskEffect[];
+}
+
+/**
+ * The newest answer of a person to a day's question that showed this session's merge of exactly `commit`, when it let
+ * that merge go ahead ("Allow", or an undo of another group); undefined when there is none, or when the newest said no.
+ */
+function heldYesFor(projectId: string, sessionId: string, commit: string): HeldYes | undefined {
+  const answered = listAttentionItems({ projectIds: [projectId] }).flatMap((item) => {
+    const { status, decision } = item;
+    const action = decision?.action;
+    if (status !== "answered" || !decision?.answer || action?.type !== "record_only" || action.topic !== "main_door" || !personAnswered(decision.answer)) return [];
+    const group = (action.groups ?? []).find(({ held }) => held?.sessionId === sessionId && held.commit === commit);
+    const answeredAt = Date.parse(decision.answer.answeredAt);
+    return group && Number.isFinite(answeredAt) ? [{ item, group, answeredAt }] : [];
+  });
+  const newest = answered.sort((one, other) => other.answeredAt - one.answeredAt)[0];
+  if (!newest) return undefined;
+  const decision = newest.item.decision!;
+  const { group } = newest;
+  const allowed = new Set(allowedBy(decision, decision.answer!.optionId).map(({ fingerprint }) => fingerprint));
+  // Said no to this merge (sent back, Not now): nothing carries, and nothing was allowed before.
+  if (!group.fingerprints.length || !group.fingerprints.every((fingerprint) => allowed.has(fingerprint))) return undefined;
+  const mine = new Set(group.fingerprints);
+  return { item: newest.item, day: decision.answer!.answeredAt.slice(0, 10), answeredAt: newest.answeredAt, shown: (decision.mustAsk ?? []).filter(({ fingerprint }) => mine.has(fingerprint)) };
+}
+
+export type CarryCheck = { carried: true; decisionId: string; shown: MustAskEffect[] } | { carried: false; earlier?: { day: string; different: string[] } };
+
+/**
+ * Whether a person's yes to a held merge of this session's `commit` carries it into this merge, whatever its result
+ * (decision 0066, "A yes for one commit"): the yes is for that commit, for the must-ask effects it showed and for the
+ * reasons it showed. It carries only where, at this merge:
+ * - `atMerge`, the must-ask effects that take effect here and that no other yes answers, are exactly those shown, each
+ *   with the same fingerprint (made from the file as it becomes, or from the place and what was found there);
+ * - every open reason (`reasons`, worked out on this very merge, with the owners' review of exactly this result) was
+ *   shown already: the same kind and owner, naming nothing more (`shownAlready`); what no yes answers never carries;
+ * - the app combined no file with such an effect by itself (`combined`: the files it kept both sides of);
+ * - the yes is at most CARRY_DAYS old, and was not used for a merge of this session already (`carriedYes`).
+ * Otherwise `earlier` says, in plain words, when an earlier version was allowed and what is different now.
+ */
+export function carriedYes(projectId: string, at: { sessionId: string; commit: string; now?: number }, merge: { atMerge: readonly MustAskEffect[]; reasons: readonly MustAskEffect[]; combined: readonly string[]; effects: readonly MustAskEffect[] }): CarryCheck {
+  const state = getSessionById(at.sessionId)?.integrationState;
+  if (state?.status === "merged") return { carried: false };
+  const yes = heldYesFor(projectId, at.sessionId, at.commit);
+  if (!yes) return { carried: false };
+  const different: string[] = [];
+  const say = (text: string) => redactText(text);
+  if ((at.now ?? Date.now()) - yes.answeredAt > CARRY_DAYS * 86_400_000) different.push(`More than ${CARRY_DAYS} days have passed since your yes.`);
+  if (state?.carriedYes?.includes(yes.item.id)) different.push("Your yes was used for adding it once already.");
+  const shownEffects = yes.shown.filter((effect) => !isHoldReason(effect));
+  const shownReasons = yes.shown.filter(isHoldReason);
+  const now = merge.atMerge.filter((effect) => !isHoldReason(effect));
+  const nowPrints = new Set(now.map(({ fingerprint }) => fingerprint));
+  const shownPrints = new Set(shownEffects.map(({ fingerprint }) => fingerprint));
+  for (const effect of now) {
+    if (shownPrints.has(effect.fingerprint)) continue;
+    different.push(shownEffects.some(({ key }) => key === effect.key) ? `This changed again since then: ${say(effect.what)}` : `This is new: ${say(effect.what)}`);
+  }
+  for (const effect of shownEffects) if (!nowPrints.has(effect.fingerprint) && !now.some(({ key }) => key === effect.key)) different.push(`This is no longer part of it: ${say(effect.what)}`);
+  for (const reason of merge.reasons) {
+    if (shownAlready(reason, shownReasons)) continue;
+    if (holdReasonKind(reason) === "not_reviewed") {
+      different.push(`Your yes counts for another version only once the owners have looked at it: ${say(reason.what)}`);
+      continue;
+    }
+    // Which owner, where the reason is an owner's: its name was cleaned when the reason was made.
+    const owner = holdReasonKind(reason) === "escalated" ? reason.key.slice(`${HOLD_KEY}escalated:`.length) : "";
+    different.push(`New since then: ${say(reason.what)}${owner ? ` (${owner})` : ""}`);
+  }
+  const combined = new Set(merge.combined);
+  if (merge.effects.some(({ path }) => path && combined.has(path))) different.push("The app had to combine it with other work by itself, in a part that needs your yes.");
+  if (!different.length) return { carried: true, decisionId: yes.item.id, shown: yes.shown };
+  const named = [...new Set(different)];
+  return { carried: false, earlier: { day: yes.day, different: [...named.slice(0, MAX_DIFFERENCES), ...(named.length > MAX_DIFFERENCES ? [`And ${named.length - MAX_DIFFERENCES} more.`] : [])] } };
+}
+
 /** Every yes the door to main counts: the day's question's, by its merges, and what the owners settled, by its merge. */
 export function doorYeses(projectId: string): DoorYes[] {
   const asked = personYeses(projectId).flatMap(({ item, fingerprint }): DoorYes[] => {
@@ -87,7 +182,13 @@ export function doorYeses(projectId: string): DoorYes[] {
     if (action.type !== "record_only" || action.topic !== "main_door") return [];
     const group = action.groups?.find(({ fingerprints }) => fingerprints.includes(fingerprint));
     const from = action.from ?? action.main;
-    if (group?.held) return group.held.commit ? [{ fingerprint, merge: { commit: group.held.commit, tree: group.held.tree }, from }] : [];
+    if (group?.held) {
+      if (!group.held.commit) return [];
+      const mine = new Set(group.fingerprints);
+      const shown = (item.decision!.mustAsk ?? []).filter((effect) => mine.has(effect.fingerprint) && !isHoldReason(effect)).map(({ fingerprint: one }) => one);
+      const until = Date.parse(item.decision!.answer!.answeredAt) + CARRY_DAYS * 86_400_000;
+      return [{ fingerprint, merge: { commit: group.held.commit, tree: group.held.tree }, from, carry: { shown: [...new Set(shown)].sort(), until } }];
+    }
     // A question of older code, without groups, names no merges; one about what could not be read names its range in the fingerprint.
     return [{ fingerprint, steps: group?.culprits ?? [], from }];
   });
