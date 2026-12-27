@@ -2085,7 +2085,7 @@ function settleUnfinishedReviews(projectId: string): void {
       continue;
     }
     if (!unfinishedReview(latest)?.integrationState?.reacceptanceRequired) continue;
-    // The notice names a send-back only where the answer was one; another answer found an earlier send-back in force.
+    // The notice names a send-back only where the answer was one; another answer found an earlier keep-out in force.
     const sentBack = latest.decision?.answer?.optionId === "send_back";
     const title = sentBack ? `The work of ${session.id} stays kept out: it could not be sent back` : `The work of ${session.id} stays kept out: an answer about it could not be carried out`;
     if (listAttentionItems({ projectIds: [projectId] }).some((item) => item.title === title)) continue;
@@ -2095,7 +2095,7 @@ function settleUnfinishedReviews(projectId: string): void {
       title,
       detail: sentBack
         ? `A person's answer to send it back was saved and is in force: the work is not combined into ${INTEGRATION_BRANCH} before it is accepted again. The app could not hand it back to the agent, so nothing is changing it.`
-        : `A person's answer about it was saved, but the app could not carry it out. An earlier answer to send it back is still in force: the work is not combined into ${INTEGRATION_BRANCH} before it is accepted again, and nothing is lost.`,
+        : `A person's answer about it was saved, but the app could not carry it out. An earlier decision to keep it out is still in force: the work is not combined into ${INTEGRATION_BRANCH} before it is accepted again, and nothing is lost.`,
       recommendation: sentBack ? "Ask the operator to send it back to the agent." : "Accept the work again on its page when it is ready, or ask the operator to look at it.",
       link: `/projects/${projectId}/sessions/${session.id}`
     });

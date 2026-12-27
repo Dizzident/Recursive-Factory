@@ -16,7 +16,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, listAppLogEntries, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, inviteUser, listAttentionItems, listAttentionItemsForUser, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchImprovementTask, patchSession, readMetadataValue, setSessionPlan, transitionSessionStatus, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
+import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, listAppLogEntries, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, inviteUser, listAttentionItems, resolveAttentionItem, listAttentionItemsForUser, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchImprovementTask, patchSession, readMetadataValue, setSessionPlan, transitionSessionStatus, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/autonomy/finished-work";
 import { redactText } from "@/lib/playbooks/text";
@@ -1919,12 +1919,27 @@ describe("undoing what the owner rejects", () => {
       // Given up on that tip: not asked again there.
       const gaveUpOn = integrationTip()!;
       expect(askUndo(PROJECT, id, step, "Kept out.", gaveUpOn)).toBe(false);
+      // Given up: told once that the operator must take it out, with no step by hand and no "nothing to do".
+      const gaveUp = () => listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live needs the operator to take it out");
+      expect(gaveUp()).toHaveLength(1);
+      expect(gaveUp()[0].detail).toContain("Until it is out, nothing goes live, other finished work included; no work is lost.");
+      expect(codeWordsIn(`${gaveUp()[0].title}\n${gaveUp()[0].detail}\n${gaveUp()[0].recommendation}`)).toEqual([]);
+      expect(told()[0].detail).not.toContain("nothing for you to do");
       // On a later tip, once more by itself, with no new notice.
       appStep((repo) => file(repo, "other-3", "o\n"));
       expect(askUndo(PROJECT, id, step, "Kept out.", integrationTip()!)).toBe(true);
       await applyRequestedReverts(PROJECT, { mode: "real" });
       expect(requests()).toEqual([]);
       expect(told()).toHaveLength(1);
+      expect(gaveUp()).toHaveLength(1);
+      // Asked from scratch again, as once its record of giving up is past the audit read: no notice comes back, also
+      // after a person closed them.
+      for (const notice of [...told(), ...gaveUp()]) resolveAttentionItem(notice.id, "dismissed", "u-admin");
+      writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: id, files: [], culprits: [step], fingerprints: [], what: ["Kept out."], tries: 0, only: true }]));
+      for (const _ of [1, 2, 3]) await applyRequestedReverts(PROJECT, { mode: "real" });
+      expect(requests()).toEqual([]);
+      expect(told()).toHaveLength(1);
+      expect(gaveUp()).toHaveLength(1);
     });
   });
 

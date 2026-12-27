@@ -558,7 +558,9 @@ describe("the reply to an answer about held work that could not be carried out",
     resumeIntegrations();
     const titles = listAttentionItems({ projectIds: [PROJECT] }).map(({ title }) => title);
     expect(titles).not.toContain(`The work of ${id} stays kept out: it could not be sent back`);
-    expect(titles.filter((title) => title === `The work of ${id} stays kept out: an answer about it could not be carried out`)).toHaveLength(1);
+    const notice = listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === `The work of ${id} stays kept out: an answer about it could not be carried out`);
+    expect(notice).toHaveLength(1);
+    expect(notice[0].detail).not.toMatch(/send it back/);
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
   });
 

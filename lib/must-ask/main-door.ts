@@ -1505,6 +1505,7 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
         // Given up: not tried again on this tip; on a later one once more, with no new notice (askUndo). Not given to an
         // agent: the door counts only the app's own undo commit of that merge (`clearingUndos`), see known gap 115.
         recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "blocked", summary: "Could not undo work the owner rejected", outcome: done.reason, refs: { decisionId: request.decisionId, ...(done.tip ? { tip: done.tip } : {}) } });
+        noteGaveUp(projectId, request);
         continue;
       }
     }
@@ -1627,19 +1628,39 @@ function exactUndo(git: Git, tip: string, merge: string): { changes: Map<string,
   return { changes: new Map(changes.map(({ path, before }) => [path, before])) };
 }
 
+/** The key of an undo's notice of `kind`, one per request: a notice with it is raised once, also after a person closed it. */
+const undoNoticeKey = (kind: "clash" | "gave-up", request: RevertRequest) => `undo-${kind}/${createHash("sha256").update(`${request.decisionId}\0${request.group ?? 0}`).digest("hex").slice(0, 32)}`;
+
+/** Raises an undo's notice once per request, whatever became of an earlier one (a notice with its key, in any state). */
+function noteOnce(projectId: string, key: string, notice: { title: string; detail: string; recommendation?: string }): void {
+  if (listAttentionItems({ projectIds: [projectId] }).some((item) => item.key === key)) return;
+  createAttentionItem({ projectId, severity: "warning", key, ...notice });
+}
+
 /**
- * Says once, at an undo's first clash, in plain words: what must not go live is still in the shared version, nothing of
- * it goes live until it is out, nothing is lost, and the app goes on trying. Nothing for a person to do.
+ * Says once, at an undo's first clash, in plain words: what must not go live is still in the shared version, until it
+ * is out nothing goes live, nothing is lost, and the app goes on trying.
  */
 function noteClash(projectId: string, request: RevertRequest): void {
   const what = request.what.map((said) => `- ${redactText(said)}`).join("\n");
-  createAttentionItem({
-    projectId,
-    severity: "warning",
+  noteOnce(projectId, undoNoticeKey("clash", request), {
     title: "Work that must not go live could not be taken out yet",
-    detail: `${request.only ? "Work that must not go live" : "Work you said no to"} is still in the shared version of the project, and the app could not take it out by itself yet, because later work changed the same files. Nothing of it goes live until it is out, and no work is lost. The app goes on trying by itself${request.only ? " whenever the shared version changes" : ", and gives the job to an agent if it cannot"}. There is nothing for you to do.\n\n${what}`
+    detail: `${request.only ? "Work that must not go live" : "Work you said no to"} is still in the shared version of the project, and the app could not take it out by itself yet, because later work changed the same files. Until it is out, nothing goes live, other finished work included; no work is lost. ${request.only ? "The app tries again by itself, and tells you if it cannot." : "The app goes on trying by itself, and gives the job to an agent if it cannot. There is nothing for you to do."}\n\n${what}`
   });
   logger.warn("an undo clashed with later work; told once, tried again", { projectId, decisionId: request.decisionId });
+}
+
+/**
+ * Says once, when the app's own undo of a kept merge gave up: it cannot take that work out by itself, and no agent's
+ * work would count (known gap 115), so a person asks the operator to.
+ */
+function noteGaveUp(projectId: string, request: RevertRequest): void {
+  const what = request.what.map((said) => `- ${redactText(said)}`).join("\n");
+  noteOnce(projectId, undoNoticeKey("gave-up", request), {
+    title: "Work that must not go live needs the operator to take it out",
+    detail: `Work that must not go live is still in the shared version of the project, and the app could not take it out by itself: later work changed the same files. Until it is out, nothing goes live, other finished work included; no work is lost. The app tries once more by itself when the shared version changes, but that is not likely to help.\n\n${what}`,
+    recommendation: "Ask the operator to take it out."
+  });
 }
 
 /** Says, once while it lasts, that an undo waits for something in the way that is not a clash. */
@@ -1738,7 +1759,8 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   }
   // The effects' files are as they were where the question judged from again.
   const still = request.files.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", base, commit, "--", ...request.files]) : "";
-  if (still === undefined || still.split("\0").some(Boolean)) return { ok: false, clash: true, tip, reason: "The undo would not have put the files back as they were before." };
+  if (still === undefined) return { ok: false, reason: "The files the undo puts back could not be read." };
+  if (still.split("\0").some(Boolean)) return { ok: false, clash: true, tip, reason: "The undo would not have put the files back as they were before." };
   if (git.text(["update-ref", "--no-deref", `refs/heads/${INTEGRATION_BRANCH}`, commit, tip]) === undefined) return { ok: false, reason: `${INTEGRATION_BRANCH} moved while the undo was made.` };
   writeMetadataValue(`integration_head:${projectId}`, commit);
   recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: `Undid work the owner rejected on ${INTEGRATION_BRANCH}`, outcome: `Reverted ${undo.steps.length} merge${undo.steps.length === 1 ? "" : "s"}${sessions.length ? ` (${sessions.join(", ")})` : ""} in ${commit.slice(0, 12)}.`, refs: { commit, decisionId: request.decisionId, undone: undo.steps.join(",") } });
