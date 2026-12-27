@@ -499,6 +499,51 @@ describe("a change without one", () => {
 describe("ways round it", () => {
   const GUARD = "export function checkSpend() {\n  return decide();\n}";
 
+  it("a limit raised while it moves to another file, or under a name that is in another file", () => {
+    const limit = (value: number) => `export const MAX_RETRIES = ${value};\n`;
+    expect(found(change({ "lib/a.ts": limit(3) }, { "lib/b.ts": limit(30) }))).toEqual(["money limit-moved"]);
+    expect(found(change({ "lib/a.ts": limit(3), "lib/b.ts": "export const b = 1;\n" }, { "lib/a.ts": "export const a = 1;\n", "lib/b.ts": limit(30) }))).toEqual(["money limit-moved"]);
+    const [moved] = mustAskEffects(change({ "lib/a.ts": limit(3) }, { "lib/b.ts": limit(30) }));
+    expect(moved).toMatchObject({ what: "A limit would go from 3 to 30. It moves to another file or name in the same change.", path: "lib/b.ts" });
+    // Moved as it was, or lowered: nothing new.
+    expect(found(change({ "lib/a.ts": limit(3) }, { "lib/b.ts": limit(3) }))).toEqual([]);
+    expect(found(change({ "lib/a.ts": limit(3) }, { "lib/b.ts": limit(2) }))).toEqual([]);
+    // Raised in its own file: asked once, by that file's check.
+    expect(found(change({ "lib/a.ts": limit(3) }, { "lib/a.ts": limit(30) }))).toEqual(["money limit"]);
+    // A new limit, with nothing taken away, raises none.
+    expect(found(change({}, { "lib/b.ts": limit(30) }))).toEqual([]);
+  });
+
+  it("a password written into a settings file, however plain", () => {
+    expect(found([file(".env", undefined, "DB_HOST=db\nDB_PASSWORD=Summer2024!\n")])).toEqual(["credentials secret"]);
+    expect(found([file(".env.production", undefined, "export ADMIN_PASS='hunter22'\n")])).toEqual(["credentials secret"]);
+    expect(found([file(".env.example", "SESSION_SECRET=\n", "SESSION_SECRET=kitten-42\n")])).toEqual(["credentials secret"]);
+    expect(found([file("deploy/.env.local", undefined, "SMTP_TOKEN = abc123def\n")])).toEqual(["credentials secret"]);
+    const [effect] = mustAskEffects([file(".env", undefined, "DB_PASSWORD=Summer2024!\n")]);
+    expect(effect.key).toBe("secret:.env#settings");
+    expect(`${effect.what} ${effect.detail} ${effect.fingerprint}`).not.toContain("Summer2024");
+    // What only stands in for one, a name that is not a secret's, and a line that was there: nothing.
+    for (const text of ["SESSION_SECRET=\n", "SESSION_SECRET=${SESSION_SECRET}\n", "SESSION_SECRET=change-me\n", "API_KEY=<your key>\n", "DB_PASSWORD=your-password-here\n", "DB_HOST=db.internal.example\n", "PASSWORD=xxxxxxxx\n", "TOKEN=abc\n"]) {
+      expect(found([file(".env.example", undefined, text)]), text).toEqual([]);
+    }
+    expect(found([file(".env", "DB_PASSWORD=Summer2024!\n", "DB_PASSWORD=Summer2024!\nDB_HOST=db\n")])).toEqual([]);
+  });
+
+  it("a checked page, address or action replaced in the same change by one that checks less", () => {
+    const admin = 'export async function POST() {\n  await requireRole(["admin"]);\n  return go();\n}\n';
+    const signedIn = "export async function POST() {\n  await requireSessionUser();\n  return go();\n}\n";
+    expect(found(change({ "app/api/a/route.ts": admin }, { "app/api/b/route.ts": signedIn }))).toEqual(["access access-moved"]);
+    // Renamed within the file: the old name is gone, the new one checks less.
+    expect(found(change({ "app/api/a/route.ts": admin }, { "app/api/a/route.ts": admin.replace("POST", "PUT").replace('requireRole(["admin"])', "requireSessionUser()") }))).toEqual(["access access-moved"]);
+    const actions = (check: string) => `"use server";\nexport async function wipe() {\n  ${check};\n  go();\n}\n`;
+    expect(found(change({ "app/a/actions.ts": actions('await requireRole(["admin"])') }, { "app/b/actions.ts": actions("await requireSessionUser()") }))).toEqual(["access access-moved"]);
+    // At least the same checks: nothing.
+    expect(found(change({ "app/api/a/route.ts": admin }, { "app/api/b/route.ts": admin }))).toEqual([]);
+    expect(found(change({ "app/api/a/route.ts": signedIn }, { "app/api/b/route.ts": admin }))).toEqual([]);
+    // A new one that checks nobody is asked about by its own file's check, once.
+    expect(found(change({ "app/api/a/route.ts": admin }, { "app/api/b/route.ts": "export async function POST() {\n  return go();\n}\n" }))).toEqual(["access access-check"]);
+  });
+
   it("a guarded file under another name is gone from where it counts", () => {
     expect(found(change({ "lib/access-control.ts": "a();" }, { "lib/access-rules-2.ts": "a();" }))).toEqual(["access place"]);
     expect(found(change({ "lib/autonomy/guards.ts": GUARD }, { "lib/autonomy/spending.ts": GUARD }))).toEqual(["money place"]);

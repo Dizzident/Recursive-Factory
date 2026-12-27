@@ -123,7 +123,7 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
 
   // --- What the owners could not see ----------------------------------------------------------------------------------
   { name: "sign-in code an owner saw only part of, which a person accepted", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, expected: combined("not asked again") },
-  { name: "sign-in code an owner saw only part of, on a base that moved", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, beforeMerge: MOVED, expected: held("could not read all of this change") },
+  { name: "sign-in code an owner saw only part of, on a base that moved", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, beforeMerge: MOVED, expected: held("did not fit in what the owners were shown") },
   { name: "sign-in code git calls binary, which a person accepted", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, expected: combined("not asked again") },
   { name: "sign-in code git calls binary, on a base that moved", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, beforeMerge: MOVED, expected: held("could not read all of this change") },
 

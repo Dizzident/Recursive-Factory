@@ -21,6 +21,7 @@ import { integrationKeptIntentsKey, listAutopilotAudit, listImprovementTasks, ma
 import { createImprovementTaskFromPlaybook, patchImprovementTask, updateImprovementTaskStatus } from "@/lib/mock-db";
 import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, mainDoorRevertsKey, patchSession, getUserById, listUsers, OPERATOR_USER_ID, readMetadataValue, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
+import { historyEffects } from "@/lib/must-ask/effects";
 import { answerMainDoor, answerTakeOut, applyRequestedReverts, PART_STAYS_OUT, refusalWorkOpen, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
 import { answerIntegrationReview, enqueueIntegration, MAX_INTEGRATION_RETRIES, noesOfAnswer, resumeIntegrations, runIntegration, WAITS_FOR_REFUSED_CARRIER } from "@/lib/integration";
 import type { HeldAnswer } from "@/lib/integration";
@@ -181,6 +182,31 @@ describe("what is out once the branch is pushed", () => {
     expect(await evaluate(second.id)).toMatchObject({ action: "asked" });
     const third = finishedSession({ files: { "lib/config.ts": `export const GITHUB = "${TOKEN}";\nexport const MORE = 1;\n` } });
     expect(await evaluate(third.id)).toMatchObject({ action: "asked" });
+  });
+
+  it("also in a version a later commit took out, and in a commit message: pushing the branch publishes its history", async () => {
+    const work = finishedSession({ files: KEY });
+    commit(work.folder, { "lib/config.ts": "export const GITHUB = process.env.GITHUB_TOKEN;\n" }, "Read the key from the environment");
+    expect(await openFor(work)).toEqual(["secret:lib/config.ts#history"]);
+    const message = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
+    commit(message.folder, { "lib/a.ts": "export const a = 3;\n" }, `Use ${TOKEN} for the mirror`);
+    expect(await openFor(message)).toEqual(["secret:commit-message"]);
+    // A key the file held before the change is not new in a later version of it; one in a version the end state has is
+    // checked with its file.
+    const version = { path: "lib/config.ts", id: "1".repeat(40), text: KEY["lib/config.ts"] };
+    const change = { from: "a".repeat(40), to: "b".repeat(40) };
+    expect(historyEffects({ versions: [version], before: new Map([["lib/config.ts", KEY["lib/config.ts"]]]), messages: [] }, new Set(), [], change)).toEqual([]);
+    expect(historyEffects({ versions: [version], before: new Map(), messages: [] }, new Set([version.id]), [], change)).toEqual([]);
+    expect(historyEffects({ versions: [version], before: new Map(), messages: [] }, new Set(), [], change).map(({ key }) => key)).toEqual(["secret:lib/config.ts#history"]);
+  });
+
+  it("asks when the history cannot be read in full", async () => {
+    const work = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
+    handOver();
+    const real = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
+    const noHistory = async (args: string[]) => (args.includes("rev-list") && args.includes("--objects") ? { status: 128, stdout: "" } : real(args));
+    const effects = await openMustAsk({ id: work.id, projectId: PROJECT }, noHistory, { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") });
+    expect(effects.map(({ key }) => key)).toEqual(["unread:history"]);
   });
 });
 

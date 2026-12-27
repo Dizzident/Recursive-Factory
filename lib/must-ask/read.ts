@@ -74,3 +74,79 @@ export async function readChangedFiles(git: ReadGit, from: string, to: string): 
   );
   return files;
 }
+
+/** Every version of a file, and every commit message, that a change brings in, besides its end state (`readHistory`). */
+export interface ChangeHistory {
+  /** File contents new in the change, by the first path git names for each: also those a later commit took out again. */
+  versions: Array<{ path: string; id: string; text: string }>;
+  /** What each of those paths held at `from`, where it was there: a secret it held already is not new. */
+  before: Map<string, string>;
+  messages: Array<{ commit: string; text: string }>;
+}
+
+/**
+ * Every file version and commit message that pushing `to` publishes and `from` did not have: what `git rev-list --objects
+ * from..to` lists, read whole. A secret put in by one commit and taken out by the next is still in the history that is
+ * pushed. Undefined when any of it could not be read in full, or it is more than the check reads at once. File versions in
+ * `skip` are not read: the end state of the change, which the check of the changed files reads, or asks about as unread.
+ */
+export async function readHistory(git: ReadGit, from: string, to: string, skip: ReadonlySet<string> = new Set()): Promise<ChangeHistory | undefined> {
+  if (!OBJECT_ID.test(from) || !OBJECT_ID.test(to)) return undefined;
+  const read = async (args: string[]) => {
+    const result = await git(["--no-replace-objects", ...args]);
+    return result.status === 0 && !result.timedOut && !result.overflowed ? result.stdout : undefined;
+  };
+  // Commits are listed by their id alone; with the filter, every other line is a file's content and the path it was found at.
+  const list = await read(["rev-list", "--objects", "--filter=object:type=blob", `^${from}`, to]);
+  if (list === undefined || list.includes("\uFFFD")) return undefined;
+  const commits: string[] = [];
+  const blobs: Array<{ id: string; path: string }> = [];
+  for (const line of list.split("\n").filter(Boolean)) {
+    const found = /^([0-9a-f]{40}|[0-9a-f]{64})(?: (.+))?$/.exec(line);
+    if (!found) return undefined;
+    if (found[2] === undefined) commits.push(found[1]);
+    else if (!skip.has(found[1])) blobs.push({ id: found[1], path: found[2] });
+  }
+  let total = 0;
+  let whole = true;
+  const versions: ChangeHistory["versions"] = [];
+  const messages: ChangeHistory["messages"] = [];
+  const before = new Map<string, string>();
+  const paths = [...new Set(blobs.map(({ path }) => path))];
+  const jobs: Array<() => Promise<void>> = [
+    ...paths.map((path) => async () => {
+      // A path that was not there, or is not a file there, has nothing before.
+      const kind = await read(["cat-file", "-t", `${from}:${path}`]);
+      if (kind?.trim() !== "blob") return;
+      const text = total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "blob", `${from}:${path}`]);
+      total += text?.length ?? 0;
+      if (text === undefined || text.length > MAX_FILE_BYTES) whole = false;
+      else before.set(path, text);
+    }),
+    ...blobs.map(({ id, path }) => async () => {
+      const text = total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "blob", id]);
+      total += text?.length ?? 0;
+      if (text === undefined || text.length > MAX_FILE_BYTES) whole = false;
+      else versions.push({ path, id, text });
+    }),
+    ...commits.map((commit) => async () => {
+      const text = total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "commit", commit]);
+      total += text?.length ?? 0;
+      const body = text?.indexOf("\n\n");
+      if (text === undefined || body === undefined || body < 0) whole = false;
+      else messages.push({ commit, text: text.slice(body + 2) });
+    })
+  ];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: PARALLEL }, async () => {
+      while (next < jobs.length) {
+        const job = jobs[next];
+        next += 1;
+        await job();
+      }
+    })
+  );
+  return whole && total <= MAX_CHANGE_BYTES ? { versions, before, messages } : undefined;
+}
+

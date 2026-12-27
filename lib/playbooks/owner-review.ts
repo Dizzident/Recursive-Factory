@@ -152,6 +152,13 @@ export interface OwnerDecisionSummary {
    */
   unseen?: string[];
   /**
+   * Of `unseen`, the files whose whole diff the app had and that only lacked room (`forRoom`), and that no further pass
+   * showed either (`coverUnseen`); the rest of `unseen` it could not show whole, or showed in a further pass (`shownInPasses`).
+   */
+  unseenForRoom?: string[];
+  /** Files a further pass showed this owner in full. */
+  shownInPasses?: string[];
+  /**
    * Set on the Quality Manager's review, which takes every change whatever its files: it does not show that an owner of
    * the changed files looked (see the unreadable-files question in lib/autonomy/finished-work.ts).
    */
@@ -1176,7 +1183,7 @@ const passNote = (part: number) =>
  * run. Otherwise no other folder is read and a person is asked: an approval or a change request is not counted (the
  * owner is "unavailable"), and nothing any owner asked for is sent back.
  *
- * With `coverUnseen` (finished work only; the review of a merge holds for a person instead) an approval counts only when
+ * With `coverUnseen` (finished work, and the review of a merge since the review of batch 2) an approval counts only when
  * every file of the owner's area was shown in full: files that lacked room follow in further passes, at most
  * `MAX_REVIEW_PASSES` in all, and a person is asked about any file that was still not shown.
  */
@@ -1318,6 +1325,7 @@ export async function reviewChangeAsOwner(
   const materials = [material];
   const passes: ReviewPass[] = [{ ...decision, shown: `${files.length - unseen.length} of ${files.length} files in its area shown in full` }];
   const covered = new Set<string>();
+  const shownLater = new Set<string>();
   let left = options.coverUnseen ? forRoom : [];
   while (left.length && decision.decision === "approve" && passes.length < MAX_REVIEW_PASSES) {
     const part = passes.length + 1;
@@ -1326,6 +1334,7 @@ export async function reviewChangeAsOwner(
     left = left.filter((file) => !next.shown.includes(file) && !next.never.includes(file));
     if (!next.shown.length) break;
     materials.push(next.material);
+    for (const file of next.shown) shownLater.add(file);
     const answer = await runPass(next.material, next.shown, part);
     passes.push({ ...answer, shown: `${next.shown.length} more file${next.shown.length === 1 ? "" : "s"}` });
     if (answer.decision === "approve") for (const file of next.shown) covered.add(file);
@@ -1340,6 +1349,9 @@ export async function reviewChangeAsOwner(
   decision.files = files;
   if (change.judged) decision.judgedCommit = change.judged.commit;
   if (unseen.length) decision.unseen = unseen;
+  const lackedRoom = unseen.filter((file) => forRoom.includes(file) && !shownLater.has(file));
+  if (lackedRoom.length) decision.unseenForRoom = lackedRoom;
+  if (shownLater.size) decision.shownInPasses = [...shownLater];
   if ((match.playbook as Playbook).templateKey === QUALITY_MANAGER_TEMPLATE_KEY) decision.reviewsEverything = true;
   if (match.codeRuleFiles?.length) {
     decision.codeRuleFiles = match.codeRuleFiles;

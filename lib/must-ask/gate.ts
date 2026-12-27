@@ -14,10 +14,10 @@ import { redactText } from "@/lib/playbooks/text";
 import type { ActorKind, AttentionItem, IntegrationState, Session } from "@/lib/types";
 
 import { allowedBy, MUST_ASK_YES } from "./answers";
-import { mustAskEffects } from "./effects";
+import { historyEffects, mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { loadProtectedList, protectedEffects } from "./protected";
-import { readChangedFiles } from "./read";
+import { readChangedFiles, readHistory } from "./read";
 import { mergeYeses } from "./spent";
 import type { ReadGit } from "./read";
 
@@ -46,8 +46,15 @@ export async function mustAskOfChange(session: Pick<Session, "id" | "projectId">
   let effects: MustAskEffect[] | undefined;
   try {
     const files = change && (await readChangedFiles(git, change.from, change.to));
-    // A protected file asks too, in the same question (decision 0066).
-    effects = files && [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())];
+    if (files && change) {
+      const own = ownSecrets();
+      // A secret in a version a later commit changed again, or in a commit message, is published with the history too.
+      // What rf/integration or main holds already is not read again: `from` is on it.
+      const endIds = new Set(files.flatMap(({ after }) => (after?.id ? [after.id] : [])));
+      const history = await readHistory(git, change.from, change.to, endIds);
+      // A protected file asks too, in the same question (decision 0066).
+      effects = [...mustAskEffects(files, own), ...historyEffects(history, endIds, own, change), ...protectedEffects(files, await loadProtectedList())];
+    }
   } catch (error) {
     logger.error("could not check a change against the must-ask list", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
   }

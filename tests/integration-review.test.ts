@@ -51,7 +51,7 @@ import { ensureDeliveryRun } from "@/lib/workflows/delivery";
 import { updateRun } from "@/lib/workflows/store";
 import type { IntegrationDeps } from "@/lib/integration";
 import { autopilotActorUserId } from "@/lib/autonomy/policy-store";
-import { diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
+import { diffHardStopPaths, MAX_REVIEW_PASSES, reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import { openMustAsk } from "@/lib/must-ask/gate";
 import { isProtectedEffect } from "@/lib/must-ask/protected";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -2945,6 +2945,41 @@ describe("requests of several owners at a merge, with real git", () => {
     expect(tip()).toBe(before);
     expect(reasonsOf(id)).toEqual(["unanswered"]);
     expect(heldText(id)).toContain("Architect asked for a person: CARRIED-QUESTION");
+  });
+
+  // Point 7 of the review of batch 2: files read whole but too large for one look follow in further passes at the merge,
+  // as at finished work; only what does not fit even then holds the merge, in a true sentence.
+  const bigFiles = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`lib/auth/part-${index}.ts`, `${Array.from({ length: 300 }, (_, line) => `export const v${index}_${line} = "${"x".repeat(80)}";`).join("\n")}\n`]));
+  const countingBoth = (architect: Record<string, unknown>, security: Record<string, unknown>) => {
+    const prompts: string[] = [];
+    const { oneShot } = both(architect, security);
+    return { prompts, oneShot: async (input: ClaudeOneShotInput) => (prompts.push(input.prompt), oneShot(input)) };
+  };
+
+  it("shows the owners files too large for one look in further passes, and merges when each pass approves", async () => {
+    merge(undefined, bigFiles(3));
+    const owner = countingBoth(APPROVE, APPROVE);
+    expect(await run({ runner: checks().runner, owner })).toMatchObject([{ result: "merged" }]);
+    // Each file's last line reached the owner of lib/auth in some pass, and not all in the first.
+    for (const index of [0, 1, 2]) expect(owner.prompts.some((prompt) => prompt.includes(`v${index}_299 =`)), `part-${index}`).toBe(true);
+    expect(owner.prompts.filter((prompt) => [0, 1, 2].some((index) => prompt.includes(`v${index}_299 =`))).length).toBeGreaterThan(1);
+  });
+
+  it("says that files read whole but too large to show the owners even in further passes were not checked, not that the app could not read them", async () => {
+    const id = merge(undefined, bigFiles(MAX_REVIEW_PASSES + 3));
+    expect(await run({ runner: checks().runner, owner: both(APPROVE, APPROVE) })).toMatchObject([{ result: "held" }]);
+    expect(reasonsOf(id)).toContain("unshown");
+    expect(reasonsOf(id)).not.toContain("unread");
+    expect(heldText(id)).toContain("Part of this change did not fit in what the owners were shown, so no owner checked all of it.");
+    expect(heldText(id)).not.toContain("could not read");
+    expect(state(id).reviewRequests!.join("\n")).toContain("Part of the merge did not fit in what the owners were shown, so no owner checked it: lib/auth/part-");
+  });
+
+  it("still says a file that cannot be read beside files too large to show is one the app could not read", async () => {
+    const id = merge(undefined, { ...bigFiles(MAX_REVIEW_PASSES + 3), [AUTH]: "export const a = 2; // \u0000\n" });
+    expect(await run({ runner: checks().runner, owner: both(APPROVE, APPROVE) })).toMatchObject([{ result: "held" }]);
+    expect(reasonsOf(id)).toEqual(expect.arrayContaining(["unread", "unshown"]));
+    expect(heldText(id)).toContain(AUTH);
   });
 
   // Decision 0066: a person's yes to one owner's question does not stand in for another owner who could not look.
