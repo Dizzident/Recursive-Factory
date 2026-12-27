@@ -578,7 +578,7 @@ export interface ImprovementTask {
   designFirst?: boolean;
   /** For a slice task: the merged design record it builds part of, and the earlier slices the answer to a question let it go on without. */
   design?: { record: string; fromTaskId: string; slice: number; title: string; goOnWithout?: SkippedSlice[] };
-  /** For a design-first task whose design was accepted: the slice tasks created once it was merged, or why none were. */
+  /** For a design-first task whose design was accepted: the slice tasks created once it was merged, and in `problem` why none, or some, were not. */
   designSlices?: { taskIds: string[]; record?: string; problem?: string; at: string };
   /** When a waiting plan for this task made way for more urgent work. */
   gaveWayAt?: string;
