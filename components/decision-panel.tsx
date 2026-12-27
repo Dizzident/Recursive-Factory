@@ -10,6 +10,7 @@ import { describeRule } from "@/lib/autonomy/labels";
 import { shownAdvice } from "@/lib/autonomy/recommendation";
 import { whyPersonAccepts } from "@/lib/autonomy/who-accepted";
 import type { AttentionItem } from "@/lib/types";
+import { MERGED_BY_HAND } from "@/lib/autonomy/who-accepted";
 
 /** Groups decisions of a project that were batched together, newest batch first. */
 export function groupDecisionBatches(items: AttentionItem[]): Array<{ batchId: string; projectId: string; items: AttentionItem[] }> {
@@ -77,6 +78,12 @@ export function DecisionPanel({
                     </div>
                     <p className="mt-2 font-medium text-text">{item.decision?.question}</p>
                     <p className="mt-2 whitespace-pre-line text-muted">{item.detail.slice((item.decision?.question ?? "").length).trim()}</p>
+                    {item.decision?.details ? (
+                      <details className="mt-2 text-xs text-muted">
+                        <summary className="cursor-pointer uppercase tracking-wider hover:text-accent">Details (files, commits and sessions, for someone who reads code)</summary>
+                        <p className="mt-1 whitespace-pre-line">{item.decision.details}</p>
+                      </details>
+                    ) : null}
                     <p className="mt-2 text-[10px] uppercase tracking-wider text-muted">Asked because: {describeRule(item.decision?.ruleId ?? "")}</p>
                     <WaitsForPerson item={item} />
                     {/* Boxed, so text quoted above (agent or owner words) cannot pass for the app's advice. */}
@@ -85,7 +92,8 @@ export function DecisionPanel({
                       <p className="mt-1 whitespace-pre-line text-muted">{shownAdvice(item)}</p>
                     </div>
                     <div className="mt-3 space-y-2">
-                      {item.decision?.options.map((option) => {
+                      {/* "Already merged by hand", which older questions offered, is no longer taken (decision 0066). */}
+                      {item.decision?.options.filter((option) => !(item.decision!.action.type === "integration_review" && option.id === MERGED_BY_HAND)).map((option) => {
                         const refused = whyCannotAnswer(viewerId, item, option.id);
                         return refused ? (
                         <p key={option.id} className="text-xs text-warning">

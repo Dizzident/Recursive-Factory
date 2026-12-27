@@ -181,11 +181,14 @@ describe("finished work", () => {
     expect(result).toMatchObject({ action: "accepted" });
   });
 
-  it("asks about a protected file whatever the Quality Manager says", async () => {
+  // Its approval stands for no person: the protected file holds the merge for the person's own yes in the day's one
+  // question (decision 0066; "a protected file that takes effect when combined, which only the Quality Manager looks at",
+  // tests/gate-conformance/merge.scenarios.ts), and no owner settles it (tests/must-ask-settle.test.ts).
+  it("leaves a protected file to the person's yes in the day's question, whatever the Quality Manager says", async () => {
     keepOnly("quality-manager-owner");
-    const { session, result } = await finish(["screens/Dashboard.tsx"]);
-    expect(result).toMatchObject({ action: "asked" });
-    expect(getSessionById(session.id)?.status).not.toBe("completed");
+    const { result } = await finish(["screens/Dashboard.tsx"]);
+    expect(result).toMatchObject({ action: "accepted" });
+    expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toEqual([]);
   });
 
   it("never counts its approval as Security's", async () => {

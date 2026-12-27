@@ -54,14 +54,14 @@ let turns = 0;
 let commit = "a".repeat(40);
 
 /** The agent ends one more turn, and the owners answer. Both owners take lib/mock-db.ts. */
-async function round(sessionId: string, verdicts: Owners, options: { lastText?: string; files?: string[]; unreadable?: boolean; tests?: number; seen?: ClaudeOneShotInput[]; during?: () => Promise<unknown> } = {}) {
+async function round(sessionId: string, verdicts: Owners, options: { lastText?: string; files?: string[]; changedFiles?: string; unreadable?: boolean; tests?: number; seen?: ClaudeOneShotInput[]; during?: () => Promise<unknown> } = {}) {
   turns += 1;
   recordAgentTurn(sessionId, { state: "idle", subtype: "success", finished: true, endedAt: new Date(Date.UTC(2030, 0, 1, 0, 0, turns)).toISOString(), lastText: options.lastText ?? "Done." });
   const files = options.files ?? ["lib/mock-db.ts"];
   const change = async (): Promise<ChangeSet> => ({ files, diffs: shownDiffs(files), judged: { commit, tree: "c".repeat(40), from: "d".repeat(40) } });
   const verdict = ownerVerdicts(verdicts, options.seen);
   const oneShot = async (input: ClaudeOneShotInput) => (await options.during?.(), verdict(input));
-  const { runner } = fakeRunner({ commit, tests: options.tests });
+  const { runner } = fakeRunner({ commit, tests: options.tests, ...(options.changedFiles ? { changedFiles: options.changedFiles } : {}) });
   return evaluateFinishedSession(sessionId, {
     runner: async (input) => (options.unreadable && input.args.join(" ").includes("diff --name-only") ? { status: 1, stdout: "", stderr: "", timedOut: false } : runner(input)),
     hasScript: () => true,
@@ -69,6 +69,11 @@ async function round(sessionId: string, verdicts: Owners, options: { lastText?: 
     owner: { change, oneShot: oneShot as never, repoRoot: "/nonexistent" }
   });
 }
+
+/** Changed builder instructions that need a person: a reason to ask that no owner gives. Taken away again by `undefined`. */
+const RULES_FILE = "docs/architecture/builder-instructions.md";
+const instructionsNeedPerson = (sessionId: string, on = true) =>
+  patchSession(sessionId, { instructionCandidates: on ? [{ ownerId: "o", ownerName: "Security", path: RULES_FILE, commit: "a".repeat(40), needsPerson: true, reasons: [], lines: ["+ a rule"], createdAt: new Date().toISOString() } as never] : undefined });
 
 const asked = (result: Awaited<ReturnType<typeof round>>) => {
   if (result.action !== "asked") throw new Error(`expected a question, got ${result.action}`);
@@ -134,7 +139,7 @@ describe("a request together with a question for a person", () => {
   });
 
   it.each([
-    ["a protected file changed", { files: ["lib/autonomy/policy.ts", "lib/mock-db.ts"] }, "changes a protected file"],
+    ["a protected file changed", { files: ["lib/autonomy/policy.ts", "lib/mock-db.ts"] }, "This work changes something only you may allow"],
     ["the changed files cannot be told", { unreadable: true }, "could not read which files"]
   ])("asks at once when %s", async (_case, options, why) => {
     const session = executingSession();
@@ -488,8 +493,10 @@ describe("only an answer to a question that showed it settles it", () => {
 
   it("leaves an older question open that was asked for a reason the answered one did not give", async () => {
     const session = executingSession();
-    const older = asked(await round(session.id, APPROVED, { files: ["lib/autonomy/policy.ts"] }));
-    expect(older.decision!.action).toMatchObject({ otherReason: expect.stringContaining("changes a protected file"), points: [] });
+    instructionsNeedPerson(session.id);
+    const older = asked(await round(session.id, APPROVED, { changedFiles: `${RULES_FILE}\n` }));
+    expect(older.decision!.action).toMatchObject({ otherReason: expect.stringContaining("instructions planners and builders follow"), points: [] });
+    instructionsNeedPerson(session.id, false);
     const newer = asked(await round(session.id, { architect: () => escalate(), security: approve }));
     askedInOrder(older, newer);
     await accept(newer);
@@ -578,7 +585,9 @@ describe("only an answer to a question that showed it settles it", () => {
 
     it("stays open when it was asked for a reason the newer one does not give", async () => {
       const session = executingSession();
-      const older = asked(await round(session.id, APPROVED, { files: ["lib/autonomy/policy.ts"] }));
+      instructionsNeedPerson(session.id);
+      const older = asked(await round(session.id, APPROVED, { changedFiles: `${RULES_FILE}\n` }));
+      instructionsNeedPerson(session.id, false);
       next();
       asked(await round(session.id, OPEN));
       expect(status(older)).toBe("open");
@@ -665,14 +674,16 @@ describe("only an answer to a question that showed it settles it", () => {
   });
 
   it.each([
-    ["changes a protected file", ["lib/autonomy/policy.ts"], true],
-    ["changes none", ["lib/mock-db.ts"], false]
-  ])("says that accepting work whose merge was held does not combine it when it %s", async (_case, files, says) => {
+    ["changes a protected file", ["lib/autonomy/policy.ts"]],
+    ["changes none", ["lib/mock-db.ts"]]
+  ])("says that only a person accepts work whose merge was held, and that the owners look again, when it %s", async (_case, files) => {
     setPolicy("guided");
     const session = executingSession();
     const at = "2030-01-01T00:00:00.000Z";
     patchSession(session.id, { integrationState: { status: "changes_requested", attempts: 1, queuedAt: at, updatedAt: at, personMustAccept: true } });
-    expect(asked(await round(session.id, APPROVED, { files })).detail.includes("the app does not combine it even when you accept it")).toBe(says);
+    const { detail } = asked(await round(session.id, APPROVED, { files }));
+    expect(detail).toContain("so only a person can accept it now. If you accept it, the owners look at the combined result again before it is combined.");
+    expect(detail).not.toMatch(/by hand|rf\/integration/);
   });
 
   it("leaves a newer question open when an older one is answered", async () => {
@@ -1014,10 +1025,11 @@ describe("work that only a person may accept", () => {
     const kept = (sessionId: string) => carriedEscalations(sessionId).filter((entry) => entry.needsPerson && entry.text.includes(WORDS));
     const noteBy = (user: { id: string }, item: ReturnType<typeof asked>, optionId = "keep_going") => answerDecision({ itemId: item.id, user, optionId, text: "Go on." });
 
-    it.each<[string, Owners, { files?: string[] }, string]>([
+    it.each<[string, Owners, { files?: string[]; unreadable?: boolean }, string]>([
       ["alone", APPROVED, {}, "hard_stop:agent_requested"],
       ["beside an owner's question", { architect: () => ordinary(), security: approve }, {}, "hard_stop:agent_requested"],
-      ["under another hard stop", APPROVED, { files: ["lib/mock-db.ts", "lib/autonomy/policy.ts"] }, "hard_stop:policy_change"]
+      // No owner's area matched and the changed files cannot be read (a protected file asks in the day's question instead).
+      ["under another hard stop", APPROVED, { files: [], unreadable: true }, "hard_stop:policy_change"]
     ])("waits for a person after the operator's note when it came %s, although the agent does not repeat it", async (_name, verdicts, options, ruleId) => {
       const session = executingSession();
       const first = asked(await round(session.id, verdicts, { lastText: LAST, ...options }));

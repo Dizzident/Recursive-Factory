@@ -93,7 +93,7 @@ export function recordCarriedAcceptance(input: { projectId: string; sessionId: s
 }
 
 /** The owners settled a change to an approval rule without the project's owner. False when it is not on the list and in the activity record: then it asks. */
-export function recordSettledByOwners(input: { projectId: string; sessionId: string; where: "Finished work" | "Merge"; id: string; commit: string; changed: readonly string[]; said: ReadonlyArray<{ ownerName: string; verdicts: readonly PlaceVerdict[] }>; /** Of the effects settled, so that the door to main counts them too. */ fingerprints?: readonly string[] }): boolean {
+export function recordSettledByOwners(input: { projectId: string; sessionId: string; where: "Finished work" | "Merge"; id: string; commit: string; changed: readonly string[]; said: ReadonlyArray<{ ownerName: string; verdicts: readonly PlaceVerdict[] }>; /** Of the effects settled, so that the door to main counts them too. */ fingerprints?: readonly string[]; /** At the merge: its tree and the commit combined (lib/must-ask/spent.ts). */ merge?: { tree: string; combined: string } }): boolean {
   const { projectId, sessionId, where, id, commit } = input;
   const ruleId = "owners_settled_rule";
   const known = () => listAutopilotAudit(projectId, 5000).some((entry) => entry.ruleId === ruleId && entry.refs?.settled === id);
@@ -120,10 +120,10 @@ export function recordSettledByOwners(input: { projectId: string; sessionId: str
       recommendation: "Compare the named place before and after. If one lets something go on that was stopped before, have it reverted and tell the operator."
     });
     if (!listAttentionItems({ projectIds: [projectId], status: "open" }).some(({ title, detail }) => title.startsWith(`${name} on `) && detail.includes(entry))) return false;
-    // What they said and where, so that a later reader can hold the record to the rules of its own day (`answeredFingerprints`).
+    // What they said and where, so that a later reader can hold the record to the rules of its own day (`settled`, lib/must-ask/spent.ts).
     const verdicts = input.said.every(({ verdicts }) => verdicts.length > 0 && verdicts.every(({ verdict }) => verdict === "stricter")) ? "stricter" : "mixed";
     const places = [...new Set(input.said.flatMap(({ verdicts }) => verdicts.map(({ place }) => place)))].join(",");
-    recordAutopilotEvent({ projectId, ruleId, kind: "automatic", summary: `The owners settled a change to an approval rule in the ${where.toLowerCase()} of ${sessionId}`, outcome: entry.slice(2), refs: { sessionId, commit, settled: id, where, verdicts, places, ...(input.fingerprints?.length ? { fingerprints: input.fingerprints.join(",") } : {}) } });
+    recordAutopilotEvent({ projectId, ruleId, kind: "automatic", summary: `The owners settled a change to an approval rule in the ${where.toLowerCase()} of ${sessionId}`, outcome: entry.slice(2), refs: { sessionId, commit, settled: id, where, verdicts, places, ...(input.fingerprints?.length ? { fingerprints: input.fingerprints.join(",") } : {}), ...(input.merge ?? {}) } });
     return known();
   } catch (error) {
     logger.error("could not list a change the owners settled", { projectId, sessionId, error: serializeError(error) });

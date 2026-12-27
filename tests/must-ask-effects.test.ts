@@ -4,6 +4,8 @@ import { describe, expect, it } from "vitest";
 import { mustAskEffects } from "@/lib/must-ask/effects";
 import type { ChangedFile } from "@/lib/must-ask/effects";
 
+import { codeWordsIn } from "./plain-words";
+
 type Contents = Record<string, string | undefined>;
 
 const file = (path: string, before: string | undefined, after: string | undefined, mode = "100644"): ChangedFile => ({
@@ -473,6 +475,18 @@ const QUIET: Row[] = [
 describe("a change with an effect on the must-ask list", () => {
   it.each(ASKS)("asks about %s", (_name, path, before, after, expected) => {
     expect(of(path, before, after)).toEqual(expect.arrayContaining(expected));
+  });
+});
+
+// Decision 0066: the person who answers does not program. Files and names in the code are in `detail`, for the details.
+describe("what a person is told", () => {
+  it.each(ASKS)("names no file, name in the code or commit for %s", (_name, path, before, after) => {
+    for (const { what } of mustAskEffects([file(path, before, after)])) expect(codeWordsIn(what), what).toEqual([]);
+  });
+
+  it("keeps the names for the details", () => {
+    const [effect] = mustAskEffects([file("lib/autonomy/guards.ts", "export const DAILY_CAP_USD = 20;\n", "export const DAILY_CAP_USD = 2000;\n")]);
+    expect(effect).toMatchObject({ what: "A spending limit would go from $20 to $2000.", detail: "DAILY_CAP_USD", path: "lib/autonomy/guards.ts" });
   });
 });
 

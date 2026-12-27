@@ -12,6 +12,7 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { recordFailure } from "@/lib/autonomy/guards";
 import { runIntegration } from "@/lib/integration";
+import { isHoldReason } from "@/lib/must-ask/hold-reasons";
 import { mayGoToMain, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import { deletePlaybook, getSessionById, integrationHeadKey, listAttentionItems, patchSession, recordAgentTurn, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
@@ -67,7 +68,8 @@ async function beyond(sessionId: string, owners: FakeOwners, gitFails?: string):
     // Held for the owner's yes: asked in the day's one question, and the merge waits for it.
     await raiseMainDoorQuestions(new Date(), { mode: "real" });
     const [daily] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "record_only");
-    if (daily) return { outcome: "held at merge", rule: daily.decision!.ruleId, text: daily.detail };
+    // The rule of the must-ask list only where the hold has something on it (decision 0066, "One place for a held merge").
+    if (daily) return { outcome: "held at merge", rule: state.mustAskHeld.effects.some((effect) => !isHoldReason(effect)) ? daily.decision!.ruleId : undefined, text: daily.detail };
   }
   const [question] = listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision?.action.type === "integration_review");
   if (state?.status === "awaiting_review" && question) return { outcome: "held at merge", rule: question.decision!.mustAsk?.length ? question.decision!.ruleId : undefined, text: question.detail };

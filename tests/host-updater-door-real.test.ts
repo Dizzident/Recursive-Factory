@@ -36,7 +36,7 @@ function work(files: Files, byApp = true): string {
   git(repo, "update-ref", "refs/heads/rf/integration", made);
   if (byApp) {
     const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
-    patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: made } });
+    patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: made, mergeMadeByApp: true } });
   }
   return made;
 }
@@ -102,7 +102,7 @@ describe.skipIf(process.getuid?.() === 0)("the updater and the real door to main
     const [run] = doorRuns();
     expect(run.status).toBe(2);
     expect(run.stdout.split("\n")[0]).toBe(`DOOR-WAITS ${tip}`);
-    expect(run.stdout).toMatch(/Waits for the owner's yes: .*DAILY_CAP_USD/);
+    expect(run.stdout).toMatch(/Waits for the owner's yes: A spending limit would go from \$20 to \$2000/);
     expect(logText()).toContain("the door to main holds");
     expect(docker().ups ?? []).toEqual([]);
     expect(deployedRecord().split(" ")[0]).toBe(deployedSha);

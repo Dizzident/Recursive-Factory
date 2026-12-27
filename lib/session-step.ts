@@ -5,7 +5,7 @@
  */
 import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { findDecisionByKey, getAttentionItem } from "@/lib/mock-db";
+import { findDecisionByKey, getAttentionItem, listAttentionItems } from "@/lib/mock-db";
 import { oneLine } from "@/lib/playbooks/text";
 import { END_STEP_SENTENCES, shownEndReason } from "@/lib/session-status";
 import type { AttentionItem, Session } from "@/lib/types";
@@ -29,6 +29,12 @@ function questionState(item: AttentionItem | undefined, projectId: string): Ques
 function heldMergeQuestion(session: Session): Question {
   const state = session.integrationState;
   if (state?.status !== "awaiting_review" || !state.heldTree) return "none";
+  // Held for the day's one question (decision 0066): the question that shows this very merge.
+  if (state.mustAskHeld?.tree === state.heldTree) {
+    const shown = listAttentionItems({ projectIds: [session.projectId] }).filter(({ decision }) => decision?.action.type === "record_only" && decision.action.topic === "main_door" && (decision.action.groups ?? []).some(({ held }) => held?.sessionId === session.id && held.tree === state.heldTree));
+    if (shown.some(({ status }) => status === "open")) return "open";
+    if (shown.length) return "closed";
+  }
   const key = `integration_review:${session.id}:${state.heldTree}`;
   let found: Question = "none";
   for (let round = 0; ; round += 1) {

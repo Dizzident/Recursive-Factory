@@ -237,7 +237,9 @@ describe("owner review gate on finished work", () => {
     expect(listAttentionItems({ status: "open" })[0].detail).toContain("could not review");
   });
 
-  it("still asks the user for a hard stop (host safety list), carrying the owner's approval summary", async () => {
+  // The host safety list is a protected file: its merge waits for the person's own yes in the day's one question
+  // (decision 0066, tests/gate-conformance/finished.scenarios.ts), not for a question about the finished work.
+  it("asks nobody about the host safety list when the owners approve the finished work", async () => {
     owners();
     const session = executingSession();
     const result = await evaluateFinishedSession(session.id, {
@@ -245,10 +247,8 @@ describe("owner review gate on finished work", () => {
       hasScript,
       owner: { change: change(["docs/security/host-safety-list.md"], { "docs/security/host-safety-list.md": "+- `mkfs`" }), oneShot: verdictsBy({ Security: { ...approveClearing("docs/security/host-safety-list.md"), summary: "Adds an entry; stricter." } }) }
     });
-    expect(result.action).toBe("asked");
-    const [decision] = listAttentionItems({ status: "open" });
-    expect(decision.decision?.ruleId).toBe("hard_stop:policy_change");
-    expect(decision.detail).toContain("Adds an entry; stricter.");
+    expect(result.action).toBe("accepted");
+    expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toEqual([]);
   });
 
   it("escalates a change that weakens a security policy even if the owner approves, and lets tightening through", async () => {
@@ -272,14 +272,15 @@ describe("owner review gate on finished work", () => {
     });
     expect(ok.action).toBe("accepted");
 
-    // The security policy itself is a protected file: even a tightening asks.
+    // The security policy itself is a protected file: even a tightening needs the person's own yes, which is asked in the
+    // day's one question before its merge (decision 0066), not here.
     const policy = executingSession();
-    const asked = await evaluateFinishedSession(policy.id, {
+    const tightened = await evaluateFinishedSession(policy.id, {
       runner: fakeRunner().runner,
       hasScript,
       owner: { change: change([file], { [file]: "+Agents must never print environment variables." }), oneShot: verdictsBy({ Security: approveClearing(file) }) }
     });
-    expect(asked.action).toBe("asked");
+    expect(tightened.action).toBe("accepted");
   });
 });
 

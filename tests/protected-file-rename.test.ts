@@ -11,6 +11,8 @@ import { evaluateFinishedSession, type CheckoutRunner } from "@/lib/autonomy/fin
 import { listAttentionItems, listPlaybooks, patchSession } from "@/lib/mock-db";
 import { diffHardStopPaths, readSessionChange, type GitRunner } from "@/lib/playbooks/owner-review";
 import { isOwnerPlaybook } from "@/lib/playbooks/ownership";
+import { protectedEffects } from "@/lib/must-ask/protected";
+import { readChangedFiles } from "@/lib/must-ask/read";
 import { PROJECT, executingSession } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
 
@@ -93,14 +95,14 @@ describe("finished work", () => {
     return evaluateFinishedSession(session.id, { runner, hasScript: () => true });
   }
 
-  it.each(PROTECTED)("asks a person when %s is renamed", async (from, to) => {
+  // Finished work asks nobody about a protected file any more: the merge and the door read the change and ask the person
+  // in the day's one question (decision 0066). Their reader still sees the old path of a renamed file.
+  it.each(PROTECTED)("finds %s renamed for the day's question, also with rename detection on", async (from, to) => {
     const result = await finish(from, to);
-    expect(result.action).toBe("asked");
-    const items = listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision");
-    expect(items).toHaveLength(1);
-    expect(items[0]).toMatchObject({ decision: { ruleId: "hard_stop:policy_change" } });
-    // Not the question about an unreadable file list, which has the same rule.
-    expect(items[0].detail).toContain("This work changes a protected file");
+    expect(result.action).toBe("accepted");
+    expect(listAttentionItems({ status: "open" }).filter((item) => item.kind === "decision")).toEqual([]);
+    const files = await readChangedFiles(async (args) => realGit(args), base, git("rev-parse", "HEAD"));
+    expect(protectedEffects(files!, diffHardStopPaths).map(({ key }) => key)).toEqual([`protected:${from}`]);
   });
 
   it("accepts a rename of an unprotected file", async () => {

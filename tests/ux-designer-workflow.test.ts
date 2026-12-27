@@ -8,6 +8,8 @@ import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getDb } from "@/lib/db/connection";
 import { CURRENT_DATA_SCHEMA_VERSION, createDocumentationTask, createImprovementTaskFromPlaybook, deletePlaybook, getDataSchemaVersionForTests, getSessionById, listAttentionItems, listPlaybooks, runDataUpgrades } from "@/lib/mock-db";
+import { protectedEffects } from "@/lib/must-ask/protected";
+import { takesEffectAtMerge } from "@/lib/must-ask/when";
 import { diffHardStopPaths, ownersForPlan } from "@/lib/playbooks/owner-review";
 import type { ChangeSet } from "@/lib/playbooks/owner-review";
 import { deliveryRunsFor } from "@/lib/workflows/delivery";
@@ -193,12 +195,23 @@ describe("mockups always need a person", () => {
     expect(diffHardStopPaths(["app/screens/a.tsx", "screenshots/a.png", "docs/screens.md"])).toEqual([]);
   });
 
-  it("asks about finished work that changes one, although every owner approves", async () => {
+  // Asked in the day's one question instead, before the merge: a mockup takes effect for every later session once it is
+  // combined (decision 0066). The gate conformance tests run that merge with real git.
+  it("holds the merge of finished work that changes one for the person's yes, although every owner approves", async () => {
     installOwners();
-    const { session, result } = await finish(["screens/Dashboard.tsx"]);
-    expect(result).toMatchObject({ action: "asked" });
-    expect(getSessionById(session.id)?.status).not.toBe("completed");
-    expect(listAttentionItems({ status: "open" })[0].detail).toContain("screens/**");
+    const { result } = await finish(["screens/Dashboard.tsx"]);
+    expect(result).toMatchObject({ action: "accepted" });
+    const [effect] = protectedEffects([{ path: "screens/Dashboard.tsx", after: { mode: "100644", id: "a".repeat(40) } }], diffHardStopPaths);
+    expect(effect).toMatchObject({ item: "rules", key: "protected:screens/Dashboard.tsx" });
+    expect(takesEffectAtMerge(effect)).toBe(true);
+  });
+
+  // Every name `isMockupPath` takes for a mockup is held at the merge too, a file named just "screens" included.
+  it("holds a change to every path counted as a mockup at the merge, not only those under screens/", () => {
+    const paths = ["screens/Dashboard.tsx", "./screens/a.tsx", '"screens/\\303\\251.png"', "screens", "screens/images/a.png", "SCREENS"];
+    for (const path of paths) expect(diffHardStopPaths([path]), path).toEqual([path]);
+    for (const path of paths) expect(takesEffectAtMerge({ path, key: `protected:${path}` }), path).toBe(true);
+    for (const path of ["screenshots", "screens.md", "app/screens"]) expect(takesEffectAtMerge({ path, key: `protected:${path}` }), path).toBe(false);
   });
 });
 

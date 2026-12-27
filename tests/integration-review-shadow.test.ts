@@ -451,9 +451,9 @@ describe("what stands against reuse, the owners asked all the same", () => {
     await expectAsked({ id, before: git(shared(), "rev-parse", "HEAD") }, [REASON.notApproved]);
   });
 
-  it("a protected file a person accepted, on a moved base: still held", async () => {
+  it("a protected file a person accepted, on a moved base: the owners are asked; the file waits before main, not here (decision 0066)", async () => {
     const trial = reviewed({ personAccepted: true }, undefined, { [PROTECTED]: "export const t = 2;\n" });
-    await expectAsked(trial, [REASON.protectedFile], "hold");
+    await expectAsked(trial, [REASON.protectedFile], "pass");
   });
 
   it("a name git quotes: held as today, without the owners or a line", async () => {

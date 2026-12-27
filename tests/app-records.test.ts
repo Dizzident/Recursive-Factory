@@ -1175,7 +1175,8 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-undo", files: [], culprits: [merge], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
     await runWithMain(repo);
   };
-  const takenOut = (id: string) => `Work taken out of rf/integration: ${id}`;
+  /** The app's notice of its undo, which names whose work it was. */
+  const undoneNotice = (id: string) => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.title === "A change you said no to was taken out" && item.detail.includes(`session ${id}`));
   const heldFor = (id: string, tree: string) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "awaiting_review", heldTree: tree } });
 
   it("saves the try's own id with the move, also when the session's stored id changed during the checks, and finishes nothing then", async () => {
@@ -1223,7 +1224,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(git(repo, "rev-parse", `${undone}^`)).toBe(saved.target);
     expect(await door(repo, undone)).toMatchObject({ allowed: true, reasons: [] });
     // Named as the session's work in the app's notice of the undo.
-    expect(notices(takenOut(id))).toHaveLength(1);
+    expect(undoneNotice(id)).toHaveLength(1);
   });
 
   it("lets main go on after a merge override was planted at the moment the move is kept", async () => {
@@ -1264,7 +1265,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(git(repo, "rev-parse", `${first}^`)).toBe(saved.target);
     expect(await door(repo, first)).toMatchObject({ allowed: true, reasons: [] });
     expect(git(repo, "ls-tree", "--name-only", first, "a.txt")).toBe("");
-    expect(notices(takenOut(id))).toHaveLength(1);
+    expect(undoneNotice(id)).toHaveLength(1);
     // Undone there: not asked again while the undo stands after it.
     await runWithMain(repo);
     expect(tip(repo)).toBe(first);

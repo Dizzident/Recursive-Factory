@@ -230,6 +230,26 @@ export interface PriorWorkReference {
   excerpt: string;
 }
 
+/** One owner's verdict on a commit, as stored for the day's question (`SessionReviewRecord.ownerViews`). */
+export interface OwnerView {
+  ownerName: string;
+  decision: "approve" | "request_changes" | "escalate" | "unavailable";
+  /** The Security owner's view. */
+  security?: true;
+  /** Its summary of the change, redacted, at most OWNER_VIEW_CHARS characters. */
+  summary: string;
+  /** Why it did not approve, redacted and as short: its first request, or its recommendation. */
+  reason?: string;
+  /** The files it looked at. */
+  files?: string[];
+  /** It judged another commit than this one, or which one could not be told: it did not look at this version. */
+  otherCommit?: true;
+  /** It was not shown all of the files in its area. */
+  notAllShown?: true;
+  /** It said a protection gets weaker, or could not tell: a security document weakened, or a loosening the work did not name. */
+  weakens?: true;
+}
+
 /** The commit a finished-work review judged: its tree, and the commit the diff was measured from. */
 export interface JudgedChange {
   commit: string;
@@ -252,6 +272,11 @@ export interface SessionReviewRecord extends JudgedChange {
   method?: number;
   /** The owners that approved exactly this commit and saw all of it, also where another owner did not approve. */
   approvedBy?: string[];
+  /**
+   * What each owner that judged exactly this commit said, for the day's question (decision 0066): model output about an
+   * agent's work, redacted and cut short when stored, shown only as a quotation. Absent in records of older code.
+   */
+  ownerViews?: OwnerView[];
   /**
    * A person answered "accept" on the finished-work decision while the branch was still at `commit`. Older records say so
    * for any account: read it through `acceptedBy` (lib/autonomy/who-accepted.ts).
@@ -299,6 +324,18 @@ export interface CarriedEscalation {
 /** One thing an owner said that is not an approval, as a question shows it. */
 export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "calledOrdinary">;
 
+/** What the owners said about exactly one merge: the commit combined (its second parent) and the merge's tree (decision 0066). */
+export interface MergeOwners {
+  commit: string;
+  tree: string;
+  /**
+   * One of three, never two at once: every owner asked approved exactly this and saw all of it; their review ran and not
+   * all of them approved; or it could not run (budget, login, an error). Only "approved" lets their review be reused.
+   */
+  verdict: "approved" | "not_approved" | "not_run";
+  views: OwnerView[];
+}
+
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
   /** What the owners' integration review last asked for (redacted); later reviews are shown it, until the merge. */
@@ -317,16 +354,30 @@ export interface IntegrationState {
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
   /**
-   * `awaiting_review`: what on the owner's must-ask list would take effect at this merge, with no person's yes. Asked in the
-   * day's one question about work that waits (lib/must-ask/main-door.ts, decision 0062); the merge waits for that answer.
-   * Counts only while `tree` is `heldTree`: a later hold of another kind leaves it behind.
+   * `awaiting_review`: what on the owner's must-ask list would take effect at this merge, with no person's yes, and every
+   * other reason the merge is held for a person (`holdReason`, lib/must-ask/hold-reasons.ts). Asked in the day's one
+   * question about work that waits (lib/must-ask/main-door.ts, decision 0062); the merge waits for that answer.
+   * Counts only while `tree` is `heldTree`: a later hold of another kind leaves it behind. `commit`: the commit combined
+   * (the merge's second parent, absent in holds of older code); a yes counts for exactly this commit and tree, once
+   * (lib/must-ask/spent.ts), and the hold is cleared when the work is merged. `owners`: their review of exactly this.
    */
-  mustAskHeld?: { tree: string; effects: MustAskEffect[] };
+  mustAskHeld?: { tree: string; effects: MustAskEffect[]; commit?: string; owners?: MergeOwners };
+  /**
+   * When the work was first held for the person (`first`, kept until it is merged, whatever its commit), and when its
+   * present commit was first held (`since`): the owners' two days count from that, whatever the merge result does.
+   */
+  heldSince?: { first: string; commit: string; since: string };
   /**
    * The id of the session's current try at being combined, new each time it starts merging; saved with the move of
    * rf/integration it leads to (lib/integration.ts, `MergeIntent`), so that a stop is finished only for that very try.
    */
   attemptId?: string;
+  /** Held because the app could not check everything about the merge: failures in a row, and whether the person was told. */
+  unchecked?: { failures: number; noticed?: true };
+  /** Old-format questions about this session's hold that were queued again once, ever (`requeueOldHolds`, lib/integration.ts). */
+  requeuedQuestions?: string[];
+  /** `merged`: what the owners said about exactly the merge that was made, for the day's question (decision 0066). */
+  mergeOwners?: MergeOwners;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;
   /** A person retried the integration after an escalation: later hand-backs are held to the spend budget. */
@@ -1260,7 +1311,7 @@ export type DecisionAction =
    */
   | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true; /** The agent itself asked for a person, in `otherReason`: only a person's answer settles that. */ agentAsked?: true; /** Its request, whole and redacted: settled only when the question's text shows it. */ request?: string }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
-  | { type: "integration_review"; sessionId: string; tree: string; /** Nothing was left to combine: the branch's commit, and the rf/integration commit that has it. Only then a person can state that it was merged by hand. */ present?: { commit: string; integration: string } }
+  | { type: "integration_review"; sessionId: string; tree: string; /** Nothing was left to combine: the branch's commit, and the rf/integration commit that has it. Only then a person can state that it was merged by hand. */ present?: { commit: string; integration: string }; /** Asked since 2026-12-27 only where no yes could let the merge in (the app cannot tell whether the work is in already); every other held merge is asked in the day's one question (decision 0066). */ noYes?: true }
   /** `request`: the agent's own request for a person, whole and redacted; absent for a plain question. */
   | { type: "agent_question"; sessionId: string; request?: string }
   | { type: "resume_session"; sessionId: string }
@@ -1281,6 +1332,8 @@ export type DecisionAction =
       topic: "main_door";
       main: string;
       tip: string;
+      /** The commit it judged from: `main`, or the newest commit the door already lets go there; absent in questions of older code (then `main`). */
+      from?: string;
       /** The UTC day it was asked for, YYYY-MM-DD; absent in questions of older code. Once one of a day is answered, the rest waits for the next day's. */
       day?: string;
       /** Of all groups together. */
@@ -1292,7 +1345,8 @@ export type DecisionAction =
         culprits: string[];
         fingerprints: string[];
         /** A merge that waits for this answer, not combined yet: "undo-<n>" keeps it out, any other answer that allows it lets it be combined. */
-        held?: { sessionId: string; tree: string };
+        /** `commit`: the commit that would be combined, as the hold stored it; absent in questions of older code, whose yes then counts for nothing. */
+        held?: { sessionId: string; tree: string; commit?: string };
       }>;
     }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */
@@ -1347,6 +1401,8 @@ export interface DecisionRecord {
   ownersAllApproved?: boolean;
   /** What on the owner's must-ask list the work would do (lib/must-ask); only a person's yes lets it happen. */
   mustAsk?: MustAskEffect[];
+  /** For whoever reads code: files, commits, sessions. Shown folded away; the question itself says what a person needs. */
+  details?: string;
   answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; /** Set by the store from the account, never by the caller; absent on answers from before it was recorded. */ answeredByKind?: ActorKind; answeredAt: string; outcome?: string };
 }
 

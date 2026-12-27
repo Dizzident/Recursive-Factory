@@ -26,6 +26,7 @@ import { fastForwardMain, inspectMainMove } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { INTEGRATION_BRANCH, isCommitId } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
+import { noteOver } from "@/lib/notices/store";
 import {
   createAttentionItem,
   getGithubAuthorization,
@@ -333,6 +334,10 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     outcome: `${sessionIds.length ? `Work of ${sessionIds.length} session${sessionIds.length === 1 ? "" : "s"} (${sessionIds.join(", ")})` : "Finished work"}; it passed the app's checks, the tests on GitHub and the check for questions only you decide. The live app is updated from the main branch.`,
     refs: { commit: target }
   });
+  // What the move's notices said is over once finished work went to the main branch: nobody needs to act on them now.
+  for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
+    if (item.key === "main-move/refused" || item.key === "main-move/door-unavailable") noteOver(item.id, "Finished work went to the main branch again.", new Date(now), true);
+  }
   return finish(projectId, attempt, { state: "moved", from: defaultTip, to: target }, now);
 }
 

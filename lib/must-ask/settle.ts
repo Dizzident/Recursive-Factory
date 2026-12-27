@@ -19,6 +19,7 @@ import { ownSecrets } from "./gate";
 import type { MustAskEffect } from "./effects";
 import { readChangedFiles } from "./read";
 import type { ReadGit } from "./read";
+import { isProtectedEffect } from "./when";
 
 const logger = getLogger("must-ask.settle");
 
@@ -156,13 +157,17 @@ export function settledByOwners(question: SettleQuestion | undefined, owners: Re
 }
 
 /** What still needs the project's owner after the owners answered: nothing when they settled it and that is on the daily list. */
-export function leftForOwner(input: { session: Pick<Session, "id" | "projectId">; mustAsk: MustAskEffect[]; question: SettleQuestion | undefined; owners: ReadonlyArray<{ id: string; security: boolean }>; decisions: readonly OwnerSaid[]; where: "Finished work" | "Merge"; switches?: SettleSwitches }): MustAskEffect[] {
-  const { session, mustAsk, question, owners, decisions, where } = input;
+export function leftForOwner(input: { session: Pick<Session, "id" | "projectId">; mustAsk: MustAskEffect[]; question: SettleQuestion | undefined; owners: ReadonlyArray<{ id: string; security: boolean }>; decisions: readonly OwnerSaid[]; where: "Finished work" | "Merge"; /** At the merge: its tree and the commit combined, without which the settlement counts for nothing (spent.ts). */ merge?: { tree: string; combined: string }; switches?: SettleSwitches }): MustAskEffect[] {
+  const { session, question, owners, decisions, where } = input;
   const switches = input.switches ?? SWITCHES;
-  if (!mustAsk.length || !settledByOwners(question, owners, decisions, switches)) return mustAsk;
+  // A change to a protected file is never the owners' to settle (decision 0066): it stays for the person whatever they say,
+  // and what they may settle beside it is settled on its own.
+  const kept = input.mustAsk.filter(isProtectedEffect);
+  const mustAsk = input.mustAsk.filter((effect) => !isProtectedEffect(effect));
+  if (!mustAsk.length || !settledByOwners(question, owners, decisions, switches)) return input.mustAsk;
   // Only what the owners were asked about: whatever else was found asks, and then all of it does.
   const askedAbout = (effect: MustAskEffect) => (effect.settle?.length ? effect.settle.every((place) => question!.places.includes(place)) : switches.noEffect && mayBeNoEffect(effect) && question!.places.includes(`${NO_EFFECT_ENTRY}${effect.key}`));
-  if (!mustAsk.every(askedAbout)) return mustAsk;
+  if (!mustAsk.every(askedAbout)) return input.mustAsk;
   const listed = recordSettledByOwners({
     projectId: session.projectId,
     sessionId: session.id,
@@ -171,8 +176,9 @@ export function leftForOwner(input: { session: Pick<Session, "id" | "projectId">
     commit: question!.commit,
     changed: [...new Set(mustAsk.map(({ what }) => what))],
     said: decisions.map(({ ownerName, settling }) => ({ ownerName, verdicts: settling!.verdicts.filter(({ place }) => question!.places.includes(place)) })),
-    fingerprints: mustAsk.map(({ fingerprint }) => fingerprint)
+    fingerprints: mustAsk.map(({ fingerprint }) => fingerprint),
+    ...(input.merge ? { merge: input.merge } : {})
   });
   logger.info("the owners settled a change to an approval rule", { projectId: session.projectId, sessionId: session.id, places: question!.places, listed });
-  return listed ? [] : mustAsk;
+  return listed ? kept : input.mustAsk;
 }

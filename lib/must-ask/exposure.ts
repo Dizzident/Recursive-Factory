@@ -5,6 +5,8 @@ import type { Setting } from "./yaml";
 export interface Exposure {
   about: string;
   what: string;
+  /** Which containers, ports or networks, for the details only. */
+  detail?: string;
   /** What is newly allowed. */
   state: string;
 }
@@ -113,8 +115,8 @@ export function exposureWidened(before: readonly Setting[], after: readonly Sett
   // new as a whole there is nothing it could come close to.
   const closer = neighbours.filter((entry) => !entry.includes(" with ") || before.length > 0);
   return [
-    ...(ports.length ? [{ about: "ports", what: `The app would be reachable from more places: ${ports.map(([key, port]) => `${key.split(":")[0]} port ${port.container} from ${port.reach === 1 ? "your private network" : "every network the server is on"}`).join(", ")}.`, state: ports.map(([key, port]) => `${key} ${port.written}`).sort().join("\n") }] : []),
-    ...(closer.length ? [{ about: "networks", what: `More programs could reach the app's containers over the network (${closer.join(", ")}).`, state: closer.sort().join("\n") }] : []),
-    ...(rights.length ? [{ about: "rights", what: `A container would get more access to the server itself (${rights.map((entry) => entry.slice(0, 80)).join(", ")}).`, state: rights.sort().join("\n") }] : [])
+    ...(ports.length ? [{ about: "ports", what: `The app would be reachable from more places: from ${ports.some(([, port]) => port.reach !== 1) ? "every network the server is on" : "your private network"}.`, detail: ports.map(([key, port]) => `${key.split(":")[0]} port ${port.container} from ${port.reach === 1 ? "your private network" : "every network the server is on"}`).join(", "), state: ports.map(([key, port]) => `${key} ${port.written}`).sort().join("\n") }] : []),
+    ...(closer.length ? [{ about: "networks", what: "More programs could reach the app's containers over the network.", detail: closer.join(", "), state: closer.sort().join("\n") }] : []),
+    ...(rights.length ? [{ about: "rights", what: "A container would get more access to the server itself.", detail: rights.map((entry) => entry.slice(0, 80)).join(", "), state: rights.sort().join("\n") }] : [])
   ];
 }

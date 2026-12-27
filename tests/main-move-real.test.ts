@@ -22,11 +22,13 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
   };
 });
 
+import { answerDecision } from "@/lib/autonomy/decisions";
 import { applyPolicyChange } from "@/lib/autonomy/policy-store";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { MAIN_MOVE_INTERVAL_MS, moveMainIfReady } from "@/lib/auto-update/main-move";
 import type { MainMoveDeps } from "@/lib/auto-update/main-move";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
+import { raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
 import { enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration } from "@/lib/integration";
 import {
   createSession,
@@ -61,12 +63,12 @@ let ciPassed: Set<string>;
 let bundle: ReturnType<typeof buildAgentHostBundle>;
 
 /** A shared checkout whose default branch is on GitHub; "records": the project keeps the app's log, "none": no log at all. */
-function setupRepo(layout: "records" | "none") {
+function setupRepo(layout: "records" | "none", extra: Record<string, string> = {}) {
   const repo = shared();
   mkdirSync(repo, { recursive: true });
   writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
   git(repo, "init", "-q", "-b", defaultBranch(), repo);
-  const files: Record<string, string> = { "shared.txt": "line 1\n", "package.json": JSON.stringify({ scripts: { typecheck: "x", test: "y" } }) };
+  const files: Record<string, string> = { "shared.txt": "line 1\n", "package.json": JSON.stringify({ scripts: { typecheck: "x", test: "y" } }), ...extra };
   if (layout === "records") {
     files[FROZEN_CHANGE_LOG] = "# Security change log\n\n- 2026-12-01, s-1: an older line; kept.\n";
     files[APP_LOG] = LOG_PRELUDE;
@@ -84,13 +86,14 @@ function setupRepo(layout: "records" | "none") {
 }
 
 /** A session branch from rf/integration (or the default branch) with one commit, accepted and queued for the merge. */
-function acceptedWork(name: string, file: string) {
+function acceptedWork(name: string, file: string, content = `${name}\n`) {
   const repo = shared();
   const start = git(repo, "branch", "--list", "rf/integration") ? "rf/integration" : defaultBranch();
   const dir = makePassableTempDir("rf-main-move-wt-");
   rmSync(dir, { recursive: true, force: true });
   git(repo, "worktree", "add", "-q", "-b", name, dir, start);
-  writeFileSync(join(dir, file), `${name}\n`);
+  mkdirSync(dirname(join(dir, file)), { recursive: true });
+  writeFileSync(join(dir, file), content);
   git(dir, "add", "-A");
   git(dir, "commit", "-q", "-m", `work on ${name}`);
   git(repo, "worktree", "remove", "--force", dir);
@@ -214,6 +217,53 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     ciPassed.add(heldRecords);
     expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: first, to: heldRecords });
     expect(updaterDoor(first, heldRecords)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${heldRecords}\n` });
+  }, 240_000);
+
+  /** A merges cleanly; B raises a spending limit nobody allowed, which waits before main for a person's yes. */
+  async function cleanThenWaiting() {
+    const CAPS = "lib/autonomy/guards.ts";
+    const base = (setupRepo("records", { [CAPS]: "export const DAILY_CAP_USD = 20;\n" }), githubMain());
+    const a = acceptedWork("rf/session-a", "a.txt");
+    await merge();
+    const first = recordsCommitOn(getSessionById(a)!.integrationState!.mergedCommit!);
+    ciPassed.add(first);
+    const b = acceptedWork("rf/session-b", CAPS, "export const DAILY_CAP_USD = 2000;\n");
+    expect(await merge()).toEqual([{ sessionId: b, result: "merged" }]);
+    const waiting = recordsCommitOn(getSessionById(b)!.integrationState!.mergedCommit!);
+    ciPassed.add(waiting);
+    return { base, first, waiting };
+  }
+  const moveNotices = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.key?.startsWith("main-move/"));
+  const doorQuestions = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.decision?.action.type === "record_only" && item.decision.action.topic === "main_door");
+  const ownerAllows = async () => expect((await answerDecision({ itemId: doorQuestions()[0]!.id, user: { id: "u-admin" }, optionId: "allow" })).ok).toBe(true);
+
+  it("moves main to the last allowed commit before waiting work, then waits silently while the person's question is open, and goes on after the yes", async () => {
+    const { base, first, waiting } = await cleanThenWaiting();
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: first });
+    expect(updaterDoor(first, waiting)).toMatchObject({ status: 2, stdout: expect.stringMatching(new RegExp(`^DOOR-WAITS ${waiting}\n[^]*spending limit would go from \\$20 to \\$2000`)) });
+    await raiseMainDoorQuestions(new Date(NOW), { mode: "real" });
+    expect(doorQuestions()).toHaveLength(1);
+    // The day's question already tells the person; the move adds no notice of its own.
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "the waiting work needs your answer to the daily question about it first" });
+    expect(githubMain()).toBe(first);
+    expect(moveNotices()).toEqual([]);
+    await ownerAllows();
+    expect(await moveMainIfReady(PROJECT, deps(2))).toEqual({ state: "moved", from: first, to: waiting });
+    expect(updaterDoor(base, waiting)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${waiting}\n` });
+  }, 240_000);
+
+  it("moves nothing at all while the person's question is open, even what the door allows, says what to do, and closes that notice after the move", async () => {
+    // Stricter than the door: the guard for open must-ask questions (MAIN_MOVE_GUARDS) stops every move while one is open.
+    const { base, first, waiting } = await cleanThenWaiting();
+    await raiseMainDoorQuestions(new Date(NOW), { mode: "real" });
+    expect(await moveMainIfReady(PROJECT, deps())).toMatchObject({ state: "refused", reason: expect.stringContaining("only a person can answer it") });
+    expect(githubMain()).toBe(base);
+    expect(moveNotices()).toEqual([expect.objectContaining({ title: "Finished work did not go to the main branch", recommendation: expect.stringContaining("Answer the open question on the Dashboard") })]);
+    expect(`${moveNotices()[0]!.detail} ${moveNotices()[0]!.recommendation}`).not.toMatch(/[0-9a-f]{12}|commit|git |rf\/integration|CI\b/i);
+    expect(updaterDoor(base, first)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${first}\n` });
+    await ownerAllows();
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: base, to: waiting });
+    expect(moveNotices()).toEqual([]);
   }, 240_000);
 
   it("moves main to the merge itself in a project that keeps no log, where no records commit is made", async () => {

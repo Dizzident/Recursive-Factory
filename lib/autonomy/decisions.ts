@@ -58,7 +58,12 @@ export interface DecisionDraft {
   basis?: AdviceBasis;
   /** What on the owner's must-ask list a yes would let happen. */
   mustAsk?: MustAskEffect[];
+  /** For whoever reads code: files, commits, sessions. Shown folded away under "Details", never needed to answer. */
+  details?: string;
 }
+
+/** Characters of a question's details that are kept. */
+export const MAX_DECISION_DETAILS = 8000;
 
 export const APPROVE_OPTION: DecisionOption = { id: "approve", label: "Approve", description: "Go ahead." };
 export const REJECT_OPTION: DecisionOption = { id: "reject", label: "Reject", description: "Do not do this." };
@@ -102,7 +107,8 @@ export function requestDecision(draft: DecisionDraft): { item: AttentionItem; cr
       batchId: draft.ruleId.startsWith("must_ask:") && (draft.action.type !== "record_only" || draft.action.topic === "main_door") ? `${batchIdFor(draft.projectId, "digest")}:must-ask` : batchIdFor(draft.projectId, delivery),
       action: draft.action,
       ...(draft.mustAsk?.length ? { mustAsk: draft.mustAsk } : {}),
-      ...(draft.taskTexts ? { taskTexts: draft.taskTexts } : {})
+      ...(draft.taskTexts ? { taskTexts: draft.taskTexts } : {}),
+      ...(draft.details ? { details: draft.details.length > MAX_DECISION_DETAILS ? `${draft.details.slice(0, MAX_DECISION_DETAILS - 1)}…` : draft.details } : {})
     }
   });
   recordAutopilotEvent({
@@ -244,7 +250,8 @@ function whyOptionRefused(userId: string, item: AttentionItem, optionId: string)
   }
   // Its yes would not count at the merge, and the work would be held there. Sending the work back or stopping it approves
   // nothing, so other accounts than a person's may still do that.
-  const why = action.type === "integration_review" && optionId === MERGED_BY_HAND ? "It records a person's own statement that the work was merged by hand." : optionId === "accept" ? whyPersonAccepts(item.decision) : undefined;
+  // "Already merged by hand" is offered only by questions of older code, and no longer taken (decision 0066).
+  const why = action.type === "integration_review" && optionId === MERGED_BY_HAND ? "Older questions offered this answer; it is no longer taken." : optionId === "accept" ? whyPersonAccepts(item.decision) : undefined;
   if (why) return { error: "needs_person", why };
   // A yes to something on the owner's must-ask list, or an answer only a person gives (gate.ts).
   return needsPersonToChoose(item, optionId, kind) ? { error: "forbidden", why: "Only a person may choose this answer." } : undefined;

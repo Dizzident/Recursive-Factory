@@ -105,13 +105,16 @@ async function raise(question: Question): Promise<Raised> {
     const taskId = await dispatchOne();
     return { item: only(), yes: "approve", no: "reject", took: () => Boolean(getImprovementTask(taskId)!.spendApprovedAt) };
   }
-  if (question === "finished work with a protected file") {
-    const sessionId = await finishedWith({ "lib/autonomy/policy.ts": "export const ask = true;\n" });
-    return { item: only(), yes: "accept", no: "stop", sessionId, took: () => getSessionById(sessionId)!.status === "completed" };
+  if (question === "finished work an owner escalated") {
+    repository({});
+    const session = finishedSession({ files: { "lib/auth/session.ts": "export const sessionHours = 4;\n" } });
+    await evaluateFinishedSession(session.id, { runner: runner(), owner: { oneShot: fakeOwners({ security: "escalates" }).oneShot, gitMode: "real" }, startAgent: agentStart as never, gitMode: "real" });
+    return { item: only(), yes: "accept", no: "stop", sessionId: session.id, took: () => getSessionById(session.id)!.status === "completed" };
   }
-  if (question === "combined work that raises the spend cap" || question === "combined work whose spend cap was raised after acceptance") {
-    const later = question !== "combined work that raises the spend cap";
-    const sessionId = await finishedWith(later ? { "lib/a.ts": "export const a = 2;\n" } : cap(2000), cap(20));
+  if (question === "combined work that raises the spend cap" || question === "combined work whose spend cap was raised after acceptance" || question === "combined work that changes a protected file") {
+    const later = question === "combined work whose spend cap was raised after acceptance";
+    const files: Record<string, string> = question === "combined work that changes a protected file" ? { "lib/autonomy/policy.ts": "export const ask = true;\n" } : later ? { "lib/a.ts": "export const a = 2;\n" } : cap(2000);
+    const sessionId = await finishedWith(files, cap(20));
     // Finished work does not ask about it: the door to main does.
     expect(getSessionById(sessionId)!.status).toBe("completed");
     if (later) commit(getSessionById(sessionId)!.worktreePath!, cap(2000));
@@ -128,8 +131,18 @@ async function raise(question: Question): Promise<Raised> {
     setProjectMaxParallelSessions(PROJECT, 2);
     const sessionId = await finishedWith({ "lib/auth/session.ts": "export const sessionHours = 4;\n" });
     moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
-    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners({ security: "escalates" }).oneShot }, startAgent: agentStart as never });
-    return { item: only(), yes: "send_back", no: "keep_out", sessionId, took: () => agentStart.mock.calls.length === 1 && getSessionById(sessionId)!.status === "executing" };
+    const merge = () => runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners({ security: "escalates" }).oneShot }, startAgent: agentStart as never });
+    await merge();
+    // Held for the day's one question (decision 0066): a yes there combines exactly this commit and result, the owner
+    // still escalating, and "Send it back" gives it to an agent.
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    // An allowed merge is queued again at once; the next merge then combines it.
+    const took = async () => {
+      if (getSessionById(sessionId)!.integrationState?.status !== "queued") return false;
+      await merge();
+      return getSessionById(sessionId)!.integrationState!.status === "merged";
+    };
+    return { item: only(), yes: "allow", no: "revert", sessionId, took };
   }
   if (question === "a change of the policy") {
     await signIn("dev");
