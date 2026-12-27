@@ -374,8 +374,24 @@ export interface IntegrationState {
    * it, kept it out or sent it back (decision 0066, `waitingWork`, lib/must-ask/main-door.ts).
    */
   triedCommit?: string;
-  /** When a person said no to this work (kept it out, sent it back); absent on records of older code. */
-  personNo?: string;
+  /**
+   * A person said no to this work (kept it out, sent it back), and the app carried it out (lib/must-ask/held-noes.ts): when
+   * last, and every commit they said no to. Each keeps counting at the door until the work is accepted again. Absent on
+   * records of older code. `keepOut`: the last no was "Keep it out": no agent is started for the session any more
+   * (`startAgentInBackground`, lib/claude/background-runtime.ts) until a person accepts the work again.
+   */
+  personNo?: { at: string; commits: string[]; keepOut?: true };
+  /**
+   * For a record of older code that stored no commit of the waiting work: the tip of the session's branch, taken once the
+   * first time the app looked at it (`waitingCommits`, lib/must-ask/main-door.ts); absent `commit`: there was no branch
+   * then, and the record stops nothing. The branch no longer matters after that.
+   */
+  recordedTip?: { at: string; commit?: string };
+  /**
+   * The app's undo took this session's merge out of rf/integration again, because it brought in work a person said no to
+   * (decision 0066, "One rule for every no"): when, whose work, and the task that does this work again without it.
+   */
+  takenOut?: { at: string; refused: { sessionId: string; commit: string }; taskId?: string };
   mustAskHeld?: {
     tree: string;
     effects: MustAskEffect[];
@@ -1344,7 +1360,7 @@ export type DecisionAction =
    */
   | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true; /** The agent itself asked for a person, in `otherReason`: only a person's answer settles that. */ agentAsked?: true; /** Its request, whole and redacted: settled only when the question's text shows it. */ request?: string }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
-  | { type: "integration_review"; sessionId: string; tree: string; /** Nothing was left to combine: the branch's commit, and the rf/integration commit that has it. Only then a person can state that it was merged by hand. */ present?: { commit: string; integration: string }; /** Asked since 2026-12-27 only where no yes could let the merge in (the app cannot tell whether the work is in already); every other held merge is asked in the day's one question (decision 0066). */ noYes?: true }
+  | { type: "integration_review"; sessionId: string; tree: string; /** Nothing was left to combine: the branch's commit, and the rf/integration commit that has it. Only then a person can state that it was merged by hand. */ present?: { commit: string; integration: string }; /** Asked since 2026-12-27 only where no yes could let the merge in (the app cannot tell whether the work is in already); every other held merge is asked in the day's one question (decision 0066). */ noYes?: true; /** The commit it is about, stored when it is asked (since 2026-12-27): a no holds for it (lib/must-ask/held-noes.ts). */ commit?: string }
   /** `request`: the agent's own request for a person, whole and redacted; absent for a plain question. */
   | { type: "agent_question"; sessionId: string; request?: string }
   | { type: "resume_session"; sessionId: string }

@@ -1183,7 +1183,13 @@ describe("whose acceptance counts at the merge", () => {
         /** As `answerDecision` carries a person's answer out, with real git. */
         const carryOut = async (item: AttentionItem, optionId: string, by = "u-admin") => {
           const stored = answerDecisionItem(item.id, { optionId, answeredByUserId: by, answeredAt: new Date().toISOString() })!;
-          return runDecisionContinuation(stored, stored.decision!.options.find((option) => option.id === optionId)!, undefined, { id: by }, { gitMode: "real" });
+          // A no looks at main on GitHub where the work is in rf/integration already (lib/must-ask/held-noes.ts).
+          setGitHubMainForTests(() => ({ ok: true, value: git(shared(), "rev-parse", `refs/remotes/origin/${defaultBranch()}`) }));
+          try {
+            return await runDecisionContinuation(stored, stored.decision!.options.find((option) => option.id === optionId)!, undefined, { id: by }, { gitMode: "real" });
+          } finally {
+            setGitHubMainForTests(undefined);
+          }
         };
         /** A question as older code asked it, with "Already merged by hand". */
         const asOlderCode = (item: AttentionItem) => {
@@ -1205,6 +1211,9 @@ describe("whose acceptance counts at the merge", () => {
           expect(await attempt()).toEqual({ result: "held", asked: 0 });
           const [item] = openReviews();
           expect(optionsOf(item)).toEqual(["send_back", "keep_out"]);
+          // The question stores the commit it is about, so that a no holds for it whatever the work does next.
+          expect((item.decision!.action as { commit?: string }).commit).toMatch(/^[0-9a-f]{40}$/);
+          expect((item.decision!.action as { commit?: string }).commit).toBe(state(id).triedCommit);
           expect(`${item.title}\n${item.detail}\n${item.decision!.options.map(({ label, description }) => `${label} ${description}`).join("\n")}`).not.toMatch(/by hand|terminal|\bgit\b|revert|compare/i);
           // Sessions and commits only in the details.
           expect(item.detail).not.toContain(id);
@@ -2000,8 +2009,9 @@ describe("the review of a merge, with real git", () => {
     const back = item.decision!.options.find(({ label }) => label === "Send it back")!;
     expect(await answerDecision({ itemId: item.id, user: inviteUser("outsider@t.invalid", "standard"), optionId: back.id })).toEqual({ ok: false, error: "forbidden" });
     expect(state(id).status).toBe("awaiting_review");
-    // A stale answer is not carried out, and says so: never reported as done (team-lead's review of a85b5824).
-    expect(await answerIntegrationReview(id, "b".repeat(40), "send_back")).toMatchObject({ done: false, outcome: "not_waiting" });
+    // A stale yes is not carried out, and says so: never reported as done (team-lead's review of a85b5824). A stale no is
+    // kept for its commit (decision 0066, "One rule for every no"; tests/must-ask-gate.test.ts).
+    expect(await answerIntegrationReview(id, "b".repeat(40), "allow")).toMatchObject({ done: false, outcome: "not_waiting" });
     expect(state(id).status).toBe("awaiting_review");
     await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId: back.id });
     expect(state(id).status).toBe("changes_requested");

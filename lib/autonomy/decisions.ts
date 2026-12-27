@@ -18,12 +18,14 @@ import {
   getPlaybookProposal,
   getUserById,
   hasProjectAccess,
+  inWriteTransaction,
   listUsers,
   setDecisionOutcome,
   withdrawDecisionItem
 } from "@/lib/mock-db";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { needsPersonToChoose } from "@/lib/must-ask/gate";
+import { writeNo } from "@/lib/must-ask/held-noes";
 import { MAX_APPROVAL_NOTE_CHARS } from "@/lib/playbooks/plan-decisions";
 import { proposalRaisesCost } from "@/lib/playbooks/proposals";
 import { redactText } from "@/lib/playbooks/text";
@@ -276,6 +278,12 @@ export type AnswerResult =
  * Answers a decision and continues the flow it was blocking. Safe to call twice: the first answer wins and the second
  * returns it without repeating the side effect. Authorization happens here, not in the caller.
  */
+/** Questions whose answer may be a no about held work (`noesOfAnswer`, lib/integration.ts). */
+function noAboutHeldWork(item: AttentionItem): boolean {
+  const action = item.decision?.action;
+  return action?.type === "integration_review" || (action?.type === "record_only" && action.topic === "main_door");
+}
+
 export async function answerDecision(input: {
   itemId: string;
   user: Answerer;
@@ -314,17 +322,33 @@ export async function answerDecision(input: {
     return { ok: false, error: "text_required" };
   }
 
-  const answered = answerDecisionItem(item.id, {
+  const answer = {
     optionId: option.id,
     text,
     ...(redacted ? { textCut: redacted.length > MAX_APPROVAL_NOTE_CHARS } : {}),
     answeredByUserId: input.user.id,
     answeredAt: new Date().toISOString()
+  };
+  // A no about held work is written in the same transaction as the answer (decision 0066, rule 5 of "One rule for every
+  // no"), so that a stop in between loses neither: the refusal counts from the answer on, and the integration worker
+  // carries the no out where the rest of the answer did not get to it (`carryOutPersonNoes`).
+  const noes = noAboutHeldWork(item) ? (await import("@/lib/integration")).noesOfAnswer(item, option.id, answer) : [];
+  const answered = inWriteTransaction(() => {
+    const done = answerDecisionItem(item.id, answer);
+    if (done) for (const no of noes) writeNo(item.projectId, no);
+    return done;
   });
   if (!answered) {
     return { ok: true, alreadyAnswered: true, item: getAttentionItem(item.id) ?? item };
   }
 
+  // A person's answer about sessions: their owners' stored answers are not reused for what comes after it.
+  try {
+    const { forgetOwnerAnswersAfter } = await import("@/lib/integration-review");
+    forgetOwnerAnswersAfter(answered);
+  } catch (error) {
+    logger.error("could not drop the owners' stored answers after a person's answer", { projectId: item.projectId, decisionId: item.id, error: error instanceof Error ? error.message : "unknown" });
+  }
   let outcome: string;
   try {
     if (isSliceQuestion(answered)) {

@@ -1,4 +1,5 @@
 import { applyPolicyChange, isPolicyPreset } from "@/lib/autonomy/policy-store";
+import { yesEndsNoes } from "@/lib/must-ask/main-door";
 import { keepForPerson, settleAgentQuestion, settleOtherQuestions, settleShown } from "@/lib/autonomy/carried-escalations";
 import { ACCEPTED_OUTCOME, answererKind, NOTE_SENT_OUTCOME } from "@/lib/autonomy/who-accepted";
 import { isQuestionKey } from "@/lib/autonomy/decision-keys";
@@ -89,7 +90,7 @@ export async function runDecisionContinuation(
         const by = answererKind(item.decision!.answer);
         const personLeft = settleShown(item, true);
         settleOtherQuestions(item, action.sessionId);
-        const branchUnmoved = markAccepted(session, action.reviewedCommit, by, deps.gitMode);
+        const branchUnmoved = markAccepted(session, action.reviewedCommit, by, deps.gitMode, item.decision!.answer?.answeredAt);
         transitionSession(action.sessionId, "completed", { actorUserId: user.id, decisionId: item.id });
         // The key finished-work gave the question of the session's latest turn.
         const latestTurn = isQuestionKey(item.decision!.dedupeKey, `accept:${session.id}:${session.agentTurn?.endedAt}`);
@@ -109,11 +110,8 @@ export async function runDecisionContinuation(
     }
     case "integration_review": {
       const { answerIntegrationReview } = await import("@/lib/integration");
-      const result = await answerIntegrationReview(action.sessionId, action.tree, option.id, { mode: deps.gitMode }, item);
-      if (result.done || result.outcome !== "not_waiting" || (option.id !== "send_back" && option.id !== "keep_out")) return result.said;
-      // No longer held at that result (decision 0066): the no holds for the commit held then, where the hold still names it.
-      const { holdNoFor } = await import("@/lib/must-ask/main-door");
-      return holdNoFor(item, action.sessionId, action.tree);
+      // A no holds for the commit the question stored, carried out or kept until it can be (lib/must-ask/held-noes.ts).
+      return (await answerIntegrationReview(action.sessionId, action.tree, option.id, { mode: deps.gitMode }, item, { decisionId: item.id, ...(action.commit ? { commit: action.commit } : {}) })).said;
     }
     case "agent_question": {
       if (option.id === "answer") {
@@ -225,7 +223,7 @@ export async function runDecisionContinuation(
     case "record_only":
       if (action.topic === "main_door") {
         const [{ answerMainDoor }, { answerIntegrationReview, scheduleIntegration }] = await Promise.all([import("@/lib/must-ask/main-door"), import("@/lib/integration")]);
-        return answerMainDoor(item, option.id, scheduleIntegration, (sessionId, tree, choice) => answerIntegrationReview(sessionId, tree, choice));
+        return answerMainDoor(item, option.id, scheduleIntegration, (sessionId, tree, choice, about) => answerIntegrationReview(sessionId, tree, choice, { mode: deps.gitMode }, undefined, about), { mode: deps.gitMode });
       }
       if (item.decision!.ruleId === "must_ask:access") return option.id === "allow" ? "Allowed; the next update may go ahead." : "Not allowed; updates stay stopped until the setting is taken back.";
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
@@ -265,7 +263,7 @@ async function tellAgent(item: AttentionItem, key: string, sessionId: string, te
  * lifts what waits for one (`reacceptanceRequired`); the operator's is kept apart, and any other account's is not kept.
  * Returns whether the branch is still there; false when that cannot be told.
  */
-function markAccepted(session: Session, reviewedCommit: string | undefined, by: ActorKind, mode?: GitRuntimeMode): boolean {
+function markAccepted(session: Session, reviewedCommit: string | undefined, by: ActorKind, mode?: GitRuntimeMode, answeredAt?: string): boolean {
   if (!reviewedCommit) return false;
   try {
     const tip = runGit({ mode, projectId: session.projectId, cwd: sharedCheckoutPath(session.projectId), args: ["--no-replace-objects", "rev-parse", "--verify", `refs/heads/${handBackBranch(session)}^{commit}`] });
@@ -283,6 +281,9 @@ function markAccepted(session: Session, reviewedCommit: string | undefined, by: 
       reviewRecord: { ...record, personAccepted: true },
       ...(state?.reacceptanceRequired ? { integrationState: { ...state, reacceptanceRequired: undefined, personNo: undefined } } : {})
     });
+    // A person's yes to the session's work ends its noes older than the yes, at that commit or one it contains (rule 3,
+    // lib/must-ask/held-noes.ts).
+    yesEndsNoes(session.projectId, session.id, reviewedCommit, answeredAt, mode);
   }
   return true;
 }

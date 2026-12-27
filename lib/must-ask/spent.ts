@@ -77,7 +77,7 @@ function noesIn(item: AttentionItem): Array<{ sessionId: string; commit?: string
   const action = decision.action;
   if (!action) return [];
   if (action.type === "accept_work") return optionId === "keep_going" || optionId === "stop" ? [{ sessionId: action.sessionId, ...(action.reviewedCommit ? { commit: action.reviewedCommit } : {}), at }] : [];
-  if (action.type === "integration_review") return optionId === "send_back" || optionId === "keep_out" ? [{ sessionId: action.sessionId, at }] : [];
+  if (action.type === "integration_review") return optionId === "send_back" || optionId === "keep_out" ? [{ sessionId: action.sessionId, ...(action.commit ? { commit: action.commit } : {}), at }] : [];
   if (action.type !== "record_only" || action.topic !== "main_door" || !action.groups) return [];
   const chosen = sentBackGroups(optionId, action.groups.length) ?? [];
   return chosen.flatMap((index) => {

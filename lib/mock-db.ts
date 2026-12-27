@@ -620,8 +620,10 @@ export const mainDoorAskNowKey = (projectId: string) => `must-ask:main-door-ask-
 export const mainDoorUnfinishedKey = (projectId: string) => `must-ask:main-door-unfinished:${projectId}`;
 /** Each owner's answer about one change of a session's merge, kept for a later try (lib/integration-review.ts). */
 export const integrationOwnerAnswersKey = (sessionId: string) => `integration:owner-answers:${sessionId}`;
-/** A person's "no" to a held commit that could not be carried out at once (lib/must-ask/held-noes.ts). */
+/** A person's open "no" to a session's work at one commit, until the app has carried it out (lib/must-ask/held-noes.ts). */
 export const heldNoesKey = (projectId: string) => `must-ask:held-noes:${projectId}`;
+/** The project's refused commits (lib/must-ask/held-noes.ts, `RefusedCommit`): kept apart from any session's state. */
+export const refusedCommitsKey = (projectId: string) => `must-ask:refused:${projectId}`;
 /** The yeses to something on the must-ask list whose change reached main, so that they count no more (lib/must-ask/spent.ts). */
 export const mustAskSpentKey = (projectId: string) => `must-ask:spent:${projectId}`;
 
@@ -5240,6 +5242,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(mainDoorAskNowKey(projectId));
   deleteMetadata(mainDoorUnfinishedKey(projectId));
   deleteMetadata(heldNoesKey(projectId));
+  deleteMetadata(refusedCommitsKey(projectId));
   deleteMetadata(mustAskSpentKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);
