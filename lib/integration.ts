@@ -37,12 +37,12 @@ import { cleanRepositoryText } from "@/lib/plan-drift";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { answeredByNoYes, boundReasons, carriesRefused, holdReason, holdReasonKind, isHoldReason, isUnchecked, ownerMissing, shownAlready, UNCHECKED_ASK_AFTER } from "@/lib/must-ask/hold-reasons";
+import { answeredByNoYes, boundReasons, carriesRefused, holdReason, holdReasonKind, isHoldReason, isUnchecked, ownerMissing, notCombined, refusedCarried, refusedCarryDetail, shownAlready, UNCHECKED_ASK_AFTER } from "@/lib/must-ask/hold-reasons";
 import { carriedYes, mergeYeses } from "@/lib/must-ask/spent";
 import type { CarryCheck } from "@/lib/must-ask/spent";
-import { applyRequestedReverts, askUndo, branchTipOf, carryOutAnswers, clearingUndos, endedWorkIn, hasRequestedReverts, hasUnfinishedAnswers, heldNoFor, heldWorkIn, joinedByAllowedIn, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, sentBackNotDone, STOPPED, openNoIn, undoForNo } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, askUndo, branchTipOf, carryOutAnswers, clearingUndos, endedWorkIn, hasRequestedReverts, hasUnfinishedAnswers, heldNoFor, heldWorkIn, joinedByAllowedIn, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, sentBackNotDone, STOPPED, openNoIn, REDO_SAID, redoWithout, undoForNo, undoRefusedOnLine, yesEndsNoes } from "@/lib/must-ask/main-door";
 import type { HeldAbout } from "@/lib/must-ask/main-door";
-import { claimNo, endNo, readHeldNoes, updateNo, writeNo } from "@/lib/must-ask/held-noes";
+import { claimNo, endNo, readHeldNoes, readRefused, updateNo, writeNo } from "@/lib/must-ask/held-noes";
 import type { HeldNo } from "@/lib/must-ask/held-noes";
 import type { KeptMove } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
@@ -55,6 +55,7 @@ import { redactText } from "@/lib/playbooks/text";
 import { CONTINUE_FAILED_OUTCOME, NOT_FINISHED_START } from "@/lib/session-status";
 import {
   createAttentionItem,
+  getAttentionItem,
   getGithubAuthorization,
   getParentRepositoryByProjectId,
   getProjectMaxParallelSessions,
@@ -288,6 +289,8 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
     await carryOutAnswers(projectId, (sessionId, tree, choice, about) => answerIntegrationReview(sessionId, tree, choice, deps, undefined, about), { mode: deps.mode });
     // A person's no that could not be carried out yet: kept out, given to the agent, or an undo filed (held-noes.ts).
     await carryOutPersonNoes(projectId, deps);
+    // A refused commit found on the line, however it came in: an undo of the step that brought it in is filed once.
+    if (resolveGitMode(deps.mode) !== "mock") undoRefusedOnLine(projectId, deps.mode);
     // Work the owner said should not go live is taken out first, so that what is merged next is checked on top of that.
     const undone = resolveGitMode(deps.mode) === "mock" ? undefined : await applyRequestedReverts(projectId, { mode: deps.mode });
     if (undone) {
@@ -330,6 +333,8 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
         break; // still queued after a failure: stop instead of looping on it
       }
     }
+    // Also for what this run combined, so that the door never waits for an undo nobody filed.
+    if (resolveGitMode(deps.mode) !== "mock") undoRefusedOnLine(projectId, deps.mode);
     await finishRun(projectId, parent, deps);
   } catch (error) {
     logger.error("integration run failed", { projectId, error: serializeError(error) });
@@ -1721,10 +1726,11 @@ function requeueOldHolds(projectId: string): void {
  * result, since nothing was merged: no yes is ever given for it.
  */
 function holdRefusedCarry(session: Session, carrier: { sessionId: string; held: string }, commit: string): IntegrationOutcome {
-  const reason = boundReasons([holdReason("carries_refused", { detail: `Session ${carrier.sessionId}, commit ${carrier.held}.`, salt: [carrier.held] })], { sessionId: session.id, commit });
+  const reason = boundReasons([holdReason("carries_refused", { detail: refusedCarryDetail(carrier.sessionId, carrier.held), salt: [carrier.held] })], { sessionId: session.id, commit });
   setState(session, { status: "awaiting_review", waitsFor: undefined, triedCommit: commit });
   logger.info("integration held work that contains work a person said no to", { projectId: session.projectId, sessionId: session.id, refusedSessionId: carrier.sessionId });
-  return holdForOwner(session, commit, reason, commit, undefined, [REFUSED_CARRY_CONCERN(carrier.sessionId, carrier.held)]);
+  // Nothing was combined: the hold names no merge result, only what it is (`NOT_COMBINED`).
+  return holdForOwner(session, notCombined(commit), reason, commit, undefined, [REFUSED_CARRY_CONCERN(carrier.sessionId, carrier.held)]);
 }
 
 /** What the agent reads when a person sends back work that contains other work they said no to. Asks for no git change. */
@@ -1735,12 +1741,19 @@ export const REFUSED_CARRY_CONCERN = (sessionId: string, held: string) =>
 export const WAITS_FOR_CARRIED = (sessionId: string, what: readonly string[]) =>
   `It brings in work of session ${sessionId} that is still asked about or reviewed, so it is not added yet. If that work is allowed or added, this goes on by itself; if a person says no to it, you are asked about this work too, which cannot be allowed while it contains that work; if that session ends without an answer, this is judged with that work's reasons as its own. That work waits because: ${what.join(" ")}`;
 
+/** What a person reads of work that waits for other work it brings in, which itself contains a refused part. */
+export const WAITS_FOR_REFUSED_CARRIER = (sessionId: string) =>
+  `It brings in work of session ${sessionId}, which contains a part that was kept out before, so it is not added yet. That work cannot be added while it contains that part. Once it is kept out or done again without it, this work is held by the same rule while it still contains that part, and you are asked about it.`;
+
 /**
  * Holds work that brings in another session's waiting work, which is still asked about or reviewed (decision 0066). Its
  * own hold is written anew for its current commit: an older hold of it no longer counts or is asked about.
  */
 function waitForCarried(session: Session, carrier: { sessionId: string; commit?: string; what: string[] }, commit: string): void {
-  setState(session, { status: "awaiting_review", heldTree: undefined, mustAskHeld: undefined, triedCommit: commit, waitsFor: { sessionId: carrier.sessionId, ...(carrier.commit ? { commit: carrier.commit } : {}), what: carrier.what, in: commit }, message: WAITS_FOR_CARRIED(carrier.sessionId, carrier.what) });
+  // The work it brings in contains a refused part itself: it waits for that, and once that work is kept out, this is held
+  // by the same rule (`holdRefusedCarry`), never waiting for ever.
+  const refused = getSessionById(carrier.sessionId)?.integrationState?.mustAskHeld?.effects.some(carriesRefused);
+  setState(session, { status: "awaiting_review", heldTree: undefined, mustAskHeld: undefined, triedCommit: commit, waitsFor: { sessionId: carrier.sessionId, ...(carrier.commit ? { commit: carrier.commit } : {}), what: carrier.what, in: commit }, message: refused ? WAITS_FOR_REFUSED_CARRIER(carrier.sessionId) : WAITS_FOR_CARRIED(carrier.sessionId, carrier.what) });
   refreshBranchState(session.projectId);
 }
 
@@ -1966,10 +1979,14 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
     if (item?.decision) reopenQuestion({ ...item, decision: { ...item.decision, options: item.decision.options.filter((option) => option.id !== MERGED_BY_HAND) } }, `integration_review:${session!.id}:${tree}`);
     return { done: false, outcome: "not_offered", said: "That answer is no longer offered; nothing was changed. The question is open again without it." };
   }
+  // When the person answered, also where the answer is carried out later (`carryOutAnswers`): a yes ends only what is older.
+  const answeredAt = (item ?? (about?.decisionId ? getAttentionItem(about.decisionId) : undefined))?.decision?.answer?.answeredAt;
   if (optionId === "allow") {
-    // A later yes of a person to the same session and commit ends a no given before (lib/must-ask/held-noes.ts).
+    // Work that contains work a person said no to is offered no yes, and takes none (decision 0066).
+    if (waiting && state?.mustAskHeld?.tree === tree && state.mustAskHeld.effects.some(carriesRefused)) return { done: false, outcome: "not_offered", said: "This work contains work that was kept out before, so it cannot be allowed as it is. Nothing was changed." };
+    // A later yes of a person to the same session ends the noes given before it, at that commit or one it contains (rule 3).
     const commit = session ? (about?.commit && isCommitId(about.commit) ? about.commit : waiting ? answeredCommit(session, tree, undefined, deps.mode) : undefined) : undefined;
-    if (commit) endNo(session!.projectId, sessionId, commit);
+    if (commit) yesEndsNoes(session!.projectId, sessionId, commit, answeredAt, deps.mode);
     if (!waiting) return { done: false, outcome: "not_waiting", said: "The work had changed since this question, so this answer could not be carried out for the version it was about." };
     // The next try looks for the stored yes itself, and the review of the merge still runs.
     setState(session!, { status: "awaiting_review", heldTree: undefined, reviewRequests: undefined });
@@ -1979,13 +1996,18 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
   }
   if (optionId !== "send_back" && optionId !== "keep_out") return { done: false, outcome: "not_offered", said: "Nothing was changed." };
   if (!session) return { done: false, outcome: "not_waiting", said: "The session is gone, so nothing of it can be added." };
-  const commit = answeredCommit(session, tree, about?.commit ?? (item?.decision?.action.type === "integration_review" ? item.decision.action.commit : undefined), deps.mode);
-  const no: HeldNo | undefined = commit ? { sessionId, commit, choice: optionId, decisionId: about?.decisionId ?? item?.id ?? "", at: new Date().toISOString(), ...(about?.undo ? { undo: about.undo } : {}) } : undefined;
+  const fresh = noOfAnswer(session, tree, optionId, deps, item, about);
+  // Written with the answer already (rule 5, `noesOfAnswer`): that very no is carried out, never written over, so that a
+  // run of the integration worker carrying it out meanwhile is not undone; and once it was carried out, nothing is done twice.
+  const same = (entry: { sessionId: string; commit: string; decisionId: string }) => Boolean(fresh?.decisionId) && entry.sessionId === fresh!.sessionId && entry.commit === fresh!.commit && entry.decisionId === fresh!.decisionId;
+  const written = fresh ? readHeldNoes(session.projectId).find(same) : undefined;
+  if (fresh && !written && readRefused(session.projectId).some(same)) return { done: true, outcome: "kept_out", said: "Your answer is carried out already." };
+  const no = written ?? fresh;
   // A no: a merge of this session the app kept after a stop is taken out again and does not count at the door. Written
   // first, so that when it cannot be written nothing of the answer is, and the person is told and asked again.
   try {
     markKeptNo(session.projectId, session.id, KEPT_OUT);
-    if (no) writeNo(session.projectId, no);
+    if (no && !written) writeNo(session.projectId, no);
   } catch (error) {
     logger.error("a person's answer about held work could not be saved", { projectId: session.projectId, sessionId: session.id, decisionId: item?.id, error: serializeError(error) });
     // Without the question (the owner's answer at the door to main), the caller tells of it (answerMainDoor). When the
@@ -1996,26 +2018,72 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
   }
   // No commit to hold it for (no branch any more): the session's work is kept out until a person accepts it again.
   if (!no) {
-    keepOutForPerson(session, undefined);
+    keepOutForPerson(session, undefined, optionId === "keep_out");
     return { done: true, outcome: "kept_out", said: `Kept out: nothing of this work is combined into ${INTEGRATION_BRANCH} before it is accepted again.` };
   }
   return carryOutNo(no, deps, waiting ? tree : undefined);
 }
 
-/** A person's no, carried out (`personNo`): the session's work must be accepted again by a person, and each refused commit counts at the door till then. */
-function noMark(session: Session, commit: string | undefined): Pick<IntegrationState, "personNo" | "personMustAccept" | "reacceptanceRequired"> {
-  const before = getSessionById(session.id)?.integrationState?.personNo;
-  const commits = [...new Set([...(before?.commits ?? []), ...(commit ? [commit] : [])])];
-  return { ...MUST_BE_REACCEPTED, personNo: { at: new Date().toISOString(), commits } };
+/**
+ * The no a person's answer about held work writes (decision 0066, "One rule for every no"), for the commit its question
+ * stored, else the one the app takes now (`answeredCommit`); undefined where there is none. With who answered and when.
+ */
+function noOfAnswer(session: Session, tree: string, optionId: "send_back" | "keep_out", deps: IntegrationDeps, item?: AttentionItem, about?: HeldAbout): HeldNo | undefined {
+  const question = getAttentionItem(about?.decisionId ?? "") ?? item;
+  const stored = about?.commit ?? (item?.decision?.action.type === "integration_review" ? item.decision.action.commit : undefined);
+  const commit = answeredCommit(session, tree, stored, deps.mode);
+  if (!commit) return undefined;
+  const answer = question?.decision?.answer;
+  return {
+    sessionId: session.id,
+    commit,
+    choice: optionId,
+    decisionId: about?.decisionId ?? item?.id ?? "",
+    at: answer?.answeredAt ?? new Date().toISOString(),
+    ...(answer?.answeredByUserId ? { by: answer.answeredByUserId } : {}),
+    ...(stored && isCommitId(stored) && stored === commit ? { asked: true as const } : {}),
+    ...(about?.undo ? { undo: about.undo } : {})
+  };
 }
 
-/** "Keep it out": no agent and no cost; the work is combined only once a person accepts it again. */
-function keepOutForPerson(session: Session, commit: string | undefined): void {
+/**
+ * The noes a person's answer writes in the same transaction as the answer itself (rule 5 of "One rule for every no",
+ * `answerDecision`, lib/autonomy/decisions.ts): only for a question that stored its commit, so that nothing has to be read
+ * meanwhile. The answer's own carrying out writes them again, the same.
+ */
+export function noesOfAnswer(item: AttentionItem, optionId: string, answer: { answeredByUserId: string; answeredAt: string }): HeldNo[] {
+  const action = item.decision?.action;
+  const no = (sessionId: string, commit: string | undefined, choice: "send_back" | "keep_out", undo?: HeldNo["undo"]): HeldNo[] =>
+    commit && isCommitId(commit) && getSessionById(sessionId)?.projectId === item.projectId ? [{ sessionId, commit, choice, decisionId: item.id, at: answer.answeredAt, by: answer.answeredByUserId, asked: true, ...(undo ? { undo } : {}) }] : [];
+  if (action?.type === "integration_review" && (optionId === "send_back" || optionId === "keep_out")) return no(action.sessionId, action.commit, optionId);
+  if (action?.type !== "record_only" || action.topic !== "main_door") return [];
+  const one = /^undo-(0|[1-9]\d{0,3})$/.exec(optionId);
+  const groups = action.groups ?? [];
+  const chosen = one ? [Number(one[1])] : optionId === "revert" ? groups.map((_group, index) => index) : [];
+  return chosen.flatMap((index) => (groups[index]?.held ? no(groups[index]!.held!.sessionId, groups[index]!.held!.commit, "send_back") : []));
+}
+
+/**
+ * A person's no, carried out (`personNo`): the session's work must be accepted again by a person, and each refused commit
+ * counts at the door till then. `keepOut`: no agent is started for it any more meanwhile.
+ */
+function noMark(session: Session, commit: string | undefined, keepOut = false): Pick<IntegrationState, "personNo" | "personMustAccept" | "reacceptanceRequired"> {
+  const before = getSessionById(session.id)?.integrationState?.personNo;
+  const commits = [...new Set([...(before?.commits ?? []), ...(commit ? [commit] : [])])];
+  return { ...MUST_BE_REACCEPTED, personNo: { at: new Date().toISOString(), commits, ...(keepOut ? { keepOut: true as const } : {}) } };
+}
+
+/**
+ * "Keep it out": no agent and no cost; the work is combined only once a person accepts it again. `keepOut`: the person
+ * chose "Keep it out", so no new turn of its agent is started either (a "Send it back" to work that ended keeps it out too,
+ * but does not stop its agent).
+ */
+function keepOutForPerson(session: Session, commit: string | undefined, keepOut: boolean): void {
   const state = getSessionById(session.id)?.integrationState;
   patchSession(session.id, { reviewRecord: undefined });
   // A session at work or ended keeps its state; finished work leaves the queue and its hold.
   const finished = getSessionById(session.id)?.status === "completed";
-  setState(session, { status: finished ? "escalated" : (state?.status ?? "escalated"), ...(finished ? { message: `Kept out of ${INTEGRATION_BRANCH} by a person's decision.`, heldTree: undefined } : {}), ...noMark(session, commit) });
+  setState(session, { status: finished ? "escalated" : (state?.status ?? "escalated"), ...(finished ? { message: `Kept out of ${INTEGRATION_BRANCH} by a person's decision.`, heldTree: undefined } : {}), ...noMark(session, commit, keepOut) });
   refreshBranchState(session.projectId);
 }
 
@@ -2055,7 +2123,7 @@ async function carryOutClaimedNo(no: HeldNo, deps: IntegrationDeps, tree?: strin
   const mode = resolveGitMode(deps.mode);
   const undo = mode === "mock" ? ({ filed: false, why: "not_in" } as const) : undoForNo(projectId, no, deps.mode);
   if (undo.filed) {
-    if (state?.status !== "merged" && !no.carried) keepOutForPerson(session, no.commit);
+    if (state?.status !== "merged" && !no.carried) keepOutForPerson(session, no.commit, no.choice === "keep_out");
     return end({ done: true, outcome: "kept_out", said: undo.said });
   }
   // What the person chose was done before; whether that version is in could not be told then, and now it can or not.
@@ -2070,20 +2138,36 @@ async function carryOutClaimedNo(no: HeldNo, deps: IntegrationDeps, tree?: strin
     updateNo(projectId, no, { carried: true });
     return { ...answer, said: `${answer.said} ${NOT_TOLD_YET}` };
   };
+  // "Send it back" to work that contains work a person said no to (decision 0066): no agent works on it again; it is kept
+  // out, with no cost, and its task is filed anew, to be done again without that part (`redoWithout`).
+  const carried = state?.mustAskHeld?.effects.find(carriesRefused);
+  if (no.choice === "send_back" && session.status === "completed" && carried && state?.mustAskHeld?.commit === no.commit) {
+    keepOutForPerson(session, no.commit, true);
+    const refused = refusedCarried(carried);
+    const taskId = refused ? redoWithout(projectId, session.id, refused) : undefined;
+    return finish({ done: true, outcome: "kept_out", said: taskId ? REDO_SAID.filed : REDO_SAID.none });
+  }
   if (no.choice === "send_back" && session.status === "completed") {
     setState(session, { status: state?.status ?? "awaiting_review", ...noMark(session, no.commit) });
     const sent = await sendBack(session, state?.reviewRequests ?? [], deps);
     // Not given to the agent, the work stays kept out until a person accepts it again (`handBack` told the person once).
-    return finish(sent.done ? { ...sent, said: tree ? sent.said : SENT_BACK_OTHER } : { done: true, outcome: "kept_out", said: "Kept out: the work could not be given to its agent, so it waits until a person accepts it again." });
+    return finish(sent.done ? { ...sent, said: tree ? sent.said : SENT_BACK_OTHER(no) } : { done: true, outcome: "kept_out", said: "Kept out: the work could not be given to its agent, so it waits until a person accepts it again." });
   }
-  keepOutForPerson(session, no.commit);
-  return finish({ done: true, outcome: no.choice === "send_back" && session.status === "executing" ? "sent_back" : "kept_out", said: no.choice === "send_back" ? (session.status === "executing" ? "Its agent is at work on it already. What it hands back is added only once a person accepts it." : `Kept out: the session ended, so nothing of it is combined into ${INTEGRATION_BRANCH} before it is accepted again.`) : tree ? `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.` : KEPT_OUT_OTHER });
+  keepOutForPerson(session, no.commit, no.choice === "keep_out");
+  // "Keep it out" while the agent still works (rule 4): its present turn ends by itself, nothing of it is added, and no new
+  // turn is started (`personNo.keepOut`, `startAgentInBackground`).
+  if (no.choice === "keep_out" && session.status === "executing") return finish({ done: true, outcome: "kept_out", said: KEPT_OUT_AT_WORK });
+  return finish({ done: true, outcome: no.choice === "send_back" && session.status === "executing" ? "sent_back" : "kept_out", said: no.choice === "send_back" ? (session.status === "executing" ? "Its agent is at work on it already. What it hands back is added only once a person accepts it." : `Kept out: the session ended, so nothing of it is combined into ${INTEGRATION_BRANCH} before it is accepted again.`) : tree ? `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.` : KEPT_OUT_OTHER(no) });
 }
 
-const SENT_BACK_OTHER = "The work had changed since this question. Your no holds for the version you were asked about: that version is not added, and the work went back to its agent.";
-const KEPT_OUT_OTHER = "The work had changed since this question. Your no holds for the version you were asked about: the work is kept out, with no agent, until a person accepts it again.";
+/** What a person reads of "Keep it out" while the agent is still at work (rule 4 of "One rule for every no"). */
+export const KEPT_OUT_AT_WORK = "The agent finishes what it is doing now; nothing of it is added.";
+/** Which version a no holds for (rule 6): the one asked about only where the question stored it. */
+const HOLDS_FOR = (no: HeldNo) => (no.asked ? "Your no holds for the version you were asked about" : "Your no holds for the work as it is now");
+const SENT_BACK_OTHER = (no: HeldNo) => `The work had changed since this question. ${HOLDS_FOR(no)}: that version is not added, and the work went back to its agent.`;
+const KEPT_OUT_OTHER = (no: HeldNo) => `The work had changed since this question. ${HOLDS_FOR(no)}: the work is kept out, with no agent, until a person accepts it again.`;
 const NOT_TOLD_YET = "The app could not yet tell whether that version is in already; it checks again by itself and takes it out again where it is.";
-const NO_KEPT_SAID = (no: HeldNo) => `Your no is saved for the version you were asked about: nothing that contains it is added, and the app ${no.choice === "keep_out" ? "keeps the work out" : "gives the work back to its agent"} as soon as it can.`;
+const NO_KEPT_SAID = (no: HeldNo) => `${no.asked ? "Your no is saved for the version you were asked about" : "Your no is saved for the work as it is now"}: nothing that contains it is added, and the app ${no.choice === "keep_out" ? "keeps the work out" : "gives the work back to its agent"} as soon as it can.`;
 
 /**
  * Carries out the open noes (lib/must-ask/held-noes.ts), inside the integration worker before anything is combined. One

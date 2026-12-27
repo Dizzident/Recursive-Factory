@@ -122,6 +122,23 @@ export const isUnchecked = (effect: Pick<MustAskEffect, "key">): boolean => hold
 /** Work that contains other work a person said no to (decision 0066, "Held work carried in by other work"). */
 export const carriesRefused = (effect: Pick<MustAskEffect, "key">): boolean => holdReasonKind(effect) === "carries_refused";
 
+/** The detail of a `carries_refused` reason: which session's commit the work contains (`holdRefusedCarry`, lib/integration.ts). */
+export const refusedCarryDetail = (sessionId: string, commit: string) => `Session ${sessionId}, commit ${commit}.`;
+
+/**
+ * What a hold of work that contains refused work stores where other holds store the merge result: nothing was combined
+ * (`holdRefusedCarry`, lib/integration.ts), so it names none.
+ */
+export const NOT_COMBINED = "not-combined:";
+export const notCombined = (commit: string) => `${NOT_COMBINED}${commit}`;
+
+/** The session and commit a `carries_refused` reason names; undefined for any other reason, or a detail of older form. */
+export function refusedCarried(effect: Pick<MustAskEffect, "key" | "detail">): { sessionId: string; commit: string } | undefined {
+  if (!carriesRefused(effect)) return undefined;
+  const found = /^Session (\S+), commit ([0-9a-f]{40}(?:[0-9a-f]{24})?)\.$/.exec(effect.detail ?? "");
+  return found ? { sessionId: found[1]!, commit: found[2]! } : undefined;
+}
+
 /** Reasons no yes in the day's question answers: what the app could not check, and work that contains work a person refused. */
 export const answeredByNoYes = (effect: Pick<MustAskEffect, "key">): boolean => isUnchecked(effect) || carriesRefused(effect);
 

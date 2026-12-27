@@ -61,6 +61,12 @@ export async function startAgentInBackground(
   if (session.closedReason) {
     return { ok: false, reason: "The app closed this plan before it started, so no agent is started for it." };
   }
+  // A person chose "Keep it out" for this work (decision 0066, rule 4): the turn at work ends by itself, and no new one is
+  // started until a person accepts the work again.
+  if (session.integrationState?.personNo?.keepOut) {
+    logger.info("background start refused: a person kept this work out", { sessionId: session.id, projectId: session.projectId, requestId: input.requestId });
+    return { ok: false, reason: "A person kept this work out, so no agent is started for it until a person accepts it again." };
+  }
   const context = { sessionId: session.id, projectId: session.projectId, userId: session.userId, requestId: input.requestId };
 
   const liveTab = findLiveRuntimeTabForAppSession(session.id, session.userId);

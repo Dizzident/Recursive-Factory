@@ -235,7 +235,7 @@ describe("a merge whose reasons could not all be worked out", () => {
     }
     const [item] = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "record_only");
     expect(item.decision!.options.map(({ id }) => id)).toEqual(["revert", "later"]);
-    expect(item.detail).toContain("The app could not check this change");
+    expect(item.detail).toContain("This cannot be added as it is. The app could not check it");
     expect(item.detail).not.toMatch(/\bgit\b|terminal|merge it|by hand/i);
     // An Allow, were it sent, lets nothing in: no option allows what the app could not check.
     expect(allowedBy(item.decision!, "allow")).toEqual([]);

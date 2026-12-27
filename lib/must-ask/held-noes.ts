@@ -1,22 +1,33 @@
 /**
- * A person's "no" to a session's work at one commit (decision 0066, "One rule for every no"): written by every question
- * that offers a no, always with the commit it is about, and open until the app has carried it out: the work kept out
- * (no agent, no cost), given back to its agent, an undo of the merge that brought it in filed, or, where it is live
- * already, a task for an agent to take it out. Then it ends, and the session's state or the undo is what stops the door.
- * While it is open, the merge and the door refuse every commit that contains it (`waitingWork`, `openNoIn`,
- * lib/must-ask/main-door.ts), any earlier yes to it ends (`personYeses`, lib/must-ask/spent.ts), and a later yes of a
- * person to the same session and commit ends it.
+ * A person's "no" to a session's work at one commit (decision 0066, "One rule for every no"), kept as two records:
+ *
+ * - The refusal (`RefusedCommit`): the project's list of refused commits, apart from any session's state, with who said
+ *   no and when. The merge and the door refuse whatever contains one (`waitingWork`, `heldWorkIn`, lib/must-ask/main-door.ts)
+ *   until the app's undo of the step that brought it in stands on the line (`undoneOnLine`), or a person says yes to that
+ *   work later (`endForYes`). Nothing else ends it: not a merged session, not agents giving up, not a dropped request.
+ * - The job (`HeldNo`): carrying out what the person chose. Written by every question that offers a no, always with the
+ *   commit it is about, together with the refusal and, where the question stored the commit, in the same transaction as
+ *   the answer itself (`answerDecision`, lib/autonomy/decisions.ts). Open until the app has carried it out: the work kept
+ *   out (no agent, no cost), given back to its agent, an undo of the merge that brought it in filed, or, where it is live
+ *   already, a task for an agent to take it out. Then it ends; the refusal stays.
+ *
+ * A yes ends only refusals and jobs older than itself, by the time the person answered, also when that answer is carried
+ * out later (`endForYes`).
  */
-import { heldNoesKey, inWriteTransaction, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { heldNoesKey, inWriteTransaction, readMetadataValue, refusedCommitsKey, writeMetadataValue } from "@/lib/mock-db";
 
 export interface HeldNo {
   sessionId: string;
   commit: string;
   /** What the person chose; absent on records of older code, which were all "Send it back". */
   choice?: "keep_out" | "send_back";
-  /** The question it was answered in, and when. */
+  /** The question it was answered in, and when the person answered. */
   decisionId: string;
   at: string;
+  /** Who said no; absent on records of older code. */
+  by?: string;
+  /** The commit is the one the question stored, not one the app took when the answer came (`answeredCommit`). */
+  asked?: true;
   /** What an undo takes out where the commit went in meanwhile: as an "Undo" of the same group would. */
   undo?: { group: number; files: string[]; fingerprints: string[]; what: string[]; from?: string };
   /** The person was told once that it could not be carried out yet. */
@@ -42,12 +53,73 @@ export function writeHeldNoes(projectId: string, entries: readonly HeldNo[]): vo
 
 const same = (one: Pick<HeldNo, "sessionId" | "commit">, other: Pick<HeldNo, "sessionId" | "commit">) => one.sessionId === other.sessionId && one.commit === other.commit;
 
-/** Writes a no, read again in one write transaction: the latest answer about the same session and commit replaces an earlier one. */
-export function writeNo(projectId: string, no: HeldNo): void {
-  inWriteTransaction(() => writeHeldNoes(projectId, [...readHeldNoes(projectId).filter((entry) => !same(entry, no)), no]));
+/** One refused commit of the project (rule 1 of "One rule for every no", decision 0066). */
+export interface RefusedCommit {
+  sessionId: string;
+  commit: string;
+  /** When the person answered no, the newest no where there were several. */
+  at: string;
+  by?: string;
+  decisionId: string;
+  /** The step of rf/integration an undo was filed for once this commit was found there (`undoRefusedOnLine`, lib/must-ask/main-door.ts). */
+  undoFiled?: { step: string; at: string };
 }
 
-/** Ends the open no about this session and commit (carried out, or a later yes), in one write transaction. */
+export function readRefused(projectId: string): RefusedCommit[] {
+  try {
+    const value = JSON.parse(readMetadataValue(refusedCommitsKey(projectId)) ?? "[]") as unknown;
+    return Array.isArray(value) ? (value as RefusedCommit[]).filter((entry) => typeof entry?.sessionId === "string" && typeof entry.commit === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRefused(projectId: string, entries: readonly RefusedCommit[]): void {
+  writeMetadataValue(refusedCommitsKey(projectId), JSON.stringify(entries));
+}
+
+const later = (one: string, other: string) => (Date.parse(one) > Date.parse(other) ? one : other);
+
+/**
+ * Writes a no and its refusal in one write transaction: the latest answer about the same session and commit replaces an
+ * earlier job, and the refusal keeps the time of the newest no.
+ */
+export function writeNo(projectId: string, no: HeldNo): void {
+  inWriteTransaction(() => {
+    writeHeldNoes(projectId, [...readHeldNoes(projectId).filter((entry) => !same(entry, no)), no]);
+    const refused = readRefused(projectId);
+    const before = refused.find((entry) => same(entry, no));
+    const entry: RefusedCommit = { ...before, sessionId: no.sessionId, commit: no.commit, at: before ? later(before.at, no.at) : no.at, decisionId: no.decisionId, ...(no.by ? { by: no.by } : {}) };
+    writeRefused(projectId, [...refused.filter((one) => !same(one, no)), entry]);
+  });
+}
+
+/** Changes the refusal of this session and commit, where it is still there. */
+export function updateRefused(projectId: string, refusal: Pick<RefusedCommit, "sessionId" | "commit">, patch: Partial<RefusedCommit>): void {
+  inWriteTransaction(() => {
+    const refused = readRefused(projectId);
+    if (refused.some((entry) => same(entry, refusal))) writeRefused(projectId, refused.map((entry) => (same(entry, refusal) ? { ...entry, ...patch } : entry)));
+  });
+}
+
+/**
+ * A person's yes to this session's work (rule 3): ends every refusal and job of the session whose commit the yes covers
+ * (`covers`: the commit said yes to, or one it contains) and that is older than the yes, by the time the person answered.
+ * A no given after the yes stays, also when the yes is carried out later. Nothing ends where that time is not known.
+ */
+export function endForYes(projectId: string, sessionId: string, answeredAt: string | undefined, covers: (commit: string) => boolean): void {
+  const yes = Date.parse(answeredAt ?? "");
+  if (!Number.isFinite(yes)) return;
+  const ends = (entry: { sessionId: string; commit: string; at: string }) => entry.sessionId === sessionId && Date.parse(entry.at) < yes && covers(entry.commit);
+  inWriteTransaction(() => {
+    const noes = readHeldNoes(projectId);
+    if (noes.some(ends)) writeHeldNoes(projectId, noes.filter((entry) => !ends(entry)));
+    const refused = readRefused(projectId);
+    if (refused.some(ends)) writeRefused(projectId, refused.filter((entry) => !ends(entry)));
+  });
+}
+
+/** Ends the job of the no about this session and commit once it is carried out; its refusal stays. */
 export function endNo(projectId: string, sessionId: string, commit: string): void {
   inWriteTransaction(() => {
     const noes = readHeldNoes(projectId);

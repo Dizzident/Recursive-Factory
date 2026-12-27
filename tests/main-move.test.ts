@@ -25,6 +25,7 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
     getGithubAuthorization: () => (fake.connected ? { userId: "u-admin", githubOrg: "acme", accessToken: "tok-main-move-4711", scopes: [] } : undefined)
   };
 });
+const { HOLDS_REFUSED } = await import("@/lib/must-ask/main-door");
 
 const { applyPolicyChange } = await import("@/lib/autonomy/policy-store");
 const { autoUpdateDigestLines } = await import("@/lib/auto-update/digest");
@@ -53,12 +54,16 @@ let passing: Set<string>;
 /** The commits the fake door allows, those it holds for a reason no answer clears (a step the app did not make), and what it was asked. */
 let doorAllows: Set<string>;
 let doorStrange: Set<string>;
+/** The commits it holds because they hold work a person said no to, which the app takes out by itself. */
+let doorRefused = new Set<string>();
 let doorAsked: { kind: "newest" | "check"; commit?: string; main: string }[];
 
 const verdict = (commit: string, allowed: boolean) =>
   allowed
     ? { allowed, reasons: [], open: [], commit, main: MAIN }
-    : doorStrange.has(commit)
+    : doorRefused.has(commit)
+      ? { allowed, reasons: [HOLDS_REFUSED], open: [], commit, main: MAIN }
+      : doorStrange.has(commit)
       ? { allowed, reasons: ["A step since main is not a merge, revert or records commit the app recorded: x."], open: [], commit, main: MAIN }
       : { allowed, reasons: ["Waits for the owner's yes: a test effect"], open: [{ key: "limit:x", what: "a test effect", fingerprint: "f" }] as never[], commit, main: MAIN };
 /** Like the real door: the newest commit of the chain it allows, then a verdict on exactly the one asked about. */
@@ -153,6 +158,19 @@ describe("when the app moves the default branch", () => {
     chain = [C1];
     expect(await moveMainIfReady(projectId, deps({ now: later(3), runs: async () => ({ ok: false, reason: "down" }) as Run }))).toMatchObject({ state: "waiting" });
     expect(pushes).toEqual([]);
+  });
+
+  it("waits, with no notice that says the work holds a change the app did not make, when the newest work holds work a person said no to", async () => {
+    merged(C3);
+    doorAllows = new Set();
+    doorRefused = new Set([C1, C2, C3]);
+    try {
+      expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "waiting", reason: expect.stringContaining("work a person said no to, which the app takes out first") });
+      expect(pushes).toEqual([]);
+      expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toEqual([]);
+    } finally {
+      doorRefused = new Set();
+    }
   });
 
   it("tells a person once, in plain words, when the door holds the newest work for a reason no answer clears", async () => {

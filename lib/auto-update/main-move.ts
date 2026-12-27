@@ -17,7 +17,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mustAskReason } from "@/lib/delegate/must-ask";
-import { mayGoToMain, newestForMain } from "@/lib/must-ask/main-door";
+import { HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain } from "@/lib/must-ask/main-door";
 import type { MainDoorAction, MainDoorVerdict } from "@/lib/must-ask/main-door";
 import type { AttentionItem } from "@/lib/types";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
@@ -331,6 +331,11 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
         noteDoorUnavailable(projectId, "mayGoToMain threw");
         return finish(projectId, attempt, { state: "waiting", reason: "the app could not check whether the waiting work needs your answer first" }, now);
       }
+    }
+    // Work a person said no to, which the app takes out by itself first, or work still asked about or reviewed: no change
+    // the app did not make, and nothing for a person to do (decision 0066, "One rule for every no").
+    if (!tipVerdict.allowed && tipVerdict.open.length === 0 && tipVerdict.reasons.length && tipVerdict.reasons.every((reason) => reason === HOLDS_REFUSED || reason === HOLDS_WAITING)) {
+      return finish(projectId, attempt, { state: "waiting", reason: tipVerdict.reasons.includes(HOLDS_REFUSED) ? "the newest finished work holds work a person said no to, which the app takes out first" : "the newest finished work holds work that is still asked about or reviewed" }, now);
     }
     if (!tipVerdict.allowed && tipVerdict.open.length === 0) {
       logger.warn("the door to main holds work that no answer clears", { projectId, commit: tip, reasons: tipVerdict.reasons });

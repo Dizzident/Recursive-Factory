@@ -17,20 +17,22 @@ import { startBlocker } from "@/lib/autonomy/dispatcher";
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
-import { integrationKeptIntentsKey, listAutopilotAudit, listImprovementTasks, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
+import { integrationKeptIntentsKey, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorUnfinishedKey, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
+import { createImprovementTaskFromPlaybook, updateImprovementTaskStatus } from "@/lib/mock-db";
 import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, mainDoorRevertsKey, patchSession, getUserById, listUsers, OPERATOR_USER_ID, readMetadataValue, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
-import { answerMainDoor, applyRequestedReverts, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, sentBackNotDone, setGitHubMainForTests } from "@/lib/must-ask/main-door";
-import { answerIntegrationReview, enqueueIntegration, MAX_INTEGRATION_RETRIES, resumeIntegrations, runIntegration } from "@/lib/integration";
+import { answerMainDoor, applyRequestedReverts, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
+import { answerIntegrationReview, enqueueIntegration, MAX_INTEGRATION_RETRIES, resumeIntegrations, runIntegration, WAITS_FOR_REFUSED_CARRIER } from "@/lib/integration";
 import type { HeldAnswer } from "@/lib/integration";
 import type { HeldAbout } from "@/lib/must-ask/main-door";
+import type { AttentionItem } from "@/lib/types";
 import { runDecisionContinuation } from "@/lib/autonomy/continuations";
 import { carryPoints } from "@/lib/autonomy/carried-escalations";
-import { holdReason, holdReasonKind } from "@/lib/must-ask/hold-reasons";
+import { holdReason, holdReasonKind, notCombined } from "@/lib/must-ask/hold-reasons";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { mergeYeses } from "@/lib/must-ask/spent";
-import { readHeldNoes, writeNo } from "@/lib/must-ask/held-noes";
+import { endForYes, endNo, readHeldNoes, readRefused, writeNo } from "@/lib/must-ask/held-noes";
 import { PROJECT } from "./autonomy-helpers";
 import { approvesJudging, fakeOwners } from "./gate-conformance/owners";
 import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, githubMainIsMainTip, handOver, moveIntegration, repository, runner, shared } from "./gate-conformance/repository";
@@ -40,6 +42,8 @@ const cap = (usd: number) => ({ [CAPS]: `export const DAILY_CAP_USD = ${usd};\n`
 const PERSON = { id: "u-admin" };
 
 type Work = ReturnType<typeof finishedSession>;
+/** So that a yes given now is later than a no given before, by the clock (rule 3). */
+const aMomentLater = () => new Promise((done) => setTimeout(done, 5));
 const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
 const evaluate = (id: string) => evaluateFinishedSession(id, { runner: runner(), owner: { oneShot: fakeOwners().oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
 /** What is still open for this session between the default branch and its last commit. */
@@ -903,7 +907,9 @@ describe("whose yes counts, and for what", () => {
         patchState(work.id, { status: "queued", heldTree: undefined });
         startAgent.mockClear();
         const said = await answerDecision({ itemId: own.id, user: PERSON, optionId: "send_back" });
-        expect((said as { outcome?: string }).outcome).toContain("Your no holds for the version you were asked about");
+        // The question stored no commit (rule 6): the no holds for the work as it is now, not "the version you were asked about".
+        expect((said as { outcome?: string }).outcome).toContain("Your no holds for the work as it is now");
+        expect((said as { outcome?: string }).outcome).not.toContain("the version you were asked about");
         await integrateWith(fakeOwners());
         expect(status(work.id)).not.toBe("merged");
         expect(startAgent.mock.calls.some(([input]) => input.sessionId === work.id)).toBe(true);
@@ -1119,6 +1125,11 @@ describe("whose yes counts, and for what", () => {
         const item = ownQuestion(work.id, "e".repeat(40), asked);
         const said = await say(item, "send_back");
         expect(said).toContain("This is live already. The app has asked an agent to take it out again.");
+        // Main has it: holding main back cannot take it out, so that refusal does not stop the door.
+        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ commit: asked })]);
+        const live = git(shared(), "rev-parse", `refs/remotes/origin/${defaultBranch()}`);
+        const later = moveIntegration({ "lib/later-work.ts": "export const later = 1;\n" });
+        expect((await mayGoToMain({ projectId: PROJECT, commit: later, main: live }, { mode: "real" })).reasons).not.toContain(REFUSED);
         expect(readHeldNoes(PROJECT)).toEqual([]);
         const task = listImprovementTasks("all").find((one) => one.labels?.includes("undo") && one.projectId === PROJECT);
         expect(task?.priority).toBe(95);
@@ -1142,15 +1153,59 @@ describe("whose yes counts, and for what", () => {
         expect(await door()).toContain(REFUSED);
       });
 
-      it("ends an open no on a later yes of a person to the same session and commit", async () => {
+      it("ends a no and its refusal on a later yes of a person to the same session and commit or one it contains, and keeps those of another commit", async () => {
         const work = await held();
         await integrateWith(fakeOwners(ESCALATED));
         const { tree } = hold(work.id);
         const asked = hold(work.id).commit!;
         writeNo(PROJECT, { sessionId: work.id, commit: asked, choice: "keep_out", decisionId: "d-old", at: new Date().toISOString() });
         writeNo(PROJECT, { sessionId: work.id, commit: "a".repeat(40), choice: "keep_out", decisionId: "d-other", at: new Date().toISOString() });
-        await answerIntegrationReview(work.id, tree, "allow", { mode: "real" }, undefined, { decisionId: "d-yes", commit: asked });
+        // A no to an earlier commit that the commit said yes to contains: the person said yes to it as well.
+        const earlier = git(shared(), "rev-parse", `${asked}^`);
+        writeNo(PROJECT, { sessionId: work.id, commit: earlier, choice: "keep_out", decisionId: "d-earlier", at: new Date().toISOString() });
+        await aMomentLater();
+        const yes = ownQuestion(work.id, tree, asked);
+        answerDecisionItem(yes.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        await answerIntegrationReview(work.id, tree, "allow", { mode: "real" }, undefined, { decisionId: yes.id, commit: asked });
         expect(readHeldNoes(PROJECT)).toEqual([expect.objectContaining({ commit: "a".repeat(40) })]);
+        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ commit: "a".repeat(40) })]);
+      });
+
+      it("carries out a no written with the answer only once: carried out, it is not written again by a later carrying out of the same answer (rule 5)", async () => {
+        const work = await held();
+        await integrateWith(fakeOwners(ESCALATED));
+        const { tree } = hold(work.id);
+        const asked = hold(work.id).commit!;
+        const item = ownQuestion(work.id, tree, asked);
+        expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "keep_out" })).toMatchObject({ ok: true });
+        expect(readHeldNoes(PROJECT)).toEqual([]);
+        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ commit: asked, decisionId: item.id })]);
+        startAgent.mockClear();
+        const again = await answerIntegrationReview(work.id, tree, "keep_out", { mode: "real", startAgent: startAgent as never }, getAttentionItem(item.id));
+        expect(again).toMatchObject({ done: true, said: "Your answer is carried out already." });
+        expect(readHeldNoes(PROJECT)).toEqual([]);
+        expect(startAgent).not.toHaveBeenCalled();
+      });
+
+      it("never ends a newer no with an older daily yes carried out later (rule 3)", async () => {
+        const work = await heldAndAsked();
+        const [item] = mainDoor();
+        const { tree } = hold(work.id);
+        const asked = hold(work.id).commit!;
+        // The day's yes, answered first; carrying it out failed, so it waits to be tried again (`carryOutAnswers`).
+        answerDecisionItem(item.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        writeMetadataValue(mainDoorUnfinishedKey(PROJECT), JSON.stringify([{ decisionId: item.id, group: 0, sessionId: work.id, tree, commit: asked, choice: "allow", tries: 1 }]));
+        // A person's no to the same commit, given after that yes.
+        await aMomentLater();
+        const own = ownQuestion(work.id, tree, asked);
+        answerDecisionItem(own.id, { optionId: "keep_out", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        writeNo(PROJECT, { sessionId: work.id, commit: asked, choice: "keep_out", decisionId: own.id, at: getAttentionItem(own.id)!.decision!.answer!.answeredAt });
+        await carryOutAnswers(PROJECT, (sessionId, at, choice, about) => answerIntegrationReview(sessionId, at, choice, { mode: "real", startAgent: startAgent as never }, undefined, about));
+        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ commit: asked, decisionId: own.id })]);
+        expect(readHeldNoes(PROJECT)).toEqual([expect.objectContaining({ commit: asked })]);
+        // Nothing of it is combined: the merge finds the no.
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(work.id)).not.toBe("merged");
       });
 
       it("tells the person once, not on every run, when a no cannot be carried out yet", async () => {
@@ -1223,6 +1278,103 @@ describe("whose yes counts, and for what", () => {
           startAgent.mockReset();
           startAgent.mockImplementation(async (input: { sessionId: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false }));
         }
+      });
+
+      /**
+       * Refused work inside other work the app combined: A's commit, refused by a person, inside B's merge. The no was
+       * carried out before that work came in (its job ended), so only the refusal is left. B has a task of its own.
+       */
+      async function refusedInsideMerged() {
+        repository({ ...cap(20), "vitest.config.ts": VITEST });
+        const a = finishedSession({ files: { "lib/refused-part.ts": "export const refused = 1;\n" } });
+        const refused = git(a.folder, "rev-parse", "HEAD");
+        const b = finishedSession({ files: { "vitest.config.ts": "export default { test: {} };\n" } });
+        git(b.folder, "merge", "-q", "--no-ff", "--no-edit", a.branch);
+        const task = createImprovementTaskFromPlaybook({ projectId: PROJECT, title: "Make the test settings plainer", detail: "The test settings say too much.", recommendation: "Keep only what is needed.", sourceSessionId: "app" })!;
+        updateImprovementTaskStatus(task.id, "deployed");
+        patchSession(b.id, { dispatchedTaskIds: [task.id] });
+        await evaluate(b.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === b.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
+        handOver();
+        await integrateWith(fakeOwners(ESCALATED));
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        expect(await answerDecision({ itemId: mainDoor()[0].id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(b.id)).toBe("merged");
+        // A person's no to A's commit, carried out as "Keep it out" while it was not in: the job ended, the refusal stays.
+        writeNo(PROJECT, { sessionId: a.id, commit: refused, choice: "keep_out", decisionId: "d-a", at: new Date().toISOString(), by: PERSON.id });
+        endNo(PROJECT, a.id, refused);
+        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ sessionId: a.id, commit: refused, by: PERSON.id })]);
+        return { a, b, refused, task, bMerge: getSessionById(b.id)!.integrationState!.mergedCommit! };
+      }
+
+      it("files an undo of the whole merge that brought refused work in, after a no carried out as Keep it out, says which other work comes out, files that work anew, and lets main go on after the undo", async () => {
+        const { a, b, refused, task, bMerge } = await refusedInsideMerged();
+        // Main waits for it, and does not wait with nothing happening: the next run files and makes the undo.
+        expect(await door()).toContain(REFUSED);
+        startAgent.mockClear();
+        await integrateWith(fakeOwners());
+        const undone = listAutopilotAudit(PROJECT, 50).find((entry) => entry.ruleId === "must_ask_reverted" && entry.refs?.undone);
+        expect(undone?.refs?.undone).toBe(bMerge);
+        expect(git(shared(), "ls-tree", "--name-only", tip(), "lib/refused-part.ts")).toBe("");
+        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ commit: refused, undoFiled: expect.objectContaining({ step: bMerge }) })]);
+        const after = await door();
+        expect(after).not.toContain(REFUSED);
+        expect(after).not.toContain(WAITS);
+        // Rule 2: never silently. B's record says it was taken out, its task is filed anew without the refused part, and
+        // the person reads which other work comes out with it.
+        const taken = getSessionById(b.id)!.integrationState!.takenOut!;
+        expect(taken).toMatchObject({ refused: { sessionId: a.id, commit: refused } });
+        const redo = listImprovementTasks("all").find(({ id }) => id === taken.taskId)!;
+        expect(redo.description).toContain("Make the test settings plainer");
+        expect(redo.reflectionText).toContain(`rf/session-${b.id}`);
+        expect(redo.reflectionText).toContain("its own commits may be taken over from there");
+        expect(redo.reflectionText).toContain(`The commits of session ${a.id}`);
+        expect(redo.reflectionText).toContain("must not come along");
+        for (const word of ["reset", "rebase", "push --force", "rewrite"]) expect(redo.reflectionText).not.toContain(word);
+        expect(listImprovementTasks("all").find(({ id }) => id === task.id)).toMatchObject({ status: "rejected", closedAsFixedByTaskId: redo.id });
+        const notice = listAttentionItems({ projectIds: [PROJECT] }).find(({ title }) => title === "Other work comes out with work you said no to")!;
+        expect(notice.detail).toContain("Make the test settings plainer");
+        expect(notice.detail).toContain("The other work is done again without the part you said no to.");
+        expect(startAgent).not.toHaveBeenCalled();
+        // Filed once: a later run files nothing more.
+        await integrateWith(fakeOwners());
+        expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]")).toEqual([]);
+      });
+
+      it("keeps refusing main when agents gave up on taking refused work out, and sends the one honest notice (rule 1)", async () => {
+        const { refused, bMerge } = await refusedInsideMerged();
+        // Later work changed the same file, so the app's own undo cannot be exact; agents had the job twice already.
+        moveIntegration({ "vitest.config.ts": "export default { test: { later: true } };\n" });
+        undoRefusedOnLine(PROJECT, "real");
+        const filed = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<Record<string, unknown>>;
+        expect(filed).toEqual([expect.objectContaining({ culprits: [bMerge], noOf: expect.objectContaining({ commit: refused }) })]);
+        writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(filed.map((request) => ({ ...request, tries: 2, agentTasks: ["t-gone-1", "t-gone-2"], agentSince: "2026-01-01T00:00:00.000Z" }))));
+        for (let run = 0; run < 3; run += 1) await integrateWith(fakeOwners());
+        expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]")).toEqual([]);
+        expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live needs the operator to take it out")).toHaveLength(1);
+        expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "A change you said no to is asked about again")).toEqual([]);
+        // Agents giving up ends no refusal: the door still refuses, and nothing is filed again.
+        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ commit: refused })]);
+        expect(await door()).toContain(REFUSED);
+      });
+
+      it("says Keep it out while the agent still works as: it finishes what it is doing now, nothing of it is added; and starts no new turn (rule 4)", async () => {
+        repository({ ...cap(20), "vitest.config.ts": VITEST });
+        const work = finishedSession({ files: { "lib/at-work.ts": "export const atWork = 1;\n" } });
+        expect(getSessionById(work.id)!.status).toBe("executing");
+        const asked = git(work.folder, "rev-parse", "HEAD");
+        const said = await say(ownQuestion(work.id, "d".repeat(40), asked), "keep_out");
+        expect(said).toContain("The agent finishes what it is doing now; nothing of it is added.");
+        expect(getSessionById(work.id)!.integrationState!.personNo).toMatchObject({ keepOut: true, commits: [asked] });
+        // The real starter, not the test's stand-in.
+        const { startAgentInBackground } = await vi.importActual<typeof import("@/lib/claude/background-runtime")>("@/lib/claude/background-runtime");
+        expect(await startAgentInBackground({ sessionId: work.id, message: "Go on." })).toMatchObject({ ok: false, reason: expect.stringContaining("A person kept this work out") });
+        // "Send it back" later lets its agent work again.
+        const again = await say(ownQuestion(work.id, "e".repeat(40), asked), "send_back");
+        expect(again).not.toContain("finishes what it is doing now");
+        expect(getSessionById(work.id)!.integrationState!.personNo!.keepOut).toBeUndefined();
       });
     });
 
@@ -1549,7 +1701,8 @@ describe("whose yes counts, and for what", () => {
         expect(startAgent.mock.calls.filter(([input]) => input.sessionId === b.id)).toEqual([]);
         const bCommit = git(b.folder, "rev-parse", "HEAD");
         const state = getSessionById(b.id)!.integrationState!;
-        expect(state).toMatchObject({ status: "awaiting_review", heldTree: bCommit, mustAskHeld: { commit: bCommit } });
+        // Nothing was combined: the hold names no merge result, and never B's commit as one (f).
+        expect(state).toMatchObject({ status: "awaiting_review", heldTree: notCombined(bCommit), mustAskHeld: { commit: bCommit } });
         expect(state.waitsFor).toBeUndefined();
         expect(state.mustAskHeld!.effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
         // In the day's question with "Send it back" and "Not now" only, saying so in plain words.
@@ -1557,16 +1710,18 @@ describe("whose yes counts, and for what", () => {
         expect(groupsOf()).toContain(b.id);
         const [question] = mainDoor().filter((item) => (item.decision!.action as { groups: Array<{ held?: { sessionId: string } }> }).groups.some(({ held: one }) => one?.sessionId === b.id));
         expect(question.decision!.options.map(({ id }) => id)).not.toContain("allow");
-        expect(question.detail).toContain("It contains work you said no to before, so it cannot be allowed while it contains that work");
+        expect(question.detail).toContain("This cannot be added as it is. It contains work you said no to.");
+        expect(question.decision!.details ?? "").not.toContain(`result ${bCommit.slice(0, 12)}`);
         // A stays out of main inside any other work.
         expect((await doorWithA(a)).reasons).toEqual([REFUSED]);
-        // "Send it back": B's agent is asked for no change of its branch's history.
+        // "Send it back" (e): B is kept out, with no agent and no cost; it has no task, so it is only kept out, and says so.
         startAgent.mockClear();
         const only = question.decision!.options.find(({ id }) => id !== LATER)!.id;
-        expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: only })).ok).toBe(true);
-        const sent = startAgent.mock.calls.find(([input]) => input.sessionId === b.id)?.[0].message ?? "";
-        expect(sent).toContain(`contains commit ${git(a.folder, "rev-parse", "HEAD")} of session ${a.id}`);
-        for (const word of ["reset", "rebase --", "cherry-pick", "checkout -B", "push --force"]) expect(sent).not.toContain(word);
+        const answered = await answerDecision({ itemId: question.id, user: PERSON, optionId: only });
+        expect(answered.ok).toBe(true);
+        expect((answered as { outcome?: string }).outcome).toContain(REDO_SAID.none);
+        expect(startAgent.mock.calls.filter(([input]) => input.sessionId === b.id)).toEqual([]);
+        expect(getSessionById(b.id)!.integrationState).toMatchObject({ status: "escalated", personNo: { keepOut: true } });
       });
 
       it("checks work again by itself once the no to the work it contains is gone", async () => {
@@ -1575,22 +1730,34 @@ describe("whose yes counts, and for what", () => {
         await keepOut(a.id);
         await integrateWith(fakeOwners());
         expect(hold(b.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
-        // A accepted again by a person: its no is gone, so B is tried again and waits for A as any carrier does.
+        // A accepted again by a person: its no is gone (rule 3), so B is tried again and waits for A as any carrier does.
         patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, reacceptanceRequired: undefined, personNo: undefined, status: "awaiting_review", heldTree: hold(a.id).tree } });
+        // Asked about again, but its refusal stands: what contains it is held for the person first, not left to wait.
+        await integrateWith(fakeOwners());
+        expect(getSessionById(b.id)!.integrationState!.waitsFor).toBeUndefined();
+        expect(hold(b.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
+        await aMomentLater();
+        endForYes(PROJECT, a.id, new Date().toISOString(), () => true);
         await integrateWith(fakeOwners());
         expect(getSessionById(b.id)!.integrationState!.waitsFor).toMatchObject({ sessionId: a.id });
         expect(getSessionById(b.id)!.integrationState!.mustAskHeld).toBeUndefined();
       });
 
-      it("tries work held for containing refused work again once that work waits no more at all", async () => {
+      it("keeps work that contains refused work held when the refused work's session is merged, and tries it again once a person said yes to that work", async () => {
         const { a, b } = await carried();
         await integrateWith(fakeOwners());
         await keepOut(a.id);
         await integrateWith(fakeOwners());
         expect(hold(b.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
-        // A no longer waits for anything (as if a person accepted it and it was combined).
+        // A's session merged (rule 1): that ends no refusal, and B stays held, with nothing paid for.
         patchSession(a.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "" } });
         calls = 0;
+        await integrateWith(fakeOwners());
+        expect(calls).toBe(0);
+        expect(hold(b.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
+        // A person's later yes to A's work ends the refusal: B is tried again.
+        await aMomentLater();
+        endForYes(PROJECT, a.id, new Date().toISOString(), () => true);
         await integrateWith(fakeOwners());
         expect(calls).toBeGreaterThan(0);
         expect(getSessionById(b.id)!.integrationState!.mustAskHeld?.effects.map(({ key }) => key) ?? []).not.toContain("held:carries_refused");
@@ -1611,6 +1778,124 @@ describe("whose yes counts, and for what", () => {
         expect((await doorWithA(a)).reasons).not.toContain(WAITS);
         await raiseMainDoorQuestions(new Date(), { mode: "real" });
         expect(groupsOf()).toContain(b.id);
+      });
+
+      /** Reads the whole question and checks that no sentence names an answer it does not offer (f). */
+      const namesOnlyOffered = (item: AttentionItem) => {
+        const offered = item.decision!.options.map(({ id }) => id);
+        const text = `${item.decision!.question}\n${item.detail}`;
+        if (!offered.includes("allow")) {
+          expect(text).not.toMatch(/\ballow\b/i);
+          expect(text).not.toContain("Should it be");
+        }
+        if (!offered.some((id) => id.startsWith("undo-")) && item.decision!.options.find(({ id }) => id === "revert")?.label.startsWith("Send")) expect(text).not.toMatch(/\bundo\b/i);
+        return text;
+      };
+
+      it("names in the whole question no answer it does not offer, for a group with Allow and one the app could not check (f)", async () => {
+        const one = await held();
+        await integrateWith(fakeOwners(ESCALATED));
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        const allowed = mainDoor()[0];
+        expect(allowed.decision!.options.map(({ id }) => id)).toContain("allow");
+        expect(namesOnlyOffered(allowed)).toContain("If you allow it");
+        // Could not check, after three tries: no Allow, its own opening, and why.
+        patchSession(one.id, { integrationState: { ...getSessionById(one.id)!.integrationState!, mustAskHeld: { ...hold(one.id), effects: [holdReason("unchecked")] }, unchecked: { failures: 3 } } });
+        writeMetadataValue(mainDoorDayKey(PROJECT), "");
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        const [unchecked] = mainDoor();
+        expect(unchecked.id).not.toBe(allowed.id);
+        expect(unchecked.decision!.options.map(({ id }) => id)).toEqual(["revert", LATER]);
+        const text = namesOnlyOffered(unchecked);
+        expect(text).toContain("This cannot be added as it is");
+        expect(text).not.toContain("you said no");
+        // What is recommended is an answer it offers.
+        expect(text).toContain("Not now. The app keeps trying to check it.");
+      });
+
+      it("says work that was kept out before, never that the person said no, where no person said no to the work it contains (f)", async () => {
+        const { a, b } = await carried();
+        // A's session ended, from older code, without a recorded commit: it counts as kept out, but no person said no.
+        const { triedCommit: _tried, ...state } = getSessionById(a.id)!.integrationState!;
+        patchSession(a.id, { integrationState: { ...state, reacceptanceRequired: true } });
+        transitionSessionStatus(a.id, "failed", { endReason: "stopped", skipReflection: true });
+        await integrateWith(fakeOwners());
+        expect(hold(b.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        const [question] = mainDoor().filter((item) => (item.decision!.action as { groups: Array<{ held?: { sessionId: string } }> }).groups.some(({ held: one }) => one?.sessionId === b.id));
+        const text = namesOnlyOffered(question);
+        expect(text).toContain("work that was kept out before");
+        expect(text).not.toContain("you said no");
+        expect(text).toContain("Send it back. It is done again without that part.");
+      });
+
+      it("holds work at exactly the commit a person said no to in another session, also where it is the older session, with nothing paid for (a)", async () => {
+        const a = await held();
+        await integrateWith(fakeOwners(ESCALATED));
+        const aCommit = git(a.folder, "rev-parse", "HEAD");
+        await keepOut(a.id);
+        const b = finishedSession({ files: {} });
+        git(b.folder, "reset", "-q", "--hard", aCommit);
+        // B counts as the older one: the rule for two sessions with the same commit would let it be asked first.
+        getDb().prepare("UPDATE records SET json = json_set(json, '$.createdAt', ?) WHERE type = 'session' AND id = ?").run("2000-01-01T00:00:00.000Z", b.id);
+        await evaluate(b.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === b.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        handOver();
+        calls = 0;
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(calls).toBe(0);
+        expect(status(b.id)).toBe("awaiting_review");
+        expect(hold(b.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
+      });
+
+      it("keeps work that contains refused work out on Send it back, files its task anew to be done again without that part, and ends its old task as replaced (e)", async () => {
+        const { a, b } = await carried();
+        await integrateWith(fakeOwners());
+        await keepOut(a.id);
+        const task = createImprovementTaskFromPlaybook({ projectId: PROJECT, title: "Add the b helper", detail: "A small helper named b.", recommendation: "Add lib/b.ts.", sourceSessionId: "app" })!;
+        updateImprovementTaskStatus(task.id, "deployed");
+        patchSession(b.id, { dispatchedTaskIds: [task.id] });
+        await integrateWith(fakeOwners());
+        expect(hold(b.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
+        // An Allow, from wherever it came, is not taken (d).
+        expect(await answerIntegrationReview(b.id, getSessionById(b.id)!.integrationState!.heldTree!, "allow", { mode: "real", startAgent: startAgent as never })).toMatchObject({ done: false, outcome: "not_offered" });
+        expect(getSessionById(b.id)!.integrationState!.heldTree).toBe(hold(b.id).tree);
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        const [question] = mainDoor().filter((item) => (item.decision!.action as { groups: Array<{ held?: { sessionId: string } }> }).groups.some(({ held: one }) => one?.sessionId === b.id));
+        const send = question.decision!.options.find(({ id }) => id !== LATER)!;
+        expect(send.description).toContain("done again without that part");
+        expect(namesOnlyOffered(question)).toContain("This cannot be added as it is. It contains work you said no to.");
+        startAgent.mockClear();
+        const answered = await answerDecision({ itemId: question.id, user: PERSON, optionId: send.id });
+        expect((answered as { outcome?: string }).outcome).toContain(REDO_SAID.filed);
+        // No agent and no cost for B: it is kept out.
+        expect(startAgent.mock.calls.filter(([input]) => input.sessionId === b.id)).toEqual([]);
+        expect(getSessionById(b.id)!.integrationState).toMatchObject({ status: "escalated", personNo: { keepOut: true } });
+        const redo = listImprovementTasks("all").find(({ reviewKey }) => reviewKey?.startsWith(`redo-without:${b.id}:`))!;
+        expect(redo.description).toContain("Add the b helper");
+        expect(redo.reflectionText).toContain("from the current shared version of the project");
+        expect(redo.reflectionText).toContain(`rf/session-${b.id}`);
+        expect(redo.reflectionText).toContain(`The commits of session ${a.id} (up to ${git(a.folder, "rev-parse", "HEAD").slice(0, 12)}) must not come along`);
+        expect(listImprovementTasks("all").find(({ id }) => id === task.id)).toMatchObject({ status: "rejected", closedAsFixedByTaskId: redo.id });
+      });
+
+      it("holds work behind work that contains a refused part for that part at once, not waiting for that work for ever (f)", async () => {
+        const { a, b } = await carried();
+        await integrateWith(fakeOwners());
+        await keepOut(a.id);
+        await integrateWith(fakeOwners());
+        expect(hold(b.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
+        const c = finishedSession({ files: { "lib/c.ts": "export const c = 1;\n" } });
+        git(c.folder, "merge", "-q", "--no-ff", "--no-edit", b.branch);
+        await evaluate(c.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === c.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        handOver();
+        await integrateWith(fakeOwners());
+        // The refused commit it contains is found before the work that waits: C is asked about, with no yes, and waits for nobody.
+        const state = getSessionById(c.id)!.integrationState!;
+        expect(state.waitsFor).toBeUndefined();
+        expect(state.message).not.toBe(WAITS_FOR_REFUSED_CARRIER(b.id));
+        expect(hold(c.id).effects.map(({ key }) => key)).toEqual(["held:carries_refused"]);
       });
 
       it("of two sessions with exactly the same commit, asks the older one and lets the other wait for it", async () => {
@@ -1735,10 +2020,11 @@ describe("whose yes counts, and for what", () => {
         };
         older();
         expect((await doorWithA(a)).reasons).toEqual([WAITS]);
-        // Its branch gone (deleted and cleaned up): it is in nothing and stops nothing.
+        // Taken once, the first time the app looked (c): stored on the record; the branch no longer matters after that.
         const branchTip = git(a.folder, "rev-parse", "HEAD");
+        expect(getSessionById(a.id)!.integrationState!.recordedTip).toMatchObject({ commit: branchTip });
         git(shared(), "update-ref", "-d", `refs/heads/${a.branch}`);
-        expect((await doorWithA(a, branchTip)).reasons).not.toContain(WAITS);
+        expect((await doorWithA(a, branchTip)).reasons).toEqual([WAITS]);
         git(shared(), "update-ref", `refs/heads/${a.branch}`, branchTip);
         resumeIntegrations();
         expect(getSessionById(a.id)!.integrationState).toMatchObject({ status: "queued", requeuedForCommit: true });
@@ -1748,6 +2034,21 @@ describe("whose yes counts, and for what", () => {
         older();
         resumeIntegrations();
         expect(status(a.id)).toBe("awaiting_review");
+      });
+
+      it("takes nothing from a record of older code without a commit whose branch was gone the first time the app looked, also once a branch is there again", async () => {
+        const { a } = await carried();
+        const { commit: _commit, ...withoutCommit } = hold(a.id);
+        const { triedCommit: _tried, ...state } = getSessionById(a.id)!.integrationState!;
+        patchSession(a.id, { integrationState: { ...state, mustAskHeld: withoutCommit, heldSince: undefined } });
+        const branchTip = git(a.folder, "rev-parse", "HEAD");
+        git(shared(), "update-ref", "-d", `refs/heads/${a.branch}`);
+        expect((await doorWithA(a, branchTip)).reasons).not.toContain(WAITS);
+        expect(getSessionById(a.id)!.integrationState!.recordedTip).toBeDefined();
+        expect(getSessionById(a.id)!.integrationState!.recordedTip!.commit).toBeUndefined();
+        // A branch of that name later: it stops nothing, as it was taken once.
+        git(shared(), "update-ref", `refs/heads/${a.branch}`, branchTip);
+        expect((await doorWithA(a, branchTip)).reasons).not.toContain(WAITS);
       });
 
       it("does not count a held commit gone from the repository against work whose whole history is there, and counts what git cannot tell", async () => {

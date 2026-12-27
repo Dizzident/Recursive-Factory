@@ -377,9 +377,21 @@ export interface IntegrationState {
   /**
    * A person said no to this work (kept it out, sent it back), and the app carried it out (lib/must-ask/held-noes.ts): when
    * last, and every commit they said no to. Each keeps counting at the door until the work is accepted again. Absent on
-   * records of older code.
+   * records of older code. `keepOut`: the last no was "Keep it out": no agent is started for the session any more
+   * (`startAgentInBackground`, lib/claude/background-runtime.ts) until a person accepts the work again.
    */
-  personNo?: { at: string; commits: string[] };
+  personNo?: { at: string; commits: string[]; keepOut?: true };
+  /**
+   * For a record of older code that stored no commit of the waiting work: the tip of the session's branch, taken once the
+   * first time the app looked at it (`waitingCommits`, lib/must-ask/main-door.ts); absent `commit`: there was no branch
+   * then, and the record stops nothing. The branch no longer matters after that.
+   */
+  recordedTip?: { at: string; commit?: string };
+  /**
+   * The app's undo took this session's merge out of rf/integration again, because it brought in work a person said no to
+   * (decision 0066, "One rule for every no"): when, whose work, and the task that does this work again without it.
+   */
+  takenOut?: { at: string; refused: { sessionId: string; commit: string }; taskId?: string };
   mustAskHeld?: {
     tree: string;
     effects: MustAskEffect[];

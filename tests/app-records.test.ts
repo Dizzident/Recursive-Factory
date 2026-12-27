@@ -53,6 +53,7 @@ import { projectTasks } from "@/lib/records/plan-status";
 import { sessionFields } from "@/lib/records/entry";
 import * as mainDoor from "@/lib/must-ask/main-door";
 import { keptMoveCounts, markKeptNo, mayGoToMain, setGitHubMainForTests } from "@/lib/must-ask/main-door";
+import { endForYes } from "@/lib/must-ask/held-noes";
 import { LOG_PRELUDE, noteForLog, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
 import { PROJECT, clearBusyProject, legacyDocumentationTask } from "./autonomy-helpers";
@@ -1454,10 +1455,15 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     const { repo, id, before, saved } = await keptOnLine();
     heldFor(id, "t-1");
     await answerIntegrationReview(id, "t-1", "keep_out", deps());
-    // Accepted again: the hold is cleared and the work queued; the old merge is out of rf/integration for the new try.
+    // Accepted again by a person, which ends their earlier no (rule 3): the hold is cleared and the work queued; the old
+    // merge is out of rf/integration for the new try.
     patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "queued", personMustAccept: undefined, reacceptanceRequired: undefined } });
     git(repo, "update-ref", "refs/heads/rf/integration", before);
+    // Queued again without a person's yes: the refused commit keeps its own session's merge out too (rule 1).
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: id, result: "held" }]);
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "queued" } });
     await aSecondLater();
+    endForYes(PROJECT, id, new Date().toISOString(), () => true);
     expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: id, result: "merged" }]);
     expect(getSessionById(id)!.integrationState!.mergedCommit).not.toBe(saved.mergeCommit);
     expect(await door(repo, tip(repo))).toMatchObject({ allowed: true, reasons: [] });
