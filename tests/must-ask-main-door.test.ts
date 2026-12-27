@@ -2943,7 +2943,10 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
       const at = tip();
       expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
+      // Not counted as under way before the next run takes it up, so that main's move says so and a run is due.
+      expect(refusalWorkOpen(PROJECT, at, "real")).toBe(false);
       undoRefusedOnLine(PROJECT, "real");
+      expect(refusalWorkOpen(PROJECT, at, "real")).toBe(true);
       const entry = readRefused(PROJECT).find(({ commit }) => commit === refused.work)!;
       expect(entry.undoneBy).toBeUndefined();
       expect(entry.restsOn).toBeUndefined();
@@ -2981,6 +2984,9 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       expect(agentTasks()).toBe(tasks);
       expect(questions().some(({ detail }) => detail.includes("taking it out would bring back another refused change, and the app could not take out both together"))).toBe(true);
       expect(operatorNotices()).toHaveLength(1);
+      // Asked once only: "Not now" promises no new question.
+      const live = questions().find(({ detail }) => detail.includes("taking it out would bring back another refused change"))!;
+      expect(live.decision!.options.find(({ id }) => id === "later")!.description).toBe("Nothing changes: the change stays refused, and nothing finished since then goes live.");
       // The person reads what they can do.
       expect(undoForNo(PROJECT, { sessionId: back.id, commit: back.work, decisionId: "d-back", at: new Date().toISOString() }, "real")).toMatchObject({ filed: true, said: expect.stringContaining("To keep it out, ask for a new change that takes it out without bringing the other one back") });
       expect(agentTasks()).toBe(tasks);
@@ -3008,7 +3014,12 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       const entry = readRefused(PROJECT).find(({ commit }) => commit === refused.work)!;
       expect(entry.undoneBy).toBeUndefined();
       expect(entry.restsOn).toBeUndefined();
-      expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).some(({ detail }) => detail.includes("an agent is still taking out later work that changed the same files"))).toBe(true);
+      // Told once while it lasts, in its own words.
+      await applyRequestedReverts(PROJECT, passing);
+      const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ detail }) => detail.includes("an agent is still taking out later work that changed the same files"));
+      expect(told.map(({ title }) => title)).toEqual(["Your answer waits for an agent's work"]);
+      expect(told[0]!.detail).not.toContain("could not make an undo");
+      expect(readRefused(PROJECT).find(({ commit }) => commit === refused.work)!.restsOn).toBeUndefined();
       expect((await door(tip())).reasons).toContain(HOLDS_REFUSED);
     });
 
