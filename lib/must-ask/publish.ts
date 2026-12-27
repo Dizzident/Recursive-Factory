@@ -21,6 +21,14 @@ export const NOT_CHECKED_YET =
 /** What the session page says while a person's yes is missing. */
 export const WAITS_FOR_YES = "Not pushed: it holds something you decide yourself before it is published. You are asked in Needs your yes; it is pushed after your yes.";
 
+/** What the session page says after a person kept the work unpublished. */
+export function keptUnpublished(name: string, at: string): string {
+  return `Not pushed: ${name} chose to keep this work unpublished on ${at.slice(0, 10)}. It stays unpublished. To publish it later, press "Push branch" on this page: the app checks it again and asks first.`;
+}
+/** What the session page says when the app cannot tell which commit of the branch it would check. */
+export const CANNOT_CHECK =
+  "Not pushed: the app cannot tell which version of this work's branch it would publish (the branch may be gone, or it shares no history with the project), so it cannot check it. The app tries again on each pass; until then it stays unpublished. Open the session and ask an administrator to look at the branch.";
+
 /** Stores the app's check of the work at `commit`: what a push of it would publish, before any yes. */
 export function recordPublishCheck(sessionId: string, check: { commit: string; from: string; effects: readonly MustAskEffect[] }): PublishCheck | undefined {
   const stored: PublishCheck = { commit: check.commit, from: check.from, effects: check.effects.filter((effect) => takesEffectWhenPushed(effect)), at: new Date().toISOString() };

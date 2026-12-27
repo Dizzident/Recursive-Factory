@@ -22,9 +22,9 @@ export type HoldReasonKind = "escalated" | "unread" | "unshown" | "unanswered" |
 const WHAT: Record<HoldReasonKind, string> = {
   escalated: "The owners cannot settle this change themselves and leave it to you.",
   unread: "The app could not read all of this change, so nobody could check all of it.",
-  // Files the app read whole that did not fit in what an owner was shown at the merge, even in further passes
-  // (`unseenForRoom`, lib/integration-review.ts).
-  unshown: "Part of this change did not fit in what the owners were shown, so no owner checked all of it.",
+  // Files the app read whole that did not fit in what an owner was shown at the merge, even in further passes, and that no
+  // other owner of them saw whole and approved (`unseenForRoom`, lib/integration-review.ts).
+  unshown: "Part of this change did not fit in what one of its owners was shown, so that owner did not check all of it.",
   unanswered: "The owners left questions about this work for you, and they have not been answered yet.",
   needs_person: "This work needs your own yes, and you have not given it for this version.",
   kept_out: "You kept this work out before, or it could not be given back to an agent. If you allow it now, it is added.",
@@ -42,7 +42,7 @@ const WHAT_OF: Partial<Record<HoldReasonKind, (about: string) => string>> = {
 export const HOLD_RISKS: Record<HoldReasonKind, string> = {
   escalated: "If the owners' concern is right, the change could do something you did not want.",
   unread: "The app cannot tell what the part it could not read does.",
-  unshown: "What no owner saw could be something that needs you.",
+  unshown: "What that owner did not see could be something that needs you.",
   unanswered: "If what the owners asked about is a real problem, it goes in without an answer.",
   needs_person: "If this is wrong, work you did not accept goes in.",
   kept_out: "If you still do not want it, it goes in anyway.",

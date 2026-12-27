@@ -143,7 +143,7 @@ export function keepsNamedLooseningsFromOwners(file: string): boolean {
  * purpose: a word that is there by chance only means a person is asked.
  */
 export const NAMES_WHAT_OWNERS_NEVER_SETTLE =
-  /\b(?:polic(?:y|ies)|must[- ]?ask\w*|host[- ]?safety|safety[- ]lists?|builder[- ]?instructions?|instruction[- ]?gates?|hard[- ]?stops?|whose yes|who (?:may |can )?decides?|decid\w*|approv\w*|gates?|gated|owners?'?s? (?:review|settl)\w*|settl\w*|escalat\w*|daily (?:lists?|digests?|questions?)|audit\w*|change[- ]?logs?|changelog|status reports?|current_status|records? of|spend\w*|budgets?|costs?|money|usd|prices?|paid|pay\w*|passwords?|passphrases?|credentials?|secrets?|tokens?|api[- ]?keys?|private keys?|keys?|sign[- ]?ins?|log[- ]?ins?|auth\w*|access\w*|permissions?|roles?|admins?|administrators?|accounts?|members?\w*|public\w*|expos\w*|force[- ]?push\w*|rewrit\w*|history|main|master|default branch|delet\w*|purg\w*|wip\w*|drop\w*|truncat\w*|backups?|deploy\w*|redact\w*|owner-review|weakening-clearance|integration-review|git-network|dispatcher|loosening\.ts|templates\.ts|gitattributes|screens)\b/i;
+  /\b(?:polic(?:y|ies)|must[- ]?ask\w*|host[- ]?safety|safety[- ]lists?|builder[- ]?instructions?|instruction[- ]?gates?|hard[- ]?stops?|whose yes|who (?:may |can )?decides?|decid\w*|approv\w*|gates?|gated|owners?'?s? (?:review|settl)\w*|settl\w*|escalat\w*|daily (?:lists?|digests?|questions?)|audit\w*|change[- ]?logs?|changelog|status reports?|current_status|records? of|spend\w*|budgets?|costs?|money|usd|prices?|paid|pay\w*|passwords?|passphrases?|credentials?|secrets?|tokens?|api[- ]?keys?|private keys?|keys?|sign[- ]?ins?|log[- ]?ins?|auth\w*|access\w*|permissions?|roles?|admins?|administrators?|accounts?|members?\w*|public\w*|expos\w*|force[- ]?push\w*|rewrit\w*|history|main|master|default branch|delet\w*|purg\w*|wip\w*|drop\w*|truncat\w*|backups?|deploy\w*|redact\w*|operators?|delegates?|without (?:\w+ ){0,2}(?:persons?|people|humans?|owners?|anyone|anybody|asking|review\w*|approv\w*)|(?:less|more) often|fewer|rarely|seldom|no longer asks?|network\w*|listen\w*|interfaces?|0\.0\.0\.0|ports?|outside (?:of )?(?:the |this |its |a )?(?:project|folder|repo\w*|worktree|sandbox|directory)|sandbox\w*|isolat\w*|any files?|all files|every file|owner-review|weakening-clearance|integration-review|git-network|dispatcher|loosening\.ts|templates\.ts|gitattributes|screens)\b/i;
 
 /** Security's own reason why a loosening cannot be exploited; undefined when it gave none that counts. */
 function notExploitable(entry: WeakeningVerdict): string | undefined {
@@ -271,6 +271,18 @@ export function decideWeakening(input: {
       } else if (refusal) keep(`${refusal}; ${flaggedWhy}`);
       else if (flagged.length) cleared.push({ file, lines: flagged, reason: given.reason });
     }
+  }
+  // Review of 6dbdf79e: Security's entries on single named loosenings never clear anything. Where any of them is not a
+  // clear "loosens nothing", names a loosening that was not listed, is given twice, or one listed has none, the question
+  // stays with a person, unless the owners may settle the whole list (`eachJudged` above).
+  const cleanItem = (entry: WeakeningVerdict) => entry.verdict === "does_not_weaken" && entry.reason.trim().length > 0 && (entry.exploit === undefined || entry.exploit === "not_exploitable");
+  const itemsClean = count > 0 && items.every((entry) => itemNumber(entry) <= count) && Array.from({ length: count }, (_, index) => items.filter((entry) => itemNumber(entry) === index + 1)).every((own) => own.length === 1 && cleanItem(own[0]));
+  const listForOwners = remaining.some((entry) => entry.file === DECLARED_LOOSENINGS && entry.ownersMay) && !blocked.has(DECLARED_LOOSENINGS);
+  if (items.length && !itemsClean && !listForOwners) {
+    blocked.add(DECLARED_LOOSENINGS);
+    if (!remaining.some((other) => other.file === DECLARED_LOOSENINGS)) remaining.push({ file: DECLARED_LOOSENINGS, why: "Security did not say of each named loosening on its own that it loosens nothing", verdict: true });
+    const at = cleared.findIndex((entry) => entry.file === DECLARED_LOOSENINGS);
+    if (at >= 0) cleared.splice(at, 1);
   }
   // Only where nothing else asks about the file.
   for (const entry of remaining) if (entry.ownersMay && blocked.has(entry.file)) delete entry.ownersMay;

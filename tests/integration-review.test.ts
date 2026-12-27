@@ -38,7 +38,7 @@ import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
 import { answerIntegrationReview, enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
-import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
+import { holdForUnanswered, reviewMergedChange, unshownFiles } from "@/lib/integration-review";
 import { mayGoToMain } from "@/lib/must-ask/main-door";
 import { LOG_PRELUDE } from "@/lib/records/write";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
@@ -90,7 +90,7 @@ import {
   setDecisionOutcome
 } from "@/lib/mock-db";
 import { requestDecision } from "@/lib/autonomy/decisions";
-import { ownerMatches, readSessionChange, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
+import { ownerMatches, readSessionChange, reviewChangeAsOwner, type OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { AttentionItem, Session, SessionReviewRecord } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -2970,9 +2970,19 @@ describe("requests of several owners at a merge, with real git", () => {
     expect(await run({ runner: checks().runner, owner: both(APPROVE, APPROVE) })).toMatchObject([{ result: "held" }]);
     expect(reasonsOf(id)).toContain("unshown");
     expect(reasonsOf(id)).not.toContain("unread");
-    expect(heldText(id)).toContain("Part of this change did not fit in what the owners were shown, so no owner checked all of it.");
+    expect(heldText(id)).toContain("Part of this change did not fit in what one of its owners was shown, so that owner did not check all of it.");
     expect(heldText(id)).not.toContain("could not read");
-    expect(state(id).reviewRequests!.join("\n")).toContain("Part of the merge did not fit in what the owners were shown, so no owner checked it: lib/auth/part-");
+    expect(state(id).reviewRequests!.join("\n")).toContain("Part of the merge did not fit in what one of its owners was shown, so that owner did not check it: lib/auth/part-");
+  });
+
+  // Review of e50a1872: a file one owner had no room for, which another owner of it saw whole and approved, is not missing.
+  it("does not hold for a file one owner had no room for where another owner of it saw it whole and approved", () => {
+    const owner = (name: string, more: Partial<OwnerDecisionSummary>): OwnerDecisionSummary => ({ ownerId: `pb-${name}`, ownerName: name, decision: "approve", summary: "Fine.", files: ["lib/auth/a.ts", "lib/auth/b.ts"], ...more });
+    const cramped = owner("Security", { unseen: ["lib/auth/a.ts", "lib/auth/b.ts"], unseenForRoom: ["lib/auth/a.ts", "lib/auth/b.ts"], decision: "escalate" });
+    expect(unshownFiles([cramped, owner("Architect", { unseen: ["lib/auth/b.ts"] })], [])).toEqual(["lib/auth/b.ts"]);
+    expect(unshownFiles([cramped, owner("Architect", { decision: "request_changes" })], [])).toEqual(["lib/auth/a.ts", "lib/auth/b.ts"]);
+    expect(unshownFiles([cramped, owner("Architect", { files: ["lib/other.ts"] })], [])).toEqual(["lib/auth/a.ts", "lib/auth/b.ts"]);
+    expect(unshownFiles([cramped], ["lib/auth/a.ts"])).toEqual(["lib/auth/b.ts"]);
   });
 
   it("still says a file that cannot be read beside files too large to show is one the app could not read", async () => {

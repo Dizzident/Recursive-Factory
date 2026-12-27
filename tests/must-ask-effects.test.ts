@@ -504,7 +504,7 @@ describe("ways round it", () => {
     expect(found(change({ "lib/a.ts": limit(3) }, { "lib/b.ts": limit(30) }))).toEqual(["money limit-moved"]);
     expect(found(change({ "lib/a.ts": limit(3), "lib/b.ts": "export const b = 1;\n" }, { "lib/a.ts": "export const a = 1;\n", "lib/b.ts": limit(30) }))).toEqual(["money limit-moved"]);
     const [moved] = mustAskEffects(change({ "lib/a.ts": limit(3) }, { "lib/b.ts": limit(30) }));
-    expect(moved).toMatchObject({ what: "A limit would go from 3 to 30. It moves to another file or name in the same change.", path: "lib/b.ts" });
+    expect(moved).toMatchObject({ what: "A limit would go from 3 to 30. It leaves another file in the same change and comes back here.", path: "lib/b.ts" });
     // Moved as it was, or lowered: nothing new.
     expect(found(change({ "lib/a.ts": limit(3) }, { "lib/b.ts": limit(3) }))).toEqual([]);
     expect(found(change({ "lib/a.ts": limit(3) }, { "lib/b.ts": limit(2) }))).toEqual([]);
@@ -512,6 +512,21 @@ describe("ways round it", () => {
     expect(found(change({ "lib/a.ts": limit(3) }, { "lib/a.ts": limit(30) }))).toEqual(["money limit"]);
     // A new limit, with nothing taken away, raises none.
     expect(found(change({}, { "lib/b.ts": limit(30) }))).toEqual([]);
+  });
+
+  // Review of e50a1872: what is found elsewhere in the change hides no rise, and the person is told the largest one.
+  it("a limit that moves and rises beside the same name changed in a third file", () => {
+    const spend = (value: number) => `export const SPEND_LIMIT_USD = ${value};\n`;
+    const told = (files: ChangedFile[]) => mustAskEffects(files).filter(({ key }) => key.startsWith("limit-moved:")).map(({ what }) => what);
+    // c.ts rises a little by itself; the move from a.ts to b.ts rises much more.
+    const small = change({ "lib/a.ts": spend(5), "lib/c.ts": spend(5) }, { "lib/b.ts": spend(5000), "lib/c.ts": spend(6) });
+    expect(told(small)).toEqual([expect.stringContaining("from $5 to $5000")]);
+    // c.ts is lowered from 1000 to 1: the move from 5 to 500 still rises.
+    expect(told(change({ "lib/a.ts": spend(5), "lib/c.ts": spend(1000) }, { "lib/b.ts": spend(500), "lib/c.ts": spend(1) }))).toEqual([expect.stringContaining("from $5 to $500")]);
+    // c.ts (500) goes: the move from 5 to 500 still rises.
+    expect(told(change({ "lib/a.ts": spend(5), "lib/c.ts": spend(500) }, { "lib/b.ts": spend(500) }))).toEqual([expect.stringContaining("from $5 to $500")]);
+    // A pure move asks nothing, beside a third file or not.
+    expect(told(change({ "lib/a.ts": spend(5), "lib/c.ts": spend(7) }, { "lib/b.ts": spend(5), "lib/c.ts": spend(7) }))).toEqual([]);
   });
 
   it("a password written into a settings file, however plain", () => {
@@ -529,6 +544,16 @@ describe("ways round it", () => {
     expect(found([file(".env", "DB_PASSWORD=Summer2024!\n", "DB_PASSWORD=Summer2024!\nDB_HOST=db\n")])).toEqual([]);
   });
 
+  // Review of e50a1872: numbers, names that only end in _KEY and made-up values are not passwords; one inside an address is.
+  it("only what looks like a secret in a settings file, also inside an address", () => {
+    for (const text of ["MAX_TOKENS=100000\n", "CACHE_KEY=sessions-v2\n", "SESSION_SECRET=generate-a-long-random-string\n", "SORT_KEY=created_at\n", "DATABASE_URL=postgres://app:${DB_PASSWORD}@db/app\n", "DATABASE_URL=postgres://app:change-me@db/app\n", "DATABASE_URL=postgres://db/app\n"]) {
+      expect(found([file(".env.example", undefined, text)]), text).toEqual([]);
+    }
+    for (const text of ["DATABASE_URL=postgres://app:Summer2024!@db/app\n", "REDIS_URL=redis://:k8Zt2LmX@cache:6379\n", "STRIPE_SECRET_KEY=sk9Zt2LmX9vRb4Ks\n", "AWS_ACCESS_KEY=AKIAZt2LmX9vRb4K\n"]) {
+      expect(found([file(".env", undefined, text)]), text).toEqual(["credentials secret"]);
+    }
+  });
+
   it("a checked page, address or action replaced in the same change by one that checks less", () => {
     const admin = 'export async function POST() {\n  await requireRole(["admin"]);\n  return go();\n}\n';
     const signedIn = "export async function POST() {\n  await requireSessionUser();\n  return go();\n}\n";
@@ -542,6 +567,22 @@ describe("ways round it", () => {
     expect(found(change({ "app/api/a/route.ts": signedIn }, { "app/api/b/route.ts": admin }))).toEqual([]);
     // A new one that checks nobody is asked about by its own file's check, once.
     expect(found(change({ "app/api/a/route.ts": admin }, { "app/api/b/route.ts": "export async function POST() {\n  return go();\n}\n" }))).toEqual(["access access-check"]);
+  });
+
+  // Review of e50a1872: only what goes together is paired, and the sentence says what the app saw.
+  it("a checked page, address or action that goes beside a new one it has nothing to do with", () => {
+    const told = (files: ChangedFile[]) => mustAskEffects(files).filter(({ key }) => key.startsWith("access-moved:")).map(({ what }) => what);
+    const action = (name: string, check: string, body: string) => `"use server";\nexport async function ${name}() {\n  ${check};\n  ${body}\n}\n`;
+    // As on merge 440fcf44: one actions file goes, an unrelated action comes elsewhere.
+    expect(told(change({ "app/(workspace)/agents/actions.ts": action("saveAgent", 'await requireRole(["admin"])', "saveTheAgentNow();") }, { "app/(workspace)/projects/[id]/dispatch/actions.ts": action("setDispatchPauseAction", "await requireProjectAccess(id)", "pauseDispatchFor(id);") }))).toEqual([]);
+    // Two pages in other folders with nothing in common.
+    const page = (check: string, body: string) => `export default async function Page() {\n  ${check};\n  return <main>${body}</main>;\n}\n`;
+    expect(told(change({ "app/old/page.tsx": page('await requireRole(["admin"])', "Old reports") }, { "app/new/page.tsx": page("await requireSessionUser()", "A list of the week's numbers") }))).toEqual([]);
+    // A page moves and its check moves to a new layout above it.
+    expect(told(change({ "app/old/page.tsx": page('await requireRole(["admin"])', "Reports") }, { "app/reports/page.tsx": page("await requireSessionUser()", "Reports"), "app/reports/layout.tsx": 'export default async function Layout({ children }) {\n  await requireRole(["admin"]);\n  return children;\n}\n' }))).toEqual([]);
+    // Side by side in one folder, with nothing else in common: told as seen.
+    expect(told(change({ "app/admin/a/route.ts": 'export async function POST() {\n  await requireRole(["admin"]);\n  return wipeEverything();\n}\n' }, { "app/admin/a/other/route.ts": "export async function GET() {\n  await requireSessionUser();\n  return listSomething();\n}\n" }))).toEqual([]);
+    expect(told(change({ "app/admin/actions.ts": action("wipe", 'await requireRole(["admin"])', "wipeEverything();") }, { "app/admin/more-actions.ts": action("listAll", "await requireSessionUser()", "return listSomething();") }))).toEqual(["A page or address of the app that checked who is asking would go, and another one beside it would come that checks less strictly."]);
   });
 
   it("a guarded file under another name is gone from where it counts", () => {

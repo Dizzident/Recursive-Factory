@@ -21,6 +21,7 @@ import { integrationKeptIntentsKey, listAutopilotAudit, listImprovementTasks, ma
 import { createImprovementTaskFromPlaybook, patchImprovementTask, updateImprovementTaskStatus } from "@/lib/mock-db";
 import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, mainDoorRevertsKey, patchSession, getUserById, listUsers, OPERATOR_USER_ID, readMetadataValue, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
+import * as effectsModule from "@/lib/must-ask/effects";
 import { historyEffects } from "@/lib/must-ask/effects";
 import { answerMainDoor, answerTakeOut, applyRequestedReverts, PART_STAYS_OUT, refusalWorkOpen, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
 import { answerIntegrationReview, enqueueIntegration, MAX_INTEGRATION_RETRIES, noesOfAnswer, resumeIntegrations, runIntegration, WAITS_FOR_REFUSED_CARRIER } from "@/lib/integration";
@@ -188,8 +189,12 @@ describe("what is out once the branch is pushed", () => {
     const work = finishedSession({ files: KEY });
     commit(work.folder, { "lib/config.ts": "export const GITHUB = process.env.GITHUB_TOKEN;\n" }, "Read the key from the environment");
     expect(await openFor(work)).toEqual(["secret:lib/config.ts#history"]);
+    // Review of e50a1872: in an older commit's message, with more commits after it, also at a merge (whose tip is the
+    // app's own merge commit).
     const message = finishedSession({ files: { "lib/a.ts": "export const a = 2;\n" } });
     commit(message.folder, { "lib/a.ts": "export const a = 3;\n" }, `Use ${TOKEN} for the mirror`);
+    commit(message.folder, { "lib/a.ts": "export const a = 4;\n" }, "Count to four");
+    commit(message.folder, { "lib/a.ts": "export const a = 5;\n" }, "Count to five");
     expect(await openFor(message)).toEqual(["secret:commit-message"]);
     // A key the file held before the change is not new in a later version of it; one in a version the end state has is
     // checked with its file.
@@ -198,6 +203,8 @@ describe("what is out once the branch is pushed", () => {
     expect(historyEffects({ versions: [version], before: new Map([["lib/config.ts", KEY["lib/config.ts"]]]), messages: [] }, new Set(), [], change)).toEqual([]);
     expect(historyEffects({ versions: [version], before: new Map(), messages: [] }, new Set([version.id]), [], change)).toEqual([]);
     expect(historyEffects({ versions: [version], before: new Map(), messages: [] }, new Set(), [], change).map(({ key }) => key)).toEqual(["secret:lib/config.ts#history"]);
+    // Review of e50a1872: the question says that taking it out again does not help, and what does.
+    expect(historyEffects({ versions: [version], before: new Map(), messages: [] }, new Set(), [], change)[0].what).toContain("Taking it out in a later commit does not remove it from the history: what helps is a new key in place of this one, or the work done again on a fresh branch without it.");
   });
 
   it("asks when the history cannot be read in full", async () => {
@@ -207,6 +214,28 @@ describe("what is out once the branch is pushed", () => {
     const noHistory = async (args: string[]) => (args.includes("rev-list") && args.includes("--objects") ? { status: 128, stdout: "" } : real(args));
     const effects = await openMustAsk({ id: work.id, projectId: PROJECT }, noHistory, { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") });
     expect(effects.map(({ key }) => key)).toEqual(["unread:history"]);
+  });
+
+  // Review of e50a1872: a history too long to read adds one line; what was found in the end state stays listed.
+  it("keeps everything else it found where the history takes too long to read", async () => {
+    const work = finishedSession({ files: { ...KEY, "lib/a.ts": "export const a = 2;\n" } });
+    handOver();
+    const real = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
+    const change = { from: git(shared(), "rev-parse", defaultBranch()), to: git(work.folder, "rev-parse", "HEAD") };
+    vi.spyOn(effectsModule, "historyEffects").mockImplementationOnce(() => {
+      throw new Error("reading this change takes too long");
+    });
+    const effects = await openMustAsk({ id: work.id, projectId: PROJECT }, real, change);
+    expect(effects.map(({ key }) => key)).toEqual(["secret:lib/config.ts", "unread:history"]);
+    expect(effects[1].what).toContain("ran out of time");
+  });
+
+  // Review of e50a1872: a merge made again has another commit and the same content; the yes to its history is for that.
+  it("ties what it could not read of the history to the content of a merge, not to its commit", () => {
+    const at = (to: string, tree?: string) => historyEffects(undefined, new Set(), [], { from: "a".repeat(40), to, ...(tree ? { tree } : {}) })[0].fingerprint;
+    expect(at("b".repeat(40), "t".repeat(40))).toBe(at("c".repeat(40), "t".repeat(40)));
+    expect(at("b".repeat(40), "t".repeat(40))).not.toBe(at("b".repeat(40), "u".repeat(40)));
+    expect(at("b".repeat(40))).not.toBe(at("c".repeat(40)));
   });
 });
 

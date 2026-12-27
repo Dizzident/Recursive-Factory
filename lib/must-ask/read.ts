@@ -96,16 +96,21 @@ export async function readHistory(git: ReadGit, from: string, to: string, skip: 
     const result = await git(["--no-replace-objects", ...args]);
     return result.status === 0 && !result.timedOut && !result.overflowed ? result.stdout : undefined;
   };
-  // Commits are listed by their id alone; with the filter, every other line is a file's content and the path it was found at.
+  // The commits in a call of their own: with the filter, git lists only the last of them (review of e50a1872). With it,
+  // every line but such a commit is a file's content and the path it was found at.
+  const commitList = await read(["rev-list", `^${from}`, to]);
   const list = await read(["rev-list", "--objects", "--filter=object:type=blob", `^${from}`, to]);
-  if (list === undefined || list.includes("\uFFFD")) return undefined;
+  if (commitList === undefined || list === undefined || list.includes("\uFFFD")) return undefined;
   const commits: string[] = [];
+  for (const line of commitList.split("\n").filter(Boolean)) {
+    if (!OBJECT_ID.test(line)) return undefined;
+    commits.push(line);
+  }
   const blobs: Array<{ id: string; path: string }> = [];
   for (const line of list.split("\n").filter(Boolean)) {
     const found = /^([0-9a-f]{40}|[0-9a-f]{64})(?: (.+))?$/.exec(line);
     if (!found) return undefined;
-    if (found[2] === undefined) commits.push(found[1]);
-    else if (!skip.has(found[1])) blobs.push({ id: found[1], path: found[2] });
+    if (found[2] !== undefined && !skip.has(found[1])) blobs.push({ id: found[1], path: found[2] });
   }
   let total = 0;
   let whole = true;

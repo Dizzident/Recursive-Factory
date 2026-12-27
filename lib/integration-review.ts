@@ -331,11 +331,11 @@ async function reviewByOwners(input: MergeReviewInput, known: { stored: Session 
       ...decisions.flatMap((decision) => (decision.unseen ?? []).filter((file) => !decision.unseenForRoom?.includes(file) && !decision.shownInPasses?.includes(file)))
     ])
   ];
-  const unshown = [...new Set(decisions.flatMap((decision) => decision.unseenForRoom ?? []))].filter((file) => !unread.includes(file));
+  const unshown = unshownFiles(decisions, unread);
   const named = (files: readonly string[]) => `${files.slice(0, MAX_NAMED_FILES).join(", ")}${files.length > MAX_NAMED_FILES ? `, and ${files.length - MAX_NAMED_FILES} more` : ""}`;
   const unreadNotes = [
     ...(unread.length ? [`The app could not read all of the merge: ${named(unread)}.`] : []),
-    ...(unshown.length ? [`Part of the merge did not fit in what the owners were shown, so no owner checked it: ${named(unshown)}.`] : [])
+    ...(unshown.length ? [`Part of the merge did not fit in what one of its owners was shown, so that owner did not check it: ${named(unshown)}.`] : [])
   ];
   const personNeeded = unreadNotes.length > 0;
   const reversed = reversalNote(decisions);
@@ -531,6 +531,15 @@ function mergeOf({ session, before, git }: Pick<MergeReviewInput, "session" | "b
   const after = new Set(lines(["rev-list", "--ancestry-path", `${commit}..${before}`]));
   const merge = line.filter((entry) => after.has(entry)).at(-1);
   return merge ? { line, commit, after, merge } : undefined;
+}
+
+/**
+ * Files the app read whole that an owner had no room for, even in further passes, and that no other owner of them saw
+ * whole and approved (review of e50a1872); not those the app could not read (`unread`).
+ */
+export function unshownFiles(decisions: readonly OwnerDecisionSummary[], unread: readonly string[]): string[] {
+  const sawWhole = (file: string) => decisions.some((decision) => decision.decision === "approve" && decision.files?.includes(file) && !decision.unseen?.includes(file));
+  return [...new Set(decisions.flatMap((decision) => decision.unseenForRoom ?? []))].filter((file) => !unread.includes(file) && !sawWhole(file));
 }
 
 async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[], commit: string | undefined): Promise<OwnerDecisionSummary[]> {

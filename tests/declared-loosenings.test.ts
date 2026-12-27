@@ -18,7 +18,7 @@ import { getSessionById, installOwnerTemplatesForProject, listPlaybooks, patchSe
 import { diffHardStopPaths, ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
 import { DECLARED_LOOSENINGS, declaredItem } from "@/lib/playbooks/weakening-clearance";
-import { ITEM_CUT, LIST_CUT, declaredLoosenings, listUnder, planLoosenings, reportLoosenings, wasCut } from "@/lib/records/loosenings";
+import { ITEM_CUT, LIST_CUT, LIST_UNCLEAR, declaredLoosenings, listUnder, planLoosenings, reportLoosenings, wasCut } from "@/lib/records/loosenings";
 import type { Session } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -89,9 +89,45 @@ describe("the final report names what was built and loosened", () => {
     expect(wasCut(long)).toBe(true);
   });
 
-  it("is not stated without the label, and the last label counts", () => {
+  it("is not stated without the label; a second label keeps the items of both and counts as cut", () => {
     expect(reportLoosenings("All done, nothing loosened.", "t")).toBeUndefined();
-    expect(listUnder("Loosenings: none\n\nLater:\nLoosenings:\n- the cap is 5", "Loosenings")).toEqual(["the cap is 5"]);
+    // Review of 6dbdf79e: before, only the last list counted.
+    const twice = listUnder("Loosenings: none\n\nLater:\nLoosenings:\n- the cap is 5", "Loosenings");
+    expect(twice).toEqual(["the cap is 5", LIST_UNCLEAR]);
+    expect(wasCut(twice)).toBe(true);
+    const both = listUnder("Loosenings:\n- the audit list is no longer written\n\nMore.\n\nLoosenings:\n- the cap is 5", "Loosenings");
+    expect(both).toEqual(["the audit list is no longer written", "the cap is 5", LIST_UNCLEAR]);
+  });
+
+  // Review of 6dbdf79e: a wrapped item ended the list, so the word list, the count and the daily list saw only its start.
+  it("joins a wrapped line to its item", () => {
+    const wrapped = listUnder("Loosenings:\n- The upload limit rises from 5 MB\n  to 50 MB and the audit list is no longer written\n- Anyone may approve plans", "Loosenings");
+    expect(wrapped).toEqual(["The upload limit rises from 5 MB to 50 MB and the audit list is no longer written", "Anyone may approve plans"]);
+    expect(wasCut(wrapped)).toBe(false);
+  });
+
+  it.each([
+    ["text right after an item", "Loosenings:\n- The upload limit rises from 5 MB\nto 50 MB and the audit list is no longer written\n- Anyone may approve plans"],
+    ["text where the list should start", "Loosenings:\nThe audit list is no longer written."],
+    ["a label with nothing under it", "Done.\n\nLoosenings:"],
+    ["a label with only a heading under it", "Loosenings:\n## Next"]
+  ])("counts as cut where it finds %s", (_name, text) => {
+    const items = listUnder(text, "Loosenings");
+    expect(items?.at(-1)).toBe(LIST_UNCLEAR);
+    expect(wasCut(items)).toBe(true);
+  });
+
+  it("keeps items right below a first item or a \"none\" on the label's line", () => {
+    expect(listUnder("Loosenings: the cap is 5\n- the audit list is shorter", "Loosenings")).toEqual(["the cap is 5", "the audit list is shorter"]);
+    expect(listUnder("Loosenings: the cap is 5\n  and the retries are 9", "Loosenings")).toEqual(["the cap is 5 and the retries are 9"]);
+    const contradicts = listUnder("Loosenings: none\n- the audit list is shorter", "Loosenings");
+    expect(contradicts).toEqual(["the audit list is shorter", LIST_UNCLEAR]);
+    expect(listUnder("Loosenings: none\n\nThanks.", "Loosenings")).toEqual([]);
+  });
+
+  it("still ends a list at a blank line or a heading right after it", () => {
+    expect(listUnder("Loosenings:\n- the cap is 5\n\nThanks.", "Loosenings")).toEqual(["the cap is 5"]);
+    expect(listUnder("Loosenings:\n- the cap is 5\n## Tests\nAll pass.", "Loosenings")).toEqual(["the cap is 5"]);
   });
 
   it("reads the built list and redacts what it keeps", () => {

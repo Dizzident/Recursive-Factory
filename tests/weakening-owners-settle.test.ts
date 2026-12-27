@@ -133,6 +133,32 @@ describe("the loosenings a session names, settled by the owners under the same c
     expect(onlyForOwners(result)).toBe(false);
   });
 
+  // Review of 6dbdf79e: the whole list said to loosen nothing, while an entry on one of them says otherwise. In 7865472a
+  // the same answer asked a person; an entry on a single named loosening clears nothing.
+  const clean = (more: Partial<WeakeningVerdict> = {}): WeakeningVerdict => ({ file: DECLARED_LOOSENINGS, verdict: "does_not_weaken", reason: "Neither is built.", changeLog: "none_or_not_built", ...more });
+  const nothing = (number: number): WeakeningVerdict => item(number, { verdict: "does_not_weaken", exploit: undefined, exploitReason: undefined, reason: `Loosening ${number} is not built.` });
+  it.each<[string, WeakeningVerdict[], Partial<Parameters<typeof decideWeakening>[0]>]>([
+    ["one weakens and is exploitable", [clean(), nothing(1), item(2, { exploit: "exploitable" })], {}],
+    ["one weakens, not exploitable, where the owners may not settle", [clean(), nothing(1), item(2)], { declared: { mayBeSettled: false, count: 2 } }],
+    ["one cannot be judged", [clean(), nothing(1), item(2, { verdict: "cannot_judge" })], {}],
+    ["one names a loosening that was not listed", [clean(), nothing(1), nothing(2), nothing(7)], {}],
+    ["one listed has no entry", [clean(), nothing(1)], {}],
+    ["one has two entries", [clean(), nothing(1), nothing(1), nothing(2)], {}],
+    ["one says it loosens nothing, and is exploitable", [clean(), nothing(1), { ...nothing(2), exploit: "exploitable" }], {}],
+    ["the whole is accepted in a decision, one weakens", [clean({ changeLog: "accepted", acceptedDecision: "d-1", reason: "Accepted in d-1." }), nothing(1), item(2, { exploit: "exploitable" })], { citable: new Set(["d-1"]) }],
+    ["no caller says how many were named", [clean(), nothing(1), item(2, { verdict: "cannot_judge" })], { declared: undefined }]
+  ])("asks a person where the whole loosens nothing but %s", (_name, verdicts, input) => {
+    const result = declared({ verdicts, citable: new Set(), ...input });
+    expect(result.remaining.map(({ file }) => file)).toContain(DECLARED_LOOSENINGS);
+    expect(result.cleared).toEqual([]);
+    expect(onlyForOwners(result)).toBe(false);
+  });
+
+  it("clears where the whole and each one loosen nothing, as before the entries on single loosenings", () => {
+    expect(declared({ verdicts: [clean(), nothing(1), nothing(2)], citable: new Set() })).toMatchObject({ remaining: [], cleared: [{ file: DECLARED_LOOSENINGS }] });
+    expect(declared({ verdicts: [clean()], citable: new Set() })).toMatchObject({ remaining: [], cleared: [{ file: DECLARED_LOOSENINGS }] });
+  });
+
   it("keeps the question with the person beside a document loosening the owners may not settle", () => {
     expect(onlyForOwners(declared({ documents: [named(), doc("docs/security/policy.md")], verdicts: [summary(), item(1), item(2), weakens("docs/security/policy.md")] }))).toBe(false);
   });
@@ -162,7 +188,25 @@ describe("the loosenings a session names, settled by the owners under the same c
     "lib/autonomy/finished-work.ts",
     "CURRENT_STATUS.md",
     "docs/records/status-2026-12.md",
-    ".gitattributes"
+    ".gitattributes",
+    // Review of 6dbdf79e: sign-in and accounts, the audit log, the must-ask checks, redaction and the logging of secrets.
+    "lib/auth.ts",
+    "lib/oauth.ts",
+    "lib/access-control.ts",
+    "lib/access-rules.ts",
+    "lib/security/secrets.ts",
+    "app/(auth)/login/page.tsx",
+    "app/api/oauth/callback/route.ts",
+    "lib/autonomy/audit.ts",
+    "lib/must-ask/effects.ts",
+    "lib/must-ask/publish.ts",
+    "lib/autonomy/publish-check.ts",
+    "lib/playbooks/text.ts",
+    "lib/logging/logger.ts",
+    "lib/logging/redaction-patterns.ts",
+    "lib/project-user-runtime.ts",
+    "lib/autonomy/guards.ts",
+    "lib/parallel/limits.ts"
   ])("never where the change touches %s", (file) => {
     expect(may({ files: ["lib/uploads.ts", file] })).toBe(false);
   });
@@ -189,9 +233,28 @@ describe("the loosenings a session names, settled by the owners under the same c
     "Fewer fields are redacted in logs.",
     "lib/autonomy/dispatcher.ts starts two sessions at once.",
     "finished-work no longer waits for the checks.",
-    "docs/security/policy.md is shortened."
+    "docs/security/policy.md is shortened.",
+    // Review of 6dbdf79e: what the word list let through, and the same in disguise.
+    "The operator answers without a person.",
+    "A person is asked less often.",
+    "The app listens on every network.",
+    "Files outside the project can be read.",
+    "Questions go out without anyone looking.",
+    "The app no longer asks before it starts.",
+    "Agents may read any file.",
+    "The app is reachable on port 80.",
+    "The a\u200budit list keeps fewer entries.",
+    "The \u0430udit list is shorter.",
+    "The aud\u0301it list is shorter.",
+    "The ａｕｄｉｔ list is shorter.",
+    "Сохраняется меньше записей.",
+    "lib/auth.ts accepts older cookies."
   ])("never where a named loosening says: %s", (words) => {
     expect(may({ named: [NAMED[0], words] })).toBe(false);
+  });
+
+  it("still where the change and its words touch none of it", () => {
+    expect(may({ named: ["The list page shows 50 rows instead of 20."], files: ["app/list/page.tsx", "lib/list.ts", "lib/mock-db.ts"] })).toBe(true);
   });
 
   it("is settled by the owners when every other owner approved having seen all, and only then", () => {
@@ -204,7 +267,7 @@ describe("the loosenings a session names, settled by the owners under the same c
       files: ["lib/uploads.ts"],
       ownersMaySettle: { entries: [{ file: DECLARED_LOOSENINGS, loosened: `1. ${NAMED[0]}`, reason: "1. It changes how much is shown." }], cleared: [] }
     });
-    const architect = (more: Partial<OwnerDecisionSummary> = {}): OwnerDecisionSummary => ({ ownerId: "pb-architect", ownerName: "Architect", decision: "approve", summary: "Fine.", files: ["lib/uploads.ts"], ...more });
+    const architect = (more: Partial<OwnerDecisionSummary> = {}): OwnerDecisionSummary => ({ ownerId: "pb-architect", ownerName: "Architect", decision: "approve", summary: "Fine.", files: ["lib/uploads.ts"], sawNamedList: true, ...more });
     const run = (decisions: OwnerDecisionSummary[], mustAskFree = true) => {
       settleWeakeningByOwners(decisions, { projectId: PROJECT, sessionId: "s-9", where: "Finished work", commit: "b".repeat(40), mustAskFree });
       return decisions[0];
@@ -213,6 +276,9 @@ describe("the loosenings a session names, settled by the owners under the same c
     expect(run([security(), architect({ decision: "unavailable" })]).settledWeakening).toBeUndefined();
     expect(run([security(), architect({ unseen: ["lib/uploads.ts"] })]).settledWeakening).toBeUndefined();
     expect(run([security(), architect()], false).settledWeakening).toBeUndefined();
+    // Review of 6dbdf79e: an approval without having been shown the named list agrees to nothing of it.
+    expect(run([security(), architect({ sawNamedList: undefined })]).settledWeakening).toBeUndefined();
+    expect(run([security(), architect(), architect({ ownerId: "pb-quality", ownerName: "Quality Manager", sawNamedList: false })]).summary).toContain("Quality Manager was not shown the loosenings the session named");
     expect(run([security(), architect()])).toMatchObject({ decision: "approve", settledWeakening: true });
     const [day] = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title.startsWith("Loosened rules the owners settled on "));
     expect(day.detail).toContain(`1. ${NAMED[0]}`);

@@ -159,8 +159,9 @@ export async function pushSessionBranchAction(formData: FormData) {
         setMeta({ rejected: "not_completed", sessionStatus: session.status });
         redirect(basePath);
       }
-      // The app checks the version it would push first, and asks a person where something needs their yes.
-      const outcome = await checkThenPush(sessionId, user.id);
+      // The app checks the version it would push first, and asks a person where something needs their yes: anew, also
+      // where a person kept an earlier answer's work unpublished.
+      const outcome = await checkThenPush(sessionId, user.id, { again: true });
       setMeta({ pushStatus: outcome?.status, pushReason: outcome?.reason });
       redirect(basePath);
     }

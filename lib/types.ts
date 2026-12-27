@@ -833,9 +833,12 @@ export interface SessionBranchPushRecord {
   /**
    * Why nothing was pushed (status "skipped"): lets the app tell "nothing to publish" from "try again later".
    * `unchecked`: the app had not checked this version yet; it checks it on its next pass. `needs_yes`: it holds something
-   * a person decides before it is published, asked in a question of its own.
+   * a person decides before it is published, asked in a question of its own. `kept`: a person answered "Keep it
+   * unpublished"; nothing pushes it until someone presses "Push branch" again.
    */
-  reason?: "no_github_connection" | "nothing_to_push" | "detached_head" | "held_only" | "unchecked" | "needs_yes";
+  reason?: "no_github_connection" | "nothing_to_push" | "detached_head" | "held_only" | "unchecked" | "needs_yes" | "kept";
+  /** How often in a row the app's pass could not tell which commit to check (`retryRefusedPushes`). */
+  tries?: number;
   /** Who asked for it to be published: the app pushes for them once the check passes. */
   actorUserId?: string;
   branch?: string;

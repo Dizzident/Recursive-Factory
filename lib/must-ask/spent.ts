@@ -119,14 +119,16 @@ function settled(projectId: string): Array<{ sessionId: string; fingerprint: str
  */
 export function mergeYeses(projectId: string, at: { sessionId: string; commit: string; tree?: string; base?: string }, personOnly = false): Set<string> {
   const state = getSessionById(at.sessionId)?.integrationState;
-  // Once: the merge that was made used them.
-  if (state?.status === "merged") return new Set();
+  // Once: the merge that was made used them. A push of the same commit after the merge still counts a person's yes to
+  // publish it (review of 6dbdf79e), not the yes that accepted the work.
+  const merged = state?.status === "merged";
+  if (merged && at.tree !== undefined) return new Set();
   // A person's yes to a held merge is of exactly that change: the commit, the result and the commit of rf/integration it
   // was combined with. A hold or a merge without the last is not matched.
   const exact = (hold: { commit?: string; tree: string; base?: string } | undefined) => Boolean(hold?.commit) && hold!.commit === at.commit && hold!.tree === at.tree && Boolean(at.base) && hold!.base === at.base;
   const covered = personYeses(projectId).flatMap(({ item, fingerprint }) => {
     const action = item.decision!.action;
-    if (action.type === "accept_work") return action.sessionId === at.sessionId && action.reviewedCommit === at.commit ? [fingerprint] : [];
+    if (action.type === "accept_work") return !merged && action.sessionId === at.sessionId && action.reviewedCommit === at.commit ? [fingerprint] : [];
     // The question before a push of completed work (lib/must-ask/publish.ts): for exactly that commit, never at a merge.
     if (action.type === "record_only" && action.topic === "publish") return at.tree === undefined && action.sessionId === at.sessionId && action.commit === at.commit ? [fingerprint] : [];
     if (action.type !== "record_only" || action.topic !== "main_door" || at.tree === undefined) return [];

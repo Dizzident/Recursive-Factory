@@ -17,7 +17,7 @@ import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, i
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
-import { describeMustAsk, mustAskOfChange, mustAskRule, takesEffectWhenPushed, uncheckedEffect } from "@/lib/must-ask/gate";
+import { describeMustAsk, mustAskOfChange, mustAskRule, takesEffectWhenPushed } from "@/lib/must-ask/gate";
 import { recordPublishCheck } from "@/lib/must-ask/publish";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
@@ -549,9 +549,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
         dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
         title: `Review finished work: ${title}`,
         question: "The agent says it has finished, but its branch still does not include the other accepted work it conflicted with. What should happen?",
-        // Not checked: accepting it would publish a branch nobody read, which only a person may let happen.
-        mustAsk: [uncheckedEffect(session, turn.endedAt)],
-        context: `${describeMustAsk([uncheckedEffect(session, turn.endedAt)])}\n\nIt was asked ${attempts} time${attempts === 1 ? "" : "s"} to merge ${INTEGRATION_BRANCH} into its branch.\n\n${detail}${waiting.note}`,
+        context: `It was asked ${attempts} time${attempts === 1 ? "" : "s"} to merge ${INTEGRATION_BRANCH} into its branch.\n\n${detail}${waiting.note}`,
         options: acceptOptions(),
         ruleId: "session_acceptance",
         link,
@@ -577,8 +575,7 @@ export async function checkFinishedTurn(sessionId: string, turn: FinishedTurn, d
       dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
       title: `Review finished work: ${title}`,
       question: "The agent says it has finished, but the app could not check its work. Do you want to accept it?",
-      mustAsk: [uncheckedEffect(session, turn.endedAt)],
-      context: `${describeMustAsk([uncheckedEffect(session, turn.endedAt)])}\n\nThe app could not inspect the project's files, so it cannot vouch for the work. Open the session to look at it yourself.${waiting.note}`,
+      context: "The app could not inspect the project's files, so it cannot vouch for the work. Open the session to look at it yourself." + waiting.note,
       options: acceptOptions(),
       ruleId: "session_acceptance",
       link,

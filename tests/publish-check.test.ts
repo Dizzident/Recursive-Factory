@@ -3,6 +3,9 @@
  * push publishes has no person's yes for exactly the commit the app checked, whichever route completes or pushes the
  * work, and nobody is left untold. Real git; the push to GitHub is the test runtime's own (no network).
  */
+import { readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const startAgent = vi.hoisted(() => vi.fn(async (input: { sessionId: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
@@ -14,9 +17,12 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { checkThenPush, retryRefusedPushes } from "@/lib/autonomy/publish-check";
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
-import { connectGithubForUserOrg, getParentRepositoryByProjectId, getSessionById, listAttentionItems, OPERATOR_USER_ID, pushSessionWork } from "@/lib/mock-db";
-import { NOT_CHECKED_YET, recordPublishCheck, WAITS_FOR_YES } from "@/lib/must-ask/publish";
+import { connectGithubForUserOrg, deleteGithubConnection, inviteUser, getParentRepositoryByProjectId, getSessionById, listAttentionItems, listAutopilotAudit, OPERATOR_USER_ID, patchSession, pushSessionWork } from "@/lib/mock-db";
+import { runAutopilotScan } from "@/lib/autonomy/autopilot";
+import { CANNOT_CHECK, NOT_CHECKED_YET, recordPublishCheck, WAITS_FOR_YES } from "@/lib/must-ask/publish";
 import { mergeYeses } from "@/lib/must-ask/spent";
+import { mustAskEffects, type ChangedFile } from "@/lib/must-ask/effects";
+import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { transitionSession } from "@/lib/session-lifecycle";
 
 import { PROJECT, setPolicy } from "./autonomy-helpers";
@@ -32,6 +38,7 @@ const head = (folder: string) => git(folder, "rev-parse", "HEAD");
 const pushOf = (id: string) => getSessionById(id)!.branchPush;
 const publishQuestions = (id: string) => listAttentionItems({ projectIds: [PROJECT] }).filter(({ decision }) => decision?.action.type === "record_only" && decision.action.topic === "publish" && decision.action.sessionId === id);
 const retry = () => retryRefusedPushes({ runner: runner() });
+const notices = (id: string) => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.kind !== "decision" && item.link?.endsWith(`/sessions/${id}`));
 /** Completed by a person from the session page, as `setStatusAction` does: no check of the app ran for it. */
 const completed = (files: Record<string, string>) => {
   const work = finishedSession({ files });
@@ -114,14 +121,114 @@ describe("a push of completed work", () => {
     expect(publishQuestions(work.id).map(({ decision }) => decision!.mustAsk!.map(({ key }) => key))).toEqual([["secret:lib/config.ts"]]);
   });
 
-  it("keeps it unpublished on that answer, and does not ask again for the same commit", async () => {
+  it("keeps it unpublished on that answer, says so and how to publish it later, and does not ask again for the same commit", async () => {
     const work = completed(KEY);
     await retry();
     const [question] = publishQuestions(work.id);
     expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "keep" })).ok).toBe(true);
     await retry();
-    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "needs_yes" });
+    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "kept" });
+    expect(pushOf(work.id)!.message).toMatch(/chose to keep this work unpublished on \d{4}-\d{2}-\d{2}\. It stays unpublished\. To publish it later, press "Push branch"/);
+    expect(pushOf(work.id)!.message).not.toBe(WAITS_FOR_YES);
     expect(publishQuestions(work.id)).toHaveLength(1);
+    // "Push branch" pressed again asks anew.
+    expect(await checkThenPush(work.id, PERSON.id, { runner: runner(), again: true })).toMatchObject({ status: "skipped", reason: "needs_yes" });
+    expect(publishQuestions(work.id).filter(({ status }) => status === "open")).toHaveLength(1);
+    expect(publishQuestions(work.id)).toHaveLength(2);
+  });
+
+  // Review of 6dbdf79e: closing the person's question for good is the person's to do.
+  it("lets only a person keep it unpublished", async () => {
+    const work = completed(KEY);
+    await retry();
+    const [question] = publishQuestions(work.id);
+    admitOperator();
+    expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "keep" })).ok).toBe(false);
+    expect(publishQuestions(work.id)[0].status).toBe("open");
+    expect(pushOf(work.id)).toMatchObject({ reason: "needs_yes" });
+  });
+
+  // Review of 6dbdf79e: the held merge allowed and made first, then "Publish it".
+  it("pushes on a person's yes that comes after the work was merged", async () => {
+    const work = completed(KEY);
+    await retry();
+    const [question] = publishQuestions(work.id);
+    patchSession(work.id, { integrationState: { ...(getSessionById(work.id)!.integrationState ?? {}), status: "merged" } as never });
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    expect(pushOf(work.id)).toMatchObject({ status: "pushed" });
+  });
+
+  // Review of 6dbdf79e: the branch moved on after the check; the question about the older commit goes, with its reason.
+  it("checks a newer commit of the branch again and withdraws the question about the older one", async () => {
+    const work = completed(KEY);
+    await retry();
+    const old = head(work.folder);
+    const [question] = publishQuestions(work.id);
+    commit(work.folder, { "lib/config.ts": "export const GITHUB = process.env.GITHUB_TOKEN;\n" }, "Read the key from the environment");
+    await retry();
+    expect(publishQuestions(work.id).find(({ id }) => id === question.id)!.status).toBe("dismissed");
+    expect(listAutopilotAudit(PROJECT, 50).some(({ ruleId, summary }) => ruleId === "publish_question_withdrawn" && summary.includes(old.slice(0, 12)) && summary.includes(head(work.folder).slice(0, 12)))).toBe(true);
+    expect(getSessionById(work.id)!.publishCheck!.commit).toBe(head(work.folder));
+    // The token is still in the history the push publishes: asked again, about the newer commit.
+    const open = publishQuestions(work.id).filter(({ status }) => status === "open");
+    expect(open.map(({ decision }) => (decision!.action as { commit: string }).commit)).toEqual([head(work.folder)]);
+  });
+
+  it("withdraws every open question about the older commit, also one asked again after Push branch", async () => {
+    const work = completed(KEY);
+    await retry();
+    const old = head(work.folder);
+    const [first] = publishQuestions(work.id);
+    expect((await answerDecision({ itemId: first.id, user: PERSON, optionId: "keep" })).ok).toBe(true);
+    await checkThenPush(work.id, PERSON.id, { runner: runner(), again: true });
+    expect(publishQuestions(work.id).filter(({ status }) => status === "open")).toHaveLength(1);
+    commit(work.folder, { "lib/b.ts": "export const b = 1;\n" });
+    await retry();
+    expect(publishQuestions(work.id).filter(({ status, decision }) => status === "open" && (decision!.action as { commit: string }).commit === old)).toEqual([]);
+  });
+
+  it("uses the connection of the account that asked for the push where the person who says yes has none", async () => {
+    const work = completed(KEY);
+    await retry();
+    const [question] = publishQuestions(work.id);
+    const other = inviteUser("second-person@example.com", "admin");
+    expect((await answerDecision({ itemId: question.id, user: { id: other.id }, optionId: "allow" })).ok).toBe(true);
+    expect(pushOf(work.id)).toMatchObject({ status: "pushed" });
+  });
+
+  it("tells a person in a notice where nobody's connection can push after their yes", async () => {
+    const work = completed(KEY);
+    await retry();
+    const [question] = publishQuestions(work.id);
+    deleteGithubConnection(PERSON.id, getParentRepositoryByProjectId(PROJECT)!.githubOrg);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    expect(pushOf(work.id)).toMatchObject({ reason: "no_github_connection" });
+    expect(notices(work.id).map(({ title }) => title)).toEqual([expect.stringContaining("no GitHub connection")]);
+  });
+
+  it("tells a person in a notice at the third pass that cannot tell which commit to check, and not before", async () => {
+    const work = completed(CLEAN);
+    const gone = runner({ gitFails: "rev-parse" });
+    for (const pass of [1, 2]) {
+      await retryRefusedPushes({ runner: gone });
+      expect(notices(work.id), `pass ${pass}`).toEqual([]);
+      expect(pushOf(work.id)).toMatchObject({ reason: "unchecked", tries: pass });
+    }
+    await retryRefusedPushes({ runner: gone });
+    expect(notices(work.id)).toHaveLength(1);
+    expect(pushOf(work.id)).toMatchObject({ reason: "unchecked", message: CANNOT_CHECK });
+    await retryRefusedPushes({ runner: gone });
+    expect(notices(work.id)).toHaveLength(1);
+    // Once git can tell again, it is checked and pushed.
+    await retry();
+    expect(pushOf(work.id)).toMatchObject({ status: "pushed" });
+  });
+
+  it("is pushed by the periodic scan where it waited for the app's check", async () => {
+    const work = completed(CLEAN);
+    expect(pushOf(work.id)).toMatchObject({ reason: "unchecked" });
+    await runAutopilotScan();
+    expect(pushOf(work.id)).toMatchObject({ status: "pushed" });
   });
 
   it("counts a yes for one commit only: the same secret at a later commit is asked again", async () => {
@@ -162,15 +269,39 @@ describe("the questions about finished work carry what accepting it publishes", 
     expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "accept" })).ok).toBe(false);
   });
 
-  it("when the app could not check the work at all: what nobody read is the person's to publish", async () => {
+  // Review of 6dbdf79e: the question asked before the app could check the work claims nothing about publishing; the push
+  // that accepting it starts is refused until the app has checked that version.
+  it("when the app could not check the work at all: accepting it publishes nothing the app has not checked", async () => {
     const work = finishedSession({ files: CLEAN });
     const broken = async () => {
       throw new Error("the checkout cannot be read");
     };
     expect(await evaluate(work.id, broken as never)).toMatchObject({ action: "asked" });
     const [question] = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "accept_work");
-    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual(["unread:change"]);
-    admitOperator();
-    expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "accept" })).ok).toBe(false);
+    expect(question.decision!.mustAsk).toBeUndefined();
+    expect(question.detail).not.toMatch(/publish/i);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "accept" })).ok).toBe(true);
+    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "unchecked", message: NOT_CHECKED_YET });
+  });
+});
+
+// Review of 6dbdf79e: taking the check out again needs a person, whichever of its two files is changed.
+describe("the check before a push cannot be taken out without a person", () => {
+  const root = resolve(__dirname, "..");
+  const text = (path: string) => readFileSync(join(root, path), "utf8");
+  const changed = (path: string, from: string, to: string): ChangedFile => {
+    const before = text(path);
+    expect(before.split(from)).toHaveLength(2);
+    return { path, before: { mode: "100644", id: "a".repeat(40), text: before }, after: { mode: "100644", id: "b".repeat(40), text: before.replace(from, to) } };
+  };
+
+  it("in the code that refuses the push", () => {
+    const effects = mustAskEffects([changed("lib/mock-db.ts", `if ("refused" in allowed) {`, `if (false) {`)]);
+    expect(effects.map(({ key }) => key)).toContainEqual(expect.stringMatching(/pushSessionWork/));
+  });
+
+  it("in the code that checks and asks", () => {
+    expect(diffHardStopPaths(["lib/autonomy/publish-check.ts"])).toEqual(["lib/autonomy/publish-check.ts"]);
+    expect(mustAskEffects([changed("lib/must-ask/publish.ts", "if (openAtPush(session).length)", "if (Math.random() > 2)")]).map(({ item }) => item)).toContain("rules");
   });
 });

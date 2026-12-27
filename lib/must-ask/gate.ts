@@ -18,6 +18,7 @@ import { historyEffects, mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { loadProtectedList, protectedEffects } from "./protected";
 import { readChangedFiles, readHistory } from "./read";
+import { limitWork } from "./source";
 import { mergeYeses } from "./spent";
 import type { ReadGit } from "./read";
 
@@ -51,9 +52,20 @@ export async function mustAskOfChange(session: Pick<Session, "id" | "projectId">
       // A secret in a version a later commit changed again, or in a commit message, is published with the history too.
       // What rf/integration or main holds already is not read again: `from` is on it.
       const endIds = new Set(files.flatMap(({ after }) => (after?.id ? [after.id] : [])));
-      const history = await readHistory(git, change.from, change.to, endIds);
+      const found = mustAskEffects(files, own);
       // A protected file asks too, in the same question (decision 0066).
-      effects = [...mustAskEffects(files, own), ...historyEffects(history, endIds, own, change), ...protectedEffects(files, await loadProtectedList())];
+      const kept = protectedEffects(files, await loadProtectedList());
+      // The history has a budget of its own: what it cannot read adds one line, and everything found above stays listed.
+      const history = await readHistory(git, change.from, change.to, endIds).catch(() => undefined);
+      let inHistory: MustAskEffect[];
+      try {
+        limitWork();
+        inHistory = historyEffects(history, endIds, own, change);
+      } catch (error) {
+        logger.warn("could not read the history of a change in full", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+        inHistory = historyEffects(undefined, endIds, own, change, "too_long");
+      }
+      effects = [...found, ...inHistory, ...kept];
     }
   } catch (error) {
     logger.error("could not check a change against the must-ask list", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
@@ -107,6 +119,8 @@ export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optio
   const { action, mustAsk, ruleId } = item.decision;
   // Putting the day's question off closes it for the day: only the person it is for may do that (decision 0066).
   if (action.type === "record_only" && action.topic === "main_door" && optionId === MAIN_DOOR_LATER) return true;
+  // Keeping completed work off GitHub closes the person's own question for that commit: only they may do that either.
+  if (action.type === "record_only" && action.topic === "publish") return true;
   // An undo of one group that allows the rest lets something happen as well.
   if (!MUST_ASK_YES.has(optionId)) return allowedBy(item.decision, optionId).length > 0;
   if (mustAsk?.length) return true;
@@ -114,20 +128,6 @@ export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optio
   const session = getSessionById(action.sessionId);
   const held = session?.integrationState?.personMustAccept || session?.integrationState?.reacceptanceRequired;
   return Boolean(held && ruleId.startsWith("hard_stop:")) || !mayReaccept(session, kind);
-}
-
-/**
- * What a question asked before the app could check the work carries: the work could not be read, so its branch may hold
- * anything, and only a person may let it be published (`needsPersonToChoose`). For this turn of the agent only.
- */
-export function uncheckedEffect(session: Pick<Session, "id">, turnEndedAt: string | undefined): MustAskEffect {
-  const key = "unread:change";
-  return {
-    item: "rules",
-    key,
-    what: "The app could not check this work, so it cannot tell whether publishing its branch makes something public that needs you.",
-    fingerprint: createHash("sha256").update(JSON.stringify(["unchecked", session.id, turnEndedAt ?? null])).digest("hex").slice(0, 32)
-  };
 }
 
 /** The part of a question that says what would happen, one sentence each. All of them: a yes covers every one. */
