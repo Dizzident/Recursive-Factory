@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks on the running containers that the agent host cannot connect to the web app's port (by the app's addresses,
-# its own Docker gateways, and a non-loopback published address), and still has outbound access. Fails on anything it
+# its own Docker gateways, and every non-loopback published address), and still has outbound access. Fails on anything it
 # cannot read: only a real network result counts as blocked. One published address and port may connect (below).
 # Run by the operator on the server, never by an agent (the deploy scripts call it). See docs/AGENT_HOST.md.
 #   COMPOSE   compose command (default "docker compose")
@@ -80,11 +80,20 @@ for address in $host_gateways; do
 done
 (( ${#gateways[@]} )) || die "docker inspect gave no gateway for the agent host"
 
-published="$(timeout "$STEP_TIMEOUT" $COMPOSE port app "$APP_PORT")" || die "compose could not tell where the app's port is published"
-[[ "$published" =~ ^(.+):([1-9][0-9]*)$ ]] || die "compose gave no published address and port for the app"
-published_port="${BASH_REMATCH[2]}"
-published_address="${BASH_REMATCH[1]#[}"
-published_address="${published_address%]}"
+# Every address the port is published on, one per line ("compose port" names only one). docker-compose.yml publishes
+# the app on RF_HOST_BIND and on loopback; all of them must be on one port.
+published="$(timeout "$STEP_TIMEOUT" $DOCKER port "$app_id" "$APP_PORT/tcp")" || die "docker could not tell where the app's port is published"
+published_port=""
+published_addresses=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] || continue
+  [[ "$line" =~ ^(.+):([1-9][0-9]*)$ ]] || die "docker gave no published address and port for the app"
+  [[ -z "$published_port" || "$published_port" == "${BASH_REMATCH[2]}" ]] || die "the app's port is published on more than one port"
+  published_port="${BASH_REMATCH[2]}"
+  address="${BASH_REMATCH[1]#[}"
+  published_addresses+=("${address%]}")
+done <<< "$published"
+(( ${#published_addresses[@]} )) || die "docker gave no published address and port for the app"
 
 failed=0
 accepted=0
@@ -122,17 +131,19 @@ done
 for address in "${gateways[@]}"; do
   check BLOCKED "agent host cannot reach the published port through its gateway" "$address" "$published_port" "${from_host[@]}"
 done
-case "$published_address" in
-  127.* | ::1 | 0.0.0.0 | ::) ;; # loopback cannot be reached from a container; a wildcard is what the gateways show
-  *)
-    if [[ "$published_address" == "$ACCEPTED_ADDRESS" && "$published_port" == "$ACCEPTED_PORT" ]]; then
-      accepted=1
-      check EITHER "the project owner accepted that the agent host may reach the published address" "$published_address" "$published_port" "${from_host[@]}"
-    else
-      check BLOCKED "agent host cannot reach the published address" "$published_address" "$published_port" "${from_host[@]}"
-    fi
-    ;;
-esac
+for published_address in "${published_addresses[@]}"; do
+  case "$published_address" in
+    127.* | ::1 | 0.0.0.0 | ::) ;; # loopback cannot be reached from a container; a wildcard is what the gateways show
+    *)
+      if [[ "$published_address" == "$ACCEPTED_ADDRESS" && "$published_port" == "$ACCEPTED_PORT" ]]; then
+        accepted=1
+        check EITHER "the project owner accepted that the agent host may reach the published address" "$published_address" "$published_port" "${from_host[@]}"
+      else
+        check BLOCKED "agent host cannot reach the published address" "$published_address" "$published_port" "${from_host[@]}"
+      fi
+      ;;
+  esac
+done
 check CONNECTED "agent host still has outbound access" "$OUTBOUND_HOST" 443 "${from_host[@]}"
 
 echo "Not checked, and still open: code running inside the app container (one-shots, finished-work and integration"

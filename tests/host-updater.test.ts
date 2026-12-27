@@ -1,811 +1,1223 @@
 /**
- * scripts/host-updater.sh (report only). Each test runs a copy whose child PATH starts with a folder of fakes: `docker`
- * answers from files, `curl` must never be called, and `git` records the call and runs the real git, so ancestry and
- * missing commits behave as they do on a server. git runs as the checkout's owner: as root the checkout is another
- * user's and the real setpriv switches to it; as anyone else a fake records setpriv's arguments and runs the command.
- * keyctl is always a fake, which marks what it starts: a container's seccomp filter may refuse the kernel's keyrings, so
- * no test here shows that a real new session keyring hides the caller's keys.
+ * scripts/host-updater.sh, the unattended updater (docs/decisions/0061-unattended-updates.md), against the fakes of
+ * tests/host-updater-harness.ts. What a cut at every single step leaves is in tests/host-updater-cuts.ts.
  */
-import { spawnSync, type StdioOptions } from "node:child_process";
-import { chmodSync, chownSync, closeSync, existsSync, lchownSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { resolveDatabasePath } from "@/lib/db/connection";
-import { UPDATER_OUTCOMES, readUpdaterStatus } from "@/lib/host-updater/status";
-import { createImprovementTaskFromPlaybook, listAllSessions, patchImprovementTask, transitionSessionStatus, updateSessionReflectionStatus } from "@/lib/mock-db";
+import { UPDATE_FAILURES, UPDATER_OUTCOMES, readUpdaterHistory, readUpdaterStatus } from "@/lib/host-updater/status";
 
-import { makePassableTempDir } from "./temp";
+import { makeTempDir } from "./temp";
 
-const root = resolve(__dirname, "..");
-const source = readFileSync(resolve(root, "scripts", "host-updater.sh"), "utf8");
-const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
-const realStat = spawnSync("bash", ["-c", "command -v stat"], { encoding: "utf8" }).stdout.trim();
-const PROJECT = "p-recursive-factory";
-const APP = "0123456789ab";
-const isRoot = process.getuid?.() === 0;
-/** The checkout's owner: another user when the tests run as root, else the one running them. */
-const OWNER_UID = isRoot ? 19000 : process.getuid!();
-const OWNER_GID = isRoot ? 19000 : process.getgid!();
-const account = (gid: number) => `deploy:x:${OWNER_UID}:${gid}::/nonexistent:/bin/sh\n`;
+import {
+  OLD_APP,
+  OLD_HOST,
+  START,
+  at,
+  checkout,
+  ci,
+  commit,
+  curlCalls,
+  deployedRecord,
+  deployedSha,
+  docker,
+  dockerCalls,
+  gitIn,
+  history,
+  imageId,
+  inject,
+  install,
+  isRoot,
+  lastUpdate,
+  logText,
+  newer,
+  notices,
+  now,
+  origin,
+  outcome,
+  pass,
+  passed,
+  quiesceFile,
+  run,
+  schema,
+  setDocker,
+  setNow,
+  setupUpdater,
+  source,
+  stateDir,
+  writeConfig
+} from "./host-updater-harness";
+import type { Run } from "./host-updater-harness";
 
-let dir: string;
-let checkout: string;
-let stateDir: string;
-let deployedSha: string;
-
-const at = (...parts: string[]) => join(dir, ...parts);
-const write = (name: string, text: string, mode = 0o600) => {
-  writeFileSync(at(name), text);
-  chmodSync(at(name), mode);
-};
-const lines = (name: string) => (existsSync(at(name)) ? readFileSync(at(name), "utf8").split("\n").filter(Boolean) : []);
-
-/**
- * As root, gives a file or folder and everything in it to the checkout's owner. The checkout's .data is left alone: the
- * updater makes its status folder as root and refuses one that is anyone else's.
- */
-function give(path: string): void {
-  if (!isRoot) return;
-  lchownSync(path, OWNER_UID, OWNER_GID);
-  if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) if (join(path, name) !== join(checkout, ".data")) give(join(path, name));
-}
-
-function git(...args: string[]): string {
-  const env = {
-    PATH: process.env.PATH,
-    GIT_CONFIG_GLOBAL: "/dev/null",
-    GIT_CONFIG_NOSYSTEM: "1",
-    GIT_AUTHOR_NAME: "t",
-    GIT_AUTHOR_EMAIL: "t@example.invalid",
-    GIT_COMMITTER_NAME: "t",
-    GIT_COMMITTER_EMAIL: "t@example.invalid"
-  } as unknown as NodeJS.ProcessEnv;
-  const owner = isRoot ? { uid: OWNER_UID, gid: OWNER_GID } : {};
-  const result = spawnSync("git", ["-C", checkout, ...args], { encoding: "utf8", env, ...owner });
-  expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
-  return result.stdout.trim();
-}
-
-function commit(file: string, text: string): string {
-  mkdirSync(join(checkout, "lib"), { recursive: true });
-  writeFileSync(join(checkout, file), text);
-  give(checkout);
-  git("add", "-A");
-  git("commit", "-q", "-m", file);
-  return git("rev-parse", "HEAD");
-}
-const schema = (version: number) => `export const CURRENT_DATA_SCHEMA_VERSION = "${version}";\n`;
-
-interface AppState {
-  status?: string;
-  head?: string | null;
-  schemaVersion?: number;
-  busy?: string[];
-}
-const stateLine = ({ status = "empty", head = null, schemaVersion = 25, busy = [] }: AppState = {}) =>
-  JSON.stringify({ projectId: PROJECT, integration: { status, head }, dataSchemaVersion: schemaVersion, busy });
-const appSays = (state: AppState = {}) => write("state.json", `${stateLine(state)}\n`);
-
-const script = () => at("updater.sh");
-const config = () => at("updater.conf");
-
-function run(args: string[] = [], env: Record<string, string> = {}) {
-  const result = spawnSync("bash", ["-p", script(), "--config", config(), ...args], {
-    env: { PATH: process.env.PATH, ...env } as unknown as NodeJS.ProcessEnv,
-    encoding: "utf8",
-    timeout: 20_000
-  });
-  return { status: result.status, out: result.stdout, err: result.stderr };
-}
-
-const statusFile = () => join(checkout, ".data", "updater-status", "status.json");
-const report = () => JSON.parse(readFileSync(statusFile(), "utf8")) as Record<string, unknown>;
-const logText = () => readFileSync(join(stateDir, "updater.log"), "utf8");
-const record = (sha: string) => expect(run(["--record-deployed", sha]).status).toBe(0);
-
-/** One pass after the given commit was recorded as running. */
-function pass(state: AppState = {}, deployed = deployedSha) {
-  record(deployed);
-  appSays(state);
-  return run();
-}
+const OWNER = isRoot ? { uid: 19001, gid: 19001 } : {};
 
 beforeEach(() => {
-  dir = makePassableTempDir("rf-updater-");
-  checkout = at("checkout");
-  stateDir = at("state");
-  mkdirSync(checkout, { mode: 0o755 });
-  mkdirSync(at("bin"));
-  chmodSync(at("bin"), 0o755);
-  give(checkout);
-  git("init", "-q", "-b", "main");
-  writeFileSync(join(checkout, ".gitignore"), ".data/\n.env\n");
-  writeFileSync(join(checkout, "docker-compose.yml"), "services: {}\n");
-  writeFileSync(join(checkout, ".env"), "SESSION_SECRET=planted-env-secret\n");
-  deployedSha = commit("lib/mock-db.ts", schema(25));
-  chmodSync(checkout, 0o755);
-  chmodSync(join(checkout, ".git"), 0o755);
-  give(checkout);
-  // git, run as the owner, appends to these.
-  for (const log of ["git.log", "env.log", "ids.log"]) {
-    write(log, "", 0o644);
-    give(at(log));
-  }
-  write("passwd", account(OWNER_GID), 0o644);
-
-  write(
-    "bin/docker",
-    `#!/bin/sh
-d='${dir}'
-echo "$*" >> "$d/docker.log"
-env >> "$d/env.log"
-echo "docker sid=$(cut -d' ' -f6 /proc/$$/stat)" >> "$d/ids.log"
-env | sed 's/^/docker env /' >> "$d/ids.log"
-case "$*" in
-  *" ps -q app") if [ -f "$d/nested" ]; then mv "$d/nested" "$d/nested.done"; bash -p '${script()}' --config '${config()}' > /dev/null 2>&1; echo $? > "$d/nested.exit"
-      [ -e '${statusFile()}' ] && echo wrote > "$d/nested.report"
-      bash -p '${script()}' --config '${config()}' --record-deployed 1111111 > /dev/null 2>&1; echo $? > "$d/nested.record"; fi
-    cat "$d/ps" ;;
-  "inspect "*) cat "$d/started" ;;
-  *" exec -T app node scripts/host-updater-state.mjs "*)
-    if [ -f "$d/real-db" ]; then
-      while [ "$1" != scripts/host-updater-state.mjs ]; do shift; done
-      shift
-      RF_DB_PATH="$(cat "$d/real-db")" exec '${process.execPath}' '${resolve(root, "scripts", "host-updater-state.mjs")}' "$@"
-    fi
-    cat "$d/state.json"; exit "$(cat "$d/state.exit")" ;;
-  *) exit 99 ;;
-esac
-`,
-    0o755
-  );
-  write(
-    "bin/git",
-    `#!/bin/sh
-d='${dir}'
-echo "$*" >> "$d/git.log"
-env >> "$d/env.log"
-env | sed 's/^/git env /' >> "$d/ids.log"
-ls -l /proc/$$/fd | sed 's/^/git fd /' >> "$d/ids.log"
-echo "git cwd=$(pwd -P)" >> "$d/ids.log"
-echo "git keyring=\${FAKE_KEYRING:-callers}" >> "$d/ids.log"
-echo "git uid=$(id -u) gid=$(id -g) groups=$(id -G) nnp=$(awk '/^NoNewPrivs:/ {print $2}' /proc/self/status) sid=$(cut -d' ' -f6 /proc/$$/stat)" >> "$d/ids.log"
-if [ -f "$d/git.fail" ] && echo "$*" | grep -qF -f "$d/git.fail"; then exit 128; fi
-exec '${realGit}' "$@"
-`,
-    0o755
-  );
-  // Stands in for \`keyctl session - <command...>\`, which prints the new keyring's number on stderr and runs the command.
-  write("bin/keyctl", `#!/bin/sh\necho "$*" >> '${at("keyctl.log")}'\n[ "$1 $2" = "session -" ] || exit 64\nshift 2\necho "Joined session keyring: 1" >&2\nFAKE_KEYRING=new exec "$@"\n`, 0o755);
-  write("bin/getent", `#!/bin/sh\n[ "$1" = passwd ] && grep "^[^:]*:[^:]*:$2:" '${at("passwd")}'\n`, 0o755);
-  if (!isRoot) {
-    write("bin/setpriv", `#!/bin/sh\necho "$*" >> '${at("setpriv.log")}'\nwhile [ "\${1#--}" != "$1" ]; do shift; done\nexec "$@"\n`, 0o755);
-  }
-  // Reports the path named in `foreign` as another user's, and in `rootowned` as root's, which only root could really arrange.
-  // It also lists the files it was started with, and answers for the checkout's owner as `ownerstat` says.
-  write("bin/stat", `#!/bin/sh\nls -l /proc/$$/fd >> '${at("stat.fds")}'\nif [ -f '${at("ownerstat")}' ] && [ "$2" = %u ] && [ "$4" = '${checkout}' ]; then . '${at("ownerstat")}'; fi\nif [ -f '${at("rootowned")}' ] && [ "$2" = %u ] && [ "$4" = "$(cat '${at("rootowned")}')" ]; then echo 0; exit 0; fi\nif [ -f '${at("foreign")}' ] && [ "$2" = %u ] && [ "$4" = "$(cat '${at("foreign")}')" ]; then echo 19000; exit 0; fi\nexec '${realStat}' "$@"\n`, 0o755);
-  write("bin/curl", `#!/bin/sh\necho "$*" >> '${at("curl.log")}'\n`, 0o755);
-  write("ps", `${APP}\n`);
-  write("started", "2026-12-23T10:00:00.123456789Z\n");
-  write("state.exit", "0\n");
-
-  const replaced = source.replace(/^FIXED_PATH=(.*)$/m, `FIXED_PATH=${at("bin")}:$1`);
-  expect(replaced).not.toBe(source);
-  write("updater.sh", replaced, 0o700);
-  write("updater.conf", `# test\nDEPLOY_CHECKOUT=${checkout}\nSTATE_DIR=${stateDir}\nCOMPOSE_PROJECT=rf\n`);
+  setupUpdater();
 });
 
-describe("what a pass reports", () => {
-  it("nothing to compare with until a deployed commit is recorded, and then asks docker nothing", () => {
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+});
+
+describe("before an update", () => {
+  it("refuses a config file others can write, an unknown key and a missing required key", () => {
+    chmodSync(at("updater.conf"), 0o666);
+    expect(run().err).toContain("not be writable by others");
+    writeConfig({ EXTRA: "1" });
+    expect(run().err).toContain("unknown key: EXTRA");
+    writeConfig({ DEPLOY_CHECKOUT: "" });
+    expect(run().status).toBe(1);
+    writeConfig({ REMOTE_URL: "http://example.invalid/x.git" });
+    expect(run().err).toContain("REMOTE_URL must be");
+  });
+
+  it("says no_record until the running version is recorded, and records only a clean checkout at that commit", () => {
+    expect(pass()).toBe("no_record");
+    const other = commit({ "lib/feature.ts": "export const x = 9;\n" });
+    gitIn(checkout, "fetch", "-q", origin, "main");
+    expect(run(["--record-deployed", other]).err).toContain("is not at");
+    writeFileSync(join(checkout, "stray.txt"), "x");
+    expect(run(["--record-deployed", deployedSha]).err).toContain("not clean");
+    gitIn(checkout, "clean", "-qf");
+    install();
+    expect(deployedRecord()).toBe(`${deployedSha} ${OLD_APP} ${OLD_HOST}`);
+    expect(docker().tags[`recursive-factory:id-${OLD_APP.slice(7, 19)}`]).toBe(OLD_APP);
+  });
+
+  it("is up to date when main has nothing newer, and fetches main from the configured address only", () => {
+    install();
+    expect(pass()).toBe("up_to_date");
+    vi.stubEnv("RF_UPDATER_STATUS_DIR", join(checkout, ".data", "updater-status"));
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date((START + 60) * 1000));
+    expect(readUpdaterStatus()).toMatchObject({ state: "report", report: { outcome: "up_to_date", deployed: deployedSha, candidate: null } });
+    expect(curlCalls()).toEqual([]);
+  });
+
+  it("reports github_unreachable when main cannot be fetched or GitHub does not answer", () => {
+    install();
+    writeConfig({ REMOTE_URL: at("missing") });
+    expect(pass()).toBe("github_unreachable");
+    writeConfig();
+    newer();
+    writeFileSync(at("github-down"), "");
+    expect(pass()).toBe("github_unreachable");
+    expect(docker().backups).toEqual([]);
+  });
+
+  it("never goes backwards or over history that main no longer has", () => {
+    newer();
+    gitIn(origin, "checkout", "-q", "--orphan", "rewritten");
+    gitIn(origin, "commit", "-q", "-m", "rewritten");
+    gitIn(origin, "branch", "-f", "main", "rewritten");
+    gitIn(origin, "checkout", "-q", "main");
+    passed(gitIn(origin, "rev-parse", "HEAD"));
+    install();
+    expect(pass()).toBe("main_rewritten");
+    expect(docker().backups).toEqual([]);
+  });
+
+  it.each([
+    ["docker-compose.yml", "services: {x: {}}\n"],
+    ["compose.override.yaml", "x\n"],
+    ["Dockerfile", "FROM busybox\n"],
+    ["Dockerfile.test", "FROM busybox\n"],
+    [".dockerignore", ".git\n"],
+    [".env.example", "A=1\n"],
+    ["config/.env.production", "A=1\n"],
+    ["scripts/host-updater.sh", "#!/bin/bash\n"],
+    ["scripts/host-updater-state.mjs", "x\n"],
+    ["scripts/deploy-web.sh", "#!/bin/bash\n"],
+    ["scripts/check-agent-host-network.sh", "#!/bin/bash\nexit 0\n"],
+    [".github/workflows/ci.yml", "on: push\n"],
+    [".github/CODEOWNERS", "* @x\n"],
+    [".github", "a file in place of the folder\n"],
+    [".data/logs/keep", "x\n"]
+  ])("waits for a person when %s changed, and goes on once a person accepted it", (file, text) => {
+    install();
+    const sha = newer({ [file]: text });
+    expect(pass()).toBe("needs_person");
+    expect(docker().backups).toEqual([]);
+    expect(run(["--accept", sha.slice(0, 10)]).status).toBe(0);
+    setDocker((state) => (state.fail.build = true));
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "aborted", reason: "build_failed" });
+  });
+
+  it("never starts anything when an accepted commit makes a folder compose mounts a link", () => {
+    install();
+    mkdirSync(join(origin, ".data"), { recursive: true });
+    symlinkSync(at("home"), join(origin, ".data", "logs"));
+    const sha = newer({ "lib/feature.ts": "export const x = 9;\n" });
+    expect(pass()).toBe("needs_person");
+    expect(run(["--accept", sha]).status).toBe(0);
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "aborted", reason: "unsafe_mounts" });
+    expect(dockerCalls().filter((c) => c.a[0] === "build")).toEqual([]);
+    expect(docker().ups ?? []).toEqual([]);
+    expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
+    expect(existsSync(join(checkout, ".data", "logs"))).toBe(false);
+    expect(pass()).toBe("rolled_back");
+  });
+
+  it("ends the update with the old app untouched when a mounted folder became a link during the build", () => {
+    install();
+    const sha = newer();
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `then P_host=changed; fi\n`, `  ln -s ${at("home")} "$DATA_DIR/logs"\n`));
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "aborted", reason: "unsafe_mounts" });
+    const state = docker();
+    expect(state.ups ?? []).toEqual([]);
+    expect(state.containers.app!).toMatchObject({ image: OLD_APP, running: true });
+  });
+
+  it("starts no container while a mounted folder is a link, also after the switch, and says that nothing runs", () => {
+    install();
+    newer({ "breaks.txt": "login" });
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  save_phase started\n`, `  ln -s ${at("home")} "$DATA_DIR/logs"\n`));
     const result = run();
-    expect(result.status).toBe(0);
-    expect(report()).toMatchObject({ outcome: "no_record", candidate: null, deployed: null, schemaChanged: null });
-    expect(lines("docker.log")).toEqual([]);
+    expect(result.status).toBe(3);
+    expect(result.err).toContain("no version of the app is running");
+    expect(outcome()).toBe("nothing_running");
+    const ups = docker().ups!;
+    expect(ups).toHaveLength(1);
+    expect(ups[0]!.image).not.toBe(OLD_APP);
+    expect(dockerCalls().filter((call) => call.a[0] === "compose" && call.a.includes("run"))).toEqual([]);
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "login_page" });
+    // The next pass says the same, and starts nothing.
+    expect(run().status).toBe(3);
+    expect(docker().ups).toHaveLength(1);
   });
 
-  it.each(["main", "HEAD~0", "$(id)", "abc123", "a".repeat(41)])("refuses %s as a commit id without asking git", (bad) => {
-    const result = run(["--record-deployed", bad]);
-    expect(result.status).not.toBe(0);
-    expect(result.err).toContain("give the commit as 7 to 40 hex digits");
-    expect(lines("git.log").filter((call) => call.includes("rev-parse"))).toEqual([]);
-    expect(existsSync(join(stateDir, "deployed"))).toBe(false);
+  it("counts a run whose repository name differs only in letter case", () => {
+    install();
+    const sha = commit({ "lib/feature.ts": "export const x = 5;\n" });
+    ci({ sha, repo: "Example/Factory" }, { sha, branch: "main", repo: "EXAMPLE/factory" });
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
   });
 
-  it("records a deployed commit by its full id, and refuses one the checkout does not have", () => {
-    expect(run(["--record-deployed", deployedSha.slice(0, 8)]).status).toBe(0);
-    expect(readFileSync(join(stateDir, "deployed"), "utf8")).toBe(`${deployedSha}\n`);
-    expect(run(["--record-deployed", "1".repeat(40)]).status).not.toBe(0);
-    expect(readFileSync(join(stateDir, "deployed"), "utf8")).toBe(`${deployedSha}\n`);
-  });
-
-  it("no new version", () => {
-    expect(pass().status).toBe(0);
-    expect(report()).toMatchObject({ outcome: "up_to_date", candidate: null, deployed: deployedSha });
-  });
-
-  it("a main the operator moved, and whether the database format differs", () => {
-    const newer = commit("lib/other.ts", "x\n");
-    expect(pass().status).toBe(0);
-    expect(report()).toMatchObject({ outcome: "update_waiting", candidate: newer, deployed: deployedSha, schemaChanged: false });
-
-    const migrated = commit("lib/mock-db.ts", schema(26));
-    expect(pass().status).toBe(0);
-    expect(report()).toMatchObject({ candidate: migrated, schemaChanged: true });
-
-    const unreadable = commit("lib/mock-db.ts", "nothing here\n");
-    expect(pass().status).toBe(0);
-    expect(report()).toMatchObject({ candidate: unreadable, schemaChanged: null });
-  });
-
-  it("main ahead of integration: the candidate is main", () => {
-    const newer = commit("lib/other.ts", "x\n");
-    pass({ status: "ready", head: deployedSha });
-    expect(report()).toMatchObject({ outcome: "update_waiting", candidate: newer });
-  });
-
-  it("main and integration diverged: the candidate is main, and nothing is merged", () => {
-    git("checkout", "-q", "-b", "side");
-    const side = commit("lib/side.ts", "s\n");
-    git("checkout", "-q", "main");
-    const newer = commit("lib/other.ts", "x\n");
-    pass({ status: "ready", head: side });
-    expect(report()).toMatchObject({ outcome: "update_waiting", candidate: newer });
-    expect(git("rev-parse", "main")).toBe(newer);
-  });
-
-  it("integration ahead of main is never brought onto main (moving main is not accepted)", () => {
-    git("checkout", "-q", "-b", "side");
-    const ahead = commit("lib/side.ts", "s\n");
-    git("checkout", "-q", "main");
-    pass({ status: "ready", head: ahead });
-    expect(report()).toMatchObject({ outcome: "up_to_date", candidate: null });
-    expect(git("rev-parse", "main")).toBe(deployedSha);
-    expect(lines("docker.log").join("\n")).not.toMatch(/bundle/);
-    expect(lines("git.log").join("\n")).not.toMatch(/\b(merge|bundle|fetch|update-ref)\b/);
-  });
-
-  it("says it cannot compare when the server lacks the integration commit, or there is none to name", () => {
-    for (const head of ["2".repeat(40), null]) {
-      expect(pass({ status: "ready", head }).status).toBe(0);
-      expect(report()).toMatchObject({ outcome: "integration_unavailable", candidate: null });
-    }
+  it("does not count an acceptance for a later held change", () => {
+    install();
+    const first = newer({ Dockerfile: "FROM a\n" });
+    expect(pass()).toBe("needs_person");
+    expect(run(["--accept", first]).status).toBe(0);
+    newer({ "docker-compose.yml": "services: {y: {}}\n" });
+    expect(pass()).toBe("needs_person");
   });
 
   it.each([
-    [["planning_task"], "busy"],
-    [["playbook_run", "workflow_step"], "busy"],
-    [["unknown_status"], "busy"],
-    [["integration_attention"], "integration_attention"],
-    [["integration_attention", "plan_job"], "busy"]
-  ])("skips while %j (%s), naming no candidate", (busy, outcome) => {
-    commit("lib/other.ts", "x\n");
-    const attention = busy.includes("integration_attention");
-    expect(pass({ busy, status: attention ? "attention" : "empty" }).status).toBe(0);
-    expect(report()).toMatchObject({ outcome, candidate: null, deployed: deployedSha });
+    ["no run yet", [] as Run[], "ci_waiting"],
+    ["a run still going", [{ status: "in_progress", conclusion: null }], "ci_waiting"],
+    ["one run done and one still going", [{}, { branch: "main", status: "queued", conclusion: null }], "ci_waiting"],
+    ["a failed run", [{}, { branch: "main", conclusion: "failure" }], "ci_failed"],
+    ["a cancelled run", [{ conclusion: "cancelled" }], "ci_failed"],
+    ["only a run of a fork", [{ repo: "someone/fork" }], "ci_waiting"],
+    ["only another workflow", [{ path: ".github/workflows/other.yml" }], "ci_waiting"],
+    ["only a pull request run", [{ event: "pull_request" }], "ci_waiting"],
+    ["only a run on another branch", [{ branch: "rf/session-s-1" }], "ci_waiting"]
+  ])("does not update with %s", (_name, runs, expected) => {
+    install();
+    const sha = commit({ "lib/feature.ts": "export const x = 3;\n" });
+    ci(...runs.map((r) => ({ sha, ...r })));
+    expect(pass()).toBe(expected);
+    expect(docker().backups).toEqual([]);
   });
 
-  it("reads the real helper's output from a real database", () => {
-    // The seeded sessions are still in progress; end them.
-    for (const session of listAllSessions()) {
-      transitionSessionStatus(session.id, "completed", { skipReflection: true });
-      updateSessionReflectionStatus(session.id, "completed");
-    }
-    write("real-db", resolveDatabasePath());
-    const replaced = readFileSync(config(), "utf8");
-    write("updater.conf", `${replaced}FACTORY_PROJECT_ID=p-recursive-core\n`);
-    record(deployedSha);
-    expect(run().status).toBe(0);
-    expect(report()).toMatchObject({ outcome: "up_to_date" });
-    const task = createImprovementTaskFromPlaybook({ projectId: "p-recursive-core", title: "t", detail: "d", recommendation: "r" })!;
-    patchImprovementTask(task.id, { dispatchState: "planning" });
-    expect(run().status).toBe(0);
-    expect(report()).toMatchObject({ outcome: "busy" });
-    expect(logText()).toContain("busy=planning_task");
+  it("ignores runs of another commit, and asks GitHub without any credential", () => {
+    install();
+    const sha = commit({ "lib/feature.ts": "export const x = 4;\n" });
+    ci({ sha: deployedSha }, { sha: deployedSha, branch: "main" });
+    expect(pass()).toBe("ci_waiting");
+    const calls = curlCalls();
+    expect(calls.some((call) => call.includes(`https://api.github.com/repos/example/factory/actions/runs?head_sha=${sha}&event=push&per_page=100`))).toBe(true);
+    for (const call of calls) expect(call.toLowerCase()).not.toMatch(/authorization|token/);
   });
 
-  it("writes a report the app accepts", () => {
-    commit("lib/other.ts", "x\n");
-    pass();
-    process.env.RF_UPDATER_STATUS_DIR = join(checkout, ".data", "updater-status");
-    try {
-      expect(readUpdaterStatus()).toMatchObject({ state: "report", stale: false, report: { outcome: "update_waiting" } });
-    } finally {
-      delete process.env.RF_UPDATER_STATUS_DIR;
+  it("does nothing while the Deploying rule asks a person, or the server's switch is off", () => {
+    install();
+    newer();
+    setDocker((state) => (state.deploy = "ask"));
+    expect(pass()).toBe("policy_off");
+    setDocker((state) => (state.deploy = "auto"));
+    expect(run(["--off"]).status).toBe(0);
+    expect(pass()).toBe("switched_off");
+    expect(docker().backups).toEqual([]);
+    expect(run(["--on"]).status).toBe(0);
+    setDocker((state) => (state.fail.build = true));
+    expect(pass()).toBe("rolled_back");
+  });
+
+  it("asks the app's door to main about the whole change from the running version, and installs only what it allows", () => {
+    install();
+    const sha = newer();
+    expect(pass()).toBe("up_to_date");
+    expect(docker().doorAsked).toEqual([["p-recursive-factory", deployedSha, sha]]);
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
+  });
+
+  it("installs nothing while the door says the new version waits for a person, and starts nothing new meanwhile", () => {
+    install();
+    newer();
+    setDocker((state) => (state.door = "wait"));
+    expect(pass()).toBe("door_waiting");
+    const state = docker();
+    expect(state.backups).toEqual([]);
+    expect(state.ups ?? []).toEqual([]);
+    expect(existsSync(quiesceFile())).toBe(false);
+    expect(logText()).toContain("the door to main holds");
+    setDocker((s) => (s.door = "allow"));
+    expect(pass()).toBe("up_to_date");
+  });
+
+  it.each([
+    ["fails", "fail"],
+    ["is an older app without the door", "old"],
+    ["answers about another commit", "other"],
+    ["says allowed but ends with an error", "allowed-but-failed"],
+    ["ends with 0 but does not say allowed", "silent"],
+    ["says allowed but prints more than 8 KB", "big"]
+  ] as const)("installs nothing when the door %s, and says it could not ask", (_name, door) => {
+    install();
+    newer();
+    setDocker((state) => (state.door = door));
+    expect(pass()).toBe("door_unavailable");
+    const state = docker();
+    expect(state.backups).toEqual([]);
+    expect(state.ups ?? []).toEqual([]);
+    expect(existsSync(quiesceFile())).toBe(false);
+    expect(deployedRecord().split(" ")[0]).toBe(deployedSha);
+  });
+
+  it("installs nothing when the door does not answer in time (DOOR_TIMEOUT_SECONDS, 120 by default)", () => {
+    writeConfig({ DOOR_TIMEOUT_SECONDS: "2" });
+    install();
+    newer();
+    setDocker((state) => (state.door = "hang"));
+    const started = Date.now();
+    expect(pass()).toBe("door_unavailable");
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(docker().ups ?? []).toEqual([]);
+    expect(deployedRecord().split(" ")[0]).toBe(deployedSha);
+    expect(logText()).toMatch(/the door to main could not answer about [0-9a-f]{40} \(exit=124\)/);
+  });
+
+  it("refuses a door time limit of 0 or above 600 seconds", () => {
+    for (const value of ["0", "601"]) {
+      writeConfig({ DOOR_TIMEOUT_SECONDS: value });
+      const result = run();
+      expect(result.status).not.toBe(0);
+      expect(result.err + result.out).toContain("DOOR_TIMEOUT_SECONDS must be from 1 to 600");
     }
+  });
+
+  it("does not guess at a deploy by hand: a running image that is not the recorded one stops it", () => {
+    install();
+    newer();
+    setDocker((state) => (state.containers.app!.image = imageId("by-hand")));
+    setDocker((state) => {
+      state.images[imageId("by-hand")] = { schema: 35, host: "h0", breaks: "" };
+      state.byId.aaaaaaaaaaaa.image = imageId("by-hand");
+    });
+    expect(pass()).toBe("hand_deploy_seen");
+    expect(docker().backups).toEqual([]);
+  });
+
+  it("stops with check_failed on a checkout that is not clean or not at the recorded commit", () => {
+    install();
+    newer();
+    writeFileSync(join(checkout, "lib", "feature.ts"), "changed\n");
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(result.err).toContain("not clean");
+    expect(outcome()).toBe("check_failed");
+    expect(docker().backups).toEqual([]);
+  });
+
+  it("stops with disk_low under the configured free space", () => {
+    install();
+    newer();
+    writeConfig({ MIN_FREE_GB: "999999" });
+    expect(pass()).toBe("disk_low");
+    expect(docker().backups).toEqual([]);
+  });
+
+  it("does nothing while a deploy by hand or another pass holds its lock", () => {
+    install();
+    newer();
+    mkdirSync(join(checkout, ".data"), { recursive: true });
+    const held = spawnSync("flock", [join(checkout, ".data", "deploy.lock"), "bash", "-c", `bash ${at("updater.sh")} --config ${at("updater.conf")}`], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
+      ...OWNER
+    });
+    expect(held.status).toBe(0);
+    expect(held.stdout).toContain("a deploy by hand holds the deploy lock");
+    expect(docker().backups).toEqual([]);
+    // The page shows that a deploy by hand runs, not the last outcome from before it.
+    expect(outcome()).toBe("hand_deploy_running");
+    const again = spawnSync("flock", [join(stateDir, "lock"), "bash", at("updater.sh"), "--config", at("updater.conf")], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
+      ...OWNER
+    });
+    expect(again.stdout).toContain("another pass holds the lock");
+    expect(docker().backups).toEqual([]);
   });
 });
 
-describe("what it cannot check ends the pass as check_failed", () => {
-  const failed = (result: ReturnType<typeof run>) => {
-    expect(result.status).not.toBe(0);
-    expect(report()).toMatchObject({ outcome: "check_failed", candidate: null });
-  };
-
-  it.each([
-    ["not JSON", "oops"],
-    ["an extra field", stateLine().replace("{", '{"x":1,')],
-    ["an unknown busy reason", stateLine({ busy: ["napping"] })],
-    ["another project", stateLine().replace(PROJECT, "p-other")],
-    ["two lines", `${stateLine()}\n${stateLine()}`],
-    ["a head that is not a commit", stateLine({ status: "ready", head: "main" })],
-    ["merging with no busy reason", stateLine({ status: "merging" })],
-    ["nothing", ""]
-  ])("the app's state is %s", (_name, output) => {
-    record(deployedSha);
-    write("state.json", output);
-    failed(run());
+describe("waiting for the app to be idle", () => {
+  it("waits while busy, asks the app to start nothing new after an hour, and updates once it is idle", () => {
+    install();
+    const sha = newer();
+    setDocker((state) => (state.busy = ["agent_turn"]));
+    expect(pass()).toBe("busy");
+    expect(existsSync(quiesceFile())).toBe(false);
+    setNow(START + 59 * 60);
+    expect(pass()).toBe("busy");
+    setNow(START + 61 * 60);
+    expect(pass()).toBe("quiescing");
+    const asked = JSON.parse(readFileSync(quiesceFile(), "utf8")) as { since: string; until: string };
+    expect(Date.parse(asked.until) - Date.parse(asked.since)).toBe(90 * 60_000);
+    setNow(START + 70 * 60);
+    expect(pass()).toBe("quiescing");
+    const stateCall = dockerCalls().filter((call) => call.a.includes("scripts/host-updater-state.mjs")).at(-1)!;
+    expect(stateCall.a).toContain("--quiet-since");
+    setDocker((state) => (state.busy = []));
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
+    expect(existsSync(quiesceFile())).toBe(false);
   });
 
-  it.each(["1", "124"])("the helper exits %s (124 is a timeout)", (code) => {
-    record(deployedSha);
-    appSays();
-    write("state.exit", code);
-    failed(run());
-    expect(logText()).toContain(`step=app-state exit=${code}`);
+  it("gives up after the limit, lets the app work again, and does not ask again during the cooldown", () => {
+    install();
+    newer();
+    setDocker((state) => (state.busy = ["merging"]));
+    pass();
+    setNow(START + 61 * 60);
+    expect(pass()).toBe("quiescing");
+    setNow(START + (61 + 91) * 60);
+    expect(pass()).toBe("gave_up_waiting");
+    expect(existsSync(quiesceFile())).toBe(false);
+    setNow(START + (61 + 91 + 120) * 60);
+    expect(pass()).toBe("busy");
+    expect(existsSync(quiesceFile())).toBe(false);
+    setNow(START + (61 + 91 + 181) * 60);
+    expect(pass()).toBe("quiescing");
   });
 
-  it.each([
-    ["no running app", ""],
-    ["two containers", `${APP}\n${APP}\n`]
-  ])("docker finds %s", (_name, ps) => {
-    record(deployedSha);
-    appSays();
-    write("ps", ps);
-    failed(run());
-    expect(lines("docker.log").join("\n")).not.toContain("exec");
+  it("releases the app at once when the clock went back", () => {
+    install();
+    newer();
+    setDocker((state) => (state.busy = ["merging"]));
+    pass();
+    setNow(START + 61 * 60);
+    expect(pass()).toBe("quiescing");
+    setNow(START - 3600);
+    expect(pass()).toBe("gave_up_waiting");
+    expect(existsSync(quiesceFile())).toBe(false);
   });
 
-  it("the app's start time is not a time", () => {
-    record(deployedSha);
-    appSays();
-    write("started", "never\n");
-    failed(run());
-  });
-
-  it("the deploy checkout is not clean", () => {
-    record(deployedSha);
-    appSays();
-    writeFileSync(join(checkout, "stray"), "x");
-    failed(run());
-    expect(logText()).toContain("stopped: the deploy checkout is not clean");
-    expect(lines("docker.log")).toEqual([]);
-  });
-
-  it("git cannot read part of the checkout, which status only warns about", () => {
-    record(deployedSha);
-    appSays();
-    const hidden = join(checkout, "hidden");
-    mkdirSync(hidden);
-    writeFileSync(join(hidden, "stray"), "x");
-    chmodSync(hidden, 0o000);
-    try {
-      failed(run());
-    } finally {
-      chmodSync(hidden, 0o755);
-    }
-    expect(logText()).toContain("step=status exit=0");
-    expect(logText()).toContain("stopped: the deploy checkout is not clean, or git could not read all of it");
-    expect(logText()).not.toContain("hidden");
-    expect(lines("docker.log")).toEqual([]);
-  });
-
-  // git's own refusal of another user's repository, which an override would switch off.
-  describe.skipIf(!isRoot)("as root, with a .git that is not the checkout owner's", () => {
-    it("git refuses it", () => {
-      record(deployedSha);
-      appSays();
-      chownSync(join(checkout, ".git"), 19001, 19001);
-      failed(run());
-      expect(logText()).toContain("step=status exit=128");
-      expect(logText()).toContain("stopped: git status failed");
+  it("looks once more right before the switch, counting turns that ended meanwhile, and waits for what started during the build", () => {
+    install();
+    const sha = newer();
+    setDocker((state) => (state.busyAfterBackup = ["merging"]));
+    expect(pass()).toBe("quiescing");
+    const calls = dockerCalls();
+    const backupAt = calls.findIndex((call) => call.a.some((arg) => arg.includes("backup(out)")));
+    const look = calls.slice(backupAt).find((call) => call.a.includes("scripts/host-updater-state.mjs"))!;
+    expect(look.a).not.toContain("--quiet-since");
+    const state = docker();
+    expect(state.ups ?? []).toEqual([]);
+    expect(state.containers.app!.image).toBe(OLD_APP);
+    expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
+    expect(existsSync(join(stateDir, "phase"))).toBe(false);
+    expect(existsSync(join(stateDir, "history.json")) ? history() : []).toEqual([]);
+    // The attempt's backup does not pile up: the old backups are pruned when it yields.
+    expect(state.pruneKeep).toHaveLength(1);
+    setDocker((s) => {
+      s.busy = [];
+      delete s.busyAfterBackup;
     });
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
+  });
+
+  it("gives up when the app is busy at every switch for longer than the limit", () => {
+    install();
+    newer();
+    setDocker((state) => (state.busyAfterBackup = ["merging"]));
+    expect(pass()).toBe("quiescing");
+    setNow(START + 151 * 60);
+    setDocker((state) => (state.busy = []));
+    expect(pass()).toBe("gave_up_waiting");
+    expect(existsSync(quiesceFile())).toBe(false);
+    expect(docker().ups ?? []).toEqual([]);
+    // The next wait starts afresh after the cooldown.
+    expect(readFileSync(join(stateDir, "waiting"), "utf8").trim()).toMatch(new RegExp(` ${START + 151 * 60}$`));
+  });
+
+  it("looks again after asking, and waits for what started in between", () => {
+    install();
+    newer();
+    // The state helper reports busy only from the second call on: what started between the first look and the request.
+    const script = readFileSync(at("bin", "docker"), "utf8");
+    writeFileSync(
+      at("bin", "docker"),
+      script.replace('if (st.fail.state) fail();', 'if (st.fail.state) fail(); st.looks = (st.looks || 0) + 1; if (st.looks === 2) st.busy = ["agent_turn"];')
+    );
+    expect(pass()).toBe("quiescing");
+    expect(existsSync(quiesceFile())).toBe(true);
+    expect(docker().backups).toEqual([]);
+  });
+});
+
+describe("an update", () => {
+  it("backs up, builds under its own tag, switches, checks, watches, and only then records it as deployed", () => {
+    install();
+    const sha = newer();
+    expect(pass()).toBe("up_to_date");
+    const state = docker();
+    const newApp = state.containers.app!;
+    expect(newApp.image).not.toBe(OLD_APP);
+    expect(state.tags[`recursive-factory:build-${sha.slice(0, 12)}`]).toBe(newApp.image);
+    expect(state.tags["recursive-factory:local"]).toBe(newApp.image);
+    expect(state.containers["agent-host"]!.image).toBe(OLD_HOST);
+    expect(state.backups).toHaveLength(1);
+    expect(state.backups[0]!.name).toMatch(/^auto-update-\d{8}T\d{6}Z-[0-9a-f]{12}\.sqlite$/);
+    expect(deployedRecord()).toBe(`${sha} ${newApp.image} ${OLD_HOST}`);
+    expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(sha);
+    expect(lastUpdate()).toMatchObject({ from: deployedSha, to: sha, result: "deployed", reason: null, hostUpdated: false, dataRestored: false });
+    vi.stubEnv("RF_UPDATER_STATUS_DIR", join(checkout, ".data", "updater-status"));
+    expect(readUpdaterHistory()).toMatchObject({ state: "history", updates: [{ to: sha, result: "deployed" }] });
+    expect(state.holds).toEqual([]);
+    expect(state.ctl).toEqual(["status"]);
+    // Order: disk, backup, build... the backup is taken after the build, right before the switch, and the app is replaced
+    // once, with the new tag.
+    const calls = dockerCalls();
+    const index = (match: (call: { a: string[] }) => boolean) => calls.findIndex(match);
+    const info = index((c) => c.a[0] === "info");
+    const build = index((c) => c.a[0] === "build");
+    const backup = index((c) => c.a.includes("-e") && c.a.some((x) => x.includes("backup(out)")));
+    const up = index((c) => c.a.includes("up"));
+    expect(info).toBeGreaterThanOrEqual(0);
+    expect(info).toBeLessThan(build);
+    expect(build).toBeLessThan(backup);
+    expect(backup).toBeLessThan(up);
+    expect(calls[up]!.app).toBe(`recursive-factory:id-${newApp.image.slice(7, 19)}`);
+    expect(calls.filter((c) => c.a.includes("up"))).toHaveLength(1);
+    expect(existsSync(quiesceFile())).toBe(false);
+  });
+
+  it("gives every child an empty environment: nothing of the caller's docker or git settings reaches it", () => {
+    install();
+    newer();
+    pass();
+    for (const call of dockerCalls()) {
+      expect(call.env).not.toContain("DOCKER_HOST");
+      expect(call.env).not.toContain("GIT_DIR");
+    }
+    expect(logText()).not.toContain("planted");
+  });
+
+  it("replaces the agent host only when its code changed: drain, replace, wait, resume", () => {
+    install();
+    const sha = newer({ "agent-host.txt": "h1" });
+    expect(pass()).toBe("up_to_date");
+    const state = docker();
+    expect(state.containers["agent-host"]!.image).toBe(state.containers.app!.image);
+    expect(state.ctl).toEqual(["status", "drain", "wait-ready", "resume-all"]);
+    const drain = dockerCalls().find((c) => c.a.includes("drain"))!;
+    expect(drain.a.slice(-2)).toEqual(["drain", "43200"]);
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed", hostUpdated: true });
+    expect(deployedRecord()).toBe(`${sha} ${state.containers.app!.image} ${state.containers.app!.image}`);
+  });
+
+  it("prunes only its own tags, keeping the running, the previous and the newest three, and the last good backup", () => {
+    install();
+    for (let i = 0; i < 5; i++) {
+      newer({ "lib/feature.ts": `export const x = ${10 + i};\n` });
+      setNow(now() + 3600);
+      expect(pass()).toBe("up_to_date");
+    }
+    const tags = Object.keys(docker().tags);
+    expect(tags).toContain("other-project:latest");
+    expect(tags.filter((t) => t.startsWith("recursive-factory:id-")).length).toBeLessThanOrEqual(4);
+    expect(tags.filter((t) => t.startsWith("recursive-factory:build-")).length).toBeLessThanOrEqual(3);
+    const record = deployedRecord().split(" ");
+    expect(docker().tags[`recursive-factory:id-${record[1]!.slice(7, 19)}`]).toBe(record[1]);
+    const previous = readFileSync(join(stateDir, "previous"), "utf8").trim().split(" ");
+    expect(docker().tags[`recursive-factory:id-${previous[1]!.slice(7, 19)}`]).toBe(previous[1]);
+    expect(docker().pruneKeep.at(-1)).toBe(docker().backups.at(-1)!.name);
+  }, 60_000);
+
+  it("changes nothing when the backup cannot be made or does not check out, and holds off for an hour", () => {
+    install();
+    newer();
+    setDocker((state) => (state.fail.backup = true));
+    expect(run().status).toBe(1);
+    expect(outcome()).toBe("check_failed");
+    expect(docker().containers.app!.image).toBe(OLD_APP);
+    expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
+    expect(existsSync(join(stateDir, "phase"))).toBe(false);
+    setDocker((state) => {
+      state.fail.backup = false;
+      state.fail.backupVersion = true;
+    });
+    expect(pass()).toBe("busy");
+    setNow(START + 3601);
+    expect(run().status).toBe(1);
+    expect(docker().containers.app!.image).toBe(OLD_APP);
+  });
+
+  it("does not start a build that failed, never tries that commit again, and goes on with the next one", () => {
+    install();
+    const bad = newer();
+    setDocker((state) => (state.fail.build = true));
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ to: bad, result: "aborted", reason: "build_failed" });
+    expect(docker().containers.app!.image).toBe(OLD_APP);
+    expect(docker().backups).toEqual([]);
+    setDocker((state) => (state.fail.build = false));
+    expect(pass()).toBe("rolled_back");
+    expect(dockerCalls().filter((c) => c.a[0] === "build")).toHaveLength(1);
+    const good = newer({ "lib/feature.ts": "export const x = 5;\n" });
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ from: deployedSha, to: good, result: "deployed" });
+  });
+});
+
+describe("going back after a failed check", () => {
+  it.each([
+    ["start", "start_failed"],
+    ["login", "login_page"],
+    ["migrate", "data_version"],
+    ["scheduler", "scheduler"],
+    ["agent-host", "agent_host"],
+    ["later", "crashed_after_start"]
+  ])("goes back to the earlier version when the new one breaks (%s)", (breaks, reason) => {
+    install();
+    const sha = newer({ "breaks.txt": breaks, "lib/mock-db.ts": schema(36) });
+    expect(pass()).toBe("rolled_back");
+    const state = docker();
+    expect(state.containers.app!.image).toBe(OLD_APP);
+    expect(state.containers.app!.running).toBe(true);
+    expect(lastUpdate()).toMatchObject({ from: deployedSha, to: sha, result: "rolled_back", reason });
+    expect(deployedRecord()).toBe(`${deployedSha} ${OLD_APP} ${OLD_HOST}`);
+    expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
+    expect(state.holds.at(-1)).toMatchObject({ image: OLD_APP });
+    expect(existsSync(quiesceFile())).toBe(false);
+    // Never by itself again.
+    expect(pass()).toBe("rolled_back");
+    expect(dockerCalls().filter((c) => c.a[0] === "build")).toHaveLength(1);
+  });
+
+  it("puts the database back only when the data version changed, and keeps what the new version wrote", () => {
+    install();
+    const sha = newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
+    expect(pass()).toBe("rolled_back");
+    const state = docker();
+    expect(state.dbVersion).toBe(35);
+    expect(state.restores).toHaveLength(1);
+    expect(state.restores[0]!.name).toBe(state.backups[0]!.name);
+    expect(state.restores[0]!.copy).toMatch(new RegExp(`^failed-\\d{8}T\\d{6}Z-${sha.slice(0, 12)}\\.sqlite$`));
+    expect(lastUpdate()).toMatchObject({ dataRestored: true, savedCopy: state.restores[0]!.copy });
+    // The newer version wrote the holds while it still ran, on its own data, then the earlier one on the restored data.
+    expect(state.holds).toEqual([
+      { image: expect.not.stringMatching(OLD_APP) as unknown as string, dbVersion: 36 },
+      { image: OLD_APP, dbVersion: 35 }
+    ]);
+  });
+
+  it("keeps the database when the data version did not change", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    expect(pass()).toBe("rolled_back");
+    expect(docker().restores).toEqual([]);
+    expect(lastUpdate()).toMatchObject({ dataRestored: false, savedCopy: null });
   });
 
   it.each([
-    ["git status", " status --porcelain", {}],
-    ["the integration commit lookup", "5555555555", { status: "ready", head: "5".repeat(40) }]
-  ])("%s fails", (_name, call, state) => {
-    record(deployedSha);
-    appSays(state);
-    write("git.fail", `${call}\n`, 0o644);
-    failed(run());
+    ["isolation", "isolation_check"],
+    ["network", "network_check"]
+  ])("goes back when the %s check fails", (check, reason) => {
+    install();
+    newer();
+    if (check === "network") writeFileSync(at("fail-network"), "1");
+    else setDocker((state) => (state.fail.isolation = true));
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ result: "rolled_back", reason });
+    expect(docker().containers.app!.image).toBe(OLD_APP);
   });
 
-  it("the branch does not exist", () => {
-    write("updater.conf", `${readFileSync(config(), "utf8")}BRANCH=self-hosting\n`);
-    record(deployedSha);
-    appSays();
-    failed(run());
+  it("stops after going back when the agent host does not come back ready, and resumes its conversations anyway", () => {
+    install();
+    newer({ "agent-host.txt": "h2" });
+    setDocker((state) => (state.fail["ctl-wait-ready"] = true));
+    expect(pass()).toBe("stopped_after_failures");
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "host_update_failed" });
+    expect(docker().ctl.at(-1)).toBe("resume-all");
+    expect(docker().paused).toBe(false);
   });
 
-  it("the recorded commit is damaged", () => {
-    record(deployedSha);
-    writeFileSync(join(stateDir, "deployed"), "junk\n");
-    failed(run());
+  it("writes the holds before the newer version starts again, also when it could not write them while it ran", () => {
+    install();
+    newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
+    // The newer version's own hold fails (it no longer answers), and the database cannot be put back.
+    const script = readFileSync(at("bin", "docker"), "utf8");
+    const anchor = `    if (rest.includes("dist/hold-for-rollback.js")) { st.holds`;
+    expect(script.split(anchor)).toHaveLength(2);
+    writeFileSync(at("bin", "docker"), script.replace(anchor, `    if (rest.includes("dist/hold-for-rollback.js") && st.fail.execHold) fail();\n${anchor}`));
+    setDocker((state) => {
+      state.fail.restore = true;
+      state.fail.execHold = true;
+    });
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    const app = state.containers.app!;
+    expect(app.image).not.toBe(OLD_APP);
+    expect(state.ups!.filter((up) => up.service === "app").at(-1)).toMatchObject({ image: app.image, heldAtStart: true });
   });
 
-  it.each([
-    ["can be written by the group", () => chmodSync(join(stateDir, "deployed"), 0o620)],
+  it("never starts the earlier version when its own script cannot hold new tasks, but the newer one on hold", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => (state.failHoldImage = OLD_APP));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
+    expect(state.containers.app!.running).toBe(true);
+    expect(state.containers.app!.image).not.toBe(OLD_APP);
+    expect(state.ups!.filter((up) => up.service === "app").at(-1)).toMatchObject({ heldAtStart: true });
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed" });
+    expect(logText()).toContain("could not hold new tasks in its database");
+    // Tried twice with the earlier image, then once with the newer one.
+    expect(state.holdRuns).toBe(3);
+    // The next pass says that updates stopped, not that someone deployed by hand.
+    expect(pass()).toBe("stopped_after_failures");
+  });
+
+  it("never starts an earlier version whose script does not know --hold-all, although it ends with 0", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => (state.oldHoldImage = OLD_APP));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
+    expect(state.containers.app!.image).not.toBe(OLD_APP);
+  });
+
+  it("counts a plan still being written (exit 2) for the newer version, whose projects hold new tasks, but not for the earlier one, and does not ask twice", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => (state.planOpen = true));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
+    expect(state.containers.app!.running).toBe(true);
+    expect(state.ups!.filter((up) => up.service === "app").at(-1)).toMatchObject({ heldAtStart: true });
+    expect(state.holdRuns).toBe(2);
+  });
+
+  it("starts neither version when no version can hold new tasks, and says that none runs", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => (state.fail.hold = true));
+    const result = run();
+    expect(result.status).toBe(3);
+    expect(outcome()).toBe("nothing_running");
+    expect(docker().containers.app!.running).toBe(false);
+  });
+
+  it("counts the copies of failed versions after a failed rollback too, deleting nothing", () => {
+    install();
+    newer({ "breaks.txt": "later" });
+    setDocker((state) => {
+      state.failHoldImage = OLD_APP;
+      state.savedCopies = [2, 3_000_000];
+    });
+    expect(pass()).toBe("stopped_after_failures");
+    expect(JSON.parse(readFileSync(join(checkout, ".data", "updater-status", "status.json"), "utf8"))).toMatchObject({ savedCopies: 2, savedCopiesMb: 3 });
+    expect(docker().pruneKeep.at(-1)).toBe("");
+  });
+
+  it("puts the earlier agent host back when the new one failed after it was replaced", () => {
+    install();
+    newer({ "agent-host.txt": "h3", "breaks.txt": "later" });
+    expect(pass()).toBe("rolled_back");
+    const state = docker();
+    expect(state.containers["agent-host"]!.image).toBe(OLD_HOST);
+    expect(state.ctl).toEqual(["status", "drain", "wait-ready", "resume-all", "drain", "wait-ready", "resume-all"]);
+    expect(lastUpdate()).toMatchObject({ hostUpdated: true, result: "rolled_back", reason: "crashed_after_start" });
+  });
+
+  it("does not start the earlier version on newer data when the database cannot be put back, but the newer one on hold", () => {
+    install();
+    newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
+    setDocker((state) => (state.fail.restore = true));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.containers.app!.running).toBe(true);
+    expect(state.containers.app!.image).not.toBe(OLD_APP);
+    expect(state.ups!.filter((up) => up.service === "app" && up.image === OLD_APP)).toEqual([]);
+    expect(state.holds.at(-1)).toMatchObject({ image: state.containers.app!.image, dbVersion: 36 });
+    // The copy may have been made before the restore failed: it is named, so that it is kept and counted.
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", savedCopy: expect.stringMatching(/^failed-/) });
+    // Not "changed by hand": the newer version runs because going back failed, and updates stay stopped.
+    expect(pass()).toBe("stopped_after_failures");
+  });
+
+  it("starts the newer version again, on hold, when the earlier one does not start", () => {
+    install();
+    newer({ "breaks.txt": "login" });
+    // The earlier image is gone from Docker: its start fails.
+    const original = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(original, 'APP_IMAGE="$(tag_of "$P_oldapp")"\n', 'APP_IMAGE="missing:tag"\n'));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.containers.app!.running).toBe(true);
+    expect(state.containers.app!.image).not.toBe(OLD_APP);
+    expect(state.holds.at(-1)).toMatchObject({ image: state.containers.app!.image });
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "login_page" });
+  });
+
+  it("leaves the database alone when the newer app cannot be stopped", () => {
+    install();
+    newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
+    setDocker((state) => (state.fail.stop = true));
+    expect(pass()).toBe("stopped_after_failures");
+    const state = docker();
+    expect(state.restores).toEqual([]);
+    expect(state.dbVersion).toBe(36);
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed" });
+  });
+
+  it("goes back to the earlier commit before it starts the earlier app, so that the earlier compose file is used", () => {
+    install();
+    const sha = newer({ "breaks.txt": "login" });
+    expect(pass()).toBe("rolled_back");
+    const ups = docker().ups!.filter((up) => up.service === "app");
+    expect(ups.map((up) => [up.image === OLD_APP, up.head])).toEqual([
+      [false, sha],
+      [true, deployedSha]
+    ]);
+  });
+
+  it("stops when the network check fails after going back", () => {
+    install();
+    newer();
+    writeFileSync(at("fail-network"), "2");
+    expect(pass()).toBe("stopped_after_failures");
+    expect(lastUpdate()).toMatchObject({ result: "rollback_failed", reason: "network_check" });
+    expect(docker().containers.app!.image).toBe(OLD_APP);
+  });
+
+  it("stops after three failed updates in a row until a person clears them", { timeout: 90_000 }, () => {
+    install();
+    for (let i = 0; i < 3; i++) {
+      newer({ "breaks.txt": "login", "lib/feature.ts": `export const x = ${20 + i};\n` });
+      pass();
+    }
+    expect(outcome()).toBe("stopped_after_failures");
+    newer({ "breaks.txt": "", "lib/feature.ts": "export const x = 30;\n" });
+    expect(pass()).toBe("stopped_after_failures");
+    expect(dockerCalls().filter((c) => c.a[0] === "build")).toHaveLength(3);
+    expect(run(["--clear-failures"]).status).toBe(0);
+    expect(pass()).toBe("up_to_date");
+  });
+});
+
+describe("after a crash or power cut", () => {
+  function interruptAt(phase: string, files: Record<string, string> = { "lib/feature.ts": "export const x = 7;\n" }): string {
+    install();
+    const sha = newer(files);
+    // The update is stopped at this step: the next docker call after it fails the pass, as a power cut would.
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  log "phase=$1 id=$P_id"\n`, `  if [[ "$1" == ${phase} && ! -e ${at("cut")} ]]; then : >${at("cut")}; kill -9 $$; fi\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(existsSync(join(stateDir, "phase")), logText()).toBe(true);
+    return sha;
+  }
+
+  it("undoes an update cut before the switch, tries once more, and gives up after a second cut", () => {
+    const sha = interruptAt("build");
+    expect(pass()).toBe("busy");
+    expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
+    expect(docker().containers.app!.image).toBe(OLD_APP);
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  log "phase=$1 id=$P_id"\n`, `  if [[ "$1" == backup ]]; then kill -9 $$; fi\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "aborted", reason: "interrupted" });
+  });
+
+  it("finishes an update cut after the new version started", () => {
+    const sha = interruptAt("started");
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
+  });
+
+  it("goes back when the new version is not running after a cut, and puts the data back if its version changed", () => {
+    interruptAt("watch", { "lib/mock-db.ts": schema(36) });
+    setDocker((state) => {
+      state.containers.app!.running = false;
+      state.byId[state.containers.app!.id]!.running = false;
+    });
+    expect(pass()).toBe("rolled_back");
+    expect(lastUpdate()).toMatchObject({ result: "rolled_back", reason: "interrupted", dataRestored: true });
+    expect(docker().containers.app!.image).toBe(OLD_APP);
+  });
+
+  it("puts the earlier agent host back after a cut right after the new one replaced it", () => {
+    install();
+    newer({ "agent-host.txt": "h4" });
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  compose_up agent-host || return 1\n`, `  kill -9 $$\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(docker().containers["agent-host"]!.image).not.toBe(OLD_HOST);
+    setDocker((state) => {
+      state.containers.app!.running = false;
+      state.byId[state.containers.app!.id]!.running = false;
+    });
+    expect(pass()).toBe("rolled_back");
+    expect(docker().containers["agent-host"]!.image).toBe(OLD_HOST);
+  });
+
+  it("finishes the agent host's update after a cut right after it was replaced, and records the new one", () => {
+    install();
+    const sha = newer({ "agent-host.txt": "h5" });
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  compose_up agent-host || return 1\n`, `  kill -9 $$\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(pass()).toBe("up_to_date");
+    const state = docker();
+    expect(deployedRecord()).toBe(`${sha} ${state.containers.app!.image} ${state.containers["agent-host"]!.image}`);
+    expect(pass()).toBe("up_to_date");
+  });
+
+  it("keeps the request to start nothing new alive while a long update goes on", () => {
+    install();
+    newer();
+    const script = readFileSync(at("updater.sh"), "utf8");
+    // Ninety minutes pass before the watch (fake time), then a cut once its step is saved.
+    let changed = inject(script, `  id="$(container_of app)" || return 1\n`, `  sleep 5400\n`);
+    changed = inject(changed, `  renew_quiesce\n`, `  if [[ "$1" == watch ]]; then kill -9 $$; fi\n`);
+    writeFileSync(at("updater.sh"), changed);
+    run();
+    writeFileSync(at("updater.sh"), script);
+    const asked = JSON.parse(readFileSync(quiesceFile(), "utf8")) as { since: string; until: string };
+    const now = Number(readFileSync(at("now"), "utf8")) * 1000;
+    expect(Date.parse(asked.until)).toBeGreaterThan(now);
+    expect(Date.parse(asked.until) - Date.parse(asked.since)).toBeLessThanOrEqual(3 * 3600_000);
+  });
+
+  it("keeps the version before as `previous` when a pass is cut right after recording the new one", () => {
+    install();
+    const sha = newer();
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `  put deployed "$P_to $P_new $host"\n`, `  kill -9 $$\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(pass()).toBe("up_to_date");
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
+    expect(readFileSync(join(stateDir, "previous"), "utf8").trim()).toBe(`${deployedSha} ${OLD_APP} ${OLD_HOST}`);
+  });
+
+  it("finishes a rollback that was cut, without putting the data back twice", () => {
+    install();
+    newer({ "breaks.txt": "later", "lib/mock-db.ts": schema(36) });
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, `          P_restored=1\n`, `          kill -9 $$\n`));
+    run();
+    writeFileSync(at("updater.sh"), script);
+    expect(docker().restores).toHaveLength(1);
+    expect(pass()).toBe("rolled_back");
+    expect(docker().restores).toHaveLength(1);
+    expect(docker().containers.app!.image).toBe(OLD_APP);
+    expect(lastUpdate()).toMatchObject({ result: "rolled_back", reason: "crashed_after_start", dataRestored: true, savedCopy: docker().restores[0]!.copy });
+  });
+});
+
+describe("the folders the containers reach on the host", () => {
+  it("takes them from DATA_DIR in its config, not from the checkout, with the status and the deploy lock there", () => {
+    const data = at("server-data");
+    mkdirSync(data, { mode: 0o755 });
+    writeConfig({ DATA_DIR: data });
+    install();
+    newer();
+    expect(run().status).toBe(0);
+    expect(JSON.parse(readFileSync(join(data, "updater-status", "status.json"), "utf8"))).toMatchObject({ outcome: "up_to_date" });
+    expect(existsSync(join(data, "deploy.lock"))).toBe(true);
+    expect(existsSync(join(checkout, ".data"))).toBe(false);
+    const ups = dockerCalls().filter((call) => call.a[0] === "compose" && call.a.includes("up"));
+    expect(ups.length).toBeGreaterThan(0);
+    for (const call of ups) expect(call.env).toEqual(expect.arrayContaining(["RF_HOST_LOGS_DIR", "RF_HOST_UPDATER_STATUS_DIR"]));
+  });
+
+  it("refuses a DATA_DIR that does not exist, or that others can write", () => {
+    writeConfig({ DATA_DIR: at("missing-data") });
+    expect(run().err).toContain("DATA_DIR and its updater-status folder must be");
+    mkdirSync(at("open-data"), { mode: 0o777 });
+    chmodSync(at("open-data"), 0o777);
+    writeConfig({ DATA_DIR: at("open-data") });
+    expect(run().err).toContain("DATA_DIR and its updater-status folder must be");
+    writeConfig({ DATA_DIR: "relative/path" });
+    expect(run().err).toContain("DATA_DIR must be an absolute path");
+    writeConfig({ DATA_DIR: `${at("x")}/../y` });
+    expect(run().err).toContain("DATA_DIR must be an absolute path");
+  });
+
+  it.each<[string, () => string]>([
+    ["a link to a host folder", () => (symlinkSync("/etc", join(origin, "lib", "etc-link")), newer({ "lib/feature.ts": "export const x = 11;\n" }))],
+    ["a link that replaces a file", () => (symlinkSync("feature.ts", join(origin, "lib", "other.ts")), newer({ "lib/feature.ts": "export const x = 12;\n" }))],
+    ["a link whose name starts with a colon", () => (symlinkSync("/", join(origin, ":x")), newer({ "lib/feature.ts": "export const x = 13;\n" }))],
     [
-      "is a link",
+      "a submodule whose name starts with a colon",
       () => {
-        renameSync(join(stateDir, "deployed"), at("real-deployed"));
-        symlinkSync(at("real-deployed"), join(stateDir, "deployed"));
+        gitIn(origin, "update-index", "--add", "--cacheinfo", `160000,${deployedSha},:sub`);
+        gitIn(origin, "commit", "-q", "-m", "submodule");
+        const sha = gitIn(origin, "rev-parse", "HEAD");
+        passed(sha);
+        return sha;
       }
     ],
-    ["belongs to another user", () => write("foreign", join(stateDir, "deployed"))]
-  ])("the recorded commit is valid but its file %s", (_name, damage) => {
-    record(deployedSha);
-    appSays();
-    damage();
-    failed(run());
-    expect(report()).toMatchObject({ deployed: null });
-    expect(lines("docker.log")).toEqual([]);
+    [
+      "a submodule",
+      () => {
+        gitIn(origin, "update-index", "--add", "--cacheinfo", `160000,${deployedSha},vendor/sub`);
+        gitIn(origin, "commit", "-q", "-m", "submodule");
+        const sha = gitIn(origin, "rev-parse", "HEAD");
+        passed(sha);
+        return sha;
+      }
+    ]
+  ])("waits for a person when a commit adds %s anywhere", (_name, make) => {
+    install();
+    const sha = make();
+    expect(pass()).toBe("needs_person");
+    expect(docker().backups).toEqual([]);
+    expect(dockerCalls().filter((call) => call.a[0] === "build")).toEqual([]);
+    expect(run(["--accept", sha]).status).toBe(0);
+    expect(pass()).not.toBe("needs_person");
   });
 });
 
-describe("what it refuses outright, writing no report", () => {
-  const refused = () => {
+describe("every way a pass ends leaves a report", () => {
+  it("reports check_failed with a log line when the candidate's data version cannot be read", () => {
+    install();
+    const sha = newer({ "lib/mock-db.ts": "export const CURRENT_DATA_SCHEMA_VERSION = 36;\n" });
     const result = run();
-    expect(result.status).not.toBe(0);
-    expect(existsSync(statusFile())).toBe(false);
-    expect(lines("docker.log")).toEqual([]);
-  };
-
-  it.each([
-    ["the checkout", () => chmodSync(checkout, 0o775)],
-    [".git", () => chmodSync(join(checkout, ".git"), 0o757)],
-    [".data", () => (mkdirSync(join(checkout, ".data")), chmodSync(join(checkout, ".data"), 0o777))],
-    ["the status folder", () => (mkdirSync(join(checkout, ".data", "updater-status"), { recursive: true }), chmodSync(join(checkout, ".data", "updater-status"), 0o770))],
-    ["the config file", () => chmodSync(config(), 0o620)],
-    ["the state folder", () => (mkdirSync(stateDir), chmodSync(stateDir, 0o770))]
-  ])("%s can be written by others", (_name, open) => {
-    open();
-    refused();
+    expect(result.status).toBe(1);
+    expect(outcome()).toBe("check_failed");
+    expect(logText()).toContain(`the data version of ${sha} could not be read`);
+    expect(logText()).not.toContain("the pass stopped early");
+    expect(docker().backups).toEqual([]);
+    expect(docker().containers.app!.image).toBe(OLD_APP);
   });
 
-  const foreign = [
-    ["the config file", () => config()],
-    ["the state folder", () => (mkdirSync(stateDir, { mode: 0o700 }), stateDir)],
-    ["the status folder", () => (mkdirSync(join(checkout, ".data", "updater-status"), { recursive: true, mode: 0o700 }), join(checkout, ".data", "updater-status"))]
-  ] as const;
-
-  it.each(foreign)("%s is reported as another user's", (_name, make) => {
-    write("foreign", make());
-    refused();
+  it("reports check_failed when a step fails that nothing else catches", () => {
+    install();
+    newer();
+    const script = readFileSync(at("updater.sh"), "utf8");
+    writeFileSync(at("updater.sh"), inject(script, "# --- One pass ---\nREPORTING=1\n", "trap_test() { false; }\n").replace("\nupdate\n", "\ntrap_test\nupdate\n"));
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(outcome()).toBe("check_failed");
+    expect(logText()).toContain("the pass stopped early (exit 1)");
   });
 
-  // The same with a real owner, which only root can give.
-  describe.skipIf(process.getuid?.() !== 0)("as root", () => {
-    it.each(foreign)("%s belongs to another user", (_name, make) => {
-      chownSync(make(), 19000, 19000);
-      refused();
+  it("reports nothing_running and fails the unit when no app runs, and starts nothing by guess", () => {
+    install();
+    newer();
+    setDocker((state) => {
+      state.containers.app!.running = false;
+      state.byId[state.containers.app!.id]!.running = false;
     });
+    const result = run();
+    expect(result.status).toBe(3);
+    expect(result.err).toContain("no version of the app is running");
+    expect(outcome()).toBe("nothing_running");
+    expect(docker().ups ?? []).toEqual([]);
+    expect(docker().backups).toEqual([]);
+    // The person learns it outside the app: a desktop notice, at most one an hour.
+    expect(notices()).toEqual([{ a: expect.arrayContaining(["--urgency=critical", "Recursive Factory is not running"]), bus: expect.stringMatching(/^unix:path=\/run\/user\/\d+\/bus$/) }]);
+    setNow(START + 30 * 60);
+    expect(run().status).toBe(3);
+    expect(notices()).toHaveLength(1);
+    setNow(START + 61 * 60);
+    expect(run().status).toBe(3);
+    expect(notices()).toHaveLength(2);
   });
 
-  it.each(["updater-status", ""])("a link in place of .data/%s is not followed", (inside) => {
-    const target = at("target");
-    mkdirSync(target, { mode: 0o755 });
-    if (inside) mkdirSync(join(checkout, ".data"), { mode: 0o755 });
-    symlinkSync(target, join(checkout, ".data", inside));
-    expect(run().status).not.toBe(0);
-    expect(readdirSync(target)).toEqual([]);
-    expect(statSync(target).mode & 0o777).toBe(0o755);
+  it("refuses a copy of .env in the deploy checkout, or a link to another file than ENV_FILE", () => {
+    install();
+    newer();
+    const env = join(checkout, ".env");
+    renameSync(env, at("moved-link"));
+    writeFileSync(env, "SESSION_SECRET=copy\n", { mode: 0o600 });
+    expect(run().status).toBe(1);
+    expect(outcome()).toBe("check_failed");
+    expect(logText()).toContain("never a copy");
+    expect(run(["--record-deployed", deployedSha]).err).toContain("never a copy");
+    renameSync(env, at("copy.env"));
+    symlinkSync(at("copy.env"), env);
+    expect(run().status).toBe(1);
+    expect(docker().backups).toEqual([]);
+    // ENV_FILE itself must be a file of this account that others cannot write, in such a folder.
+    renameSync(env, at("other-link"));
+    symlinkSync(at("live.env"), env);
+    chmodSync(at("live.env"), 0o620);
+    expect(run().status).toBe(1);
+    chmodSync(at("live.env"), 0o600);
+    renameSync(at("live.env"), at("real.env"));
+    symlinkSync(at("real.env"), at("live.env"));
+    expect(run().status).toBe(1);
+    renameSync(at("real.env"), at("live.env"));
+    // ... nor in a folder that others can write.
+    mkdirSync(at("open"), { mode: 0o777 });
+    chmodSync(at("open"), 0o777);
+    writeFileSync(at("open", "live.env"), "SESSION_SECRET=x\n", { mode: 0o600 });
+    renameSync(env, at("other-link2"));
+    symlinkSync(at("open", "live.env"), env);
+    writeConfig({ ENV_FILE: at("open", "live.env") });
+    expect(run().status).toBe(1);
+    renameSync(env, at("other-link3"));
+    symlinkSync(at("live.env"), env);
+    // Without ENV_FILE there may be no .env at all: not even a link.
+    writeConfig({ ENV_FILE: undefined });
+    expect(run().status).toBe(1);
+    renameSync(env, at("unused-link"));
+    expect(pass()).toBe("up_to_date");
   });
 
-  it.each([
-    ["an unknown key", "EXTRA=1\n"],
-    ["a line that is not KEY=VALUE", "echo hi\n"],
-    ["a command in a value", "BRANCH=$(touch PWNED)\n"],
-    ["a relative path", "STATE_DIR=state\n"],
-    ["a branch with ..", "BRANCH=main..x\n"],
-    ["a compose project name that is none", "COMPOSE_PROJECT=Bad.Name\n"],
-    ["a factory project id that is a pattern", "FACTORY_PROJECT_ID=.*\n"]
-  ])("the config has %s", (_name, extra) => {
-    write("updater.conf", `${readFileSync(config(), "utf8")}${extra}`);
-    refused();
-    expect(existsSync("PWNED")).toBe(false);
-  });
-
-  it("there is no config file", () => {
-    write("updater.conf", "");
-    refused();
-  });
-});
-
-describe("a checkout whose owner git may not run as", () => {
-  const refused = (message: string, args: string[] = []) => {
-    const result = run(args);
-    expect(result.status).not.toBe(0);
-    expect(result.err).toContain(message);
-    expect(existsSync(statusFile())).toBe(false);
-    expect(existsSync(join(stateDir, "deployed"))).toBe(false);
-    expect(lines("git.log")).toEqual([]);
-    expect(lines("setpriv.log")).toEqual([]);
-    expect(lines("docker.log")).toEqual([]);
-  };
-  const ownedByRoot = () => {
-    if (isRoot) chownSync(checkout, 0, 0);
-    else write("rootowned", checkout);
-  };
-
-  it.each([
-    ["a pass", () => [] as string[]],
-    ["--record-deployed", () => ["--record-deployed", deployedSha]]
-  ])("refuses a root-owned checkout in %s", (_name, args) => {
-    ownedByRoot();
-    refused("the deploy checkout is owned by root", args());
-  });
-
-  it.each([
-    ["stat fails", "exit 1"],
-    ["stat fails after naming a user", `echo ${OWNER_UID}; exit 1`],
-    ["stat answers no number", "echo nobody; exit 0"]
-  ])("refuses an owner it cannot read: %s", (_name, answer) => {
-    write("ownerstat", `${answer}\n`);
-    refused("the deploy checkout's owner could not be read");
-  });
-
-  it("refuses an owner with no account", () => {
-    write("passwd", "", 0o644);
-    refused("the deploy checkout's owner has no account");
-  });
-
-  it("refuses an owner whose primary group is 0", () => {
-    write("passwd", account(0), 0o644);
-    refused("the deploy checkout's owner has group 0 as its primary group");
-  });
-});
-
-describe("what git and the app's answer cannot do", () => {
-  it("fetches nothing for a commit a partial clone lacks, whatever id the app names", () => {
-    // The owner can write here, so a fetch would leave its mark.
-    mkdirSync(at("remote"));
-    give(at("remote"));
-    write("upload-pack", `#!/bin/sh\ntouch '${at("remote", "fetched")}'\nexit 1\n`, 0o755);
-    git("init", "-q", "--bare", at("remote", "remote.git"));
-    for (const [key, value] of [
-      ["core.repositoryformatversion", "1"],
-      ["extensions.partialclone", "origin"],
-      ["remote.origin.url", at("remote", "remote.git")],
-      ["remote.origin.promisor", "true"],
-      ["remote.origin.uploadpack", at("upload-pack")]
-    ]) {
-      git("config", "--local", key!, value!);
-    }
-    expect(pass({ status: "ready", head: "3".repeat(40) }).status).toBe(0);
-    expect(report()).toMatchObject({ outcome: "integration_unavailable" });
-    expect(existsSync(at("remote", "fetched"))).toBe(false);
-  });
-
-  it("does not record the commit a branch points at when the branch is named like a short id", () => {
-    const other = commit("lib/other.ts", "x\n");
-    const short = deployedSha.slice(0, 9);
-    git("branch", short, other);
-    expect(run(["--record-deployed", short]).status).not.toBe(0);
-    expect(existsSync(join(stateDir, "deployed"))).toBe(false);
-  });
-
-  it("does not take in an answer of any size", () => {
-    record(deployedSha);
-    // Valid in form, so only the size limit can refuse it: without one this pass reports "busy".
-    write("state.json", `${stateLine({ busy: Array(1000).fill("plan_job") })}\n`);
-    expect(run().status).not.toBe(0);
-    expect(report()).toMatchObject({ outcome: "check_failed" });
-  });
-});
-
-describe("how it runs", () => {
-  it("lets one run at a time: the second exits, writes no report and cannot record", () => {
-    record(deployedSha);
-    appSays();
-    write("nested", "");
-    expect(run().status).toBe(0);
-    expect(lines("nested.exit")).toEqual(["0"]);
-    expect(lines("nested.report")).toEqual([]);
-    expect(lines("nested.record")).toEqual(["1"]);
-    expect(logText()).toContain("another run holds the lock");
-    expect(logText().match(/outcome=/g)).toHaveLength(1);
-  });
-
-  it("only looks: no docker or git call that builds, starts, stops, fetches or moves anything", () => {
-    commit("lib/other.ts", "x\n");
-    pass({ status: "ready", head: deployedSha });
-    pass({ busy: ["plan_job"] });
-    const docker = lines("docker.log");
-    expect(docker.length).toBeGreaterThan(0);
-    for (const call of docker) {
-      expect(call).toMatch(/^(compose --project-name rf --project-directory \S+ -f \S+ (ps -q app|exec -T app node scripts\/host-updater-state\.mjs --project p-recursive-factory --since 2026-12-23T10:00:00Z)|inspect --format \{\{\.State\.StartedAt\}\} 0123456789ab)$/);
-    }
-    for (const call of lines("git.log")) {
-      expect(call).toMatch(/^-c core\.hooksPath=\/dev\/null -c core\.fsmonitor=false --no-replace-objects --no-optional-locks -C \S+ (rev-parse|status|show) /);
-    }
-    expect(lines("git.log").join("\n")).not.toContain("safe.directory");
-    expect(lines("curl.log")).toEqual([]);
-  });
-
-  it("runs every git call as the checkout's owner, with no other group, no way back and a session of its own", () => {
-    commit("lib/other.ts", "x\n");
-    pass({ status: "ready", head: deployedSha });
-    const ids = lines("ids.log");
-    const gitCalls = ids.filter((line) => line.startsWith("git uid="));
-    expect(gitCalls.length).toBe(lines("git.log").length);
-    expect(gitCalls.length).toBeGreaterThan(0);
-    const dockerSessions = new Set(ids.filter((line) => line.startsWith("docker sid=")).map((line) => line.split("=")[1]));
-    expect(dockerSessions.size).toBeGreaterThan(0);
-    for (const call of gitCalls) expect(dockerSessions).not.toContain(/ sid=(\d+)$/.exec(call)![1]);
-    if (isRoot) {
-      for (const call of gitCalls) expect(call).toMatch(/^git uid=19000 gid=19000 groups=19000 nnp=1 sid=\d+$/);
-    } else {
-      const setpriv = lines("setpriv.log");
-      expect(setpriv.length).toBe(lines("git.log").length);
-      for (const call of setpriv) {
-        expect(call.startsWith(`--reuid=${OWNER_UID} --regid=${OWNER_GID} --clear-groups --no-new-privs git -c `)).toBe(true);
-      }
-    }
-    const env = (who: string) => ids.filter((line) => line.startsWith(`${who} env `)).map((line) => line.slice(who.length + 5));
-    expect(env("git")).toContain("HOME=/dev/null");
-    expect(env("git").filter((line) => line.startsWith("DOCKER_CONFIG="))).toEqual([]);
-    expect(env("docker")).toContain(`HOME=${stateDir}/home`);
-    expect(env("docker")).toContain(`DOCKER_CONFIG=${stateDir}/docker`);
-  });
-
-  it("gives every git call a new session keyring, joined before it switches to the owner", () => {
-    commit("lib/other.ts", "x\n");
-    pass({ status: "ready", head: deployedSha });
-    const seen = lines("ids.log").filter((line) => line.startsWith("git keyring="));
-    expect(seen.length).toBe(lines("git.log").length);
-    expect(new Set(seen)).toEqual(new Set(["git keyring=new"]));
-    // keyctl starts setpriv, not the other way round: the owner's process never holds the caller's keyring.
-    const joins = lines("keyctl.log");
-    expect(joins.length).toBe(seen.length);
-    for (const call of joins) expect(call).toMatch(/^session - (sh -c exec "\$@" 2>&1 sh )?setpriv --reuid=/);
-  });
-
-  it("starts no git when it cannot join a new session keyring", () => {
-    record(deployedSha);
-    appSays();
-    write("bin/keyctl", "#!/bin/sh\nexit 1\n", 0o755);
-    write("git.log", "", 0o644);
-    expect(run().status).not.toBe(0);
-    expect(report()).toMatchObject({ outcome: "check_failed" });
-    expect(lines("git.log")).toEqual([]);
-  });
-
-  it("hands git no file the caller left open, and not the caller's folder", () => {
-    appSays();
-    writeFileSync(at("caller-file"), "x");
-    const file = openSync(at("caller-file"), "r");
-    try {
-      // Open as descriptors 3 and 12, below and above the lock's 9.
-      const stdio: StdioOptions = ["ignore", "pipe", "pipe", file, ...Array<"ignore">(8).fill("ignore"), file];
-      for (const args of [["--record-deployed", deployedSha], []]) {
-        const result = spawnSync("bash", ["-p", script(), "--config", config(), ...args], { cwd: dir, env: { PATH: process.env.PATH } as unknown as NodeJS.ProcessEnv, stdio, timeout: 20_000 });
-        expect(result.status).toBe(0);
-      }
-    } finally {
-      closeSync(file);
-    }
-    // The script itself does get them, so their absence below is the script's doing.
-    expect(lines("stat.fds").join("\n")).toContain(at("caller-file"));
-    const ids = lines("ids.log");
-    expect(ids.filter((line) => line.startsWith("git fd ")).length).toBeGreaterThan(0);
-    expect(ids.filter((line) => line.startsWith("git fd ") && line.includes("caller-file"))).toEqual([]);
-    const folders = ids.filter((line) => line.startsWith("git cwd="));
-    expect(folders.length).toBeGreaterThan(0);
-    expect(new Set(folders)).toEqual(new Set(["git cwd=/"]));
-  });
-
-  it("starts no git when it cannot list the files it would hand over", () => {
-    record(deployedSha);
-    appSays();
-    const copy = readFileSync(script(), "utf8");
-    const blind = copy.replace("/proc/$BASHPID/fd/", at("no-such-folder/"));
-    expect(blind).not.toBe(copy);
-    write("updater.sh", blind, 0o700);
-    write("git.log", "", 0o644);
-    expect(run().status).not.toBe(0);
-    expect(report()).toMatchObject({ outcome: "check_failed" });
-    expect(lines("git.log")).toEqual([]);
-    expect(logText()).toContain("step=status exit=126");
-  });
-
-  it("holds no code that builds, deploys, backs up, fetches or moves a branch", () => {
-    const code = source
-      .split("\n")
-      .filter((line) => !line.trim().startsWith("#"))
-      .join("\n");
-    expect(code).not.toMatch(/\b(compose|docker)\b[^\n]*\s(build|up|down|stop|restart|rm|kill|run|tag|pull|push|prune|create)\b/);
-    expect(code).not.toMatch(/git_checkout\s+(?!rev-parse|status|show)\S/);
-    expect(code).not.toMatch(/deploy-web|ci-local|\bcurl\b|\.backup\b|\.env\b/);
-    expect(code).not.toContain("safe.directory");
-  });
-
-  it("gives its children none of the caller's environment", () => {
-    const planted = {
-      COMPOSE: "planted",
-      RF_HOST_PORT: "planted",
-      RF_BUILD_ID: "planted",
-      COMPOSE_PROJECT_NAME: "planted",
-      DOCKER_HOST: "planted",
-      http_proxy: "planted",
-      SSL_CERT_FILE: "planted",
-      GIT_DIR: "planted",
-      GIT_CONFIG_COUNT: "planted",
-      SSH_AUTH_SOCK: "planted"
-    };
-    appSays();
-    expect(run(["--record-deployed", deployedSha], planted).status).toBe(0);
-    expect(run([], planted).status).toBe(0);
-    const env = lines("env.log");
-    expect(env.filter((line) => line.includes("planted"))).toEqual([]);
-    expect(env).toContain(`DOCKER_CONFIG=${stateDir}/docker`);
-    expect(env).toContain(`HOME=${stateDir}/home`);
-    expect(env).toContain("GIT_CONFIG_GLOBAL=/dev/null");
-    expect(env).toContain("GIT_NO_LAZY_FETCH=1");
-    expect(env).toContain("GIT_ALLOW_PROTOCOL=none");
-  });
-
-  it("keeps the report and log private, leaves .env alone and no temp file behind", () => {
-    const before = readFileSync(join(checkout, ".env"), "utf8");
+  it("starts nothing when the .env link is replaced by a copy during an update, and keeps the earlier app", () => {
+    install();
+    newer();
+    setDocker((state) => (state.copyEnvAfterBackup = true));
     pass();
-    pass();
-    expect(statSync(statusFile()).mode & 0o777).toBe(0o600);
-    expect(statSync(join(checkout, ".data", "updater-status")).mode & 0o777).toBe(0o700);
-    expect(statSync(join(stateDir, "updater.log")).mode & 0o777).toBe(0o600);
-    expect(readdirSync(join(checkout, ".data", "updater-status"))).toEqual(["status.json"]);
-    expect(readFileSync(join(checkout, ".env"), "utf8")).toBe(before);
-    expect(logText() + readFileSync(statusFile(), "utf8")).not.toContain("planted-env-secret");
-  });
-
-  it.each(["before a deployed commit is recorded", "after one is recorded"])("leaves nothing behind and claims no outcome when the report cannot be saved, %s", (when) => {
-    if (when === "after one is recorded") {
-      record(deployedSha);
-      appSays();
-    }
-    const folder = join(checkout, ".data", "updater-status");
-    mkdirSync(folder, { recursive: true });
-    chmodSync(join(checkout, ".data"), 0o755);
-    chmodSync(folder, 0o700);
-    mkdirSync(join(folder, "status.json"));
-    expect(run().status).not.toBe(0);
-    expect(readdirSync(folder)).toEqual(["status.json"]);
-    expect(logText()).not.toContain("outcome=");
-    expect(logText()).toContain("the report could not be saved");
-  });
-
-  it("closes a status folder compose made with a wider mode", () => {
-    mkdirSync(join(checkout, ".data", "updater-status"), { recursive: true });
-    chmodSync(join(checkout, ".data", "updater-status"), 0o755);
-    expect(run().status).toBe(0);
-    expect(statSync(join(checkout, ".data", "updater-status")).mode & 0o777).toBe(0o700);
-  });
-
-  it("is executable, valid bash", () => {
-    expect(statSync(resolve(root, "scripts", "host-updater.sh")).mode & 0o111).not.toBe(0);
-    expect(spawnSync("bash", ["-n", resolve(root, "scripts", "host-updater.sh")]).status).toBe(0);
-  });
-
-  it("writes only outcome codes and busy reasons the app and the helper know", () => {
-    const codes = new Set([...source.matchAll(/^\s*report ([a-z_]+) /gm)].map((match) => match[1]!));
-    expect([...codes].sort()).toEqual([...UPDATER_OUTCOMES].sort());
-    const accepted = /^reason='"\(([a-z_|]+)\)"'$/m.exec(source)![1]!.split("|").sort();
-    const helper = readFileSync(resolve(root, "scripts", "host-updater-state.mjs"), "utf8");
-    expect([...new Set([...helper.matchAll(/busy\.add\("([a-z_]+)"\)/g)].map((match) => match[1]!))].sort()).toEqual(accepted);
+    const state = docker();
+    expect(state.ups ?? []).toEqual([]);
+    expect(state.containers.app!.image).toBe(OLD_APP);
+    expect(state.containers.app!.running).toBe(true);
+    expect(logText()).toContain("is not the checked link to ENV_FILE");
   });
 });
 
-describe("compose", () => {
-  const compose = readFileSync(resolve(root, "docker-compose.yml"), "utf8");
+describe("the switches and the saved copies", () => {
+  it("switches off and on while a pass holds the locks", () => {
+    install();
+    const held = spawnSync("flock", [join(stateDir, "lock"), "bash", at("updater.sh"), "--config", at("updater.conf"), "--off"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
+      ...OWNER
+    });
+    expect(held.status, held.stderr).toBe(0);
+    expect(existsSync(join(stateDir, "off"))).toBe(true);
+    const on = spawnSync("flock", [join(stateDir, "lock"), "bash", at("updater.sh"), "--config", at("updater.conf"), "--on"], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: at("home") } as unknown as NodeJS.ProcessEnv,
+      ...OWNER
+    });
+    expect(on.status, on.stderr).toBe(0);
+    expect(existsSync(join(stateDir, "off"))).toBe(false);
+  });
 
-  it("mounts the status folder read-only into the app only, where the app looks, with no writable mount over it", () => {
-    const mounts = [...compose.matchAll(/^ {6}- (\S*updater-status\S*)$/gm)].map((match) => match[1]);
-    expect(mounts).toEqual(["./.data/updater-status:/srv/recursive-factory/updater-status:ro"]);
-    const app = /^ {2}app:\n([\s\S]*?)(?=^ {2}agent-host:)/m.exec(compose)![1]!;
-    expect(app).toContain(mounts[0]);
-    expect(compose).not.toMatch(/^ {6}- (\.\/?|\.\/\.data\/?|\/srv\/recursive-factory\/?)?:/m);
-    expect(compose).not.toContain("docker.sock");
+  it("reports how many copies of failed versions the backups folder keeps, and how large they are", () => {
+    install();
+    newer();
+    setDocker((state) => (state.savedCopies = [2, 340_000_001]));
+    expect(pass()).toBe("up_to_date");
+    expect(JSON.parse(readFileSync(join(checkout, ".data", "updater-status", "status.json"), "utf8"))).toMatchObject({ savedCopies: 2, savedCopiesMb: 341 });
+    expect(logText()).toContain("copies of failed versions kept=2 bytes=340000001");
+  });
+
+  it("asks again and looks again when an earlier request has ended", () => {
+    install();
+    newer();
+    const ended = `${START - 4 * 3600} ${START - 3600}`;
+    writeFileSync(join(stateDir, "quiesce"), `${ended}\n`);
+    const script = readFileSync(at("bin", "docker"), "utf8");
+    writeFileSync(
+      at("bin", "docker"),
+      script.replace('if (st.fail.state) fail();', 'if (st.fail.state) fail(); st.looks = (st.looks || 0) + 1; if (st.looks === 2) st.busy = ["agent_turn"];')
+    );
+    expect(pass()).toBe("quiescing");
+    expect(docker().backups).toEqual([]);
+    const asked = JSON.parse(readFileSync(quiesceFile(), "utf8")) as { since: string };
+    expect(Date.parse(asked.since) / 1000).toBe(START);
+  });
+});
+
+describe("the prune in the app container (PRUNE_JS)", () => {
+  const prune = (dir: string, keep: string) => {
+    const js = /^PRUNE_JS='(.*)'$/m.exec(source)![1]!;
+    return spawnSync(process.execPath, ["-e", js, keep], { encoding: "utf8", env: { PATH: process.env.PATH, RF_DB_PATH: join(dir, "app.sqlite") } as unknown as NodeJS.ProcessEnv, cwd: root });
+  };
+  const root = join(__dirname, "..");
+
+  it("keeps the newest three backups and the last good one, never deletes a copy of a failed version, and counts those", () => {
+    const dir = makeTempDir("rf-prune-");
+    const backups = join(dir, "backups");
+    mkdirSync(backups);
+    const names = [1, 2, 3, 4, 5].map((day) => `auto-update-2026120${day}T100000Z-aaaaaaaaaaaa.sqlite`);
+    for (const name of names) writeFileSync(join(backups, name), "x");
+    const failed = ["failed-20261201T100000Z-bbbbbbbbbbbb.sqlite", "failed-20261202T100000Z-cccccccccccc.sqlite", "failed-20261203T100000Z-dddddddddddd.sqlite", "failed-20261204T100000Z-eeeeeeeeeeee.sqlite"];
+    for (const name of failed) writeFileSync(join(backups, name), "y".repeat(1000));
+    writeFileSync(join(backups, "other.sqlite"), "z");
+    const result = prune(dir, names[0]!);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim()).toBe("pruned 1 copies 4 bytes 4000");
+    expect(readdirSync(backups).sort()).toEqual([names[0], names[2], names[3], names[4], ...failed, "other.sqlite"].sort());
+    expect(statSync(join(backups, failed[0]!)).size).toBe(1000);
+  });
+
+  it("deletes nothing when asked only to count", () => {
+    const dir = makeTempDir("rf-prune-");
+    const backups = join(dir, "backups");
+    mkdirSync(backups);
+    const names = [1, 2, 3, 4, 5].map((day) => `auto-update-2026120${day}T100000Z-aaaaaaaaaaaa.sqlite`);
+    for (const name of names) writeFileSync(join(backups, name), "x");
+    writeFileSync(join(backups, "failed-20261201T100000Z-bbbbbbbbbbbb.sqlite"), "y".repeat(10));
+    const js = /^PRUNE_JS='(.*)'$/m.exec(source)![1]!;
+    const result = spawnSync(process.execPath, ["-e", js, "", "count"], { encoding: "utf8", env: { PATH: process.env.PATH, RF_DB_PATH: join(dir, "app.sqlite") } as unknown as NodeJS.ProcessEnv });
+    expect(result.stdout.trim()).toBe("pruned 0 copies 1 bytes 10");
+    expect(readdirSync(backups)).toHaveLength(6);
+  });
+
+  it("counts nothing in a missing folder", () => {
+    const dir = makeTempDir("rf-prune-");
+    expect(prune(dir, "").stdout.trim()).toBe("pruned 0 copies 0 bytes 0");
+  });
+});
+
+describe("what the script may write", () => {
+  it("writes only outcomes the app knows", () => {
+    const written = new Set([...source.matchAll(/\breport "?([a-z_]+)\b/g)].map((match) => match[1]));
+    expect(written).toEqual(new Set(UPDATER_OUTCOMES));
+  });
+
+  it("gives only reasons the app knows", () => {
+    const reasons = new Set([
+      ...[...source.matchAll(/^\s*rollback ([a-z_]+)$/gm)].map((match) => match[1]),
+      ...[...source.matchAll(/^\s*FAIL=([a-z_]+)$/gm)].map((match) => match[1]),
+      ...[...source.matchAll(/^\s*end_update [a-z_]+ ([a-z_]+) /gm)].map((match) => match[1])
+    ]);
+    reasons.delete("interrupted");
+    expect(reasons).toEqual(new Set(UPDATE_FAILURES.filter((reason) => reason !== "interrupted")));
+    expect(source).toContain('rollback interrupted');
+  });
+
+  it("refuses to run as root", () => {
+    expect(source).toMatch(/if \[\[ "\$\(id -u\)" == 0 \]\]; then\n {2}echo "host-updater: run it as the operator's account, not as root" >&2\n {2}exit 64/);
   });
 });

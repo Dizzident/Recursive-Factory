@@ -62,7 +62,7 @@
 - [57](057.md): What the CI watch's "CI did not run" label can get wrong
 - [58](058.md): The agent host's network path to the app: reduced and still open.
 - [59](059.md): The developer profile check is not tamper-proof, and its text skips the instruction gate.
-- [60](060.md): The host updater is root on the server and takes the app's word
+- [60](060.md): The host updater runs as the operator's account and takes the app's word
 - [61](061.md): The host updater's busy check cannot see all work.
 - [62](062.md): The Team Manager can be steered by untrusted text
 - [63](063.md): The duplicate-number check at integration fails open
@@ -122,6 +122,7 @@
 - [117](117.md): When the owners settle a loosening, models decide
 - [118](118.md): Two kinds of change no longer ask, by a rule about their words
 - [119](119.md): A deploy builds \`main\` only where the operator runs the deploy scripts
+- [120](120.md): Agent-written code reaches \`main\` and the live server without a person looking
 - [op-20261226-1](op-20261226-1.md): The app's change log is only as complete as its records and its record commit
 - [op-dq-1](op-dq-1.md): A protected file under \`lib/\` is combined before the person's yes
 - [op-dq-2](op-dq-2.md): An undo an agent makes can keep \`main\` waiting for days, and the agent's work is reviewed as any work

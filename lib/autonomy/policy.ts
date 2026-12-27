@@ -478,7 +478,11 @@ export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   "lib/records/write.ts",
   "lib/records/indexes.ts",
   "lib/records/plan-status.ts",
-  "lib/records/loosenings.ts"
+  "lib/records/loosenings.ts",
+  // Decides whether the default branch moves without a person (docs/decisions/0061-unattended-updates.md).
+  "lib/auto-update/main-move.ts",
+  // What the host updater reads as the door's yes before it installs a version (scripts/host-update-door.mjs).
+  "lib/host-updater/door-answer.ts"
 ]);
 
 export function changesGateCode(paths: readonly string[]): boolean {

@@ -138,6 +138,10 @@ export default async function DashboardPage({
         <p role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
           {STOP_COMPLETED_OUTCOME}
         </p>
+      ) : params.decision === "not_finished" || params.decision === "continue_failed" ? (
+        <p role="alert" className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {params.decision === "not_finished" ? "Your answer is saved, but the app could not finish carrying it out. It will ask you again." : "Your answer is saved, but the app could not finish carrying it out."}
+        </p>
       ) : params.decision === "stopped" ? (
         <p role="status" className="border border-success bg-success/10 px-3 py-2 text-sm text-success">
           {STOPPED_OUTCOME}

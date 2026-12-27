@@ -111,7 +111,9 @@ export async function runPlaybookAction(formData: FormData) {
           ? "This playbook is already running."
           : started.reason === "input_required"
             ? "This playbook needs an input text."
-            : "The playbook cannot run.";
+            : started.reason === "update_waiting"
+              ? "The server is about to be updated, so no run starts now."
+              : "The playbook cannot run.";
       errorRedirect(`/playbooks/${playbook.id}`, [message]);
     }
     setMeta({ runId: started.run.id });

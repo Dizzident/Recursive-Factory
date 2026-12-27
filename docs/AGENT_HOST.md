@@ -266,7 +266,7 @@ deploy script exists.
 
 ## Deploys without an outage
 
-Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access). The host updater (`HOST_UPDATER.md`) runs neither: it only reports that a newer version waits.
+Both scripts are run by the **operator** on the server, never by an agent (agents have no Docker access). The host updater (`HOST_UPDATER.md`) runs neither: it replaces the containers itself, in the same order (the app first, the agent host only when its bundle changed: drained, each turn paused at its end, then replaced and resumed), and both scripts take the same deploy lock (`.data/deploy.lock` of their checkout, or `RF_DEPLOY_LOCK`; the updater's is `DATA_DIR/deploy.lock`, see `HOST_UPDATER.md`) so that a deploy by hand never runs beside it. After a deploy by hand, record it: `recursive-factory-updater --record-deployed <commit>`.
 
 **Both scripts** first run `scripts/check-deploy-commit.sh` (decision 0062): the checkout must be clean, with no changed or
 new file, and at the commit `main` is at on GitHub now, read with `git ls-remote` from the checkout's `origin`. `main` moves

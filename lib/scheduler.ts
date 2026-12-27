@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { nextCronRun } from "@/lib/cron";
 import { getDb } from "@/lib/db/connection";
+import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
 import { getLogger } from "@/lib/logging/logger";
 import { buildMaintenanceEnv, runAllowlistedCommand } from "@/lib/maintenance-command";
 import { getSystemSettings } from "@/lib/mock-db";
@@ -51,6 +52,11 @@ export interface JobDefinition {
   cronExpression?: string;
   isEnabled: (settings: SystemSettings) => boolean;
   run: () => Promise<JobResult>;
+  /**
+   * Runs while the host updater waits to replace the app (lib/host-updater/quiesce.ts). Every other job waits until the
+   * request ends and then runs once, so that the switch cuts off nothing it started.
+   */
+  duringUpdate?: boolean;
 }
 
 interface ScheduledJobRow {
@@ -384,6 +390,9 @@ export async function runDueJobsOnce(): Promise<void> {
       }
 
       if (!reconcileMissedRun(row, now)) {
+        continue;
+      }
+      if (!job.duringUpdate && isUpdateQuiesced(now.getTime())) {
         continue;
       }
 

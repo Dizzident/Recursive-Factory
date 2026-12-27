@@ -1,4 +1,5 @@
 import { startHostReconcileLoop } from "@/lib/agent-host/reconcile";
+import { runMainMoves } from "@/lib/auto-update/main-move";
 import { runAutopilotScan } from "@/lib/autonomy/autopilot";
 import { runCiWatch } from "@/lib/ci-watch/watch";
 import { runClaudeAutoUpdateJob } from "@/lib/claude/auto-update-job";
@@ -8,6 +9,7 @@ import { recoverPendingReflections } from "@/lib/claude/session-reflection";
 import { removeLeftoverFolders } from "@/lib/delegate/isolation";
 import { isDelegateTrialOnAnywhere, offerToDelegateEverywhere } from "@/lib/delegate/trial";
 import { getDispatchController } from "@/lib/dispatch/controller";
+import { raiseHostUpdateNotices } from "@/lib/host-updater/notices";
 import { getLogger } from "@/lib/logging/logger";
 import { runNoticeChecks } from "@/lib/notices/checks";
 import { runDiskMaintenance } from "@/lib/maintenance/disk-maintenance";
@@ -107,6 +109,24 @@ export function ensureApplicationRuntimeStarted(): void {
       const result = await runPendingProjectCleanups();
       return { status: "success", output: `cleaned ${result.done}, pending ${result.pending}` };
     }
+  });
+  // One notice for each server update that did not go through, and for one that waits for a person (docs/HOST_UPDATER.md).
+  registerJob({
+    key: "host_update_notices",
+    scheduleKind: "cron",
+    cronExpression: "*/5 * * * *",
+    isEnabled: () => true,
+    // Quick and harmless: it also shows the updater that the new version's scheduler runs.
+    duringUpdate: true,
+    run: async () => ({ status: "success", output: `raised ${raiseHostUpdateNotices()}` })
+  });
+  // The app's own move of the default branch: at most hourly per project, only when its rule is Automatically.
+  registerJob({
+    key: "main_move",
+    scheduleKind: "cron",
+    cronExpression: "*/10 * * * *",
+    isEnabled: () => true,
+    run: async () => ({ status: "success", output: await runMainMoves() })
   });
   // The fixed 30-minute dispatcher job was replaced by events and per-project timers: drop its stored schedule.
   unregisterJob("autopilot_dispatch");

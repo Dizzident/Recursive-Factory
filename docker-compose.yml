@@ -1,6 +1,8 @@
 services:
   app:
-    image: recursive-factory:local
+    # The host updater (docs/HOST_UPDATER.md) runs each version under its own tag and names it here; by hand it is the
+    # usual tag.
+    image: ${RF_APP_IMAGE:-recursive-factory:local}
     # Reaps orphaned children (git and shells run as project users); without it they pile up as zombies.
     init: true
     # Twice the default share (1024), used only when the CPU is contended. It favours this whole container, the
@@ -47,19 +49,26 @@ services:
       - rf_homes:/srv/recursive-factory/homes
       # The agent host's control socket (root-only, 0600 in a 0700 folder). Both containers run as root.
       - rf_run:/srv/recursive-factory/run
-      - ./.data/logs:/srv/recursive-factory/logs
+      # Host folders: the host updater names them from its own config (DATA_DIR in docs/HOST_UPDATER.md), so that nothing
+      # in its checkout decides what the containers reach on the host; a deploy by hand uses the defaults, as before.
+      - ${RF_HOST_LOGS_DIR:-./.data/logs}:/srv/recursive-factory/logs
       # Written by the host updater on the server, read-only here (docs/HOST_UPDATER.md).
-      - ./.data/updater-status:/srv/recursive-factory/updater-status:ro
+      - ${RF_HOST_UPDATER_STATUS_DIR:-./.data/updater-status}:/srv/recursive-factory/updater-status:ro
     # Loopback by default: only this host reaches the app. Put a TLS proxy in front, or set RF_HOST_BIND in .env to open it.
+    # The second entry keeps the app on loopback at the same port when RF_HOST_BIND names another address (the host
+    # updater checks the login page there). When RF_HOST_BIND is unset or 127.0.0.1 the two are the same, and compose
+    # keeps one (compose-go merges port entries with the same address, port and protocol, since v2.4.0).
     ports:
       - "${RF_HOST_BIND:-127.0.0.1}:${RF_HOST_PORT:-3000}:3000"
+      - "127.0.0.1:${RF_HOST_PORT:-3000}:3000"
     networks:
       - default
     restart: unless-stopped
   # Owns the Claude CLI processes of the agents' conversations, so they survive restarts and redeploys of `app`.
   # Same image; no database, no app secrets, no GitHub credentials. See docs/AGENT_HOST.md.
   agent-host:
-    image: recursive-factory:local
+    # Its own tag only while the host updater replaces the host (docs/HOST_UPDATER.md).
+    image: ${RF_AGENT_HOST_IMAGE:-recursive-factory:local}
     # Node as PID 1 never reaped orphans: 73,289 zombie git processes filled the pids limit on 2026-12-23 and no agent could fork.
     init: true
     build:
@@ -92,7 +101,7 @@ services:
       - rf_data:/srv/recursive-factory/data
       - rf_homes:/srv/recursive-factory/homes
       - rf_run:/srv/recursive-factory/run
-      - ./.data/logs:/srv/recursive-factory/logs
+      - ${RF_HOST_LOGS_DIR:-./.data/logs}:/srv/recursive-factory/logs
     healthcheck:
       test: ["CMD", "node", "-e", "require('net').connect('/srv/recursive-factory/run/agent-host.sock').on('connect',()=>process.exit(0)).on('error',()=>process.exit(1))"]
       interval: 15s

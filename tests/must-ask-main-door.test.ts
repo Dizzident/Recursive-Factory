@@ -4,7 +4,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -16,14 +16,16 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, inviteUser, listAttentionItems, listAttentionItemsForUser, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchImprovementTask, patchSession, readMetadataValue, setSessionPlan, transitionSessionStatus, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
+import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, listAppLogEntries, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, integrationKeptIntentsKey, inviteUser, listAttentionItems, resolveAttentionItem, listAttentionItemsForUser, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchImprovementTask, patchSession, readMetadataValue, setSessionPlan, transitionSessionStatus, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/autonomy/finished-work";
 import { redactText } from "@/lib/playbooks/text";
 import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, hasRequestedReverts, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { recordsGit } from "@/lib/integration";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
+import { startRecords } from "@/lib/records/write";
 import type { AttentionItem, MergeOwners, OwnerView } from "@/lib/types";
 import { buildAgentHostBundle } from "./agent-host-build";
 import { PROJECT } from "./autonomy-helpers";
@@ -59,7 +61,7 @@ function appMerge(files: Files, options: { asMerge?: boolean } = {}): { id: stri
     git(repo, "checkout", "-q", defaultBranch());
     git(repo, "update-ref", "refs/heads/rf/integration", at);
   } else work = at = moveIntegration(files);
-  patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at } });
+  patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
   return { id: session.id, commit: at, work };
 }
 /** A completed session whose owners' review recorded `commit`. */
@@ -194,6 +196,19 @@ describe("which commit may go to main", () => {
       return at;
     };
 
+    /** A commit on rf/integration made by `change` in the shared checkout (which stages what it changes), saved as `records` saves one. */
+    const custom = (change: (repo: string) => void, saved = true) => {
+      const repo = shared();
+      git(repo, "checkout", "-q", "--detach", integrationTip()!);
+      change(repo);
+      git(repo, "commit", "-q", "--allow-empty", "-m", "records");
+      const at = git(repo, "rev-parse", "HEAD");
+      git(repo, "checkout", "-q", "-f", defaultBranch());
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      if (saved) saveAppLogEntry({ id: `e-${at.slice(0, 8)}`, projectId: PROJECT, status: "written", rendered: "An entry.", recordCommit: at, head: at });
+      return at;
+    };
+
     it("may go when it changes only the records", async () => {
       appMerge({ "lib/b.ts": "export const b = 1;\n" });
       const tip = records({ "docs/records/change-log.md": "# Change log\n\n- an entry\n", "docs/security/known-gaps/index.md": "# Known gaps\n" });
@@ -254,6 +269,243 @@ describe("which commit may go to main", () => {
       saveAppLogEntry({ id: "e-merge", projectId: PROJECT, status: "written", rendered: "An entry.", recordCommit: at, head: at });
       expect((await door(at)).reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
     });
+
+    describe("on top of another records commit, as for held work that was in rf/integration already (nothing combined)", () => {
+      const LOG = "docs/records/change-log.md";
+      const STRANGE = /not a merge, revert or records commit the app recorded/;
+      const short = (commit: string) => commit.slice(0, 12);
+
+      it("may go after a records commit that sits on a merge", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        records({ [LOG]: "- one\n" });
+        const second = records({ [LOG]: "- one\n- two\n" });
+        expect(await door(second)).toMatchObject({ allowed: true, reasons: [] });
+      });
+
+      it("may go when main is at the records commit below it already", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const first = records({ [LOG]: "- one\n" });
+        const second = records({ [LOG]: "- one\n- two\n" });
+        expect(await door(second, first)).toMatchObject({ allowed: true, reasons: [], main: first });
+      });
+
+      it("two in a row, with main at the one below them and without", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const first = records({ [LOG]: "- one\n" });
+        records({ [LOG]: "- one\n- two\n" });
+        const third = records({ [LOG]: "- one\n- two\n- three\n" });
+        expect(await door(third)).toMatchObject({ allowed: true });
+        expect(await door(third, first)).toMatchObject({ allowed: true });
+      });
+
+      it("may go on top of a revert the app made", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const undo = moveIntegration({ "lib/b.ts": "export const b = 0;\n" });
+        recordAutopilotEvent({ projectId: PROJECT, ruleId: "must_ask_reverted", kind: "automatic", summary: "Undid work", outcome: "Reverted.", refs: { commit: undo } });
+        const after = records({ [LOG]: "- one\n" });
+        expect(await door(after)).toMatchObject({ allowed: true });
+      });
+
+      it("may go when the project keeps no log file and only the generated files changed (saved as the commit the app built)", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const at = records({ "docs/security/known-gaps/index.md": "# Known gaps\n" }, false);
+        saveAppLogEntry({ id: "e-db", projectId: PROJECT, status: "database_only", rendered: "An entry.", appCommit: at, head: at });
+        expect(await door(at)).toMatchObject({ allowed: true });
+        const next = records({ "docs/decisions/index.md": "# Decisions\n" }, false);
+        saveAppLogEntry({ id: "e-db2", projectId: PROJECT, status: "pending", rendered: "An entry.", appCommit: next, head: next });
+        expect(await door(next, at)).toMatchObject({ allowed: true });
+      });
+
+      it("not one saved only as where rf/integration was to move, which can be a tip an agent moved", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const at = records({ [LOG]: "- written by an agent\n" }, false);
+        for (const status of ["written", "pending", "database_only"] as const) saveAppLogEntry({ id: `e-${status}`, projectId: PROJECT, status, rendered: "An entry.", head: at });
+        expect((await door(at)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(at)}.`);
+      });
+
+      it("not one the app built, when the move to it did not land", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const at = records({ "docs/security/known-gaps/index.md": "# Known gaps\n" }, false);
+        saveAppLogEntry({ id: "e-gone", projectId: PROJECT, status: "not_landed", rendered: "An entry.", appCommit: at, recordCommit: at, head: at });
+        expect((await door(at)).reasons[0]).toMatch(STRANGE);
+      });
+
+      it("not a commit an agent put on the app's merge to make the records fail, once held work already in is recorded on it, nor anything after it", async () => {
+        appMerge({ [LOG]: "# Change log\n", "lib/b.ts": "export const b = 1;\n" });
+        // The agent turns the log into a link, so that the records cannot be written and no records commit is made.
+        const forged = custom((repo) => {
+          rmSync(join(repo, LOG));
+          symlinkSync("../../lib/a.ts", join(repo, LOG));
+          git(repo, "add", "-A");
+        }, false);
+        const held = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Held work" });
+        const started = startRecords({ projectId: PROJECT, git: recordsGit(PROJECT, shared(), "real"), before: forged, mergeCommit: forged, session: getSessionById(held.id)!, facts: { kind: "app", before: forged, checks: ["tests passed"], alreadyIn: { broughtInBy: forged, acceptedCommit: forged } } });
+        expect(started.target).toBe(forged);
+        git(shared(), "update-ref", "refs/heads/rf/integration", started.target, forged);
+        started.settle(true);
+        const saved = listAppLogEntries(PROJECT).filter((entry) => entry.sessionId === held.id);
+        expect(saved).toMatchObject([{ status: "pending", head: forged }]);
+        expect(saved[0].appCommit).toBeUndefined();
+        expect(saved[0].recordCommit).toBeUndefined();
+        expect((await door(forged)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+        const later = appMerge({ "lib/c.ts": "export const c = 1;\n" });
+        expect((await door(later.commit)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+      });
+
+      it("not an agent's commit of records-folder files only, in a project that keeps no log, once held work already in is recorded on it", async () => {
+        // Without a log nothing is written for held work that combined nothing: rf/integration stays where it was.
+        appMerge({ "docs/security/change-log.md": null, "lib/b.ts": "export const b = 1;\n" });
+        const forged = custom((repo) => {
+          mkdirSync(join(repo, "docs/records"), { recursive: true });
+          writeFileSync(join(repo, "docs/records/forged.md"), "- an entry the app never wrote\n");
+          git(repo, "add", "-A");
+        }, false);
+        const held = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Held work" });
+        const started = startRecords({ projectId: PROJECT, git: recordsGit(PROJECT, shared(), "real"), before: forged, mergeCommit: forged, session: getSessionById(held.id)!, facts: { kind: "app", before: forged, checks: ["tests passed"], alreadyIn: { broughtInBy: forged, acceptedCommit: forged } } });
+        expect(started.target).toBe(forged);
+        git(shared(), "update-ref", "refs/heads/rf/integration", started.target, forged);
+        started.settle(true);
+        expect(listAppLogEntries(PROJECT).filter((entry) => entry.sessionId === held.id)).toEqual([expect.objectContaining({ status: "database_only", head: forged })]);
+        expect((await door(forged)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+        const later = appMerge({ "lib/c.ts": "export const c = 1;\n" });
+        expect((await door(later.commit)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+      });
+
+      describe("not one that writes anything but ordinary files, which is all the app writes there", () => {
+        const kinds: Array<[string, (repo: string) => void]> = [
+          ["a link", (repo) => {
+            symlinkSync("../../lib/a.ts", join(repo, "docs/records/link.md"));
+            git(repo, "add", "-A");
+          }],
+          ["an executable file", (repo) => {
+            writeFileSync(join(repo, "docs/records/run.md"), "- one\n");
+            chmodSync(join(repo, "docs/records/run.md"), 0o755);
+            git(repo, "add", "-A");
+          }],
+          ["the log made executable", (repo) => {
+            chmodSync(join(repo, LOG), 0o755);
+            git(repo, "add", "-A");
+          }],
+          ["a submodule", (repo) => void git(repo, "update-index", "--add", "--cacheinfo", `160000,${main()},docs/records/sub`)],
+          ["a removed file", (repo) => void git(repo, "rm", "-q", LOG)]
+        ];
+        it.each(kinds)("%s in the records folder", async (_name, change) => {
+          appMerge({ "lib/b.ts": "export const b = 1;\n" });
+          records({ [LOG]: "- one\n" });
+          const at = custom(change);
+          expect((await door(at)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(at)}.`);
+        });
+      });
+
+      describe("not one that adds a submodule elsewhere that the repository says to leave out of diffs", () => {
+        const SUB = (repo: string) => {
+          writeFileSync(join(repo, LOG), "- one\n- two\n");
+          git(repo, "add", LOG);
+          git(repo, "update-index", "--add", "--cacheinfo", `160000,${main()},lib/sub`);
+        };
+        it("by the repository's settings", async () => {
+          appMerge({ "lib/b.ts": "export const b = 1;\n" });
+          records({ [LOG]: "- one\n" });
+          git(shared(), "config", "diff.ignoreSubmodules", "all");
+          const at = custom(SUB);
+          expect((await door(at)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(at)}.`);
+        });
+        it("by a .gitmodules file", async () => {
+          appMerge({ ".gitmodules": '[submodule "sub"]\n\tpath = lib/sub\n\turl = ./sub\n\tignore = all\n' });
+          records({ [LOG]: "- one\n" });
+          const at = custom(SUB);
+          expect((await door(at)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(at)}.`);
+        });
+      });
+
+      it("not one saved with an entry in a state the app does not know", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const at = records({ [LOG]: "- one\n" }, false);
+        saveAppLogEntry({ id: "e-odd", projectId: PROJECT, status: "landed_maybe" as never, rendered: "An entry.", recordCommit: at, head: at });
+        expect((await door(at)).reasons[0]).toMatch(STRANGE);
+      });
+
+      it("not one on top of a commit saved as a records commit that changes code, which is no records commit", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const forged = records({ [LOG]: "- one\n", "lib/a.ts": "export const a = 9;\n" });
+        const on = records({ [LOG]: "- one\n- two\n" });
+        expect((await door(on)).reasons[0]).toContain(`2 steps since main are not a merge, revert or records commit the app recorded: ${short(forged)}, ${short(on)}.`);
+      });
+
+      it("not one on top of a commit the app did not make, also when main is at that commit's parent", async () => {
+        const merged = appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const direct = moveIntegration({ [LOG]: "- written by an agent\n" });
+        const on = records({ [LOG]: "- written by an agent\n- one\n" });
+        for (const at of [main(), merged.commit]) {
+          const verdict = await door(on, at);
+          expect(verdict.allowed).toBe(false);
+          expect(verdict.reasons[0]).toMatch(/^2 steps since main are not/);
+          expect(verdict.reasons[0]).toContain(`${short(direct)}, ${short(on)}`);
+        }
+      });
+
+      it("not an unsaved commit in the middle of a chain, nor any records commit after it; what came before may go", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const first = records({ [LOG]: "- one\n" });
+        const unsaved = records({ [LOG]: "- one\n- not saved\n" }, false);
+        const second = records({ [LOG]: "- one\n- not saved\n- two\n" });
+        const third = records({ [LOG]: "- one\n- not saved\n- two\n- three\n" });
+        const later = appMerge({ "lib/c.ts": "export const c = 1;\n" });
+        const fourth = records({ [LOG]: "- four\n" });
+        expect(await door(first)).toMatchObject({ allowed: true });
+        const verdict = await door(third);
+        expect(verdict.allowed).toBe(false);
+        expect(verdict.reasons[0]).toContain(`3 steps since main are not a merge, revert or records commit the app recorded: ${[unsaved, second, third].map(short).join(", ")}.`);
+        // A later merge of the app does not make what is below it pass.
+        expect((await door(fourth)).reasons[0]).toContain(`3 steps since main are not a merge, revert or records commit the app recorded: ${[unsaved, second, third].map(short).join(", ")}.`);
+        expect((await door(later.commit)).allowed).toBe(false);
+        // Nor does main moving past the first.
+        expect((await door(third, first)).reasons[0]).toContain(`3 steps since main are not`);
+        expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(first);
+      });
+
+      describe("not a commit an agent wrote to look like one", () => {
+        /** A commit on rf/integration whose two parents are `first` and a side commit with only the records changed. */
+        const recordsMerge = () => {
+          const repo = shared();
+          const from = integrationTip()!;
+          git(repo, "checkout", "-q", "--detach", from);
+          const side = commit(repo, { [LOG]: "- side\n" }, "side");
+          git(repo, "checkout", "-q", "--detach", from);
+          git(repo, "merge", "-q", "--no-ff", "--no-edit", side);
+          const at = git(repo, "rev-parse", "HEAD");
+          git(repo, "checkout", "-q", defaultBranch());
+          git(repo, "update-ref", "refs/heads/rf/integration", at);
+          saveAppLogEntry({ id: `e-${at.slice(0, 8)}`, projectId: PROJECT, status: "written", rendered: "An entry.", recordCommit: at, head: at });
+          return at;
+        };
+        const forgeries: Array<[string, () => string]> = [
+          ["unsaved, changing only the records", () => records({ [LOG]: "- one\n- forged\n" }, false)],
+          ["saved, but changing code too", () => records({ [LOG]: "- one\n- two\n", "lib/a.ts": "export const a = 9;\n" })],
+          ["saved, but changing the plan outside its status part", () => records({ "IMPLEMENTATION_PLAN.md": "# Plan\n\n- [x] done\n" })],
+          ["saved, but a merge", recordsMerge]
+        ];
+
+        it.each(forgeries)("on an accepted records commit: %s", async (_name, forge) => {
+          appMerge({ "lib/b.ts": "export const b = 1;\n" });
+          const first = records({ [LOG]: "- one\n" });
+          const forged = forge();
+          const verdict = await door(forged);
+          expect(verdict.allowed).toBe(false);
+          expect(verdict.reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+          expect(await door(first)).toMatchObject({ allowed: true });
+        });
+
+        it.each(forgeries)("on main, which is a records commit: %s", async (_name, forge) => {
+          appMerge({ "lib/b.ts": "export const b = 1;\n" });
+          const first = records({ [LOG]: "- one\n" });
+          const forged = forge();
+          const verdict = await door(forged, first);
+          expect(verdict.allowed).toBe(false);
+          expect(verdict.reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+        });
+      });
+    });
   });
 
   it("not when a step since main is no merge the app recorded: something written to rf/integration directly", async () => {
@@ -262,6 +514,23 @@ describe("which commit may go to main", () => {
     expect(verdict.allowed).toBe(false);
     expect(verdict.reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
     expect(verdict.open).toEqual([]);
+  });
+
+  it("not a merge recorded without saying that the app made it, or saying that it found it; an old record's merge already in main holds nothing back", async () => {
+    const recorded = appMerge({ "lib/a.ts": "export const a = 2;\n" }, { asMerge: true });
+    const stored = getSessionById(recorded.id)!.integrationState!;
+    // A merge the app found had brought held work in (`broughtInBy`), and a record of older code, which has only `mergedCommit`.
+    for (const state of [{ ...stored, mergeMadeByApp: false }, { ...stored, mergeMadeByApp: undefined }]) {
+      patchSession(recorded.id, { integrationState: state });
+      const verdict = await door(recorded.commit);
+      expect(verdict.allowed).toBe(false);
+      expect(verdict.reasons[0]).toContain(`not a merge, revert or records commit the app recorded: ${recorded.commit.slice(0, 12)}`);
+    }
+    // After the update, with main at rf/integration as it is on the live app: the old record holds nothing back.
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, recorded.commit);
+    const next = appMerge({ "lib/b.ts": "export const b = 1;\n" }, { asMerge: true });
+    expect(getSessionById(recorded.id)!.integrationState!.mergeMadeByApp).toBeUndefined();
+    expect(await door(next.commit)).toMatchObject({ allowed: true, reasons: [] });
   });
 
   it("not when the change cannot be read", async () => {
@@ -897,7 +1166,7 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     const allowed = await allowAll();
     // Combined as allowed: the door lets it go.
     git(shared(), "update-ref", "refs/heads/rf/integration", made.commit);
-    patchSession(made.id, { integrationState: { ...state(made.id), status: "merged", mergedCommit: made.commit, heldTree: undefined, mustAskHeld: undefined } });
+    patchSession(made.id, { integrationState: { ...state(made.id), status: "merged", mergedCommit: made.commit, mergeMadeByApp: true, heldTree: undefined, mustAskHeld: undefined } });
     expect((await door(made.commit)).allowed).toBe(true);
     // The same commit merged by the app with another result (other work came first), with the very same effect: the yes
     // carries into that one merge (decision 0066, "A yes for one commit"); a merge of it the app did not make: asked again.
@@ -1236,6 +1505,26 @@ describe("a merge held because it would take hold at once", () => {
     expect(allowedBy(getAttentionItem(question.id)!.decision!, "undo-1").map(({ fingerprint }) => fingerprint)).toEqual(["f-a"]);
   });
 
+  // Joined rule (door fix and decision 0066): a part that cannot be carried out is saved and tried again by itself
+  // (tests/must-ask-gate.test.ts, "an answer carried out group by group"); only when that cannot be saved either does the
+  // reply say the answer is saved but could not be carried out in full, with nothing more of it carried out.
+  it("says so when a keep-out of held work could not be carried out nor saved for later, carries out nothing more of the answer, and asks again the next day", async () => {
+    const first = heldMerge("a");
+    await ask();
+    const [question] = mainDoorQuestions();
+    answerDecisionItem(question.id, { optionId: "revert", answeredByUserId: PERSON.id, answeredAt: DAY.toISOString() });
+    getDb().exec("CREATE TRIGGER refuse_unfinished BEFORE INSERT ON metadata WHEN NEW.key LIKE 'must-ask:main-door-unfinished:%' BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
+    const said = await answerMainDoor(getAttentionItem(question.id)!, "revert", () => undefined, () => {
+      throw new Error("database is locked");
+    });
+    expect(said).toBe(`Your answer is saved, but the app could not finish carrying it out for the work of ${first.id}. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.`);
+    expect(getSessionById(first.id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: first.tree });
+    expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "").toBe("");
+    getDb().exec("DROP TRIGGER refuse_unfinished");
+    await ask(NEXT_DAY);
+    expect(groupsOf(mainDoorQuestions()[0]).map(({ held }) => held?.sessionId)).toEqual([first.id]);
+  });
+
   // Changed with decision 0066's one rule: the yes counted for every retry until the merge reached main; now it counts for
   // retries of exactly the held commit and result, until the merge is made (the door's part: "a yes is for exactly one commit").
   it("a yes to a held merge counts for its retries of exactly that commit and result, and not once the merge is made", async () => {
@@ -1479,21 +1768,36 @@ describe("undoing what the owner rejects", () => {
     }
   });
 
-  it("keeps later work on a shared file where git can: only the step that brought it in is reverted", async () => {
+  // Joined (door fix and decision 0066): no undo is combined by git, and later work is never taken out with it.
+  it.each([
+    ["nothing planted", undefined],
+    ["a .gitattributes in the checkout", ".gitattributes"],
+    ["a .gitattributes in a subfolder", "sub/.gitattributes"],
+    ["the checkout's info/attributes", "info/attributes"]
+  ])("never takes out later work on a shared file and combines nothing: an agent gets the job, with %s", async (_name, where) => {
     const lines = (first: string, last: string) => [first, ...Array.from({ length: 20 }, (_, at) => `- line ${at}`), last, ""].join("\n");
     moveIntegration({ "PLAN.md": lines("- a", "- z") });
     git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
-    const raised = appMerge({ ...cap(2000), "PLAN.md": lines("- a, raised", "- z") });
-    const later = appMerge({ "PLAN.md": lines("- a, raised", "- z, later") });
+    appMerge({ ...cap(2000), "PLAN.md": lines("- a, raised", "- z") });
+    appMerge({ "PLAN.md": lines("- a, raised", "- z, later") });
     await ask();
     const [question] = mainDoorQuestions();
+    expect(question.decision!.details).toMatch(/Later work changed the same files: .+\. An undo keeps that work/);
     await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
-    const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
-    expect(fileAt(undone, CAPS)).toBe(fileAt(main(), CAPS));
-    expect(fileAt(undone, "PLAN.md")).toBe(lines("- a", "- z, later").trimEnd());
-    expect(git(shared(), "log", "-1", "--format=%B", undone)).toContain(`Undone: ${raised.commit.slice(0, 12)} (${raised.id})`);
-    expect(git(shared(), "log", "-1", "--format=%B", undone)).not.toContain(later.id);
-    expect(await door(undone)).toMatchObject({ allowed: true });
+    // An attribute that would make a merge keep both sides or take one: the undo merges nothing.
+    if (where) {
+      const path = where.startsWith("info/") ? join(git(shared(), "rev-parse", "--absolute-git-dir"), where) : join(shared(), where);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "* merge=union\n** merge=union\n");
+    }
+    const tip = integrationTip()!;
+    expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+    expect(integrationTip()).toBe(tip);
+    expect(fileAt(tip, "PLAN.md")).toBe(lines("- a, raised", "- z, later").trimEnd());
+    const tasks = listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith(`main-door-undo:${question.id}:`));
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0].reflectionText).toContain("Later work changed the same files.");
+    expect(await door(tip)).toMatchObject({ allowed: false });
   });
 
   // The reviewer's case: the rejected merge also changed policy.md, which a person allowed, and later work changed
@@ -1518,8 +1822,269 @@ describe("undoing what the owner rejects", () => {
     expect(seen).toContain(fileAt(integrationTip()!, POLICY));
     const tasks = listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith(`main-door-undo:${question.id}:`));
     expect(tasks).toHaveLength(1);
-    // Git's revert alone was not used: putting the whole files back would take out the later work, so an agent has it.
-    expect(tasks[0].reflectionText).toContain("Git could not take it out alone");
+    // Nothing is combined by git, and putting the whole files back would take out the later work: an agent has it.
+    expect(tasks[0].reflectionText).toContain("Later work changed the same files.");
+  });
+
+  describe("of a merge that changed what kind of entry a path is", () => {
+    /** One step on rf/integration made by `change` in the checkout, recorded as a session's merge the app made. */
+    function appStep(change: (repo: string) => void): string {
+      const repo = shared();
+      git(repo, "checkout", "-q", "--detach", integrationTip() ?? git(repo, "rev-parse", defaultBranch()));
+      change(repo);
+      const at = commit(repo, {}, "a step");
+      git(repo, "checkout", "-q", defaultBranch());
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+      return at;
+    }
+    const file = (repo: string, path: string, content: string) => {
+      mkdirSync(join(repo, path, ".."), { recursive: true });
+      writeFileSync(join(repo, path), content);
+    };
+    const CASES: Array<[string, (repo: string) => void, (repo: string) => void]> = [
+      ["a file that became a folder", (repo) => file(repo, "k", "k\n"), (repo) => {
+        rmSync(join(repo, "k"));
+        file(repo, "k/b", "b\n");
+      }],
+      ["a folder that became a file", (repo) => file(repo, "k/b", "b\n"), (repo) => {
+        rmSync(join(repo, "k"), { recursive: true });
+        file(repo, "k", "k\n");
+      }],
+      ["a file that became a link", (repo) => file(repo, "k", "k\n"), (repo) => {
+        rmSync(join(repo, "k"));
+        symlinkSync("lib/a.ts", join(repo, "k"));
+      }],
+      ["a file that became executable", (repo) => file(repo, "k", "k\n"), (repo) => chmodSync(join(repo, "k"), 0o755)]
+    ];
+
+    it.each(CASES.flatMap(([name, setUp, change]) => [true, false].map((only) => [`${name}, ${only ? "the app's own undo" : "a person's undo"}`, setUp, change, only] as const)))("%s puts it back exactly", async (_name, setUp, change, only) => {
+      const base = appStep(setUp);
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, base);
+      const step = appStep(change);
+      expect(git(shared(), "rev-parse", `${step}^{tree}`)).not.toBe(git(shared(), "rev-parse", `${base}^{tree}`));
+      if (only) expect(askUndo(PROJECT, `kept-move:s:${step}`, step, "Kept out.", step)).toBe(true);
+      else writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-kind", files: [], culprits: [step], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
+      const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
+      expect(undone).toMatch(/^[0-9a-f]{40}$/);
+      expect(git(shared(), "rev-parse", `${undone}^{tree}`)).toBe(git(shared(), "rev-parse", `${base}^{tree}`));
+      expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]").toBe("[]");
+    });
+
+    // The review of the door fix: the undone merge made a folder where a file was, and another session's work added a
+    // file under it. Putting the file back would remove that folder with the other work in it.
+    it.each([true, false])("never takes out another session's file under a folder the undone merge made (the app's own undo: %s)", async (only) => {
+      const base = appStep((repo) => file(repo, "k", "k\n"));
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, base);
+      const step = appStep((repo) => {
+        rmSync(join(repo, "k"));
+        file(repo, "k/b", "b\n");
+      });
+      const later = appStep((repo) => file(repo, "k/c", "c\n"));
+      if (only) expect(askUndo(PROJECT, `kept-move:s:${step}`, step, "Kept out.", step)).toBe(true);
+      else writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-kind", files: [], culprits: [step], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
+      expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+      expect(integrationTip()).toBe(later);
+      expect(fileAt(later, "k/c")).toBe("c");
+      const [left] = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ tries: number; agentTasks?: string[] }>;
+      const tasks = listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith("main-door-undo:d-kind:"));
+      if (only) {
+        // A clash, counted as a try, and said once in plain words; no agent's task.
+        expect(left.tries).toBe(1);
+        expect(tasks).toEqual([]);
+        const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "Work that must not go live could not be taken out yet");
+        expect(told).toHaveLength(1);
+        expect(told[0].detail).toContain("no work is lost");
+      } else {
+        // A person's undo: an agent gets the job, and nothing is counted as a try.
+        expect(left.agentTasks).toHaveLength(1);
+        expect(tasks).toHaveLength(1);
+      }
+    });
+
+    it.each([true, false])("puts a folder back that the undone merge replaced with a file, keeping later work elsewhere (the app's own undo: %s)", async (only) => {
+      const base = appStep((repo) => file(repo, "k/b", "b\n"));
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, base);
+      const step = appStep((repo) => {
+        rmSync(join(repo, "k"), { recursive: true });
+        file(repo, "k", "k\n");
+      });
+      appStep((repo) => file(repo, "other/c", "c\n"));
+      if (only) expect(askUndo(PROJECT, `kept-move:s:${step}`, step, "Kept out.", step)).toBe(true);
+      else writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-kind", files: [], culprits: [step], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
+      const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
+      expect(undone).toMatch(/^[0-9a-f]{40}$/);
+      expect(fileAt(undone, "k/b")).toBe("b");
+      expect(fileAt(undone, "other/c")).toBe("c");
+      expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]").toBe("[]");
+    });
+
+    it("says the clash once, counts clashes on every tip together, gives up after three, and on a later tip tries once more without a new notice", async () => {
+      const base = appStep((repo) => file(repo, "k", "k\n"));
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, base);
+      const step = appStep((repo) => file(repo, "k", "k, kept\n"));
+      appStep((repo) => file(repo, "k", "k, kept, later\n"));
+      const id = `kept-move:s:${step}`;
+      expect(askUndo(PROJECT, id, step, "Kept out.", integrationTip()!)).toBe(true);
+      const told = () => listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live could not be taken out yet");
+      const requests = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ tries: number }>;
+      // Other merges move the tip between the tries: the count does not start again.
+      for (const at of [1, 2]) {
+        expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+        expect(requests()).toEqual([expect.objectContaining({ tries: at })]);
+        appStep((repo) => file(repo, `other-${at}`, "o\n"));
+      }
+      await applyRequestedReverts(PROJECT, { mode: "real" });
+      expect(requests()).toEqual([]);
+      expect(told()).toHaveLength(1);
+      expect(codeWordsIn(`${told()[0].title}\n${told()[0].detail}`)).toEqual([]);
+      // Given up on that tip: not asked again there.
+      const gaveUpOn = integrationTip()!;
+      expect(askUndo(PROJECT, id, step, "Kept out.", gaveUpOn)).toBe(false);
+      // Given up: told once that the operator must take it out, with no step by hand and no "nothing to do".
+      const gaveUp = () => listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live needs the operator to take it out");
+      expect(gaveUp()).toHaveLength(1);
+      expect(gaveUp()[0].detail).toContain("Until it is out, nothing goes live, other finished work included; no work is lost.");
+      expect(codeWordsIn(`${gaveUp()[0].title}\n${gaveUp()[0].detail}\n${gaveUp()[0].recommendation}`)).toEqual([]);
+      expect(told()[0].detail).not.toContain("nothing for you to do");
+      // On a later tip, once more by itself, with no new notice.
+      appStep((repo) => file(repo, "other-3", "o\n"));
+      expect(askUndo(PROJECT, id, step, "Kept out.", integrationTip()!)).toBe(true);
+      await applyRequestedReverts(PROJECT, { mode: "real" });
+      expect(requests()).toEqual([]);
+      expect(told()).toHaveLength(1);
+      expect(gaveUp()).toHaveLength(1);
+      // Asked from scratch again, as once its record of giving up is past the audit read: no notice comes back, also
+      // after a person closed them.
+      for (const notice of [...told(), ...gaveUp()]) resolveAttentionItem(notice.id, "dismissed", "u-admin");
+      writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: id, files: [], culprits: [step], fingerprints: [], what: ["Kept out."], tries: 0, only: true }]));
+      for (const _ of [1, 2, 3]) await applyRequestedReverts(PROJECT, { mode: "real" });
+      expect(requests()).toEqual([]);
+      expect(told()).toHaveLength(1);
+      expect(gaveUp()).toHaveLength(1);
+    });
+  });
+
+  // Joined (door fix and daily question 6e16c717): work kept out counts as waiting wherever it is contained, until an undo
+  // of the app took out the merge that brought it in, by the same rule as a kept move (`clearingUndos`).
+  describe("work kept out that an undo of the app took out again", () => {
+    const WAITS = "It holds work that still waits for the person's answer.";
+    /** K's work merged by the app (M), then kept out by a person. */
+    function keptOutInLine() {
+      const merged = appMerge({ "lib/k.ts": "export const k = 1;\n", "lib/k2.ts": "export const k2 = 1;\n" }, { asMerge: true });
+      const k = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Kept out" });
+      setSessionPlan(k.id, "Steps:\n1. Do it");
+      transitionSessionStatus(k.id, "completed");
+      patchSession(k.id, { integrationState: { status: "escalated", attempts: 0, queuedAt: "", updatedAt: "", reacceptanceRequired: true, personMustAccept: true, mustAskHeld: { tree: "t", commit: merged.work, effects: [] } } });
+      return { ...merged, sessionId: k.id };
+    }
+
+    it("no longer counts it as waiting at the door or for other work once the undo stands, and does before", async () => {
+      const merged = keptOutInLine();
+      expect((await door(merged.commit)).reasons).toEqual([WAITS]);
+      expect(heldWorkIn(PROJECT, "s-other", merged.commit, "real")).toMatchObject({ commit: merged.work });
+      expect(askUndo(PROJECT, `kept-move:k:${merged.commit}`, merged.commit, "Kept out.", merged.commit)).toBe(true);
+      const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
+      expect(undone).toMatch(/^[0-9a-f]{40}$/);
+      expect((await door(undone)).reasons).not.toContain(WAITS);
+      expect(heldWorkIn(PROJECT, "s-other", undone, "real")).toBeUndefined();
+      // Later work on top of the undo holds it too.
+      const later = appMerge({ "lib/later.ts": "export const later = 1;\n" });
+      expect((await door(later.commit)).reasons).not.toContain(WAITS);
+      // The merge itself, before the undo, still holds the work.
+      expect((await door(merged.commit)).reasons).toEqual([WAITS]);
+    });
+
+    /** K's work merged by the app and kept on the line (a kept move), then kept out with a hold of older code: no commit stored. */
+    function keptMoveOlderHold(move: (merged: { commit: string; work: string }) => Record<string, unknown>[]) {
+      const merged = appMerge({ "lib/k.ts": "export const k = 1;\n" }, { asMerge: true });
+      const k = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Kept out" });
+      setSessionPlan(k.id, "Steps:\n1. Do it");
+      transitionSessionStatus(k.id, "completed");
+      patchSession(k.id, { integrationState: { status: "escalated", attempts: 0, queuedAt: "", updatedAt: "", reacceptanceRequired: true, personMustAccept: true } });
+      const before = git(shared(), "rev-parse", `${merged.commit}^1`);
+      const entry = { sessionId: k.id, before, target: merged.commit, combined: true, summary: "s", outcome: "o", mergeCommit: merged.commit, no: { at: "", why: "kept out" } };
+      const moves = move(merged);
+      writeMetadataValue(integrationKeptIntentsKey(PROJECT), moves.length ? JSON.stringify(moves.map((extra) => ({ ...entry, ...extra }))) : "[{");
+      return { ...merged, sessionId: k.id };
+    }
+
+    it("for a hold of older code, takes the work from the app's kept move: refused before its undo, allowed after it", async () => {
+      const merged = keptMoveOlderHold(() => [{}]);
+      expect((await door(merged.commit)).reasons).toEqual([WAITS]);
+      // The integration worker leaves such work to the door: rf/integration already holds it.
+      expect(heldWorkIn(PROJECT, "s-other", merged.commit, "real")).toBeUndefined();
+      expect(askUndo(PROJECT, `kept-move:${merged.sessionId}:${merged.commit}`, merged.commit, "Kept out.", merged.commit)).toBe(true);
+      const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
+      expect(undone).toMatch(/^[0-9a-f]{40}$/);
+      expect((await door(undone)).reasons).not.toContain(WAITS);
+    });
+
+    it.each<[string, (merged: { commit: string; work: string }) => Record<string, unknown>[]]>([
+      ["no kept move of it", () => [{ sessionId: "s-someone-else" }]],
+      ["a kept move without its merge", () => [{ mergeCommit: undefined }]],
+      ["a kept move whose merge has no second parent", (merged) => [{ mergeCommit: merged.work === merged.commit ? merged.commit : git(shared(), "rev-parse", `${merged.commit}^1`) }]],
+      ["another entry of the list that cannot be read", () => [{}, { sessionId: 7 }]],
+      ["a list that cannot be read", () => []]
+    ])("for a hold of older code, counts the work as contained in everything with %s, also after an undo", async (_what, move) => {
+      const merged = keptMoveOlderHold(move);
+      recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: merged.commit, undone: merged.commit } });
+      const undo = moveIntegration({ "lib/k.ts": null });
+      recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: undo, undone: merged.commit } });
+      expect((await door(undo)).reasons).toContain(WAITS);
+    });
+
+    it("still counts it where the undo was merged in from beside the line and the merge kept the work", async () => {
+      const merged = keptOutInLine();
+      const repo = shared();
+      git(repo, "checkout", "-q", "--detach", merged.commit);
+      const undo = commit(repo, { "lib/k.ts": null, "lib/k2.ts": null }, "Undo");
+      recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: undo, undone: merged.commit } });
+      git(repo, "checkout", "-q", "--detach", merged.commit);
+      git(repo, "merge", "-q", "--no-ff", "--no-edit", "-s", "ours", undo);
+      const kept = git(repo, "rev-parse", "HEAD");
+      git(repo, "checkout", "-q", defaultBranch());
+      git(repo, "update-ref", "refs/heads/rf/integration", kept);
+      expect(fileAt(kept, "lib/k.ts")).toBeDefined();
+      expect((await door(kept)).reasons).toContain(WAITS);
+      expect(heldWorkIn(PROJECT, "s-other", kept, "real")).toBeDefined();
+    });
+
+    it("still counts it where it sits on the line itself and an undo took out a later merge", async () => {
+      const merged = keptOutInLine();
+      const k = merged.sessionId;
+      const onLine = moveIntegration({ "lib/k3.ts": "export const k3 = 1;\n" });
+      patchSession(k, { integrationState: { ...getSessionById(k)!.integrationState!, mustAskHeld: { tree: "t", commit: onLine, effects: [] } } });
+      const later = appMerge({ "lib/later.ts": "export const later = 1;\n" }, { asMerge: true });
+      const undo = moveIntegration({ "lib/later.ts": null });
+      recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: undo, undone: later.commit } });
+      expect(merged.commit).not.toBe(onLine);
+      expect((await door(undo)).reasons).toContain(WAITS);
+      expect(heldWorkIn(PROJECT, "s-other", undo, "real")).toBeDefined();
+    });
+
+    it("still counts it where the undo is not on the line the commit is on", async () => {
+      const merged = keptOutInLine();
+      askUndo(PROJECT, `kept-move:k:${merged.commit}`, merged.commit, "Kept out.", merged.commit);
+      expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toMatch(/^[0-9a-f]{40}$/);
+      git(shared(), "update-ref", "refs/heads/rf/integration", merged.commit);
+      const beside = moveIntegration({ "lib/beside.ts": "export const beside = 1;\n" });
+      expect((await door(beside)).reasons).toContain(WAITS);
+      expect(heldWorkIn(PROJECT, "s-other", beside, "real")).toBeDefined();
+    });
+
+    it("still counts it after a commit that takes the work out but is no undo of the app, or an undo that puts back only part", async () => {
+      const merged = keptOutInLine();
+      const byHand = moveIntegration({ "lib/k.ts": null, "lib/k2.ts": null });
+      expect((await door(byHand)).reasons).toContain(WAITS);
+      expect(heldWorkIn(PROJECT, "s-other", byHand, "real")).toBeDefined();
+      git(shared(), "update-ref", "refs/heads/rf/integration", merged.commit);
+      const part = moveIntegration({ "lib/k.ts": null });
+      recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: part, undone: merged.commit } });
+      expect((await door(part)).reasons).toContain(WAITS);
+      expect(heldWorkIn(PROJECT, "s-other", part, "real")).toBeDefined();
+    });
   });
 
   it("is open to the operator, which may send work back", async () => {
@@ -1557,24 +2122,23 @@ describe("undoing what the owner rejects", () => {
     expect(undone).not.toBe(back.commit);
   });
 
-  it("gives an agent the job after three failed tries, and tries no more itself", async () => {
+  it("counts no try when rf/integration cannot be read as built on main, says once that the undo waits, and makes it once that is gone", async () => {
     const { question } = await rejected();
     await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
-    // rf/integration no longer builds on main: the steps since main cannot be read, so no undo can be made.
+    const tip = integrationTip()!;
+    // rf/integration no longer builds on main: the steps since main cannot be read, which is no clash.
     const tree = git(shared(), "rev-parse", "HEAD^{tree}");
     const orphan = git(shared(), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "unrelated");
     git(shared(), "update-ref", "refs/heads/rf/integration", orphan);
-    const failed = () => listImprovementTasks().filter((task) => task.reviewKey?.startsWith(`main-door-undo:${question.id}:`));
-    for (const _ of [1, 2]) expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+    const failed = () => listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "The app could not undo work you rejected");
+    const waits = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "An undo on rf/integration waits");
+    for (const _ of [1, 2, 3, 4, 5]) expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
     expect(failed()).toEqual([]);
-    expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
-    expect(failed()).toHaveLength(1);
-    expect(JSON.stringify(failed()[0])).toContain("could not be read");
-    await applyRequestedReverts(PROJECT, { mode: "real" });
-    expect(failed()).toHaveLength(1);
-    // Nothing for a person to do by hand.
-    expect(listAttentionItems({ projectIds: [PROJECT] }).some(({ title, recommendation }) => /by hand/.test(`${title} ${recommendation ?? ""}`))).toBe(false);
+    expect(waits()).toHaveLength(1);
+    expect(waits()[0].detail).toContain("could not be read");
     expect(integrationTip()).toBe(orphan);
+    git(shared(), "update-ref", "refs/heads/rf/integration", tip);
+    expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it("makes no commit when what was rejected is gone already", async () => {

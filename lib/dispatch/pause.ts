@@ -1,6 +1,7 @@
 import { findDecisionByKey, getImprovementTask, holdsBeforeRollbackKey, improvementTaskProjectId, listImprovementTasks, listSessionsForProject, newTaskHoldKey, patchImprovementTask, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { emitDispatchEvent } from "@/lib/dispatch/events";
+import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
 import type { ImprovementTask } from "@/lib/types";
 
 /**
@@ -49,8 +50,9 @@ export function getDispatchPause(projectId: string): DispatchPause | undefined {
   return readSwitch(pauseKey(projectId), "A pause is stored but could not be read.");
 }
 
+/** Also true, for every project, while the host updater asks the app to start nothing new (lib/host-updater/quiesce.ts). */
 export function isDispatchPaused(projectId: string): boolean {
-  return Boolean(getDispatchPause(projectId));
+  return Boolean(getDispatchPause(projectId)) || isUpdateQuiesced();
 }
 
 export function pauseDispatch(projectId: string, reason: string, byUserId?: string, now: Date = new Date()): DispatchPause {

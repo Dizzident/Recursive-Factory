@@ -59,9 +59,12 @@
 - [0054-private-temp-folders](0054-private-temp-folders.md): Each agent conversation gets a private temp folder that is removed after its session ends
 - [0055-session-end-reason](0055-session-end-reason.md): Why a failed session ended is stored apart from \`closedReason\`
 - [0056-change-log-words](0056-change-log-words.md): Security's verdict can clear a change-log line that says weaken or loosen
+- [0057-must-ask-by-effect](0057-must-ask-by-effect.md): The must-ask list is checked by what a change does
 - [0058-delegate-trial](0058-delegate-trial.md): The delegate runs as a trial that only proposes
 - [0059-notices-by-condition](0059-notices-by-condition.md): A notice belongs to a condition, and the app closes what it can test
 - [0060-app-writes-its-records](0060-app-writes-its-records.md): The app writes its own records; agents no longer do
+- [0061-unattended-updates](0061-unattended-updates.md): The app moves \`main\` and the server updates itself
+- [0062-must-ask-at-the-door-to-main](0062-must-ask-at-the-door-to-main.md): Must-ask matters are asked at the door to main, and at the merge only when they take effect there
 - [0063-isolated-one-shot-calls](0063-isolated-one-shot-calls.md): The app's own Claude calls load nothing from the project and run on a login the app recorded
 - [0064-limits-on-queued-work](0064-limits-on-queued-work.md): Limits on which queued work starts and how much the owners add
 - [0065-reuse-of-unchanged-reviews](0065-reuse-of-unchanged-reviews.md): An owner is not asked again about exactly the same finished work

@@ -3,6 +3,7 @@ import { baseInstructions } from "@/lib/developer-profile";
 import { enqueueBackgroundJob } from "@/lib/claude/background-jobs";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
 import type { ClaudeOneShotInput, ClaudeOneShotResult } from "@/lib/claude/one-shot";
+import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   createPlaybookRun,
@@ -117,7 +118,7 @@ function trackOutcomes(
 
 export type StartPlaybookRunResult =
   | { ok: true; run: PlaybookRun }
-  | { ok: false; reason: "not_found" | "already_running" | "input_required" | "project_missing" };
+  | { ok: false; reason: "not_found" | "already_running" | "input_required" | "project_missing" | "update_waiting" };
 
 /** Creates a queued run and hands it to the background job queue (one run per playbook at a time). */
 export function startPlaybookRun(
@@ -135,6 +136,10 @@ export function startPlaybookRun(
   const input = options.input?.trim().slice(0, MAX_INPUT_CHARS);
   if (playbook.requiresInput && !input) {
     return { ok: false, reason: "input_required" };
+  }
+  // No run starts while the host updater waits to replace the app: the switch would cut it off (lib/host-updater/quiesce.ts).
+  if (isUpdateQuiesced()) {
+    return { ok: false, reason: "update_waiting" };
   }
   const run = createPlaybookRun({ playbookId, trigger: options.trigger, startedByUserId: options.userId, input, workflowKey: options.workflowKey, workflowContext: options.workflowContext });
   if (!run) {

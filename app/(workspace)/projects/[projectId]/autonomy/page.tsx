@@ -24,6 +24,7 @@ import { memberScope } from "@/lib/list-scope";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listUsers, pageAuditEntries } from "@/lib/mock-db";
 import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
 import { ASK_NOW_SAID, mayAskMainDoorNow } from "@/lib/must-ask/main-door";
+import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import { askMainDoorNowAction, markTrialQuestionAction, savePolicyAction, saveParallelSessionsAction, setDelegateTrialAction, setDispatchPauseAction } from "./actions";
 
 const SELECT = "rf-input";
@@ -383,7 +384,9 @@ export default async function AutonomyPage({
                     <option value="ask">Ask me</option>
                     <option value="auto">Automatically</option>
                   </select>
-                  <span className="ml-2 text-xs text-muted">Saved only; the app does not merge yet.</span>
+                  <span className="ml-2 text-xs text-muted">
+                    Automatically: about once an hour the app puts finished work on the main branch by itself, once it passed the app&apos;s checks, its tests on GitHub and the check for questions only you decide.
+                  </span>
                 </td>
               </tr>
               <tr>
@@ -393,7 +396,11 @@ export default async function AutonomyPage({
                     <option value="ask">Ask me</option>
                     <option value="auto">Automatically</option>
                   </select>
-                  <span className="ml-2 text-xs text-muted">Saved only; the app does not deploy yet.</span>
+                  <span className="ml-2 text-xs text-muted">
+                    {projectId === TEMPLATE_PROJECT_ID
+                      ? "Automatically: the live app is updated by itself to the newest finished and tested version, once the server's updater is set up; no running work is cut off, and a failed update is undone. Ask me stops it."
+                      : "Saved only: the app updates only its own live version, not this project's."}
+                  </span>
                 </td>
               </tr>
               <tr>

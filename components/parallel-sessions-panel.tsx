@@ -1,6 +1,7 @@
 import Link from "next/link";
 
-import type { UpdaterOutcome } from "@/lib/host-updater/status";
+import { FAILURE_TEXT } from "@/lib/host-updater/status";
+import type { UpdateRecord, UpdaterOutcome } from "@/lib/host-updater/status";
 import type { ParallelSummary } from "@/lib/parallel/summary";
 import { formatSeconds, INTEGRATION_STATUS_LABELS } from "@/lib/session-status";
 
@@ -11,44 +12,84 @@ const INTEGRATION_LABEL: Record<ParallelSummary["integration"]["status"], string
   attention: "Needs attention"
 };
 
-/** One sentence per outcome of the host updater; its colour always comes with these words. */
+/**
+ * One message per outcome of the host updater, in plain words for a person who does not program: what happened, what it
+ * means for them and what to do. Its colour always comes with these words. Where only the server's operator can act,
+ * it says to tell them; it names no command, file or commit.
+ */
+const SERVER_PERSON = "Tell the person who looks after the server";
 export const UPDATER_MESSAGES: Record<UpdaterOutcome, { tone: "text-muted" | "text-warning" | "text-danger"; text: string }> = {
-  up_to_date: { tone: "text-muted", text: "No new version on the server." },
-  busy: { tone: "text-muted", text: "Skipped for now: the app is busy. The updater tries again in 15 minutes." },
-  integration_attention: { tone: "text-warning", text: "Waiting: the integration branch needs attention. See Integration branch above." },
-  no_record: { tone: "text-warning", text: "Waiting: the updater does not know which version is running. Record it on the server, see docs/HOST_UPDATER.md." },
-  update_waiting: { tone: "text-warning", text: "A newer version is waiting. The updater only reports: deploy it by hand, see docs/HOST_UPDATER.md." },
-  integration_unavailable: {
-    tone: "text-warning",
-    text: "The integration branch has work the server does not have yet, so the updater cannot compare the two. Update the server by hand, see docs/HOST_UPDATER.md."
-  },
-  check_failed: { tone: "text-danger", text: "The updater could not check the app or the server, so it did nothing. Read its log on the server, see docs/HOST_UPDATER.md." }
+  up_to_date: { tone: "text-muted", text: "The live app runs the newest tested version. Nothing to do." },
+  busy: { tone: "text-muted", text: "A new version is ready. It is installed when no work is running, so nothing is cut off. Nothing to do: the server looks again every 5 minutes." },
+  quiescing: { tone: "text-warning", text: "A new version is ready. The app lets running work finish and starts nothing new for at most 90 minutes, then the update starts. Nothing to do." },
+  gave_up_waiting: { tone: "text-warning", text: "The app stayed busy too long, so the update waits and work goes on as usual. The server tries again in 3 hours. Nothing to do." },
+  updating: { tone: "text-muted", text: "The live app is being updated now. It is away for about a minute while the new version starts. Nothing to do." },
+  rolled_back: { tone: "text-danger", text: "The last update did not work, so the server went back to the version before. New tasks are on hold; the notice on the Dashboard says why and what to do." },
+  stopped_after_failures: { tone: "text-danger", text: `Three updates in a row did not work, so automatic updates stopped. The live app keeps running. ${SERVER_PERSON}: they start the updates again.` },
+  needs_person: { tone: "text-warning", text: `A new version changes how the server itself runs, so it is not installed by itself. The live app keeps its version. ${SERVER_PERSON}: they check it and let it through.` },
+  ci_waiting: { tone: "text-muted", text: "A new version waits for its tests on GitHub to finish. Nothing to do." },
+  ci_failed: { tone: "text-warning", text: "The tests on GitHub failed for the newest version, so it is not installed. The live app keeps its version and the server waits for a fixed one. Nothing to do." },
+  github_unreachable: { tone: "text-warning", text: "The server could not reach GitHub, so nothing changed. It tries again in 5 minutes. Nothing to do." },
+  switched_off: { tone: "text-warning", text: `Automatic updates are switched off on the server. The live app keeps its version. ${SERVER_PERSON} if they should be on.` },
+  policy_off: { tone: "text-muted", text: "Automatic updates are off, because Deploying is set to Ask me on the Autonomy page. Set it to Automatically to turn them on." },
+  no_record: { tone: "text-warning", text: `The server does not know which version is running, so it installs nothing. ${SERVER_PERSON}: they write down the running version.` },
+  hand_deploy_seen: { tone: "text-warning", text: `Someone changed the live app by hand, so the server installs nothing by itself. ${SERVER_PERSON}: they write down the running version.` },
+  main_rewritten: { tone: "text-danger", text: `The published code no longer contains the version that runs, so the server installs nothing and never goes back by itself. ${SERVER_PERSON}: they decide what happens.` },
+  disk_low: { tone: "text-danger", text: `The server's disk is too full for an update, so none was started. The live app keeps running. ${SERVER_PERSON}: they free some space.` },
+  check_failed: { tone: "text-danger", text: `The server could not check the app or itself, so it did nothing. If this lasts an hour, ${SERVER_PERSON.toLowerCase()}.` },
+  nothing_running: { tone: "text-danger", text: `At the last look no version of the app was running, and the server does not start one by itself. ${SERVER_PERSON} at once.` },
+  hand_deploy_running: { tone: "text-muted", text: "Someone is updating the live app by hand on the server, so the automatic update waits until that ends. Nothing to do." },
+  door_waiting: { tone: "text-warning", text: "A new version holds work that waits for your answer to a question only you decide, so it is not installed yet. Answer the open question on the Dashboard; the server looks again every 5 minutes." },
+  door_unavailable: { tone: "text-warning", text: `The server could not ask the app whether the new version may go live, so it installed nothing. It tries again in 5 minutes. If this lasts a day, ${SERVER_PERSON.toLowerCase()}.` }
 };
 
 const utcMinute = (time: string) => `${time.slice(0, 16).replace("T", " ")} UTC`;
 
-function ServerUpdates({ status }: { status: ParallelSummary["updater"] }) {
+const RESULT_TEXT: Record<UpdateRecord["result"], string> = {
+  deployed: "the live app was updated",
+  rolled_back: "the update did not work, and the version before came back",
+  rollback_failed: "the update did not work, and going back to the version before did not finish",
+  aborted: "the update did not start"
+};
+
+/** One line per update: when, what happened, and why one did not go through. */
+function UpdateLine({ record }: { record: UpdateRecord }) {
+  const extras = [record.hostUpdated ? "the part that runs the agents was updated too" : "", record.dataRestored ? "the app's data went back to the copy made when the update began; what was recorded after that is kept in a separate copy" : ""].filter(Boolean);
+  return (
+    <li className={record.result === "deployed" ? "text-muted" : "text-danger"}>
+      {utcMinute(record.startedAt)}: {RESULT_TEXT[record.result]}
+      {record.reason ? `, because ${FAILURE_TEXT[record.reason]}` : ""}
+      {extras.length ? ` (${extras.join("; ")})` : ""}
+    </li>
+  );
+}
+
+function ServerUpdates({ status, history }: { status: ParallelSummary["updater"]; history: ParallelSummary["updaterHistory"] }) {
   if (!status || status.state === "missing") return null;
+  const updates = history?.state === "history" ? history.updates.slice(0, 5) : [];
   return (
     <div>
       <h3 className="text-xs font-bold uppercase tracking-wider text-muted">Server Updates</h3>
       {status.state === "rejected" ? (
-        <p className="mt-1 text-sm text-muted">The updater status could not be read. Check the status file on the server, see docs/HOST_UPDATER.md.</p>
+        <p className="mt-1 text-sm text-muted">The server's update status could not be read. If this lasts, {SERVER_PERSON.toLowerCase()}.</p>
       ) : status.stale ? (
         // The old outcome is left out, so it never looks current.
         <p className="mt-1 text-sm text-warning">
-          The updater has not reported since {utcMinute(status.report.time)}. Check the timer on the server, see docs/HOST_UPDATER.md.
+          The server has not reported on updates since {utcMinute(status.report.time)}, so its automatic updates may have stopped. {SERVER_PERSON}.
         </p>
       ) : (
         <>
           <p className={`mt-1 text-sm ${UPDATER_MESSAGES[status.report.outcome].tone}`}>{UPDATER_MESSAGES[status.report.outcome].text}</p>
-          <p className="mt-1 text-xs text-muted">
-            Checked {utcMinute(status.report.time)}
-            {status.report.deployed ? ` • Running version ${status.report.deployed.slice(0, 7)}` : ""}
-            {status.report.candidate ? ` • Waiting version ${status.report.candidate.slice(0, 7)}` : ""}
-          </p>
+          <p className="mt-1 text-xs text-muted">Checked {utcMinute(status.report.time)}</p>
+          {status.report.savedCopies ? (
+            <p className="mt-1 text-xs text-warning">
+              The server keeps {status.report.savedCopies} {status.report.savedCopies === 1 ? "copy" : "copies"} of the app&apos;s data from failed updates ({status.report.savedCopiesMb} MB), because they may hold records nothing else has. They are never deleted by themselves; {SERVER_PERSON.toLowerCase()} before deciding to delete them.
+            </p>
+          ) : null}
         </>
       )}
+      {history?.state === "rejected" ? <p className="mt-1 text-xs text-muted">The list of past updates could not be read.</p> : null}
+      {updates.length ? <ul className="mt-1 space-y-0.5 text-xs">{updates.map((record) => <UpdateLine key={record.id} record={record} />)}</ul> : null}
     </div>
   );
 }
@@ -202,7 +243,7 @@ export function ParallelSessionsPanel({ projectId, summary }: { projectId: strin
         </div>
       ) : null}
 
-      <ServerUpdates status={summary.updater} />
+      <ServerUpdates status={summary.updater} history={summary.updaterHistory} />
     </article>
   );
 }

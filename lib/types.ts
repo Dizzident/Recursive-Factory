@@ -384,6 +384,11 @@ export interface IntegrationState {
    */
   heldSince?: { first: string; commit: string; since: string };
   /**
+   * The id of the session's current try at being combined, new each time it starts merging; saved with the move of
+   * rf/integration it leads to (lib/integration.ts, `MergeIntent`), so that a stop is finished only for that very try.
+   */
+  attemptId?: string;
+  /**
    * Held because the app could not check everything about the merge: failures in a row, and whether the person was told.
    * `afterReview`: instead, the same commit and result failed after the owners approved it (`mergeOwners`), as when its
    * checkout or the look at the git settings after the checks failed; the session stays queued and waits between tries.
@@ -408,6 +413,19 @@ export interface IntegrationState {
   message?: string;
   /** Commit on rf/integration after a clean merge. Absent where the app combined nothing and no merge of this work was found. */
   mergedCommit?: string;
+  /**
+   * Set with `mergedCommit` when the session is recorded as merged: true where the app made that merge itself, false where
+   * it found the work in rf/integration already and `mergedCommit` is the commit that brought it in (`broughtInBy`). Only a
+   * merge with true counts at the door to main as made by the app (lib/must-ask/main-door.ts); records from before it have
+   * none, and count as not made by the app.
+   */
+  mergeMadeByApp?: boolean;
+  /**
+   * The merges the app made for this session (`mergedCommit` of a `merged` state with `mergeMadeByApp`) before it was queued or combined again,
+   * oldest first: the door to main still counts them as made by the app (lib/must-ask/main-door.ts), since they stay on
+   * rf/integration after the session's state moved on.
+   */
+  earlierMerges?: string[];
   /** Held work the app found in rf/integration already: the commit a person accepted, which is not always the one `mergedCommit` brought in. */
   acceptedCommit?: string;
   /** A person stated that this commit was merged by hand, when the app could not tell. The statement is all there is. */

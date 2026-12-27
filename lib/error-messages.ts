@@ -103,6 +103,7 @@ const ENTRIES: readonly Entry[] = [
   { code: "project_access", match: "You do not have access to that project.", sentence: "You do not have access to that project. Choose another project." },
   { code: "already_running", match: "This playbook is already running.", sentence: "This playbook is already running. Wait for the run to finish." },
   { code: "input_required", match: "This playbook needs an input text.", sentence: "Input is empty. Enter the input text and run again." },
+  { code: "update_waiting", match: "The server is about to be updated, so no run starts now.", sentence: "The server is about to be updated. Run it again in a few minutes." },
   { code: "cannot_run", match: "The playbook cannot run.", sentence: "The playbook cannot run. Reload the page and try again." },
   { code: "example_note", match: "Choose good or bad and say why in a short note.", sentence: "Reference example is incomplete. Choose good or bad and say why in a short note." },
   { code: "example_unfinished", match: "Only finished runs can be reference examples.", sentence: "This run is not finished. Mark it once it has finished." },

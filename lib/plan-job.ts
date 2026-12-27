@@ -10,6 +10,7 @@ import { enqueueBackgroundJob, processBootTimeIso } from "@/lib/claude/backgroun
 import { generateSessionPlan, planFailureCode } from "@/lib/claude/session-plan";
 import type { SessionPlanResult } from "@/lib/claude/session-plan";
 import { classifyUsageLimit } from "@/lib/dispatch/usage-limit";
+import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   checkoutProjectRepositories,
@@ -39,6 +40,7 @@ export const PLAN_CONSULT_LIMIT_MS = 10 * 60_000;
 const PLAN_PRIORITY = 100;
 
 export const INTERRUPTED_PLAN_JOB = "Planning was interrupted by a restart, propose again.";
+export const UPDATE_WAITING_PLAN_JOB = "The server is about to be updated, so no plan starts now. Propose again in a few minutes.";
 
 export function isPlanJobActive(session: Pick<Session, "planJob">): boolean {
   return session.planJob?.state === "queued" || session.planJob?.state === "running";
@@ -50,11 +52,16 @@ const planningStatus = (session: Session) => session.status === "refining";
  * Queues a plan for a session the caller has already checked (access, project, status). A second request while one is
  * queued or running does nothing.
  */
-export function queuePlanJob(input: { sessionId: string; requesterId: string; refinement: string; requestId: string }): "queued" | "duplicate" {
+export function queuePlanJob(input: { sessionId: string; requesterId: string; refinement: string; requestId: string }): "queued" | "duplicate" | "update_waiting" {
   const session = getSessionById(input.sessionId);
   if (!session || isPlanJobActive(session)) return "duplicate";
   const now = new Date().toISOString();
   const job: PlanJob = { id: randomUUID(), state: "queued", requesterId: input.requesterId, refinement: input.refinement, queuedAt: now, updatedAt: now };
+  // No planning starts while the host updater waits to replace the app: the switch would cut it off. The page says so.
+  if (isUpdateQuiesced()) {
+    patchSession(session.id, { planJob: { ...job, state: "failed", error: UPDATE_WAITING_PLAN_JOB } });
+    return "update_waiting";
+  }
   patchSession(session.id, { planJob: job });
   const queued = enqueueBackgroundJob(`plan-session:${session.id}`, () => runPlanJob(session.id, job.id, input.requestId), {
     projectId: session.projectId,

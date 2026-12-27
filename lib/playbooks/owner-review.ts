@@ -201,6 +201,8 @@ export function diffHardStopPaths(files: readonly string[]): string[] {
       /^lib\/workflows\/(templates|loosening)\.ts$/.test(file) ||
       // The rules for when the review of a merge into rf/integration is skipped.
       /^lib\/integration-review\.ts$/.test(file) ||
+      // The only code that pushes a default branch, and how: never forced (docs/decisions/0061-unattended-updates.md).
+      /^lib\/git-network\.ts$/.test(file) ||
       isMockupPath(file) ||
       // git quotes a path with unusual characters, hence the closing quote.
       /(^|\/)\.gitattributes"?$/i.test(file)

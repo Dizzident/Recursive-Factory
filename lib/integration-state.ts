@@ -39,6 +39,19 @@ export function isCommitId(value: string | undefined): value is string {
   return COMMIT_ID.test(value ?? "");
 }
 
+/**
+ * Whether a stored move of rf/integration the app saved (`integrationIntentKey`) or kept (`integrationKeptIntentsKey`)
+ * can be read: the one check both the integration worker (lib/integration.ts) and the door to main
+ * (lib/must-ask/main-door.ts) read such a move with.
+ */
+export function isSavedMove(value: unknown): boolean {
+  if (typeof value !== "object" || value === null) return false;
+  const move = value as Record<string, unknown>;
+  const commit = (field: unknown) => typeof field === "string" && isCommitId(field);
+  const optional = (field: unknown) => field === undefined || commit(field);
+  return typeof move.sessionId === "string" && commit(move.before) && commit(move.target) && typeof move.combined === "boolean" && typeof move.summary === "string" && typeof move.outcome === "string" && optional(move.mergeCommit) && optional(move.broughtInBy) && optional(move.acceptedCommit);
+}
+
 /** One line per conflicting file; the names are third-party text and must already be cleaned. */
 export function conflictFileLines(files: readonly string[], omitted = 0): string[] {
   return [...files.map((file) => `- ${file}`), ...(omitted ? [`- and ${omitted} more`] : [])];

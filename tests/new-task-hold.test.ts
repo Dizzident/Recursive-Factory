@@ -489,6 +489,24 @@ describe("going back to a version without the switch", () => {
       expect(holdOf(free.id).until).toBe(ROLLBACK_HOLD_UNTIL);
       patchImprovementTask(free.id, { dispatchState: "planning" });
       expect(run()).toMatchObject({ status: 2, stdout: expect.stringContaining("NOT YET: 1 task(s) have a plan") });
+      // The host updater's rollback: every project holds new tasks afterwards, the ones that did not before included.
+      releaseNewTasks(PROJECT);
+      patchImprovementTask(free.id, { dispatchState: undefined });
+      const holdAll = spawnSync(process.execPath, [bundle.holdForRollback, "--hold-all"], { encoding: "utf8", env: process.env, timeout: 60_000 });
+      expect(holdAll).toMatchObject({ status: 0, stdout: expect.stringContaining(`${PROJECT}: new tasks are now held.`) });
+      expect(areNewTasksHeld(PROJECT)).toBe(true);
+      // The line the host updater waits for before it starts a version; without --hold-all it is never printed.
+      expect(holdAll.stdout).toMatch(/^HOLD-ALL-OK [1-9][0-9]*$/m);
+      expect(run().stdout).not.toContain("HOLD-ALL-OK");
+      expect(holdOf(free.id).until).toBe(ROLLBACK_HOLD_UNTIL);
+      // The host updater's question to the door to main, bundled the same way: a commit it cannot read waits, and never
+      // prints the line that lets an update start; anything malformed is no answer at all.
+      const door = (...args: string[]) => spawnSync(process.execPath, [bundle.hostUpdateDoor, ...args], { encoding: "utf8", env: process.env, timeout: 60_000 });
+      const waits = door(PROJECT, "a".repeat(40), "b".repeat(40));
+      expect(waits).toMatchObject({ status: 2, stdout: expect.stringMatching(new RegExp(`^DOOR-WAITS ${"b".repeat(40)}\n- `)) });
+      expect(waits.stdout).not.toContain("DOOR-ALLOWED");
+      expect(door(PROJECT, "a".repeat(40)).status).toBe(1);
+      expect(door("not a project", "a".repeat(40), "b".repeat(40)).status).toBe(1);
     } finally {
       bundle.remove();
     }

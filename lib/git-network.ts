@@ -504,6 +504,65 @@ function session(context: GitNetworkContext) {
   };
 
   /**
+   * GitHub's default branch and `source` branch, fetched into the mirror, and the first-parent commits that lead from
+   * the default branch's tip to the source's tip, oldest first. Refuses when the default branch is not on that line:
+   * the source would then not be a fast-forward that keeps its first-parent history.
+   */
+  const defaultBranchMove = (repository: GitHubRepository, defaultBranch: string, source: string): DefaultBranchMove => {
+    const path = fetchBranch(repository, defaultBranch);
+    fetchBranch(repository, source);
+    const tipOf = (branch: string) => revision(mirrorRun(path, ["-c", "core.useReplaceRefs=false", "rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]));
+    const defaultTip = tipOf(defaultBranch);
+    const sourceTip = tipOf(source);
+    if (!defaultTip || !sourceTip) {
+      throw new GitStepError(`GitHub has no ${defaultTip ? source : defaultBranch} branch to compare.`);
+    }
+    const chain = mirror(path, ["-c", "core.useReplaceRefs=false", "rev-list", "--first-parent", "--reverse", "--max-count=500", `${defaultTip}..${sourceTip}`])
+      .split("\n")
+      .filter(Boolean);
+    if (!chain.every((id) => OBJECT_ID.test(id))) {
+      throw new GitStepError("The commits between the branches could not be read.");
+    }
+    if (chain.length) {
+      const parent = mirror(path, ["-c", "core.useReplaceRefs=false", "rev-parse", "--verify", `${chain[0]}^1`]).trim();
+      if (parent !== defaultTip) {
+        throw new GitStepError(`${defaultBranch} is not on the first-parent history of ${source}.`);
+      }
+    }
+    return { defaultTip, sourceTip, chain };
+  };
+
+  /**
+   * Moves GitHub's default branch to `target`, a commit of `source`, never forced: only from `expectedTip` (as just
+   * fetched again), only to a commit that contains it, and never with a change to protected files (.github, CODEOWNERS)
+   * since that tip.
+   */
+  const fastForwardDefault = (repository: GitHubRepository, defaultBranch: string, source: string, target: string, expectedTip: string): void => {
+    if (!OBJECT_ID.test(target) || !OBJECT_ID.test(expectedTip)) {
+      throw new GitStepError("Refusing to move the default branch: the commits are not commit ids.");
+    }
+    fetchBranch(repository, source);
+    const path = fetchBranch(repository, defaultBranch);
+    const tip = revision(mirrorRun(path, ["-c", "core.useReplaceRefs=false", "rev-parse", "--verify", "--quiet", `refs/heads/${defaultBranch}^{commit}`]));
+    if (tip !== expectedTip) {
+      throw new GitStepError(`Refusing to move ${defaultBranch}: it moved on GitHub since it was checked.`);
+    }
+    if (mirrorRun(path, ["cat-file", "-e", `${target}^{commit}`]).status !== 0) {
+      throw new GitStepError(`Refusing to move ${defaultBranch}: the mirror does not hold ${target.slice(0, 12)}.`);
+    }
+    if (mirrorRun(path, ["-c", "core.useReplaceRefs=false", "merge-base", "--is-ancestor", expectedTip, target]).status !== 0) {
+      throw new GitStepError(`Refusing to move ${defaultBranch}: ${target.slice(0, 12)} does not contain its tip.`);
+    }
+    if (findProtectedChanges(offline(path), target, expectedTip).length) {
+      throw new GitStepError(`Refusing to move ${defaultBranch}: it would change files under .github or CODEOWNERS, which a person must apply.`);
+    }
+    const staged = `refs/rf-push/${defaultBranch}`;
+    mirror(path, ["update-ref", staged, target]);
+    // No "+" and no --force: GitHub refuses anything that is not a fast-forward of what it holds.
+    mirror(path, ["push", "--no-verify", "--no-follow-tags", remoteUrl(repository), `${staged}:refs/heads/${defaultBranch}`], { remote: true });
+  };
+
+  /**
    * Whether a branch on GitHub, fetched now, holds a commit: in its history, or in that of the commit the app had made a
    * filtered push from. That copy leaves protected files out, so it stands for the commit only when the commit has none of
    * them; whose work a left-out file is, is not told apart. Read in the mirror, which agents cannot write.
@@ -555,8 +614,18 @@ function session(context: GitNetworkContext) {
     pushBranch,
     initSubmoduleRepository,
     updateNested,
-    defaultBranchHas
+    defaultBranchHas,
+    defaultBranchMove,
+    fastForwardDefault
   };
+}
+
+/** What lies between GitHub's default branch and another branch, as `defaultBranchMove` read it. */
+export interface DefaultBranchMove {
+  defaultTip: string;
+  sourceTip: string;
+  /** First-parent commits after `defaultTip` up to `sourceTip`, oldest first (at most 500). */
+  chain: string[];
 }
 
 function perform<T>(context: GitNetworkContext, operation: string, run: (git: ReturnType<typeof session>) => T): Outcome<T> {
@@ -760,6 +829,28 @@ export function pushParentDefaultBranchToGitHub(
 ): Outcome<null> {
   return perform(context, "push_parent_default_branch", (git) => {
     git.pushBranch(input.repository, input.checkoutPath, input.defaultBranch, input.defaultBranch);
+    return null;
+  });
+}
+
+/** Reads, never writes: GitHub's default branch, `source`, and the first-parent commits between them. */
+export function inspectDefaultBranchMove(
+  context: GitNetworkContext,
+  input: { repository: GitHubRepository; defaultBranch: string; source: string }
+): Outcome<DefaultBranchMove> {
+  return perform(context, "inspect_default_branch_move", (git) => git.defaultBranchMove(input.repository, input.defaultBranch, input.source));
+}
+
+/**
+ * The app's move of the default branch (docs/decisions/0061-unattended-updates.md): a fast-forward from the tip it
+ * checked to a commit that contains it, never forced and never with a protected-file change.
+ */
+export function fastForwardDefaultBranchOnGitHub(
+  context: GitNetworkContext,
+  input: { repository: GitHubRepository; defaultBranch: string; source: string; target: string; expectedTip: string }
+): Outcome<null> {
+  return perform(context, "fast_forward_default_branch", (git) => {
+    git.fastForwardDefault(input.repository, input.defaultBranch, input.source, input.target, input.expectedTip);
     return null;
   });
 }

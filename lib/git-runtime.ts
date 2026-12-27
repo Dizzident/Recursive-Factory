@@ -4,16 +4,18 @@ import { join, resolve } from "node:path";
 import {
   addSubmoduleFromGitHub,
   cloneFromGitHub,
+  fastForwardDefaultBranchOnGitHub,
   fetchBranchFromGitHub,
   gitHubBranchHolds,
   readBranchFromGitHub,
   githubRemoteUrl,
+  inspectDefaultBranchMove,
   mirrorDefaultHasHeld,
   pushParentDefaultBranchToGitHub,
   PUSH_BRANCH_MOVED,
   pushReviewBranchToGitHub
 } from "@/lib/git-network";
-import type { GitHubHolds, GitNetworkContext } from "@/lib/git-network";
+import type { DefaultBranchMove, GitHubHolds, GitNetworkContext } from "@/lib/git-network";
 import {
   isSafeRelativePath,
   makeProjectDirectory,
@@ -692,6 +694,51 @@ export function pushSessionBranch(input: {
     return { ok: true, value: { pushed: false, branch, reason: held ? "held_only" : "nothing_to_push", held, commits } };
   }
   return { ok: true, value: { pushed: true, branch, commits, ...(held ? { held } : {}) } };
+}
+
+/** GitHub's default branch, `source` and the first-parent commits between them (lib/auto-update/main-move.ts). */
+export function inspectMainMove(input: {
+  projectId: string;
+  githubOrg: string;
+  githubRepoName: string;
+  defaultBranch: string;
+  source: string;
+  accessToken: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<DefaultBranchMove> | RuntimeFailure {
+  if (resolveMode(input.mode) === "mock") {
+    return { ok: false, error: "git_failure", errorDescription: "GitHub is not used in mock mode." };
+  }
+  return inspectDefaultBranchMove(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    defaultBranch: input.defaultBranch,
+    source: input.source
+  });
+}
+
+/** The app's fast-forward of the default branch on GitHub, never forced (lib/git-network.ts). */
+export function fastForwardMain(input: {
+  projectId: string;
+  githubOrg: string;
+  githubRepoName: string;
+  defaultBranch: string;
+  /** The branch `target` is on, fetched too, so that the mirror holds it. */
+  source: string;
+  target: string;
+  expectedTip: string;
+  accessToken: string;
+  mode?: GitRuntimeMode;
+}): RuntimeResult<null> | RuntimeFailure {
+  if (resolveMode(input.mode) === "mock") {
+    return { ok: false, error: "git_failure", errorDescription: "GitHub is not used in mock mode." };
+  }
+  return fastForwardDefaultBranchOnGitHub(networkContext(input.projectId, input.accessToken), {
+    repository: { owner: input.githubOrg, name: input.githubRepoName },
+    defaultBranch: input.defaultBranch,
+    source: input.source,
+    target: input.target,
+    expectedTip: input.expectedTip
+  });
 }
 
 export function addOrSyncSubmodule(input: {

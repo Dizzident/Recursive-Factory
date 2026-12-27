@@ -10,7 +10,9 @@ import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // @ts-expect-error -- plain JavaScript on purpose: it runs in the app container without the app's build.
-import { PREPARATION_GRACE_MS as HELPER_GRACE_MS, readState } from "../scripts/host-updater-state.mjs";
+import { PREPARATION_GRACE_MS as HELPER_GRACE_MS, readState, readStateV2 } from "../scripts/host-updater-state.mjs";
+import { loadPolicy } from "@/lib/autonomy/policy-store";
+import { POLICY_PRESETS } from "@/lib/autonomy/policy";
 import { noteAgentTurnEnded, noteAgentWorking } from "@/lib/autonomy/turns";
 import { dispatchProject } from "@/lib/autonomy/dispatcher";
 import { getDb, resolveDatabasePath } from "@/lib/db/connection";
@@ -30,12 +32,13 @@ import {
   writeMetadataValue
 } from "@/lib/mock-db";
 import { queuePlanJob } from "@/lib/plan-job";
-import { registerJob, runDueJobsOnce } from "@/lib/scheduler";
+import { registerJob, runDueJobsOnce, unregisterJob } from "@/lib/scheduler";
 import { PREPARATION_GRACE_MS } from "@/lib/session-workspace";
 import { startRun } from "@/lib/workflows/engine";
 import { builtinDefinition, updateRun } from "@/lib/workflows/store";
 import { CHANGE_DELIVERY } from "@/lib/workflows/templates";
 
+import { setPolicy } from "./autonomy-helpers";
 import { makePlaybook } from "./playbooks-helpers";
 import { makeTempDir } from "./temp";
 
@@ -393,5 +396,101 @@ describe("what it does not know or cannot read", () => {
     expect(bad.status).toBe(1);
     expect(bad.stdout).toBe("");
     expect(bad.stderr).not.toContain("planted-secret");
+  });
+});
+
+describe("format 2, for the updater that deploys (decision 0061)", () => {
+  const v2 = (options: { quietSince?: string; now?: number; gated?: boolean } = {}) =>
+    readStateV2({ dbPath: resolveDatabasePath(), projectId: PROJECT, since: started(), quietSince: options.quietSince, gated: options.gated, now: options.now });
+
+  it("reports the deploy rule, the schema version, what is busy and when the scheduler last ran a job", () => {
+    setPolicy("balanced");
+    const answer = v2();
+    expect(Object.keys(answer)).toEqual(["projectId", "deploy", "dataSchemaVersion", "busy", "schedulerRanAt"]);
+    expect(answer).toMatchObject({ projectId: PROJECT, deploy: "ask", dataSchemaVersion: Number(CURRENT_DATA_SCHEMA_VERSION), busy: [] });
+  });
+
+  it.each(POLICY_PRESETS)("reads the deploy rule of the %s preset as the app does, with and without an override", (preset) => {
+    for (const overrides of [{}, { deploy: "auto" as const }, { deploy: "ask" as const }]) {
+      setPolicy(preset, overrides);
+      expect(v2().deploy, `${preset} ${JSON.stringify(overrides)}`).toBe(loadPolicy(PROJECT).rules.deploy);
+    }
+  });
+
+  it("reads an unreadable policy as ask", () => {
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'intervention_policy' AND id = ?").run("{", PROJECT);
+    expect(v2().deploy).toBe("ask");
+    getDb().prepare("UPDATE records SET json = ? WHERE type = 'intervention_policy' AND id = ?").run(JSON.stringify({ preset: "autonomous", overrides: { deploy: "yes" } }), PROJECT);
+    expect(v2().deploy).toBe("ask");
+  });
+
+  it("names an agent at work, however long ago the session changed", () => {
+    const made = session();
+    transitionSessionStatus(made.id, "executing");
+    noteAgentWorking(made.id);
+    expect(v2({ now: later() }).busy).toEqual(["agent_turn"]);
+    // Format 1 leaves it out: the report-only updater keeps its meaning.
+    expect(busy({ now: later() })).toEqual([]);
+  });
+
+  it("with --gated, does not wait for sessions queued for a merge, since none starts; a merge already running still counts", () => {
+    const made = session();
+    transitionSessionStatus(made.id, "completed", { skipReflection: true });
+    patchSession(made.id, { integrationState: { status: "queued", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    saveProjectIntegrationState(PROJECT, { status: "merging", mergedSessionIds: [], queuedSessionIds: [made.id] });
+    expect(v2().busy).toEqual(["integration_merging"]);
+    expect(v2({ gated: true }).busy).toEqual([]);
+    // A second session merging in the same project: the run goes on, and the project's state counts again.
+    const other = session();
+    transitionSessionStatus(other.id, "completed", { skipReflection: true });
+    patchSession(other.id, { integrationState: { status: "merging", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    expect(v2({ gated: true }).busy).toEqual(["integration_merging"]);
+    patchSession(other.id, { integrationState: { status: "merged", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    expect(v2({ gated: true }).busy).toEqual([]);
+    // A project merging with no session waiting (its push after the last merge) counts.
+    patchSession(made.id, { integrationState: { status: "merged", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    expect(v2({ gated: true }).busy).toEqual(["integration_merging"]);
+    // Another project's merge, while sessions wait here, counts.
+    patchSession(made.id, { integrationState: { status: "queued", attempts: 0, queuedAt: started(), updatedAt: started() } });
+    saveProjectIntegrationState("p-other", { status: "merging", mergedSessionIds: [], queuedSessionIds: [] });
+    expect(v2({ gated: true }).busy).toEqual(["integration_merging"]);
+  });
+
+  it("does not wait for a finished-work check for a turn that ended after the app was asked to start nothing new", () => {
+    const made = session();
+    transitionSessionStatus(made.id, "executing");
+    const quietSince = new Date(Date.now() - 1000).toISOString();
+    noteAgentTurnEnded(made.id, { subtype: "success" });
+    expect(v2().busy).toEqual(["finished_work_check"]);
+    expect(v2({ quietSince }).busy).toEqual([]);
+    // A turn that ended before the request may have a check running.
+    expect(v2({ quietSince: new Date(Date.now() + 60_000).toISOString() }).busy).toEqual(["finished_work_check"]);
+  });
+
+  it("gives the start of the newest scheduled job run", async () => {
+    registerJob({ key: "updater_state_v2_probe", scheduleKind: "cron", cronExpression: "* * * * *", isEnabled: () => true, run: async () => ({ status: "success" }) });
+    try {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      await runDueJobsOnce();
+      vi.setSystemTime(Date.now() + 5 * 60_000);
+      await runDueJobsOnce();
+      const ran = v2().schedulerRanAt;
+      expect(ran).not.toBeNull();
+      expect(Date.now() - Date.parse(ran!)).toBeLessThan(60_000);
+    } finally {
+      unregisterJob("updater_state_v2_probe");
+    }
+  });
+
+  it("run as a program it prints one line in format 2, and refuses a quiet time without it", () => {
+    const env = { ...process.env, RF_DB_PATH: resolveDatabasePath() } as NodeJS.ProcessEnv;
+    const good = spawnSync(process.execPath, [script, "--project", PROJECT, "--since", started(), "--format", "2", "--quiet-since", started()], { env, encoding: "utf8", timeout: 20_000 });
+    expect(good.status).toBe(0);
+    expect(Object.keys(JSON.parse(good.stdout))).toEqual(["projectId", "deploy", "dataSchemaVersion", "busy", "schedulerRanAt"]);
+    for (const extra of [["--quiet-since", started()], ["--format", "3"]]) {
+      const bad = spawnSync(process.execPath, [script, "--project", PROJECT, "--since", started(), ...extra], { env, encoding: "utf8", timeout: 20_000 });
+      expect(bad.status, extra.join(" ")).toBe(1);
+      expect(bad.stdout).toBe("");
+    }
   });
 });

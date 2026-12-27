@@ -35,19 +35,27 @@ import ProjectSessionsPage from "@/app/(workspace)/projects/[projectId]/sessions
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import * as decisions from "@/lib/autonomy/decisions";
 import { requestDecision } from "@/lib/autonomy/decisions";
+import * as mainDoor from "@/lib/must-ask/main-door";
+import { resumeIntegrations, reviewWaitsAgain } from "@/lib/integration";
 import { replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
 import {
   CURRENT_DATA_SCHEMA_VERSION,
   createImprovementTaskFromPlaybook,
   createSession,
+  answerDecisionItem,
+  getAttentionItem,
   getImprovementTask,
   patchImprovementTask,
   getDataSchemaVersionForTests,
   getSessionById,
+  listAttentionItems,
   patchSession,
   recordSessionEnd,
+  resolveAttentionItem,
   runDataUpgrades,
+  setDecisionOutcome,
   setSessionPlan,
   transitionSessionStatus,
   updateSessionReflectionStatus,
@@ -458,6 +466,117 @@ describe("the reply to a Stop", () => {
       transitionSessionStatus(id, "completed");
       expect(await answer(item.id, "stop")).toBe("/dashboard?decision=answered");
     }
+  });
+});
+
+describe("the reply to an answer about held work that could not be carried out", () => {
+  function heldQuestion() {
+    const id = executingSession().id;
+    transitionSessionStatus(id, "completed");
+    patchSession(id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: "t-1" } });
+    const item = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: `integration_review:${id}:t-1`,
+      title: "Held work",
+      question: "What should happen?",
+      context: "c",
+      options: [{ id: "keep_out", label: "Keep it out", description: "d" }],
+      ruleId: "escalation",
+      action: { type: "integration_review", sessionId: id, tree: "t-1" }
+    }).item;
+    return { id, item };
+  }
+  const shown = async (code: string) => renderToStaticMarkup(await DashboardPage({ searchParams: Promise.resolve({ decision: code }) }));
+  const locked = () => {
+    throw new Error("database is locked");
+  };
+
+  const NOT_FINISHED = "Your answer is saved, but the app could not finish carrying it out.";
+  const alert = (html: string, text: string) => new RegExp(`<p role="alert" class="([^"]*)">${text.replace(/\./g, "\\.")}</p>`).exec(html)?.[1];
+
+  it("says that it is saved but not carried out, and asks the same question again", async () => {
+    const { id, item } = heldQuestion();
+    const spy = vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked);
+    expect(await answer(item.id, "keep_out")).toBe("/dashboard?decision=not_finished");
+    spy.mockRestore();
+    expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: "t-1" });
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toHaveLength(1);
+    const html = await shown("not_finished");
+    expect(alert(html, `${NOT_FINISHED} It will ask you again.`)).toContain("border-danger");
+    expect(html).not.toContain("Your answer was recorded");
+  });
+
+  it("asks again at the next scan when the question could not be asked again at once, and only once", async () => {
+    const { id, item } = heldQuestion();
+    const spies = [vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked), vi.spyOn(decisions, "reopenQuestion").mockImplementation(locked)];
+    expect(await answer(item.id, "keep_out")).toBe("/dashboard?decision=not_finished");
+    for (const spy of spies) spy.mockRestore();
+    expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: "t-1" });
+    const reopened = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id);
+    expect(reopened()).toEqual([]);
+    resumeIntegrations();
+    expect(reopened()).toHaveLength(1);
+    resumeIntegrations();
+    expect(reopened()).toHaveLength(1);
+    const html = await shown("not_finished");
+    expect(html).not.toContain("See the logs");
+  });
+
+  it("does not ask again about an answer that was carried out in another way, nor about an open question", () => {
+    const { item } = heldQuestion();
+    resumeIntegrations();
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+    answerDecisionItem(item.id, { optionId: "keep_out", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    setDecisionOutcome(item.id, "The work could not be sent back; see the project's attention list.");
+    resumeIntegrations();
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+  });
+
+  it("does not ask again about a send-back whose no is in force but whose hand-back failed: the work stays out, said once", () => {
+    const { id, item } = heldQuestion();
+    answerDecisionItem(item.id, { optionId: "send_back", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    setDecisionOutcome(item.id, "The answer was recorded, but continuing failed. See the logs.");
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, personMustAccept: true, reacceptanceRequired: true } });
+    expect(reviewWaitsAgain(getAttentionItem(item.id)!)).toBe(false);
+    const title = `The work of ${id} stays kept out: it could not be sent back`;
+    const told = () => listAttentionItems({ projectIds: [PROJECT] }).filter((notice) => notice.title === title);
+    resumeIntegrations();
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+    expect(told()).toHaveLength(1);
+    // Once, also after a person closed it.
+    resolveAttentionItem(told()[0].id, "dismissed", "u-admin");
+    resumeIntegrations();
+    expect(told()).toHaveLength(1);
+    expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", reacceptanceRequired: true });
+  });
+
+  it("says that an answer was a send-back only when it was one: another answer that found an earlier send-back in force is told as such", () => {
+    const { id, item } = heldQuestion();
+    answerDecisionItem(item.id, { optionId: "allow", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    setDecisionOutcome(item.id, "The answer was recorded, but continuing failed. See the logs.");
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, personMustAccept: true, reacceptanceRequired: true } });
+    resumeIntegrations();
+    const titles = listAttentionItems({ projectIds: [PROJECT] }).map(({ title }) => title);
+    expect(titles).not.toContain(`The work of ${id} stays kept out: it could not be sent back`);
+    const notice = listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === `The work of ${id} stays kept out: an answer about it could not be carried out`);
+    expect(notice).toHaveLength(1);
+    expect(notice[0].detail).not.toMatch(/send it back/);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+  });
+
+  it("does not ask again once the work no longer waits for that answer, and then promises nothing", async () => {
+    const { id, item } = heldQuestion();
+    const spies = [vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked), vi.spyOn(decisions, "reopenQuestion").mockImplementation(locked)];
+    await answer(item.id, "keep_out");
+    for (const spy of spies) spy.mockRestore();
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "escalated", heldTree: undefined } });
+    expect(reviewWaitsAgain(getAttentionItem(item.id)!)).toBe(false);
+    resumeIntegrations();
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+    const html = await shown("continue_failed");
+    expect(alert(html, NOT_FINISHED)).toContain("border-danger");
+    expect(html).not.toContain("It will ask you again");
+    expect(html).not.toContain("See the logs");
   });
 });
 

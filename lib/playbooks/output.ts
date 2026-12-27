@@ -1,3 +1,4 @@
+import { autoUpdateDigestLines } from "@/lib/auto-update/digest";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { detectHardStops, HARD_STOPS } from "@/lib/autonomy/policy";
 import { carriedAcceptanceDigestLines, markCarriedAcceptancesListed } from "@/lib/autonomy/skipped-questions";
@@ -105,7 +106,7 @@ export function applyPlaybookReport(playbook: Playbook, run: PlaybookRun, report
   // Computed here, so installed orchestrators report them without a change to their prompts.
   const loosened = isOrchestrator ? profileLooseningDigestLines(playbook.projectId, now) : [];
   const carried = isOrchestrator ? carriedAcceptanceDigestLines(playbook.projectId, now) : [];
-  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now), ...droppedDigestLines(playbook.projectId, now), ...carried] : [];
+  const measures = isOrchestrator ? [...supervisionDigestLines(playbook.projectId, now), ...loosened, ...teamManagerDigestLines(playbook.projectId, now), ...droppedDigestLines(playbook.projectId, now), ...carried, ...autoUpdateDigestLines(playbook.projectId, now)] : [];
 
   const attentionFindings = report.findings.filter((finding) => finding.kind === "attention");
   for (const finding of attentionFindings.slice(0, MAX_ATTENTION_ITEMS_PER_RUN)) {

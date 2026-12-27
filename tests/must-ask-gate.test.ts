@@ -956,6 +956,26 @@ describe("whose yes counts, and for what", () => {
         expect(getSessionById(work.id)!.integrationState!.carriedYes).toEqual([item.id]);
       });
 
+      // Joined (door fix and daily question 6e16c717): the door carries the yes only into a merge the app recorded as its
+      // own (`mergeMadeByApp`), not into one it counts as its step otherwise (an earlier merge of a session, a kept move).
+      it("lets the door count the carried yes only at a merge the app recorded as its own", async () => {
+        const { work } = await allowedThenMoved(ESCALATED);
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(work.id)).toBe("merged");
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        const at = git(shared(), "rev-parse", defaultBranch());
+        const ask = () => mayGoToMain({ projectId: PROJECT, commit: tip, main: at }, { mode: "real" });
+        const allowed = await ask();
+        expect(allowed.open).toEqual([]);
+        expect(allowed.reasons.join(" ")).not.toContain("Waits for the owner's yes");
+        const merged = getSessionById(work.id)!.integrationState!.mergedCommit!;
+        patchSession(work.id, { integrationState: { ...getSessionById(work.id)!.integrationState!, mergeMadeByApp: false, earlierMerges: [merged] } });
+        const refused = await ask();
+        expect(refused.allowed).toBe(false);
+        expect(refused.open.length).toBeGreaterThan(0);
+        expect(refused.reasons.join(" ")).toContain("Waits for the owner's yes: This would change how the tests are run.");
+      });
+
       it("does not carry it when work in between changed what X uses and an owner then objects", async () => {
         const { work } = await allowedThenMoved(ESCALATED);
         await integrateWith(fakeOwners({ quality: "objects" }));
