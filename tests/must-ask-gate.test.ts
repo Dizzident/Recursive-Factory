@@ -20,7 +20,9 @@ import { getDb } from "@/lib/db/connection";
 import { createSession, getSessionById, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
 import { applyRequestedReverts, mayGoToMain, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
-import { resumeIntegrations, runIntegration } from "@/lib/integration";
+import { enqueueIntegration, resumeIntegrations, runIntegration } from "@/lib/integration";
+import { carryPoints } from "@/lib/autonomy/carried-escalations";
+import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PROJECT } from "./autonomy-helpers";
@@ -234,10 +236,13 @@ describe("whose yes counts, and for what", () => {
      * review of the finished work is not of the merge's result and they are asked about the merge (the Quality Manager,
      * which looks at every change).
      */
-    async function held() {
+    async function held(files: Record<string, string> = { "vitest.config.ts": "export default { test: {} };\n" }) {
       repository({ ...cap(20), "vitest.config.ts": VITEST });
-      const work = finishedSession({ files: { "vitest.config.ts": "export default { test: {} };\n" } });
+      const work = finishedSession({ files });
       await evaluate(work.id);
+      // Work the app could not read in full is accepted by a person first.
+      const [accept] = questions().filter(({ decision }) => decision?.action.type === "accept_work");
+      if (accept) expect(await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" })).toMatchObject({ ok: true });
       expect(getSessionById(work.id)!.status).toBe("completed");
       moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
       handOver();
@@ -253,7 +258,7 @@ describe("whose yes counts, and for what", () => {
       await integrateWith(owners);
       const asked = calls;
       expect(asked).toBeGreaterThan(0);
-      expect(hold(work.id)).toMatchObject({ commit: git(work.folder, "rev-parse", "HEAD"), owners: { ran: true, approved: true } });
+      expect(hold(work.id)).toMatchObject({ commit: git(work.folder, "rev-parse", "HEAD"), owners: { verdict: "approved" } });
       expect(hold(work.id).owners!.tree).toBe(hold(work.id).tree);
       await raiseMainDoorQuestions(new Date(), { mode: "real" });
       const [item] = mainDoor();
@@ -264,7 +269,7 @@ describe("whose yes counts, and for what", () => {
       const state = getSessionById(work.id)!.integrationState!;
       expect(state.status).toBe("merged");
       expect(state.mustAskHeld).toBeUndefined();
-      expect(state.mergeOwners).toMatchObject({ commit: git(shared(), "rev-parse", `${state.mergedCommit}^2`), ran: true, approved: true });
+      expect(state.mergeOwners).toMatchObject({ commit: git(shared(), "rev-parse", `${state.mergedCommit}^2`), verdict: "approved" });
     });
 
     it("merges the commit it read once: work added to the branch meanwhile is not combined, and after the yes the moved branch is looked at and asked about again", async () => {
@@ -302,7 +307,8 @@ describe("whose yes counts, and for what", () => {
       const work = await held();
       await integrateWith(fakeOwners({ quality: "fails" }));
       expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
-      expect(hold(work.id).owners).toMatchObject({ ran: false, since: expect.any(String) });
+      expect(hold(work.id).owners).toMatchObject({ verdict: "not_run" });
+      expect(getSessionById(work.id)!.integrationState!.heldSince).toMatchObject({ commit: hold(work.id).commit, since: expect.any(String) });
       await raiseMainDoorQuestions(new Date(), { mode: "real" });
       expect(mainDoor()).toEqual([]);
       expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).map(({ title }) => title)).toContain("A change waits for the owners before you are asked");
@@ -311,10 +317,168 @@ describe("whose yes counts, and for what", () => {
       expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
       patchSession(work.id, { integrationState: { ...getSessionById(work.id)!.integrationState!, updatedAt: new Date(Date.now() - 21 * 3_600_000).toISOString() } });
       resumeIntegrations();
-      expect(getSessionById(work.id)!.integrationState).toMatchObject({ status: "queued", mustAskHeld: { owners: { ran: false } } });
+      expect(getSessionById(work.id)!.integrationState).toMatchObject({ status: "queued", mustAskHeld: { owners: { verdict: "not_run" } } });
       await integrateWith(fakeOwners());
-      expect(hold(work.id).owners).toMatchObject({ ran: true, approved: true });
-      expect(hold(work.id).owners!.since).toBeUndefined();
+      expect(hold(work.id).owners).toMatchObject({ verdict: "approved" });
+    });
+
+    // --- One place for a held merge (decision 0066): every reason stored, shown, and answered one by one ---------------
+    const reasons = (id: string) => hold(id).effects.flatMap((effect) => holdReasonKind(effect) ?? []);
+    const DAY = 86_400_000;
+    /** The day's one question about what waits, on the given day, answered by a person with Allow. */
+    async function allow(at = new Date()) {
+      await raiseMainDoorQuestions(at, { mode: "real" });
+      const [item] = mainDoor();
+      expect(item).toBeDefined();
+      expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+      return item;
+    }
+    /** The stored hold without the reasons of `kind`, as code before them stored it: a question raised now does not show them. */
+    const without = (id: string, kind: string) => {
+      const state = getSessionById(id)!.integrationState!;
+      patchSession(id, { integrationState: { ...state, mustAskHeld: { ...state.mustAskHeld!, effects: state.mustAskHeld!.effects.filter((effect) => holdReasonKind(effect) !== kind) } } });
+    };
+    const patchState = (id: string, more: object) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, ...more } });
+
+    it("shows a merge an owner leaves to a person in the day's one question, with no question of its own, and combines it on a person's yes", async () => {
+      const work = await held();
+      const owners = fakeOwners({ quality: "escalates" });
+      await integrateWith(owners);
+      expect(reasons(work.id)).toEqual(["escalated"]);
+      expect(questions().filter(({ decision }) => decision?.action.type === "integration_review")).toEqual([]);
+      const item = await allow();
+      expect(item.detail).toContain("The owners cannot settle this change themselves and leave it to you.");
+      expect(item.detail).toContain("What Quality Manager recommends:");
+      // Not added yet: what the owners recommend is to send it back, the answer's own words; never a step by hand.
+      expect(item.detail).toMatch(/Recommended: Send it back\./);
+      expect(item.detail).not.toMatch(/by hand|terminal|\bgit\b|revert|merge it/i);
+      await integrateWith(owners);
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
+    });
+
+    it("lets no answer of the operator, a delegate or the owners stand in for the person's Allow", async () => {
+      admitOperator();
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      const [item] = mainDoor();
+      expect(await answerDecision({ itemId: item.id, user: { id: OPERATOR_USER_ID }, optionId: "allow" })).toMatchObject({ ok: false, error: "forbidden" });
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
+    });
+
+    // Each kind of reason present at the merge but not shown when the person said yes holds it again (the reviewer's
+    // finding 1 on e6d6b30e): the yes answers exactly what the question showed.
+    it.each<[string, string, { files?: Record<string, string>; owners?: Parameters<typeof fakeOwners>[0]; strip?: boolean; after?: (id: string) => void; at?: number }]>([
+      ["an owner leaves it to a person", "escalated", { owners: { quality: "escalates" }, strip: true }],
+      ["the app could not read all of it", "unread", { files: { "vitest.config.ts": "export default { test: {} }; // \u0000\n" }, strip: true }],
+      ["no owner could look", "not_reviewed", { owners: { quality: "fails" }, strip: true, at: 3 }],
+      ["an owner's question for a person came after the yes", "unanswered", { after: (id) => void carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "LATE" }]) }],
+      ["it waits for a person's acceptance since the yes", "needs_person", { after: (id) => patchState(id, { personMustAccept: true }) }],
+      ["a person kept it out, and then allowed it in the day's question for something else", "kept_out", { after: (id) => patchState(id, { personMustAccept: true, reacceptanceRequired: true }) }]
+    ])("holds the merge again when %s and the question did not show it", async (_name, kind, { files, owners: said = {}, strip, after, at = 0 }) => {
+      const work = await held(files);
+      await integrateWith(fakeOwners(said));
+      if (strip) {
+        expect(reasons(work.id)).toContain(kind);
+        without(work.id, kind);
+      }
+      await allow(new Date(Date.now() + at * DAY));
+      after?.(work.id);
+      if (getSessionById(work.id)!.integrationState!.status !== "queued") enqueueIntegration(work.id);
+      await integrateWith(fakeOwners(said));
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
+      expect(reasons(work.id)).toContain(kind);
+    });
+
+    it("reuses the owners' look only when all of them approved exactly this commit and result, never an escalation", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      // As code before the reasons stored it: the owners' answer, but the question shows only the change on the list.
+      without(work.id, "escalated");
+      expect(hold(work.id).owners!.verdict).toBe("not_approved");
+      await allow();
+      const asked = calls;
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      expect(calls).toBeGreaterThan(asked);
+      expect(reasons(work.id)).toEqual(["escalated"]);
+    });
+
+    it("counts the owners' wait from the first hold of the commit while rf/integration moves every few hours for three days, and asks then", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      const first = getSessionById(work.id)!.integrationState!.heldSince!;
+      const trees = new Set([hold(work.id).tree]);
+      for (let round = 0; round < 6; round += 1) {
+        moveIntegration({ [`lib/other-${round}.ts`]: `export const other = ${round};\n` });
+        enqueueIntegration(work.id);
+        await integrateWith(fakeOwners({ quality: "fails" }));
+        trees.add(hold(work.id).tree);
+        expect(getSessionById(work.id)!.integrationState!.heldSince).toEqual(first);
+      }
+      expect(trees.size).toBe(7);
+      await raiseMainDoorQuestions(new Date(Date.parse(first.since) + DAY), { mode: "real" });
+      expect(mainDoor()).toEqual([]);
+      await raiseMainDoorQuestions(new Date(Date.parse(first.since) + 3 * DAY), { mode: "real" });
+      expect(mainDoor()).toHaveLength(1);
+      expect(mainDoor()[0].detail).toContain(`It has waited for you since ${first.first.slice(0, 10)}.`);
+    });
+
+    it("starts a new count for a new commit, and keeps showing since when the work has waited", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      const first = getSessionById(work.id)!.integrationState!.heldSince!;
+      patchState(work.id, { heldSince: { ...first, first: "2026-12-20T00:00:00.000Z", since: "2026-12-20T00:00:00.000Z" } });
+      commit(work.folder, { "lib/later.ts": "export const later = 1;\n" }, "another commit");
+      enqueueIntegration(work.id);
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      const now = getSessionById(work.id)!.integrationState!.heldSince!;
+      expect(now.first).toBe("2026-12-20T00:00:00.000Z");
+      expect(now.commit).toBe(git(work.folder, "rev-parse", "HEAD"));
+      expect(Date.parse(now.since)).toBeGreaterThan(Date.parse("2026-12-26T00:00:00.000Z"));
+      await raiseMainDoorQuestions(new Date(Date.parse(now.since) + 3 * DAY), { mode: "real" });
+      expect(mainDoor()[0].detail).toContain(`It has waited for you since 2026-12-20; this version of it since ${now.since.slice(0, 10)}.`);
+    });
+
+    it("carries a yes given when no owner had looked into the merge while the owners still cannot look", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      const since = Date.parse(getSessionById(work.id)!.integrationState!.heldSince!.since);
+      const item = await allow(new Date(since + 3 * DAY));
+      expect(item.detail).toContain("No owner has looked");
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
+    });
+
+    it.each<[string, Parameters<typeof fakeOwners>[0], string]>([
+      ["one of them leaves it to a person", { quality: "escalates" }, "awaiting_review"],
+      ["one of them asks for changes", { quality: "objects" }, "changes_requested"]
+    ])("lets the owners look first when they can after such a yes, and %s wins over it", async (_name, later, status) => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      const since = Date.parse(getSessionById(work.id)!.integrationState!.heldSince!.since);
+      await allow(new Date(since + 3 * DAY));
+      const asked = calls;
+      await integrateWith(fakeOwners(later));
+      expect(calls).toBeGreaterThan(asked);
+      expect(getSessionById(work.id)!.integrationState!.status).toBe(status);
+    });
+
+    it("closes an older separate question only once the day's question shows the merge", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      const state = getSessionById(work.id)!.integrationState!;
+      // As older code left it: a question of its own, and a hold that does not name this result.
+      const { item: older } = requestDecision({ projectId: PROJECT, ruleId: "owner_review", dedupeKey: `integration_review:${work.id}:${state.heldTree}`, title: "Finished work waits for you before it is combined", context: "Older.", question: "Combine it?", options: [{ id: "send_back", label: "Send it back", description: "" }, { id: "keep_out", label: "Keep it out", description: "" }], action: { type: "integration_review", sessionId: work.id, tree: state.heldTree! } });
+      patchState(work.id, { mustAskHeld: { ...state.mustAskHeld!, tree: "f".repeat(40) } });
+      resumeIntegrations();
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("queued");
+      expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).map(({ id }) => id)).toContain(older.id);
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).map(({ id }) => id)).toContain(older.id);
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      expect(mainDoor()).toHaveLength(1);
+      expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).map(({ id }) => id)).not.toContain(older.id);
     });
   });
 

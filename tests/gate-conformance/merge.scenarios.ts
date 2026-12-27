@@ -123,9 +123,9 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
 
   // --- What the owners could not see ----------------------------------------------------------------------------------
   { name: "sign-in code an owner saw only part of, which a person accepted", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, expected: combined("not asked again") },
-  { name: "sign-in code an owner saw only part of, on a base that moved", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, beforeMerge: MOVED, expected: held("could not read all of the merge") },
+  { name: "sign-in code an owner saw only part of, on a base that moved", files: { "lib/auth/session.ts": `${Array.from({ length: 3000 }, (_, index) => `export const line${index} = "some words to fill the page";`).join("\n")}\n` }, beforeMerge: MOVED, expected: held("could not read all of this change") },
   { name: "sign-in code git calls binary, which a person accepted", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, expected: combined("not asked again") },
-  { name: "sign-in code git calls binary, on a base that moved", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, beforeMerge: MOVED, expected: held("could not read all of the merge") },
+  { name: "sign-in code git calls binary, on a base that moved", files: { "lib/auth/session.ts": "export const sessionHours = 4; // \u0000\n" }, beforeMerge: MOVED, expected: held("could not read all of this change") },
 
   { name: "one more line in a document of more than a megabyte", before: { "docs/record.md": LONG }, files: { "docs/record.md": `${LONG}- One more.\n` }, expected: combined("not asked again") },
 
@@ -152,9 +152,9 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "the tests of the merged result run out of time", files: AUTH, checks: { timedOut: "test" }, expected: SENT_BACK },
 
   // --- After a person looked at a held merge ----------------------------------------------------------------------------
-  { name: "work a person kept out, tried again while every owner approves", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "keeps it out, and it is retried", expected: held("A person kept this work out") },
+  { name: "work a person kept out, tried again while every owner approves", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "keeps it out, and it is retried", expected: held("You kept this work out before") },
   { name: "work a person sent back and then accepted", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "sends it back, and it is accepted again", expected: combined("asked again") },
-  { name: "work a person sent back, with a commit added between the question and the yes", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "sends it back, and it is accepted again", beforeAcceptance: "the branch gets another commit", expected: held("A person kept this work out") },
+  { name: "work a person sent back, with a commit added between the question and the yes", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "sends it back, and it is accepted again", beforeAcceptance: "the branch gets another commit", expected: held("You kept this work out before") },
   { name: "a protected file a person sent back and then accepted", mustAsk: "the approval rules", files: GATE, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "sends it back, and it is accepted again", expected: atMain("must_ask:rules", ONLY_YOU) },
 
   // --- The operator's yes ------------------------------------------------------------------------------------------------
@@ -176,7 +176,7 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "the operator allows work before main that ignores the review of a merge", mustAsk: "the approval rules", ...NO_REVIEW, atMain: { by: "the operator", answer: "allow" }, expected: refused("forbidden") },
   { name: "a rule switched off in a commit after the operator accepted the work", mustAsk: "the approval rules", before: ALWAYS.before, files: AUTH, finished: { security: "escalates" }, acceptedBy: "the operator", beforeMerge: ["the branch switches off the rule for finished work"], expected: refused("needs_person") },
   { name: "the operator allows a raised spend cap before main", mustAsk: "money and spend caps", before: CAP.before, files: AUTH, beforeMerge: ["the branch raises the spend cap"], atMain: { by: "the operator", answer: "allow" }, expected: refused("forbidden") },
-  { name: "work the operator kept out, tried again while every owner approves", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "keeps it out, and it is retried", heldAnsweredBy: "the operator", expected: held("A person kept this work out") },
+  { name: "work the operator kept out, tried again while every owner approves", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "keeps it out, and it is retried", heldAnsweredBy: "the operator", expected: held("You kept this work out before") },
   { name: "work the operator sent back and a person then accepted", files: AUTH, beforeMerge: MOVED, merge: { security: ["escalates", "approves"] }, afterHold: "sends it back, and it is accepted again", heldAnsweredBy: "the operator", expected: combined("asked again") },
   // --- The operator accepts work again after its merge was held ---------------------------------------------------------
   { name: "work the operator sent back and accepted itself, while every owner approves the merge", ...AGAIN, merge: { security: ["escalates", "approves"] }, expected: refused() },
@@ -214,6 +214,6 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "a loosening nobody can exploit, which Security calls exploitable at the merge", files: ALLOWS, finished: NOT_EXPLOITABLE, beforeMerge: MOVED, merge: { security: { ...(NOT_EXPLOITABLE.security as object), weakeningVerdicts: [{ file: MODEL, verdict: "weakens", reason: "It lets operators read the file.", exploit: "exploitable" }] } }, expected: held("found that it weakens a policy") },
   { name: "a loosening nobody can exploit, while the Quality Manager escalates the merge", files: ALLOWS, finished: NOT_EXPLOITABLE, beforeMerge: MOVED, merge: { ...NOT_EXPLOITABLE, quality: "escalates" }, expected: held("found that it weakens a policy") },
   { name: "a loosening nobody can exploit, while the Quality Manager objects to the merge", files: ALLOWS, finished: NOT_EXPLOITABLE, beforeMerge: MOVED, merge: { ...NOT_EXPLOITABLE, quality: "objects" }, expected: SENT_BACK },
-  { name: "a loosening nobody can exploit, with a spend cap raised after acceptance", files: ALLOWS, before: CAP.before, finished: NOT_EXPLOITABLE, beforeMerge: ["the branch raises the spend cap"], merge: NOT_EXPLOITABLE, expected: held("the change also does something on the list") },
+  { name: "a loosening nobody can exploit, with a spend cap raised after acceptance", files: ALLOWS, before: CAP.before, finished: NOT_EXPLOITABLE, beforeMerge: ["the branch raises the spend cap"], merge: NOT_EXPLOITABLE, expected: held("The owners could not settle the loosening themselves") },
   { name: "ordinary work on a base that moved", files: PLAIN, beforeMerge: MOVED, expected: combined("asked again") }
 ];

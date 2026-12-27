@@ -1274,7 +1274,10 @@ export function ownerViewOf(decision: OwnerDecisionSummary, commit: string): Own
     ...(reason ? { reason } : {}),
     ...(decision.files?.length ? { files: decision.files.slice(0, 50) } : {}),
     ...(decision.judgedCommit === commit ? {} : { otherCommit: true as const }),
-    ...(decision.unseen?.length ? { notAllShown: true as const } : {})
+    ...(decision.unseen?.length ? { notAllShown: true as const } : {}),
+    // A protection said to get weaker, or which it could not tell: the gate's own mark, a loosening the work did not name,
+    // or a verdict on a security document other than "does not weaken".
+    ...(decision.weakens?.length || decision.unnamedLoosenings?.length || decision.weakeningVerdicts?.some(({ verdict }) => verdict !== "does_not_weaken") ? { weakens: true as const } : {})
   };
 }
 

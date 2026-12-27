@@ -32,6 +32,8 @@ import { cleanRepositoryText } from "@/lib/plan-drift";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
+import { holdReason, holdReasonKind, isHoldReason } from "@/lib/must-ask/hold-reasons";
+import { mergeYeses } from "@/lib/must-ask/spent";
 import { applyRequestedReverts, hasRequestedReverts } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
@@ -170,9 +172,9 @@ export function enqueueIntegration(sessionId: string, options: { resetAttempts?:
   const now = new Date().toISOString();
   const attempts = options.resetAttempts ? 0 : (session.integrationState?.attempts ?? 0);
   const retried = options.resetAttempts || session.integrationState?.retried;
-  const { reviewRequests, personMustAccept, reacceptanceRequired, mustAskHeld } = session.integrationState ?? {};
+  const { reviewRequests, personMustAccept, reacceptanceRequired, mustAskHeld, heldSince } = session.integrationState ?? {};
   // The hold stays: a person's yes to it counts for exactly its commit and merge result (lib/must-ask/spent.ts).
-  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}), ...(mustAskHeld ? { mustAskHeld } : {}), ...keptHolds(session.integrationState) } });
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}), ...(mustAskHeld ? { mustAskHeld } : {}), ...(heldSince ? { heldSince } : {}), ...keptHolds(session.integrationState) } });
   refreshBranchState(session.projectId);
   logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
   scheduleIntegration(session.projectId);
@@ -967,23 +969,24 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     const settle = mustAsk.length ? await settleQuestion(session, readMerge, { from: before, to: mergedCommit }) : undefined;
     // For the owners' settling of a loosening only a person's yes counts, not their own settlement (policy.md section 7).
     const mustAskFree = mustAsk.length === 0 && (await openMustAsk(session, readMerge, { from: before, to: mergedCommit, tree, commit: source }, { personOnly: true })).length === 0;
-    // The owners first, once per commit and result (decision 0066): a merge held for the owner's yes was reviewed when it
-    // was held, and is not reviewed again while the commit and the result are the same.
+    // The owners first, once per commit and result (decision 0066): a merge held for the owner's yes whose owners all
+    // approved exactly this commit and result is not reviewed again. Any other answer of theirs is asked again, so that the
+    // reasons it gives are worked out again on this merge, never taken as answered from the hold.
     const held = getSessionById(session.id)?.integrationState?.mustAskHeld;
-    const heldOwners = held?.owners?.ran && held.commit === source && held.tree === tree && held.owners.commit === source && held.owners.tree === tree ? held.owners : undefined;
-    let review: MergeReview = { verdict: "pass" };
+    const heldOwners = held?.owners?.verdict === "approved" && held.commit === source && held.tree === tree && held.owners.commit === source && held.owners.tree === tree ? held.owners : undefined;
+    let review: MergeReview;
     let ran = true;
     try {
-      if (!heldOwners) review = await reviewMergedChange({ session, settle, mustAskFree, path, before, merged: mergedCommit, tree, keptBoth, owner: deps.owner, git: plainGit });
+      review = await reviewMergedChange({ session, settle, mustAskFree, path, before, merged: mergedCommit, tree, keptBoth, owner: deps.owner, git: plainGit, ...(heldOwners ? { ownersApproved: true as const } : {}) });
     } catch (error) {
       logger.error("integration review threw", { ...context, error: serializeError(error) });
-      review = { verdict: "hold", summary: "The review of the merge could not run.", concerns: ["The review of the merge could not run."] };
+      review = { verdict: "hold", summary: "The review of the merge could not run.", concerns: ["The review of the merge could not run."], reasons: [] };
       ran = false;
     }
     // No owner could look (budget, login): what only the owner may allow waits for a later review, not for a person now.
     const decided = review.verdict === "pass" || review.verdict === "hold" ? (review.decisions ?? []) : [];
     if (review.verdict === "hold" && decided.some(({ decision }) => decision === "unavailable") && decided.every(({ decision }) => decision === "approve" || decision === "unavailable")) ran = false;
-    owners = heldOwners ?? ownersOfMerge(session, decided, { before, tree, commit: source, ran, approved: review.verdict === "pass", earlier: held });
+    owners = heldOwners ?? ownersOfMerge(session, decided, { before, tree, commit: source, verdict: !ran ? "not_run" : review.verdict === "pass" ? "approved" : "not_approved" });
     if (review.verdict === "changes") {
       restore();
       const waiting = carryEscalations(session.id, review.escalated);
@@ -998,23 +1001,29 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     const left = leftForOwner({ session, mustAsk, question: settle, owners: settlers, decisions: review.decisions ?? [], where: "Merge", merge: { tree, combined: source } });
     const leftAtMerge = left.filter((effect) => takesEffectAtMerge(effect));
     beforeMain = left.filter((effect) => !takesEffectAtMerge(effect));
-    // What needs the project's owner at the merge is asked first, unless the owners settled that part or the work is held anyway.
-    if (review.verdict === "hold" && !(leftAtMerge.length && (!ran || settle))) {
+    // A hold no yes may answer (nothing would be combined, or an owner asked for changes beside a marked reversal): a
+    // question of its own with "Send it back" and "Keep it out" only, as before. One with no reason at all, which the
+    // review never gives, is held the same way rather than shown with nothing to answer.
+    if (review.verdict === "hold" && ran && (review.noYes || !review.reasons.length)) {
       restore();
-      // Not only "protected files": what it changes on the list is named, although it is asked again (`left`).
-      const named = [...new Set(left.map(({ what }) => redactText(what)))];
-      return hold(named.length ? { ...review, summary: `${review.summary}\n\nIt also does this on the list of what you decide yourself, which is asked again whatever you answer here:\n${named.map((what) => `- ${what}`).join("\n")}` } : review);
+      return hold(review);
     }
-    if (leftAtMerge.length) {
+    // Every reason the merge is held for a person, worked out again on this very merge (decision 0066, "One place for a
+    // held merge"): what the person was shown and allowed for exactly this commit and result counts; anything else, also a
+    // reason of a kind that was answered for something else, holds it and is asked in the day's one question.
+    const reasons = review.verdict === "hold" ? [...review.reasons, ...(ran || review.reasons.some((reason) => holdReasonKind(reason) === "not_reviewed") ? [] : [holdReason("not_reviewed")])] : [];
+    const answered = reasons.length ? mergeYeses(projectId, { sessionId: session.id, commit: source, tree }) : new Set<string>();
+    const openReasons = reasons.filter(({ fingerprint }) => !answered.has(fingerprint));
+    if (leftAtMerge.length || openReasons.length) {
       restore();
-      return holdForOwner(session, tree, leftAtMerge, source, owners);
+      return holdForOwner(session, tree, [...leftAtMerge, ...openReasons], source, owners, review.verdict === "hold" && ran ? review.concerns : []);
     }
     if (review.verdict === "pass") ({ broughtInBy, acceptedCommit, workCommit } = review);
     const missing = broughtInBy ? notOnGitHub(projectId, broughtInBy, mode) : undefined;
     if (missing) {
       restore();
       const summary = `A person accepted this work, and ${broughtInBy!.slice(0, 12)} brought it into ${INTEGRATION_BRANCH} of the shared checkout, but ${missing}. Agents can write that checkout, so the work is not counted as merged.`;
-      return hold({ verdict: "hold", summary, concerns: getSessionById(session.id)?.integrationState?.reviewRequests ?? [] });
+      return hold({ verdict: "hold", summary, concerns: getSessionById(session.id)?.integrationState?.reviewRequests ?? [], reasons: [] });
     }
     // The checks run on the merge commit, whatever the review left checked out.
     if (!git(["checkout", "--quiet", "--force", "--detach", mergedCommit]).ok) {
@@ -1065,9 +1074,11 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   // A review of finished work that ended during this merge can have left something for a person, after what was approved
   // before had been relied on above. Nothing is awaited between this and the move of the branch.
   const unanswered = tree ? holdForUnanswered(session) : undefined;
-  if (tree && unanswered) {
+  const lateYes = unanswered ? mergeYeses(projectId, { sessionId: session.id, commit: source, tree }) : new Set<string>();
+  const late = unanswered?.reasons.filter(({ fingerprint }) => !lateYes.has(fingerprint)) ?? [];
+  if (tree && late.length) {
     restore();
-    return hold(unanswered);
+    return holdForOwner(session, tree, late, source, owners, unanswered!.concerns);
   }
   // The app's entry for this merge, in a commit on top of it made from stored objects only (lib/records/write.ts), so
   // the branch moves to the merge and its entry at once. Only files the app writes differ between the two.
@@ -1111,7 +1122,8 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   // app's record commit on top).
   if (mode !== "mock" && combined) writeMetadataValue(integrationHeadKey(projectId), newHead!);
   // The hold is used up: a yes to it counts once (lib/must-ask/spent.ts).
-  setState(session, { status: "merged", mergedCommit: broughtInBy ?? (combined ? mergedCommit : undefined), acceptedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined, mustAskHeld: undefined, mergeOwners: owners });
+  setState(session, { status: "merged", mergedCommit: broughtInBy ?? (combined ? mergedCommit : undefined), acceptedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined, mustAskHeld: undefined, heldSince: undefined, mergeOwners: owners });
+  withdrawReviewQuestions(projectId, session.id);
   // Where nothing was combined, the commit the push goes by stays the last one the app itself merged and checked.
   countAsMerged(session, combined ? newHead : getProjectIntegrationState(projectId).head);
   recordAutopilotEvent({
@@ -1198,7 +1210,7 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
       ],
       ruleId: "owner_review",
       link: `/projects/${projectId}/sessions/${session.id}`,
-      action: { type: "integration_review", sessionId: session.id, tree }
+      action: { type: "integration_review", sessionId: session.id, tree, noYes: true }
     });
     if (created || item.status === "open") {
       break;
@@ -1218,20 +1230,41 @@ function holdForPerson(session: Session, tree: string, review: Extract<MergeRevi
 
 /**
  * What the owners said about exactly this merge: their answers now, and, for owners not asked again, the finished-work
- * review where it was of this very commit and result. `ran` false: none could look, since the first such try of this
- * commit and result (`earlier`).
+ * review where it was of this very commit and result. `verdict` is decided by the caller from the review, never from words.
  */
-function ownersOfMerge(session: Session, decisions: readonly OwnerDecisionSummary[], at: { before: string; tree: string; commit: string; ran: boolean; approved: boolean; earlier?: IntegrationState["mustAskHeld"] }): MergeOwners {
+function ownersOfMerge(session: Session, decisions: readonly OwnerDecisionSummary[], at: { before: string; tree: string; commit: string; verdict: MergeOwners["verdict"] }): MergeOwners {
   const record = getSessionById(session.id)?.reviewRecord;
   const exact = record && record.commit === at.commit && record.tree === at.tree && record.from === at.before && !record.recheck ? record : undefined;
   const asked = new Set(decisions.map(({ ownerName }) => ownerName));
   // The merge's own review (askOwners, lib/integration-review.ts) showed them exactly this merge and names no commit judged:
   // its answers are of this commit and result. One that names another commit stays marked as such.
   const views = [...decisions.map((decision) => ownerViewOf(decision.judgedCommit === undefined ? { ...decision, judgedCommit: at.commit } : decision, at.commit)), ...(exact?.ownerViews ?? []).filter(({ ownerName }) => !asked.has(ownerName))];
-  const approved = at.approved && views.length > 0 && views.every(({ decision }) => decision === "approve") && (decisions.length > 0 || Boolean(exact?.ownersApproved));
-  const before = at.earlier?.owners;
-  const since = at.ran ? undefined : before && !before.ran && before.commit === at.commit && before.tree === at.tree && before.since ? before.since : new Date().toISOString();
-  return { commit: at.commit, tree: at.tree, ran: at.ran, ...(since ? { since } : {}), approved, views };
+  // "approved" only where every view approves and somebody looked: from this review, or the exact finished-work review.
+  const approved = at.verdict === "approved" && views.length > 0 && views.every(({ decision }) => decision === "approve") && (decisions.length > 0 || Boolean(exact?.ownersApproved));
+  return { commit: at.commit, tree: at.tree, verdict: at.verdict === "approved" && !approved ? "not_approved" : at.verdict, views };
+}
+
+/**
+ * Held merges whose open question is of the separate kind of older code (decision 0066, "One place for a held merge"):
+ * queued once, so that the merge is reviewed again and held in the new form, with every reason, for the day's question.
+ * The old question stays open until that question shows the merge. A hold of the kind no yes answers is left as it is.
+ */
+function requeueOldHolds(projectId: string): void {
+  for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
+    const action = item.decision?.action;
+    if (action?.type !== "integration_review" || action.noYes) continue;
+    const session = getSessionById(action.sessionId);
+    const state = session?.integrationState;
+    if (session?.status === "completed" && state?.status === "awaiting_review" && state.heldTree === action.tree && state.mustAskHeld?.tree !== state.heldTree) enqueueIntegration(session.id);
+  }
+}
+
+/** Open questions of the separate kind about this session's merge: no longer the ones to answer. */
+function withdrawReviewQuestions(projectId: string, sessionId: string): void {
+  for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
+    const action = item.decision?.action;
+    if (action?.type === "integration_review" && action.sessionId === sessionId) withdrawDecision(projectId, item.decision!.dedupeKey);
+  }
 }
 
 /** How long a merge held for the owner's yes, whose owners could not look at it, waits before they are asked again. */
@@ -1242,7 +1275,7 @@ function retryUnreviewedHolds(projectId: string, now = Date.now()): void {
   for (const session of listSessionsForProject(projectId)) {
     const state = session.integrationState;
     const held = state?.mustAskHeld;
-    if (session.status === "completed" && state?.status === "awaiting_review" && held && state.heldTree === held.tree && held.owners && !held.owners.ran && now - Date.parse(state.updatedAt) >= OWNERS_RETRY_MS) enqueueIntegration(session.id);
+    if (session.status === "completed" && state?.status === "awaiting_review" && held && state.heldTree === held.tree && held.owners?.verdict === "not_run" && now - Date.parse(state.updatedAt) >= OWNERS_RETRY_MS) enqueueIntegration(session.id);
   }
 }
 
@@ -1252,16 +1285,18 @@ function retryUnreviewedHolds(projectId: string, now = Date.now()): void {
  * in the day's one question about work that waits (raiseMainDoorQuestions, lib/must-ask/main-door.ts, decision 0062), and
  * when that day's question was answered already, in the next day's. After a yes it is queued and checked again.
  */
-function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[], commit: string, owners: MergeOwners | undefined): IntegrationOutcome {
+function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[], commit: string, owners: MergeOwners | undefined, concerns: readonly string[] = []): IntegrationOutcome {
   const projectId = session.projectId;
   const said = describeMustAsk(mustAsk);
-  setState(session, { status: "awaiting_review", heldTree: tree, mustAskHeld: { tree, effects: mustAsk, commit, ...(owners ? { owners } : {}) }, message: "Waits for the owner's yes in the day's question.", reviewRequests: mustAsk.map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...heldAgain(getSessionById(session.id)?.integrationState), ...NO_HANDBACK_INFO });
+  // The owners' two days count from the first hold of this commit, whatever the merge result does; a new commit starts a
+  // new count, and when the work was first held at all is kept and shown (decision 0066).
+  const before = getSessionById(session.id)?.integrationState?.heldSince;
+  const now = new Date().toISOString();
+  const heldSince = { first: before?.first ?? now, commit, since: before?.commit === commit ? before.since : now };
+  setState(session, { status: "awaiting_review", heldTree: tree, heldSince, mustAskHeld: { tree, effects: mustAsk, commit, ...(owners ? { owners } : {}) }, message: "Waits for the owner's yes in the day's question.", reviewRequests: [...mustAsk.filter((effect) => !isHoldReason(effect)).map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...concerns], ...heldAgain(getSessionById(session.id)?.integrationState), ...NO_HANDBACK_INFO });
   refreshBranchState(projectId);
-  // A question of its own, from older code, about another merge result of this work, is no longer the one to answer.
-  for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
-    const action = item.decision?.action;
-    if (action?.type === "integration_review" && action.sessionId === session.id && action.tree !== tree) withdrawDecision(projectId, item.decision!.dedupeKey);
-  }
+  // A question of its own, from older code, stays open until the day's question shows this merge (raiseFor,
+  // lib/must-ask/main-door.ts), so that nothing drops out between them.
   logger.info("integration waits for the owner", { projectId, sessionId: session.id, effects: mustAsk.map(({ key: effect }) => effect) });
   recordAutopilotEvent({ projectId, ruleId: mustAskRule(mustAsk), kind: "blocked", summary: `Did not combine ${session.id} into ${INTEGRATION_BRANCH}`, outcome: said, refs: { sessionId: session.id } });
   return { sessionId: session.id, result: "held" };
@@ -1553,6 +1588,7 @@ export function resumeIntegrations(): string[] {
   const resumed: string[] = [];
   for (const project of listAllProjects()) {
     retryUnreviewedHolds(project.id);
+    requeueOldHolds(project.id);
     if ((queuedSessions(project.id).length || hasRequestedReverts(project.id)) && scheduleIntegration(project.id)) {
       resumed.push(project.id);
     }

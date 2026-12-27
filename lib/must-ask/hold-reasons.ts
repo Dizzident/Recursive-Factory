@@ -1,0 +1,74 @@
+/**
+ * Every reason a merge is held for a person, besides what on the must-ask list it would make take effect (decision 0066,
+ * "One place for a held merge"). Each is stored with the hold as an effect of its own, so that the day's one question
+ * shows it in the app's own words and a person's yes there answers exactly the reasons it showed, for exactly the commit
+ * and result the hold names (`mergeYeses`, lib/must-ask/spent.ts). At the merge they are worked out again; one that was
+ * not shown and answered holds the merge again.
+ */
+import { createHash } from "node:crypto";
+
+import { redactText } from "@/lib/playbooks/text";
+
+import type { MustAskEffect } from "./effects";
+
+export const HOLD_KEY = "held:";
+
+export type HoldReasonKind = "escalated" | "unread" | "unanswered" | "needs_person" | "kept_out" | "not_reviewed";
+
+/** The app's own sentence for each reason, for a person who does not program. */
+const WHAT: Record<HoldReasonKind, string> = {
+  escalated: "The owners cannot settle this change themselves and leave it to you.",
+  unread: "The app could not read all of this change, so nobody could check all of it.",
+  unanswered: "The owners left questions about this work for you, and they have not been answered yet.",
+  needs_person: "This work needs your own yes, and you have not given it for this version.",
+  kept_out: "You kept this work out before, or it could not be given back to an agent. If you allow it now, it is added.",
+  not_reviewed: "No owner could look at this change."
+};
+
+/** The sentence when the reason names one owner. */
+const WHAT_OF: Partial<Record<HoldReasonKind, (about: string) => string>> = {
+  not_reviewed: (about) => `${about} could not look at this change.`
+};
+
+/** What could go wrong, per reason. */
+export const HOLD_RISKS: Record<HoldReasonKind, string> = {
+  escalated: "If the owners' concern is right, the change could do something you did not want.",
+  unread: "The app cannot tell what the part it could not read does.",
+  unanswered: "If what the owners asked about is a real problem, it goes in without an answer.",
+  needs_person: "If this is wrong, work you did not accept goes in.",
+  kept_out: "If you still do not want it, it goes in anyway.",
+  not_reviewed: "Nobody but the agent that wrote it has looked at it."
+};
+
+/**
+ * One reason as an effect. `about` tells reasons of one kind apart (an owner's name, the questions left), and `salt` is
+ * what makes another reason of the same kind a new one (the files that could not be read, the questions' ids).
+ */
+export function holdReason(kind: HoldReasonKind, options: { about?: string; detail?: string; salt?: readonly string[] } = {}): MustAskEffect {
+  const key = `${HOLD_KEY}${kind}${options.about ? `:${options.about}` : ""}`;
+  return {
+    item: "rules",
+    key,
+    what: options.about && WHAT_OF[kind] ? WHAT_OF[kind]!(options.about) : WHAT[kind],
+    // Redacted when stored: it is shown to a person and kept with the hold.
+    ...(options.detail ? { detail: redactText(options.detail).slice(0, HOLD_DETAIL_CHARS) } : {}),
+    fingerprint: createHash("sha256").update(JSON.stringify([key, ...[...(options.salt ?? [])].sort()])).digest("hex").slice(0, 32)
+  };
+}
+
+/** At most this many characters of a reason's detail, and of each line in it. */
+export const HOLD_DETAIL_CHARS = 4000;
+const LINE_CHARS = 300;
+
+/** Lines for a reason's detail: each cut short on its own, so that a long one cannot push out the ones after it. */
+export function detailLines(lines: readonly string[]): string {
+  return lines.map((line) => (line.length > LINE_CHARS ? `${line.slice(0, LINE_CHARS - 1).trimEnd()}\u2026` : line)).join("\n");
+}
+
+export const isHoldReason = (effect: Pick<MustAskEffect, "key">): boolean => (effect.key ?? "").startsWith(HOLD_KEY);
+
+export function holdReasonKind(effect: Pick<MustAskEffect, "key">): HoldReasonKind | undefined {
+  if (!isHoldReason(effect)) return undefined;
+  const kind = effect.key.slice(HOLD_KEY.length).split(":")[0] as HoldReasonKind;
+  return kind in WHAT ? kind : undefined;
+}

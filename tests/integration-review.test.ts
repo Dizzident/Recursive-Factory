@@ -1,4 +1,6 @@
 import { execFileSync } from "node:child_process";
+import { raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
+import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -26,7 +28,7 @@ import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
-import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
+import { answerIntegrationReview, enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
 import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
@@ -63,6 +65,7 @@ import {
   listAttentionItems,
   listAutopilotAudit,
   listPlaybooks,
+  listSessionsForProject,
   patchSession,
   recordAgentTurn,
   runDataUpgrades,
@@ -193,6 +196,29 @@ const ownerIds = () => listPlaybooks({ projectIds: [PROJECT] }).map((playbook) =
 const tip = () => git(shared(), "rev-parse", "rf/integration");
 const state = (id: string) => getSessionById(id)!.integrationState!;
 const openReviews = () => listAttentionItems({ status: "open" }).filter((item) => item.decision?.action.type === "integration_review");
+/**
+ * The reasons a merge is held for a person, as stored with the hold for the day's one question (decision 0066, "One place
+ * for a held merge"), which replaced the separate question about a held merge.
+ */
+/** The day's one question about work that waits (decision 0066), with main read from the shared checkout as GitHub would say. */
+async function dayQuestions(now = new Date()) {
+  setGitHubMainForTests(() => ({ ok: true, value: git(shared(), "rev-parse", `refs/remotes/origin/${defaultBranch()}`) }));
+  try {
+    await raiseMainDoorQuestions(now, { mode: "real" });
+  } finally {
+    setGitHubMainForTests(undefined);
+  }
+  return listAttentionItems({ status: "open" }).filter(({ decision }) => decision?.action.type === "record_only" && decision.action.topic === "main_door");
+}
+
+/** A held merge answered as the day's one question hands it on (answerMainDoor, lib/must-ask/main-door.ts). */
+function answerHeld(optionId: string, id?: string): Promise<string> {
+  const session = id ? getSessionById(id)! : listSessionsForProject(PROJECT).find(({ integrationState }) => integrationState?.status === "awaiting_review" && integrationState.heldTree)!;
+  return answerIntegrationReview(session.id, session.integrationState!.heldTree!, optionId);
+}
+/** What the stored reasons of a held merge say: the app's sentence and the owners' words of each. */
+const heldText = (id: string) => (getSessionById(id)?.integrationState?.mustAskHeld?.effects ?? []).map(({ what, detail }) => `${what}\n${detail ?? ""}`).join("\n");
+const reasonsOf = (id: string) => (getSessionById(id)?.integrationState?.mustAskHeld?.effects ?? []).flatMap((effect) => holdReasonKind(effect) ?? []);
 
 type Verdict = Record<string, unknown> | (() => never);
 const APPROVE = { decision: "approve", summary: "Fine.", unnamedLoosenings: [] };
@@ -382,9 +408,11 @@ describe("whose acceptance counts at the merge", () => {
     it.each<[string, object]>([
       ["did not call its question ordinary, also in a question of older code", { calledOrdinary: undefined }],
       ["said it needs a person", { needsPerson: true }]
-    ])("holds the work for a person, without asking anybody, where the owner %s", async (_name, more) => {
-      await operatorAnswered((commit) => [owned(commit, more)]);
-      expect(await merge(APPROVE)).toEqual({ result: "held", asked: 0 });
+    // Changed on 2026-12-27 (decision 0066, "The owners first"): the owners look before the person is asked, also here.
+    ])("holds the work for a person, after the owners looked, where the owner %s", async (_name, more) => {
+      const id = await operatorAnswered((commit) => [owned(commit, more)]);
+      expect(await merge(APPROVE)).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toEqual(["unanswered", "needs_person"]);
     });
 
     it("never stands in for a point that needs a person, whatever else the point says", async () => {
@@ -438,7 +466,9 @@ describe("whose acceptance counts at the merge", () => {
     ])("lifts no hold of work the operator accepted: %s", async (_name, by, option, commit) => {
       const { id } = await accepted(OPERATOR, PLAIN, {}, HELD);
       answered(id, commit ?? recordFor("rf/session-a").commit, by, option, { at: later() });
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      // The owners look first since decision 0066; what holds it is that it needs a person's yes.
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toEqual(["needs_person"]);
     });
 
     it.each(["accept", "stop", "keep_going"])("takes nothing from a person's yes: the operator's %s", async (option) => {
@@ -452,7 +482,9 @@ describe("whose acceptance counts at the merge", () => {
       patchSession(id, { integrationState: { ...state(id), personMustAccept: true } });
       const item = answered(id, recordFor("rf/session-a").commit, "u-admin", option, { at: later() });
       setDecisionOutcome(item.id, "The session is no longer executing; nothing to do.");
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      // The owners look first since decision 0066; what holds it is that it needs a person's yes.
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toEqual(["needs_person"]);
     });
 
     it("is not looked for when the app itself completed the session after an earlier yes", async () => {
@@ -472,8 +504,9 @@ describe("whose acceptance counts at the merge", () => {
       git(shared(), "add", "-A");
       git(shared(), "commit", "-q", "-m", "after the yes");
       git(shared(), "checkout", "-q", defaultBranch());
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
-      expect(openReviews()[0].detail).toContain("no person accepted the commit that would be combined");
+      // The owners look first since decision 0066; what holds it is that it needs a person's yes.
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toEqual(["needs_person"]);
       expect(getSessionById(id)!.status).toBe("completed");
     });
   });
@@ -552,14 +585,16 @@ describe("whose acceptance counts at the merge", () => {
       const { id, outcome } = await accepted(OPERATOR, PLAIN, more);
       expect(outcome).toContain("needs a person");
       expect(getSessionById(id)!.carriedEscalations).toMatchObject([{ needsPerson: true, text: expect.stringContaining(text) }]);
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
-      expect(openReviews()[0].detail).toContain(text);
+      // The owners look first since decision 0066; the unanswered point is a reason of the hold, with its words in the details.
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toContain("unanswered");
+      expect(state(id).mustAskHeld!.effects.find(({ key }) => key === "held:unanswered")!.detail).toContain(text);
     });
 
     it.each(cases)("%s holds the merge when older code stored the operator's yes as a person's", async (_name, more) => {
-      acceptedBefore(OPERATOR, PLAIN, more);
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
-      expect(openReviews()[0].detail).toContain("needs a person");
+      const { id } = acceptedBefore(OPERATOR, PLAIN, more);
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toContain("needs_person");
     });
 
     it.each(cases)("%s is settled by a person's yes", async (_name, more) => {
@@ -623,7 +658,9 @@ describe("whose acceptance counts at the merge", () => {
     it("keeps what only a new yes of a person lifts", async () => {
       const { id } = await accepted(OPERATOR, PLAIN, {}, { integrationState: { ...HELD.integrationState, reacceptanceRequired: true } });
       expect(state(id).reacceptanceRequired).toBe(true);
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      // The owners look first since decision 0066; only a person's yes to a question that says it was kept out lifts it.
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toContain("kept_out");
     });
 
     it("is not combined because someone completed the session on its page", async () => {
@@ -631,22 +668,27 @@ describe("whose acceptance counts at the merge", () => {
       branchWith("rf/session-a", PLAIN);
       const id = queue("rf/session-a");
       patchSession(id, { integrationState: { ...state(id), personMustAccept: true } });
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toEqual(["needs_person"]);
     });
 
     it("still waits for a person after the operator's yes", async () => {
-      await accepted(OPERATOR, PLAIN, {}, HELD);
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
-      expect(openReviews()[0].detail).toContain("held or sent back before");
+      const { id } = await accepted(OPERATOR, PLAIN, {}, HELD);
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(reasonsOf(id)).toEqual(["needs_person"]);
     });
 
+    // Changed on 2026-12-27 (decision 0066, "One place for a held merge"): no question of its own; the day's one question
+    // shows each reason, and never asks for a merge by hand.
     it("gives a reason that agrees with the question when it changes a protected file, and never asks for a merge by hand", async () => {
-      await accepted(OPERATOR, GUARDED, {}, HELD);
-      expect(await merge()).toEqual({ result: "held", asked: 0 });
-      const [item] = openReviews();
-      expect(item.detail).toContain("no person accepted the commit that would be combined, so it waits for a person.");
-      expect(`${item.detail}\n${item.decision!.options.map(({ label, description }) => `${label} ${description}`).join("\n")}`).not.toMatch(/by hand|merged_by_hand|terminal|revert/i);
-      expect(item.decision!.options.map(({ id }) => id)).toEqual(["send_back", "keep_out"]);
+      const { id } = await accepted(OPERATOR, GUARDED, {}, HELD);
+      expect(await merge()).toMatchObject({ result: "held" });
+      expect(openReviews()).toEqual([]);
+      expect(reasonsOf(id)).toEqual(["needs_person"]);
+      const effects = state(id).mustAskHeld!.effects;
+      // The protected file itself waits before main, where the day's question asks about it again.
+      expect(effects.map(({ key }) => key)).toEqual(["held:needs_person"]);
+      expect(effects.map(({ what }) => what).join("\n")).not.toMatch(/by hand|merged_by_hand|terminal|revert/i);
     });
 
     it("leaves the recorded position of rf/integration alone when work that was never held had nothing to combine", async () => {
@@ -1316,28 +1358,31 @@ describe("the review of a merge, with real git", () => {
     expect(openReviews()).toEqual([]);
   });
 
-  describe("what the question about held work promises", () => {
-    const heldQuestion = async (files: Record<string, string>, prepare: (id: string) => void = () => undefined) => {
+  // Changed on 2026-12-27 (decision 0066, "One place for a held merge"): a held merge has no question of its own any more.
+  // Every reason it is held is stored with the hold for the day's one question, in the app's own plain words.
+  describe("what a held merge tells the person", () => {
+    const heldFor = async (files: Record<string, string>, prepare: (id: string) => void = () => undefined) => {
       setupRepo();
       branchWith("rf/session-a", files);
       const id = queue("rf/session-a");
       prepare(id);
       expect(await run({ runner: checks().runner, owner: { oneShot: owners(ESCALATE).oneShot } })).toMatchObject([{ result: "held" }]);
-      const [item] = openReviews();
-      return { text: item.detail, options: item.decision!.options.map((option) => option.description) };
+      expect(openReviews()).toEqual([]);
+      return { id, effects: state(id).mustAskHeld!.effects };
     };
-    const ways: Array<[string, (id: string) => void]> = [
-      ["its owners were asked", () => undefined],
-      ["nobody answered what its owners asked", (id) => void carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS" }])],
-      ["a person kept it out before", (id) => void patchSession(id, { integrationState: { ...state(id), personMustAccept: true, reacceptanceRequired: true } })]
+    const ways: Array<[string, (id: string) => void, string[]]> = [
+      ["its owners were asked", () => undefined, ["escalated"]],
+      ["nobody answered what its owners asked", (id) => void carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "WAITS" }]), ["unanswered", "escalated"]],
+      ["a person kept it out before", (id) => void patchSession(id, { integrationState: { ...state(id), personMustAccept: true, reacceptanceRequired: true } }), ["kept_out", "needs_person", "escalated"]]
     ];
     const NO_HAND_STEP = /by hand|terminal|\bgit\b|revert|compare|rf\/integration/i;
 
-    it.each(ways.flatMap(([name, prepare]) => [[`${name}, with a protected file`, prepare, PROTECTED], [`${name}, with other work`, prepare, AUTH]] as const))("says in plain words what each answer leads to, with no step by hand, after %s (decision 0066)", async (_name, prepare, file) => {
-      const { text, options } = await heldQuestion({ [file]: "export const t = 2;\n" }, prepare);
-      expect(text).toContain("If you send it back, an agent works on the points above, and the finished work needs a yes again before anything of it is combined.");
-      expect(text).not.toMatch(NO_HAND_STEP);
-      expect(options).toEqual(["An agent works on the points above. The finished work needs a yes again before it is combined.", "Nothing of this work is combined. It needs a yes again before it can be."]);
+    it.each(ways.flatMap(([name, prepare, kinds]) => [[`${name}, with a protected file`, prepare, kinds, PROTECTED], [`${name}, with other work`, prepare, kinds, AUTH]] as const))("is held for the day's one question, each reason in plain words with no step by hand, after %s (decision 0066)", async (_name, prepare, kinds, file) => {
+      const { id, effects } = await heldFor({ [file]: "export const t = 2;\n" }, prepare);
+      expect(reasonsOf(id)).toEqual(expect.arrayContaining([...kinds]));
+      for (const { what } of effects) expect(what).not.toMatch(NO_HAND_STEP);
+      // What the agent is told if the person sends it back.
+      expect(state(id).reviewRequests?.length).toBeGreaterThan(0);
     });
 
     it("says what came up during the merge", async () => {
@@ -1347,8 +1392,10 @@ describe("the review of a merge, with real git", () => {
       const { runner } = checks();
       const during: typeof runner = async (input) => (carryPoints(id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "LATE" }]), runner(input));
       expect(await run({ runner: during, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "held" }]);
-      expect(openReviews()[0].detail).toContain("LATE");
-      expect(openReviews()[0].detail).not.toMatch(NO_HAND_STEP);
+      expect(reasonsOf(id)).toEqual(["unanswered"]);
+      const late = state(id).mustAskHeld!.effects.find(({ key }) => key === "held:unanswered")!;
+      expect(late.detail).toContain("LATE");
+      expect(late.what).not.toMatch(NO_HAND_STEP);
     });
   });
 
@@ -1397,11 +1444,12 @@ describe("the review of a merge, with real git", () => {
     expect(agentStart).not.toHaveBeenCalled();
   });
 
+  // Changed on 2026-12-27 (decision 0066): held for the day's one question with its reason, not in a question of its own.
   it.each([
-    ["an owner that escalates", ESCALATE],
-    ["a review that throws", (): never => { throw new Error("boom"); }],
-    ["an unusable verdict", { decision: "maybe" }]
-  ])("holds the work for %s, asks once, and still combines the others", async (_name, verdict) => {
+    ["an owner that escalates", ESCALATE, "escalated"],
+    ["a review that throws", (): never => { throw new Error("boom"); }, "not_reviewed"],
+    ["an unusable verdict", { decision: "maybe" }, "not_reviewed"]
+  ])("holds the work for %s, with its reason, and still combines the others", async (_name, verdict, kind) => {
     setupRepo();
     branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
     branchWith("rf/session-b", { "b.txt": "b\n" });
@@ -1412,7 +1460,8 @@ describe("the review of a merge, with real git", () => {
     const deps = { runner: checks().runner, owner: { oneShot: fake.oneShot }, push: push as never };
     expect((await run(deps)).map((outcome) => outcome.result)).toEqual(["held", "merged"]);
     expect(await run(deps)).toEqual([]);
-    expect(openReviews()).toHaveLength(1);
+    expect(openReviews()).toEqual([]);
+    expect(reasonsOf(a)).toEqual([kind]);
     expect(state(a).status).toBe("awaiting_review");
     expect(state(b).status).toBe("merged");
     expect(git(shared(), "ls-tree", "--name-only", "rf/integration")).toContain("b.txt");
@@ -1502,15 +1551,16 @@ describe("the review of a merge, with real git", () => {
     const id = queue("rf/session-a");
     const deps = { runner: checks().runner, owner: { oneShot: owners(ESCALATE).oneShot } };
     await run(deps);
-    await answerDecision({ itemId: openReviews()[0].id, user: { id: "u-admin", role: "admin" }, optionId: "keep_out" });
+    await answerHeld("keep_out");
     expect(state(id).status).toBe("escalated");
     enqueueIntegration(id, { resetAttempts: true });
     await run(deps);
     expect(state(id).status).toBe("awaiting_review");
-    expect(openReviews()).toHaveLength(1);
+    expect(reasonsOf(id)).toEqual(expect.arrayContaining(["kept_out", "escalated"]));
   });
 
-  it("has the session header find the question about a held merge, in every round", async () => {
+  // Changed on 2026-12-27 (decision 0066): the question about a held merge is the day's one question that shows it.
+  it("has the session header find the day's question about a held merge, in every round", async () => {
     setupRepo();
     branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
     const id = queue("rf/session-a");
@@ -1521,15 +1571,19 @@ describe("the review of a merge, with real git", () => {
     });
     const header = () => sessionStepSentence(getSessionById(id)!);
     const waiting = "Integrate: waiting for an answer. The question is on the Dashboard.";
+    const [first] = await dayQuestions();
     expect(header()).toBe(waiting);
 
-    await answerDecision({ itemId: openReviews()[0].id, user: { id: "u-admin", role: "admin" }, optionId: "keep_out" });
+    await answerHeld("keep_out");
     enqueueIntegration(id, { resetAttempts: true });
     await run(deps);
-    // The same result held again: a second question, beside the answered first one.
+    // The same work held again, now also because it was kept out: the next day's question shows it.
+    withdrawDecision(PROJECT, first.decision!.dedupeKey);
+    const [second] = await dayQuestions(new Date(Date.now() + 86_400_000));
+    expect(second.id).not.toBe(first.id);
     expect(header()).toBe(waiting);
 
-    withdrawDecision(PROJECT, openReviews()[0].decision!.dedupeKey);
+    withdrawDecision(PROJECT, second.decision!.dedupeKey);
     expect(header()).toBe("Integrate: the question is closed; the workflow has not moved on yet.");
   });
 
@@ -1548,12 +1602,14 @@ describe("the review of a merge, with real git", () => {
     };
     return { id, main, first, again };
   }
-  const answer = (optionId: string) => answerDecision({ itemId: openReviews()[0].id, user: { id: "u-admin", role: "admin" }, optionId });
-  const expectStillHeld = (id: string, main: string) => {
+  // Since decision 0066 a held merge is answered in the day's one question, which hands the answer to the integration
+  // worker as here; "keep_out" stands for the answer of a question of older code.
+  const answer = (optionId: string) => answerHeld(optionId);
+  const expectStillHeld = (id: string, main: string, kind = "kept_out") => {
     expect(state(id).status).toBe("awaiting_review");
     expect(tip()).toBe(main);
-    expect(openReviews()).toHaveLength(1);
-    expect(openReviews()[0].decision!.options.map((option) => option.id)).toEqual(["send_back", "keep_out"]);
+    expect(openReviews()).toEqual([]);
+    expect(reasonsOf(id)).toContain(kind);
   };
   const unreachable = () => agentStart.mockResolvedValueOnce({ ok: false, reason: "no agent" } as never);
 
@@ -1578,6 +1634,7 @@ describe("the review of a merge, with real git", () => {
     expect(await again()).toMatchObject([{ result: "held" }]);
     expectStillHeld(id, main);
     expect(state(id).reviewRequests).toEqual(["Security: A person should look.", "Security recommends: Look."]);
+    expect(reasonsOf(id)).toEqual(["kept_out", "needs_person"]);
   });
 
   it("does not combine work on a retry after requested changes could not reach the agent", async () => {
@@ -1605,11 +1662,13 @@ describe("the review of a merge, with real git", () => {
         enqueueIntegration(id);
         expect(await run({ runner: checks().runner, owner: { oneShot: owners().oneShot } })).toMatchObject([{ result: "held" }]);
       }
+      // Shown in the day's question under the reason that it was kept out, every request whole.
+      const kept = state(id).mustAskHeld!.effects.find(({ key }) => key === "held:kept_out")!;
       for (const reason of reasons) {
         expect(item.detail).toContain(reason);
-        expect(openReviews()[0].detail).toContain(reason);
+        expect(kept.detail).toContain(reason);
       }
-      expect(openReviews()[0].detail).not.toContain("omitted");
+      expect(kept.detail).not.toContain("omitted");
     }
   });
 
@@ -1625,8 +1684,9 @@ describe("the review of a merge, with real git", () => {
     const deps = { runner: checks().runner, owner: { oneShot: owners().oneShot } };
     expect(await run(deps)).toMatchObject([{ result: "held" }]);
     // A person reads the question without the note to the agent.
-    expect(openReviews()[0].detail).toContain("LONG-CONCERN");
-    expect(openReviews()[0].detail).not.toContain("Do not answer it yourself");
+    const unanswered = state(id).mustAskHeld!.effects.find(({ key }) => key === "held:unanswered")!;
+    expect(unanswered.detail).toContain("LONG-CONCERN");
+    expect(unanswered.detail).not.toContain("Do not answer it yourself");
     await answer("keep_out");
     enqueueIntegration(id, { resetAttempts: true });
     expect(await run(deps)).toMatchObject([{ result: "held" }]);
@@ -1673,7 +1733,7 @@ describe("the review of a merge, with real git", () => {
       expect(tip()).toBe(main);
       expect(state(id).status).toBe("awaiting_review");
     }
-    const answer = (optionId: string) => answerDecision({ itemId: openReviews()[0].id, user: { id: "u-admin", role: "admin" }, optionId });
+    const answer = (optionId: string) => answerHeld(optionId);
 
     it.each(["send_back", "keep_out"])("asks the owners about the exact merge again after \"%s\"", async (option) => {
       const { id, main } = await held({ [AUTH]: "export const a = 2;\n" }, ESCALATE);
@@ -1730,14 +1790,14 @@ describe("the review of a merge, with real git", () => {
     }
     const plain = { [AUTH]: "export const a = 2;\n" };
 
-    it.each<[string, Record<string, string>, Verdicts, string[]]>([
-      ["it asks for changes and content cannot be read", { [AUTH]: "export const a = 2; // \u0000\n" }, { quality: qualityChanges }, ["QUALITY-FINDING", "could not read all"]]
-    ])("holds the merge for a person when %s", async (_name, files, verdicts, concerns) => {
-      const { id, outcome } = await review(files, verdicts);
-      expect(outcome).toMatchObject([{ result: "held" }]);
-      expect(agentStart).not.toHaveBeenCalled();
-      expect(state(id).status).toBe("awaiting_review");
-      for (const concern of concerns) expect(state(id).reviewRequests!.join("\n")).toContain(concern);
+    // Changed on 2026-12-27 (decision 0066, "One place for a held merge"): a request for changes goes back to the agent
+    // first, also when content cannot be read; a yes in the day's question never answers it. The part that cannot be read
+    // is found again when the changed work is merged.
+    it("sends the work back when it asks for changes, also when content cannot be read", async () => {
+      const { id, outcome } = await review({ [AUTH]: "export const a = 2; // \u0000\n" }, { quality: qualityChanges });
+      expect(outcome).toMatchObject([{ result: "changes_requested" }]);
+      expect(agentStart.mock.calls[0][0].message).toContain("QUALITY-FINDING");
+      expect(state(id).mustAskHeld).toBeUndefined();
     });
 
     it.each<[string, Record<string, string>, Verdicts, string, string]>([
@@ -1769,17 +1829,19 @@ describe("the review of a merge, with real git", () => {
     });
   });
 
+  // Changed on 2026-12-27 (decision 0066): answered in the day's one question, which shows the held merge.
   it("sends held work back on a person's answer, ignores a stale one and refuses an outsider", async () => {
     setupRepo();
     branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
     const id = queue("rf/session-a");
     await run({ runner: checks().runner, owner: { oneShot: owners(ESCALATE).oneShot } });
-    const [item] = openReviews();
-    expect(await answerDecision({ itemId: item.id, user: inviteUser("outsider@t.invalid", "standard"), optionId: "send_back" })).toEqual({ ok: false, error: "forbidden" });
+    const [item] = await dayQuestions();
+    const back = item.decision!.options.find(({ label }) => label === "Send it back")!;
+    expect(await answerDecision({ itemId: item.id, user: inviteUser("outsider@t.invalid", "standard"), optionId: back.id })).toEqual({ ok: false, error: "forbidden" });
     expect(state(id).status).toBe("awaiting_review");
-    const stale = { ...item, decision: { ...item.decision!, action: { type: "integration_review" as const, sessionId: id, tree: "b".repeat(40) } } };
-    expect(await runDecisionContinuation(stale, item.decision!.options[0], undefined, { id: "u-admin", role: "admin" })).toContain("nothing to do");
-    await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId: "send_back" });
+    expect(await answerIntegrationReview(id, "b".repeat(40), "send_back")).toContain("nothing to do");
+    expect(state(id).status).toBe("awaiting_review");
+    await answerDecision({ itemId: item.id, user: { id: "u-admin", role: "admin" }, optionId: back.id });
     expect(state(id).status).toBe("changes_requested");
     expect(getSessionById(id)!.status).toBe("executing");
     expect(agentStart.mock.calls[0][0].message).toContain("A person should look.");
@@ -2234,7 +2296,8 @@ describe("what finished work records and shows", () => {
       const { seen, oneShot } = owners();
       expect(await mergeForReal(id, oneShot)).toMatchObject([{ result: "held" }]);
       expect(seen.length).toBeGreaterThan(0);
-      expect(openReviews()[0].detail).toContain(why);
+      expect(why).toBeTruthy();
+      expect(reasonsOf(id)).toContain("unread");
     });
 
     // Found by an adversarial review of the first version (ADV-S1).
@@ -2365,7 +2428,8 @@ describe("what finished work records and shows", () => {
       };
       expect(await run({ runner: during, owner: owners() })).toMatchObject([{ result: "held" }]);
       expect(tip()).toBe(before);
-      expect(openReviews()[0].detail).toContain("Security asked for a person: LATE-CONCERN");
+      expect(reasonsOf(id)).toEqual(["unanswered"]);
+      expect(heldText(id)).toContain("Security asked for a person: LATE-CONCERN");
     });
 
     function merging() {
@@ -2505,15 +2569,15 @@ describe("requests of several owners at a merge, with real git", () => {
     expect(getSessionById(id)!.carriedEscalations).toMatchObject([{ ownerName: "Architect", kind: "escalate" }]);
   });
 
-  it.each([
-    ["a file that cannot be read", { [AUTH]: "export const a = 2; // \u0000\n" }, "could not read all of the merge"]
-  ])("holds the merge at once for %s when one owner asks for changes and another for a person", async (_case, files, why) => {
-    const id = merge(undefined, files);
+  // Changed on 2026-12-27 (decision 0066): a request for changes goes back to the agent first, also beside a file that
+  // cannot be read; the other owner's question for a person goes with it and is asked when the work returns.
+  it("sends the work back at once for a file that cannot be read when one owner asks for changes and another for a person", async () => {
+    const id = merge(undefined, { [AUTH]: "export const a = 2; // \u0000\n" });
     const owner = both({ ...ESCALATE, summary: "ESCALATION-TEXT" }, request("Use the helper."));
-    expect(await run({ runner: checks().runner, owner })).toMatchObject([{ result: "held" }]);
-    expect(agentStart).not.toHaveBeenCalled();
-    for (const text of [why, "ESCALATION-TEXT", "Use the helper."]) expect(openReviews()[0].detail).toContain(text);
-    expect(state(id)).toMatchObject({ status: "awaiting_review", personMustAccept: true });
+    expect(await run({ runner: checks().runner, owner })).toMatchObject([{ result: "changes_requested" }]);
+    for (const text of ["ESCALATION-TEXT", "Use the helper."]) expect(agentStart.mock.calls[0][0].message).toContain(text);
+    expect(state(id)).toMatchObject({ personMustAccept: true });
+    expect(state(id).mustAskHeld).toBeUndefined();
   });
 
   it("holds work completed without an answer to what an owner left for a person, without asking the owners", async () => {
@@ -2524,7 +2588,16 @@ describe("requests of several owners at a merge, with real git", () => {
     expect(await run({ runner: checks().runner, owner: { oneShot } })).toMatchObject([{ result: "held" }]);
     expect(oneShot).not.toHaveBeenCalled();
     expect(tip()).toBe(before);
-    expect(openReviews()[0].detail).toContain("Architect asked for a person: CARRIED-QUESTION");
+    expect(reasonsOf(id)).toEqual(["unanswered"]);
+    expect(heldText(id)).toContain("Architect asked for a person: CARRIED-QUESTION");
+  });
+
+  // Decision 0066: a person's yes to one owner's question does not stand in for another owner who could not look.
+  it("holds the merge for an owner who could not look beside one who leaves it to a person, each a reason of its own", async () => {
+    const id = merge();
+    expect(await run({ runner: checks().runner, owner: both({ ...ESCALATE, summary: "ESCALATION-TEXT" }, { decision: "maybe" }) })).toMatchObject([{ result: "held" }]);
+    expect(reasonsOf(id).sort()).toEqual(["escalated", "not_reviewed"]);
+    expect(heldText(id)).toContain("Security could not look at this change.");
   });
 
   describe("a summary longer than fits (D19)", () => {
@@ -2560,9 +2633,8 @@ describe("requests of several owners at a merge, with real git", () => {
       const stored = [`Security: ${"Explained at length. ".repeat(sentences)}`, ...requests.map((request) => `Security: ${request}`), "Security: Remove sk-ant-abcdefghijklmnopqrstuvwx."];
       patchSession(id, { integrationState: { ...state(id), reacceptanceRequired: true, reviewRequests: stored } });
       expect(await run({ runner: checks().runner, owner: owners() })).toMatchObject([{ result: "held" }]);
-      const [item] = openReviews();
-      for (const text of [...requests, "Remove [REDACTED]."]) expect(item.detail).toContain(text);
-      expect(item.detail).not.toContain("sk-ant-abcdef");
+      for (const text of [...requests, "Remove [REDACTED]."]) expect(heldText(id)).toContain(text);
+      expect(JSON.stringify(state(id).mustAskHeld)).not.toContain("sk-ant-abcdef");
     });
 
     it("keeps one request of the longest size whole for a later question", async () => {
@@ -2574,10 +2646,12 @@ describe("requests of several owners at a merge, with real git", () => {
 
     it("lists the requests behind an escalation of Security's own", async () => {
       // Not the protected policy itself, which waits for the day's question before the owners look (decision 0066).
-      merge(undefined, { "docs/security/hosts.md": "# Hosts\nNEW\n" });
+      const id = merge(undefined, { "docs/security/hosts.md": "# Hosts\nNEW\n" });
       const weakening = { decision: "request_changes", summary: PROSE, reasons: requests, weakeningVerdicts: [{ file: "docs/security/hosts.md", verdict: "weakens", why: "It drops a rule." }] };
+      // A weakening Security found is left to a person (combineOwnerDecisions); a send-back would carry every request.
       expect(await run({ runner: checks().runner, owner: both({ ...ESCALATE, summary: PROSE }, weakening) })).toMatchObject([{ result: "held" }]);
-      for (const text of requests) expect(openReviews()[0].detail).toContain(text);
+      expect(reasonsOf(id)).toContain("escalated");
+      for (const text of requests) expect(state(id).reviewRequests!.join("\n")).toContain(text);
     });
   });
 

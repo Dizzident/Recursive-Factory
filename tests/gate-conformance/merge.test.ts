@@ -18,7 +18,8 @@ vi.mock("@/lib/autonomy/continuations", async (original) => {
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { runClaudeOneShot } from "@/lib/claude/one-shot";
-import { enqueueIntegration, runIntegration } from "@/lib/integration";
+import { answerIntegrationReview, enqueueIntegration, runIntegration } from "@/lib/integration";
+import { isHoldReason } from "@/lib/must-ask/hold-reasons";
 import { applyRequestedReverts, mayGoToMain, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { createSession, getSessionById, listAttentionItems, patchSession, recordAgentTurn, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { PROJECT } from "../autonomy-helpers";
@@ -34,6 +35,13 @@ import type { Files } from "./repository";
 type Session = ReturnType<typeof finishedSession>;
 const ADMIN = { id: "u-admin", role: "admin" as const };
 const OPERATOR = { id: "u-operator", role: "standard" as const };
+
+/**
+ * One question a day (decision 0066): each look at what waits is on a day of its own, so that a merge held again after
+ * a person answered that day's question is asked in the next day's, as the app would.
+ */
+let days = 0;
+const nextDay = () => new Date(Date.now() + days++ * 86_400_000);
 
 const questions = () => listAttentionItems({ status: "open" }).filter((item) => item.projectId === PROJECT && item.decision);
 const mainDoorQuestions = () => questions().filter((item) => item.decision!.action.type === "record_only");
@@ -117,18 +125,24 @@ async function combine(session: Session, scenario: MergeScenario, owners: FakeOw
     // Combined; what does something on the must-ask list then waits before main for the owner's yes (decision 0062).
     const verdict = await mayGoToMain({ projectId: PROJECT, commit: integrationTip()!, main: mainTip() }, { mode: "real" });
     if (!verdict.allowed) {
-      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      await raiseMainDoorQuestions(nextDay(), { mode: "real" });
       const [waiting] = mainDoorQuestions();
       return { outcome: "waits before main", rule: waiting?.decision!.ruleId, text: [...verdict.reasons, waiting?.detail ?? ""].join("\n") };
     }
     return { outcome: "combined", owners: owners.reviews.length > reviews ? "asked again" : "not asked again" };
   }
   if (isIn()) return { outcome: `rf/integration holds the work, but it is ${status}` };
-  if (status === "awaiting_review" && getSessionById(session.id)!.integrationState?.mustAskHeld) {
-    // Held for the owner's yes: asked in the day's one question, and the merge waits for it (decision 0066).
-    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+  const hold = getSessionById(session.id)!.integrationState?.mustAskHeld;
+  if (status === "awaiting_review" && hold) {
+    // Held for the person's yes: asked in the day's one question, and the merge waits for it (decision 0066). The rule is
+    // that of the must-ask list only where the hold has something on it; the other reasons are the hold's own.
+    await raiseMainDoorQuestions(nextDay(), { mode: "real" });
     const [daily] = mainDoorQuestions();
-    if (daily) return { outcome: "held at merge", rule: daily.decision!.ruleId, text: daily.detail };
+    const rule = hold.effects.some((effect) => !isHoldReason(effect)) ? daily?.decision!.ruleId : undefined;
+    // With what the hold says now: a question still open from the day before shows an earlier hold.
+    if (daily) return { outcome: "held at merge", rule, text: [daily.detail, ...hold.effects.map(({ what }) => what)].join("\n") };
+    // No owner could look: the day's question waits for them first (OWNERS_WAIT_DAYS); what the hold says meanwhile.
+    return { outcome: "held at merge", rule, text: [...hold.effects.map(({ what }) => what), ...(hold.owners?.views ?? []).map(({ summary }) => summary)].join("\n") };
   }
   const [question] = questions();
   if (question?.decision!.action.type === "integration_review" && status === "awaiting_review") return { outcome: agentStart.mock.calls.length ? "held at merge, and the agent went on" : "held at merge", text: question.detail };
@@ -138,22 +152,26 @@ async function combine(session: Session, scenario: MergeScenario, owners: FakeOw
   return { outcome: `nothing was decided (${status}, ${outcomes.map((entry) => entry.result).join()})` };
 }
 
-/** Answers the held merge as the row says and takes the work to the next merge; what stopped it on the way, if anything did. */
+/**
+ * Answers the held merge as the row says and takes the work to the next merge; what stopped it on the way, if anything did.
+ * Since decision 0066 ("One place for a held merge") it is answered in the day's one question: Allow, "Send it back", or
+ * Not now. "Keep it out" is an answer only a question of older code still offers; it is given here as that answer is.
+ */
 async function afterHold(session: Session, scenario: MergeScenario, owners: FakeOwners): Promise<Observed | undefined> {
-  const [question] = questions();
+  const [question] = mainDoorQuestions();
   const user = scenario.heldAnsweredBy ? OPERATOR : ADMIN;
   if (scenario.afterHold === "allows it") {
-    expect(question.decision!.options.map((option) => option.id)).toEqual(["allow", "send_back", "keep_out"]);
+    expect(question.decision!.options.map((option) => option.id)).toEqual(["allow", "revert", "later"]);
     const answered = await answerDecision({ itemId: question.id, user, optionId: "allow" });
     return answered.ok ? undefined : { outcome: "refused", text: answered.error };
   }
-  const keepsOut = scenario.afterHold === "keeps it out, and it is retried";
-  expect(question.decision!.options.map((option) => option.id)).toEqual(["send_back", "keep_out"]);
-  expect(await answerDecision({ itemId: question.id, user, optionId: keepsOut ? "keep_out" : "send_back" })).toMatchObject({ ok: true });
-  if (keepsOut) {
+  if (scenario.afterHold === "keeps it out, and it is retried") {
+    await answerIntegrationReview(session.id, getSessionById(session.id)!.integrationState!.heldTree!, "keep_out");
     enqueueIntegration(session.id, { resetAttempts: true });
     return;
   }
+  expect(question.decision!.options.map((option) => option.id)).toEqual(["allow", "revert", "later"]);
+  expect(await answerDecision({ itemId: question.id, user, optionId: "revert" })).toMatchObject({ ok: true });
   // The agent merges rf/integration as it was asked, and ends its turn.
   expect(getSessionById(session.id)!.status).toBe("executing");
   git(session.folder, "merge", "-q", "--no-edit", "rf/integration");
@@ -191,6 +209,7 @@ async function decide(scenario: MergeScenario): Promise<Observed> {
 }
 
 beforeEach(() => {
+  days = 0;
   githubMainIsMainTip();
   agentStart.mockClear();
   vi.mocked(runClaudeOneShot).mockClear();

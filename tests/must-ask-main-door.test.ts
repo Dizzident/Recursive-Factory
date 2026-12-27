@@ -71,7 +71,7 @@ function finished(id: string, commit: string): void {
   patchSession(id, { reviewRecord: { commit, from: "0".repeat(40), tree: "t", ownersApproved: true, ownerIds: ["pb-security"], personAccepted: false } });
 }
 /** What the owners said about exactly the merge of `commit` with the result `tree`: Security approved. */
-const approvedOwners = (commit: string, tree: string): MergeOwners => ({ commit, tree, ran: true, approved: true, views: [{ ownerName: "Security", decision: "approve", security: true, summary: "Fine." }] });
+const approvedOwners = (commit: string, tree: string): MergeOwners => ({ commit, tree, verdict: "approved", views: [{ ownerName: "Security", decision: "approve", security: true, summary: "Fine." }] });
 const treeOf = (rev: string) => git(shared(), "rev-parse", `${rev}^{tree}`);
 /** The session's merge is being made again. */
 const merging = (id: string) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "merging" } });
@@ -586,7 +586,7 @@ describe("one question a day for everything that waits", () => {
     const tree = treeOf(money.commit);
     const owners = (patch: Partial<MergeOwners>) => patchSession(money.id, { integrationState: { ...getSessionById(money.id)!.integrationState!, mergeOwners: { ...approvedOwners(money.work, tree), ...patch } } });
     // Approved, but of another commit, another result, or a review that could not run: no suggestion, and it says which.
-    for (const [patch, day] of [[{ commit: "e".repeat(40) }, "2026-12-27T12:00:00.000Z"], [{ tree: "e".repeat(40) }, "2026-12-27T15:00:00.000Z"], [{ ran: false, since: DAY.toISOString() }, "2026-12-27T18:00:00.000Z"]] as const) {
+    for (const [patch, day] of [[{ commit: "e".repeat(40) }, "2026-12-27T12:00:00.000Z"], [{ tree: "e".repeat(40) }, "2026-12-27T15:00:00.000Z"], [{ verdict: "not_run" }, "2026-12-27T18:00:00.000Z"]] as Array<[Partial<MergeOwners>, string]>) {
       owners(patch);
       withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
       writeMetadataValue(mainDoorDayKey(PROJECT), "");
@@ -595,7 +595,7 @@ describe("one question a day for everything that waits", () => {
       expect(first, day).toContain("What the owners think: No owner has looked at this version.");
       expect(first, day).toMatch(/Recommended: Undo it\./);
     }
-    expect(mainDoorQuestions()[0].decision!.details).toContain(`Owners: none could review ${money.id} (merge ${money.commit.slice(0, 12)}) since ${DAY.toISOString().slice(0, 10)}.`);
+    expect(mainDoorQuestions()[0].decision!.details).toContain(`Owners: none could review ${money.id} (merge ${money.commit.slice(0, 12)}).`);
     owners({});
     withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
     await ask(NEXT_DAY);
@@ -603,7 +603,7 @@ describe("one question a day for everything that waits", () => {
     expect(again.detail).toMatch(/1\. [\s\S]*What the owners think: All owners agreed\.\nRecommended: Allow it, if the change described above is what you want\./);
     expect(again.detail).toMatch(/2\. [\s\S]*What the owners think: No owner has looked at this version\./);
     // Stored as not approved although every word approves, or with no owner's words: no answer is suggested.
-    for (const [patch, day, think] of [[{ approved: false }, "2026-12-29", "Not every owner approved this version."], [{ views: [] }, "2026-12-30", "No owner has looked at this version."]] as Array<[Partial<MergeOwners>, string, string]>) {
+    for (const [patch, day, think] of [[{ verdict: "not_approved" }, "2026-12-29", "Not every owner approved this version."], [{ views: [] }, "2026-12-30", "No owner has looked at this version."]] as Array<[Partial<MergeOwners>, string, string]>) {
       owners(patch);
       withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
       await ask(new Date(`${day}T09:00:00.000Z`));
@@ -630,7 +630,7 @@ describe("what the owners said, in the day's question", () => {
   const ARCHITECT = { ownerName: "Architect" };
   /** The owners' review of exactly the merge the app made, with what each said (`mergeOwners`, lib/integration.ts). */
   const reviewed = (merged: { id: string; commit: string; work: string }, ownerViews: OwnerView[], approved = ownerViews.every(({ decision }) => decision === "approve")) =>
-    patchSession(merged.id, { integrationState: { ...getSessionById(merged.id)!.integrationState!, mergeOwners: { commit: merged.work, tree: treeOf(merged.commit), ran: true, approved, views: ownerViews } } });
+    patchSession(merged.id, { integrationState: { ...getSessionById(merged.id)!.integrationState!, mergeOwners: { commit: merged.work, tree: treeOf(merged.commit), verdict: approved ? "approved" : "not_approved", views: ownerViews } } });
   /** The groups of the day's question, each by the app's own sentence of what changes. */
   const groups = (question: AttentionItem) => Object.fromEntries(question.detail.split(/\n(?=(?:\d\. )?What changes: )/).filter((part) => /^(?:\d\. )?What changes: /.test(part)).map((part) => [/What changes: ([^\n]*)/.exec(part)![1], part.replace(/^\d\. /, "")]));
   /** What follows a label, with the owner's words on the next line where there are some. */
@@ -663,6 +663,20 @@ describe("what the owners said, in the day's question", () => {
     return { money, access, rules, question, parts: groups(question) };
   }
   const MONEY = "A spending limit would go from $20 to $2000.";
+
+  // Team-lead's point 4 on decision 0066: never "allow" when an owner warned that a protection gets weaker; that comes first.
+  it("says first that an owner warned a protection gets weaker, and then never recommends allowing it, although every owner approved", async () => {
+    repository({ ...cap(20), [RULES]: "Rules.\n" });
+    const money = appMerge(cap(2000), { asMerge: true });
+    reviewed(money, [
+      { ...SECURITY, decision: "approve", summary: "Raises the limit.", files: [CAPS], weakens: true },
+      { ...ARCHITECT, decision: "approve", summary: "Only the value changes.", files: [CAPS] }
+    ]);
+    await ask();
+    const [question] = mainDoorQuestions();
+    expect(line(groups(question)[MONEY], "What the owners think")).toBe("Security warned that this makes a protection weaker.");
+    expect(line(groups(question)[MONEY], "Recommended")).toBe("Undo it. Security warned that it makes a protection weaker, and an agent can do it again in a way the owners agree to.");
+  });
 
   it("shows what an owner says each change does, who did not agree and why, and a recommendation from that alone", async () => {
     const { parts, question, money: moneyWork, access: accessWork, rules: rulesWork } = await three();
@@ -1141,7 +1155,8 @@ describe("a merge held because it would take hold at once", () => {
     expect(question.detail).toContain("It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer.");
     expect(question.detail).not.toContain(held.id);
     expect(question.decision!.details).toContain(`Not combined yet: ${held.id}, commit ${held.commit.slice(0, 12)}, result ${held.tree.slice(0, 12)}.`);
-    expect(question.decision!.options.map(({ id, label }) => `${id}: ${label}`)).toEqual(["allow: Allow it", "revert: Undo it", "later: Not now"]);
+    // Held work is not combined yet, so the undo sends it back to an agent (decision 0066, "One place for a held merge").
+    expect(question.decision!.options.map(({ id, label }) => `${id}: ${label}`)).toEqual(["allow: Allow it", "revert: Send it back", "later: Not now"]);
     expect(groupsOf(question)[0].held).toEqual({ sessionId: held.id, tree: held.tree, commit: held.commit });
     admitOperator();
     expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "allow" })).ok).toBe(false);
@@ -1216,8 +1231,8 @@ describe("a merge held because it would take hold at once", () => {
 
   it("waits for the owners while none could look, saying so, and is asked after OWNERS_WAIT_DAYS days with no owner having looked", async () => {
     const held = heldMerge("a");
-    const unreviewed: MergeOwners = { commit: held.commit, tree: held.tree, ran: false, since: DAY.toISOString(), approved: false, views: [] };
-    patchSession(held.id, { integrationState: { ...getSessionById(held.id)!.integrationState!, mustAskHeld: { ...getSessionById(held.id)!.integrationState!.mustAskHeld!, owners: unreviewed } } });
+    const unreviewed: MergeOwners = { commit: held.commit, tree: held.tree, verdict: "not_run", views: [] };
+    patchSession(held.id, { integrationState: { ...getSessionById(held.id)!.integrationState!, heldSince: { first: DAY.toISOString(), commit: held.commit, since: DAY.toISOString() }, mustAskHeld: { ...getSessionById(held.id)!.integrationState!.mustAskHeld!, owners: unreviewed } } });
     await ask();
     expect(mainDoorQuestions()).toEqual([]);
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "A change waits for the owners before you are asked").map(({ detail }) => detail)).toEqual([expect.stringMatching(/One more change waits for the owners to look at it first: they could not today\. .* you are asked anyway, and told that no owner has looked at it\./)]);
@@ -1226,7 +1241,8 @@ describe("a merge held because it would take hold at once", () => {
     await ask(new Date(DAY.getTime() + OWNERS_WAIT_DAYS * 86_400_000));
     const [question] = mainDoorQuestions();
     expect(question.detail).toContain("What the owners think: No owner has looked at this version.");
-    expect(question.detail).toMatch(/Recommended: Undo it\. No owner has looked at this version/);
+    // Held work is not added yet: its undo is "Send it back" (decision 0066, "One place for a held merge").
+    expect(question.detail).toMatch(/Recommended: Send it back\. No owner has looked at this version/);
   });
 
   it("an undo of all keeps every held merge out", async () => {

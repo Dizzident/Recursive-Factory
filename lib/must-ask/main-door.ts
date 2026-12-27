@@ -53,6 +53,7 @@ import type { AttentionItem, DecisionAction, MergeOwners } from "@/lib/types";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { mustAskRule, ownSecrets } from "./gate";
+import { HOLD_KEY, HOLD_RISKS, holdReasonKind, isHoldReason } from "./hold-reasons";
 import { MAIN_DOOR_LATER, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
@@ -467,7 +468,9 @@ function heldMerges(projectId: string, now: Date): Array<{ sessionId: string; tr
     const state = session.integrationState;
     const held = state?.mustAskHeld;
     if (session.status !== "completed" || state?.status !== "awaiting_review" || !state.heldTree || held?.tree !== state.heldTree || !held.effects.length) return [];
-    const since = held.owners && !held.owners.ran ? Date.parse(held.owners.since ?? "") : Number.NaN;
+    // From the first hold of this commit, whatever the merge result did since: a moving rf/integration does not restart it.
+    const first = state.heldSince;
+    const since = held.owners?.verdict === "not_run" && first && first.commit === held.commit ? Date.parse(first.since) : Number.NaN;
     return [{ sessionId: session.id, tree: held.tree, effects: held.effects, ...(held.commit ? { commit: held.commit } : {}), waiting: now.getTime() - since < OWNERS_WAIT_DAYS * 86_400_000 }];
   });
 }
@@ -598,7 +601,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
       return { effects, culprits, held: undefined, undo, later: undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [] };
     });
     const several = parts.length > 1;
-    // A held merge is undone by keeping it out.
+    // A held merge is undone by sending it back: an agent works on it again.
     const undoable = parts.flatMap((part, index) => (part.undo || part.held ? [index] : []));
     const all = parts.flatMap(({ effects }) => effects);
     const waiting = parts.filter(({ held: one }) => one).length;
@@ -612,7 +615,9 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
         : `${things} ${several ? "do" : "does"} something only you may allow. Nothing of ${several ? "them" : "it"} goes live, and nothing done after ${several ? "them" : "it"} goes live either, until you answer. Should ${several ? "they" : "it"} go ahead?`,
       context: [
         ...parts.map((part, index) => plainPart(projectId, git, part, several ? index + 1 : undefined)),
-        `If you allow ${several ? "all" : "it"}, ${several ? "they" : "it"} may go ahead; a later change of the same thing asks you again. If you undo ${several ? "one, or all" : "it"}, the app takes it out by itself. When it cannot do that without also taking out later work, it gives the job to an agent. Either way there is nothing more for you to do.`,
+        waiting === parts.length
+          ? `If you allow ${several ? "all" : "it"}, ${several ? "they are" : "it is"} added; a later change of the same thing asks you again. If you send ${several ? "one, or all," : "it"} back, an agent works on it again, and it is asked about again once the owners have looked at it. Either way there is nothing more for you to do.`
+          : `If you allow ${several ? "all" : "it"}, ${several ? "they" : "it"} may go ahead; a later change of the same thing asks you again. If you undo ${several ? "one, or all" : "it"}, the app takes it out by itself${waiting ? ", and a change that is not added yet goes back to an agent" : ""}. When it cannot do that without also taking out later work, it gives the job to an agent. Either way there is nothing more for you to do.`,
         "\"Not now\" changes nothing: everything here keeps waiting, and you are asked again tomorrow.",
         `You are asked once a day, with everything that waits then. What comes after you answered waits for the next day's question${leftOver ? "" : "."}${leftOver ? `. ${leftOver} more ${leftOver === 1 ? "change also waits" : "changes also wait"}, less serious than these; ${leftOver === 1 ? "it is" : "they are"} asked in the next question.` : ""}`,
         forOwners ? waitsForOwners(forOwners) : ""
@@ -620,8 +625,20 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
       details: parts.map((part, index) => detailsOfPart(projectId, git, part, index + 1)).join("\n\n"),
       options: [
         { id: "allow", label: several ? "Allow all" : "Allow it", description: `${several ? "All of it" : "It"} may go ahead and go live. A later change of the same thing asks you again.` },
-        ...(several ? undoable.map((index) => ({ id: `undo-${index}`, label: `Undo ${index + 1} only, allow the rest`, description: `The app takes ${index + 1} out${parts[index].held ? "" : ", or gives that job to an agent"}; the rest may go ahead.` })) : []),
-        ...(undoable.length ? [{ id: "revert", label: several ? (undoable.length === parts.length ? "Undo all" : "Undo all that can be undone") : "Undo it", description: `The app takes ${several ? "them" : "it"} out${waiting === parts.length ? "" : ", or gives that job to an agent"}. Nothing of ${several ? "them" : "it"} goes live.` }] : []),
+        ...(several
+          ? undoable.map((index) =>
+              parts[index].held
+                ? { id: `undo-${index}`, label: `Send ${index + 1} back, allow the rest`, description: `${index + 1} goes back to an agent, who works on it again; the rest may go ahead.` }
+                : { id: `undo-${index}`, label: `Undo ${index + 1} only, allow the rest`, description: `The app takes ${index + 1} out, or gives that job to an agent; the rest may go ahead.` }
+            )
+          : []),
+        ...(undoable.length
+          ? [
+              waiting === parts.length
+                ? { id: "revert", label: several ? "Send all back" : "Send it back", description: `${several ? "They go" : "It goes"} back to an agent, who works on ${several ? "them" : "it"} again. Nothing of ${several ? "them" : "it"} is added.` }
+                : { id: "revert", label: several ? (undoable.length === parts.length ? "Undo all" : "Undo all that can be undone") : "Undo it", description: `The app takes ${several ? "them" : "it"} out, or gives that job to an agent${waiting ? "; what is not added yet goes back to an agent" : ""}. Nothing of ${several ? "them" : "it"} goes live.` }
+            ]
+          : []),
         { id: LATER, label: "Not now", description: "Nothing changes. Everything here keeps waiting, and you are asked again tomorrow." }
       ],
       ruleId: mustAskRule(all),
@@ -639,6 +656,13 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
       },
       mustAsk: all
     });
+  }
+  // A question of the separate kind of older code about a merge the day's question now shows: withdrawn only now that the
+  // new one is there (decision 0066).
+  const shownHeld = new Set(shownGroups.flatMap(({ held: one }) => (one ? [one.sessionId] : [])));
+  for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
+    const action = item.decision?.action;
+    if (action?.type === "integration_review" && !action.noYes && shownHeld.has(action.sessionId)) withdrawDecision(projectId, item.decision!.dedupeKey);
   }
   // Nothing else to ask: the person is told once that a change waits for the owners first.
   if (!shownGroups.length && forOwners && !listAttentionItems({ projectIds: [projectId], status: "open" }).some(({ title }) => title === WAITS_FOR_OWNERS)) {
@@ -671,6 +695,8 @@ const UNREAD_RISK = "The app cannot tell what it does, so it could be anything o
 
 function riskOf(effect: MustAskEffect): string {
   if (effect.key.startsWith("unread:")) return UNREAD_RISK;
+  const reason = holdReasonKind(effect);
+  if (reason) return HOLD_RISKS[reason];
   if (isProtectedEffect(effect) && effect.path) return protectedKind(effect.path).risk;
   return RISKS[effect.item];
 }
@@ -682,6 +708,7 @@ function effectRank(effect: MustAskEffect): number {
   if (effect.key.startsWith("unread:")) return 0;
   if (isProtectedEffect(effect) && effect.path) return protectedKind(effect.path).rank;
   if (RULES_OF_RULES.test(effect.key) || effect.path?.startsWith("lib/must-ask/")) return 1;
+  if (isHoldReason(effect)) return 2;
   return effect.item === "rules" ? 4 : 3;
 }
 
@@ -697,19 +724,45 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
   const owners = ownersSay(projectId, git, part);
   const unread = effects.some(({ key }) => key.startsWith("unread:"));
   // From what the app knows only: an owner's words never decide it.
-  const recommended = unread ? "Undo it. The app cannot tell what it does." : owners.recommended;
+  const undo = unread ? "Undo it. The app cannot tell what it does." : owners.recommended;
+  // Held work is not added yet: its undo is "Send it back", as its answer says.
+  const recommended = part.held ? undo.replace(/^Undo it\./, "Send it back.") : undo;
   return [
     // The app's own sentence first, so that an owner's words cannot hide what kind of change it is.
-    `${number === undefined ? "" : `${number}. `}What changes: ${[...new Set(effects.map(({ what }) => redactText(what)))].join(" ")}${part.held ? " It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer." : ""}`,
+    `${number === undefined ? "" : `${number}. `}What changes: ${[...new Set(effects.map(({ what }) => redactText(what)))].join(" ")}${!part.held ? "" : effects.every(isHoldReason) ? " It is not added to the rest of the work yet: it waits for your answer." : " It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer."}`,
+    waitedSince(projectId, part),
     publishedBefore(projectId, git, part),
     `What it does, as an owner describes it: ${owners.described}`,
     // Every piece of work that changed the same thing since the live version is part of it, and an undo takes it out too.
     part.culprits.length > 1 ? `It came in with ${part.culprits.length} pieces of work that changed the same thing; undoing it takes all ${part.culprits.length} out.` : "",
     `What could go wrong: ${[...new Set(effects.map(riskOf))].join(" ")}`,
     `What the owners think: ${owners.think}`,
+    ...heldWords(effects),
     refusedBefore(projectId, effects),
     `Recommended: ${recommended}`
   ].filter(Boolean).join("\n");
+}
+
+/** What each reason of a held merge carries in an owner's words, quoted as other owner words are; the rest is in the details. */
+function heldWords(effects: readonly MustAskEffect[]): string[] {
+  const label = (effect: MustAskEffect): string | undefined => {
+    const kind = holdReasonKind(effect);
+    if (kind === "unanswered") return "What the owners asked you, not answered yet:";
+    if (kind === "kept_out" || kind === "needs_person") return "What the last review asked for:";
+    if (kind === "escalated") return `What ${ownerWords(effect.key.slice(`${HOLD_KEY}escalated:`.length), 80) || "an owner"} recommends:`;
+    return undefined;
+  };
+  return effects.flatMap((effect) => {
+    const said = label(effect);
+    return said && effect.detail ? [`${said}${quoted(ownerWords(effect.detail, OWNER_WORDS_CHARS * 2))}`] : [];
+  });
+}
+
+/** Since when a held merge has waited for the person, and since when its present version, where that is later. */
+function waitedSince(projectId: string, part: Part): string {
+  const days = heldDays(projectId, part);
+  if (!days) return "";
+  return `It has waited for you since ${days.first}${days.since !== days.first ? `; this version of it since ${days.since}` : ""}.`;
 }
 
 /** At most this many characters of an owner's words in the question. */
@@ -777,8 +830,14 @@ function ownersSay(projectId: string, git: Git, part: Part): { described: string
   const describer = looked.find(({ security }) => security) ?? looked.find(({ files }) => files?.some((file) => paths.has(file)));
   const described = describer ? `in the words of ${ownerWords(describer.ownerName, 60)}, not checked by the app:${quoted(ownerWords(describer.summary))}` : "No owner has described this change yet.";
   const no = (think: string, why: string) => ({ described, think, recommended: `Undo it. ${why}, and an agent can do it again in a way the owners agree to.`, allApproved: false });
-  if (!pieces.length || pieces.some(({ owners }) => !owners?.ran || !owners.views.length)) {
+  if (!pieces.length || pieces.some(({ owners }) => !owners || owners.verdict === "not_run" || !owners.views.length)) {
     return { described, think: "No owner has looked at this version.", recommended: "Undo it. No owner has looked at this version; an agent can do it again so that they do.", allApproved: false };
+  }
+  // A warning that a protection gets weaker comes first, and never leads to "allow" (decision 0066).
+  const warned = views.find(({ otherCommit, weakens }) => !otherCommit && weakens);
+  if (warned) {
+    const name = ownerWords(warned.ownerName, 60);
+    return no(`${name} warned that this makes a protection weaker.${warned.decision === "approve" ? "" : ` Its reason, in its own words:${quoted(firstSentence(ownerWords(warned.reason ?? warned.summary)))}`}`, `${name} warned that it makes a protection weaker`);
   }
   const refused = views.find(({ otherCommit, decision }) => !otherCommit && (decision === "request_changes" || decision === "escalate"));
   if (refused) {
@@ -789,7 +848,7 @@ function ownersSay(projectId: string, git: Git, part: Part): { described: string
   if (missing) return no(`${ownerWords(missing.ownerName, 60)} has not looked at this version.`, "Not every owner has looked at it");
   const partly = views.find(({ notAllShown }) => notAllShown);
   if (partly) return no(`${ownerWords(partly.ownerName, 60)} approved, but was not shown all of it.`, "Not every owner saw all of it");
-  if (pieces.some(({ owners }) => !owners!.approved)) return no("Not every owner approved this version.", "Not every owner approved it");
+  if (pieces.some(({ owners }) => owners!.verdict !== "approved")) return no("Not every owner approved this version.", "Not every owner approved it");
   return { described, think: "All owners agreed.", recommended: `Allow it, if the change described above is what you want.${part.held ? " If the work or its result changes before it is added, the owners look again and you are asked again." : ""}`, allApproved: true };
 }
 
@@ -811,6 +870,17 @@ function publishedBefore(projectId: string, git: Git, part: Part): string {
   return `You already allowed publishing this work on ${yeses.map(({ day }) => day).sort().at(-1)}; what is new now is that it would go live${more ? ", and it does more than you allowed then" : ""}.`;
 }
 
+/**
+ * For a held merge: the day the work was first held for the person, whatever its commit, and the day its present commit
+ * was, from which the owners' days count (decision 0066). An agent that keeps adding commits is seen by the first.
+ */
+function heldDays(projectId: string, part: Part): { first: string; since: string } | undefined {
+  if (!part.held) return undefined;
+  const held = listSessionsForProject(projectId).find(({ id }) => id === part.held!.sessionId)?.integrationState?.heldSince;
+  if (!held) return undefined;
+  return { first: held.first.slice(0, 10), since: (held.commit === part.held.commit ? held.since : held.first).slice(0, 10) };
+}
+
 /** The same group for whoever reads code: files, merges, sessions, and what an undo would touch. */
 function detailsOfPart(projectId: string, git: Git, part: Part, number: number): string {
   const files = [...new Set(part.effects.flatMap(({ path }) => (path ? [redactText(path)] : [])))];
@@ -822,9 +892,11 @@ function detailsOfPart(projectId: string, git: Git, part: Part, number: number):
   return [
     `${number}. ${part.effects.map(({ key }) => redactText(key)).join(", ")}`,
     files.length ? `Files: ${files.join(", ")}.` : "",
-    ...[...new Set(part.effects.flatMap(({ detail }) => (detail ? [redactText(detail)] : [])))].map((detail) => `Exactly: ${detail}.`),
+    ...[...new Set(part.effects.flatMap((effect) => (effect.detail && !isHoldReason(effect) ? [redactText(effect.detail)] : [])))].map((detail) => `Exactly: ${detail}.`),
+    // A held merge's reasons carry owners' words: each line quoted on its own, as other owner words here are.
+    ...part.effects.flatMap((effect) => (effect.detail && isHoldReason(effect) ? [`${redactText(effect.what)}${effect.detail.split("\n").map((line) => quoted(oneLine(line))).join("")}`] : [])),
     part.held ? `Not combined yet: ${part.held.sessionId}, commit ${part.held.commit?.slice(0, 12) ?? "not recorded"}, result ${part.held.tree.slice(0, 12)}.` : brought.length ? `Brought into ${INTEGRATION_BRANCH} by ${brought.join(", ")}.` : "",
-    ownersOn(part, pieces),
+    ownersOn(projectId, part, pieces),
     ...pieces.flatMap(({ sessionId, owners }) => (owners?.views ?? []).map(({ ownerName, decision, summary, reason, files: looked }) => `${oneLine(ownerName)} on ${sessionId ?? "an unrecorded merge"} (${decision}${looked?.length ? `, looked at ${looked.map(oneLine).join(", ")}` : ""}):${quoted(oneLine(summary))}${reason ? `\nWhy:${quoted(oneLine(reason))}` : ""}`)),
     part.later.length ? `Later work changed the same files: ${part.later.join(", ")}. An undo keeps that work: when git cannot take out only this change, an agent gets the job.` : ""
   ].filter(Boolean).join("\n");
@@ -839,14 +911,15 @@ function oneLine(text: string): string {
  * What the owners' reviews were of, for whoever reads code: one case per piece of work. The plain words and the
  * recommendation are `ownersSay`'s.
  */
-function ownersOn(part: Part, pieces: ReturnType<typeof ownersOfPart>): string {
+function ownersOn(projectId: string, part: Part, pieces: ReturnType<typeof ownersOfPart>): string {
+  const since = (one: Part) => heldDays(projectId, one)?.since;
   if (!pieces.length) return "Owners: no merge the app recorded brought this in.";
   return pieces
     .map(({ sessionId, step, owners }) => {
       const what = part.held ? sessionId : sessionId ? `${sessionId} (merge ${step!.slice(0, 12)})` : `the merge ${step!.slice(0, 12)}, of which the app has no record`;
       if (!owners) return `Owners: no review of exactly the commit and result of ${what} is recorded.`;
-      if (!owners.ran) return `Owners: none could review ${what}${owners.since ? ` since ${owners.since.slice(0, 10)}` : ""}.`;
-      return `Owners: ${owners.approved ? "all approved" : "not all approved"} ${what} at commit ${owners.commit.slice(0, 12)}, result ${owners.tree.slice(0, 12)}: ${owners.views.map(({ ownerName, decision }) => `${oneLine(ownerName)} ${decision}`).join(", ") || "none was asked"}.`;
+      if (owners.verdict === "not_run") return `Owners: none could review ${what}${since(part) ? ` since ${since(part)}` : ""}.`;
+      return `Owners: ${owners.verdict === "approved" ? "all approved" : "not all approved"} ${what} at commit ${owners.commit.slice(0, 12)}, result ${owners.tree.slice(0, 12)}: ${owners.views.map(({ ownerName, decision }) => `${oneLine(ownerName)} ${decision}`).join(", ") || "none was asked"}.`;
     })
     .join("\n");
 }
@@ -958,8 +1031,8 @@ export async function answerMainDoor(
   item: AttentionItem,
   optionId: string,
   schedule: (projectId: string) => unknown,
-  /** Lets a held merge be combined, or keeps it out (answerIntegrationReview, lib/integration.ts). */
-  decideHeld: (sessionId: string, tree: string, optionId: "allow" | "keep_out") => Promise<string> | string = () => ""
+  /** Lets a held merge be combined, or sends it back to an agent (answerIntegrationReview, lib/integration.ts). */
+  decideHeld: (sessionId: string, tree: string, optionId: "allow" | "send_back") => Promise<string> | string = () => ""
 ): Promise<string> {
   const action = item.decision?.action;
   if (action?.type !== "record_only" || action.topic !== "main_door") return "Nothing to do.";
@@ -975,7 +1048,7 @@ export async function answerMainDoor(
   // Merges that waited for this answer: kept out when undone, and otherwise free to be combined, where the integration
   // worker still finds the person's yes itself before it combines anything.
   const notes: string[] = [];
-  for (const [index, { held }] of groups.entries()) if (held) notes.push(await decideHeld(held.sessionId, held.tree, chosen.includes(index) ? "keep_out" : "allow"));
+  for (const [index, { held }] of groups.entries()) if (held) notes.push(await decideHeld(held.sessionId, held.tree, chosen.includes(index) ? "send_back" : "allow"));
   const said = notes.filter(Boolean).map((note) => ` ${note}`).join("");
   if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said}`;
   const requests = readReverts(item.projectId);
@@ -989,7 +1062,7 @@ export async function answerMainDoor(
   }
   writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
   schedule(item.projectId);
-  if (chosen.every((index) => groups[index].held)) return `${one ? `Kept ${Number(one[1]) + 1} out; the rest may go ahead.` : "Kept out."}${said}`;
+  if (chosen.every((index) => groups[index].held)) return `${one ? `Sent ${Number(one[1]) + 1} back to an agent; the rest may go ahead.` : "Sent back to an agent."}${said}`;
   return one
     ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said}`
     : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said}`;

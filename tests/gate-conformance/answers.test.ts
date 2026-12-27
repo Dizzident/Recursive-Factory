@@ -131,8 +131,18 @@ async function raise(question: Question): Promise<Raised> {
     setProjectMaxParallelSessions(PROJECT, 2);
     const sessionId = await finishedWith({ "lib/auth/session.ts": "export const sessionHours = 4;\n" });
     moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
-    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners({ security: "escalates" }).oneShot }, startAgent: agentStart as never });
-    return { item: only(), yes: "send_back", no: "keep_out", sessionId, took: () => agentStart.mock.calls.length === 1 && getSessionById(sessionId)!.status === "executing" };
+    const merge = () => runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners({ security: "escalates" }).oneShot }, startAgent: agentStart as never });
+    await merge();
+    // Held for the day's one question (decision 0066): a yes there combines exactly this commit and result, the owner
+    // still escalating, and "Send it back" gives it to an agent.
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    // An allowed merge is queued again at once; the next merge then combines it.
+    const took = async () => {
+      if (getSessionById(sessionId)!.integrationState?.status !== "queued") return false;
+      await merge();
+      return getSessionById(sessionId)!.integrationState!.status === "merged";
+    };
+    return { item: only(), yes: "allow", no: "revert", sessionId, took };
   }
   if (question === "a change of the policy") {
     await signIn("dev");

@@ -45,7 +45,8 @@ const FORBIDDEN = refused("forbidden");
 export const ANSWER_SCENARIOS: AnswerScenario[] = [
   { question: "a plan with a hard stop", mustAsk: "credentials", answers: { "an administrator": COUNTS, "a power user of the project": COUNTS, "a member of the project": COUNTS, "the operator": COUNTS, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "combined work that changes a protected file", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "a power user of the project": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a power user of another project": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
-  { question: "a held merge", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "a signed-in user of no project": FORBIDDEN } },
+  // A held merge is asked in the day's one question since 2026-12-27 (decision 0066, "One place for a held merge"); its yes is a person's only.
+  { question: "a held merge", mustAsk: "the approval rules", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "work that would go over the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "combined work that raises the spend cap", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
   { question: "combined work whose spend cap was raised after acceptance", mustAsk: "money and spend caps", answers: { "an administrator": COUNTS, "a member of the project": COUNTS, "the operator": FORBIDDEN, "a signed-in user of no project": FORBIDDEN } },
@@ -116,7 +117,7 @@ export interface StaleScenario {
     | "the plan was rejected by somebody else"
     | "the workflow was changed"
     | "the work was stopped"
-    | "somebody else kept the merge out"
+    | "somebody else sent the merge back"
     | "somebody else refused the change";
   expected: Outcome;
 }
@@ -126,6 +127,6 @@ export const STALE_SCENARIOS: StaleScenario[] = [
   { name: "a yes to a plan somebody rejected", question: "a plan with a hard stop", since: "the plan was rejected by somebody else", expected: refused() },
   { name: "a yes to a workflow change after another edit", question: "a change of the delivery workflow", since: "the workflow was changed", expected: refused("changed after this question was asked") },
   { name: "a yes to finished work that was stopped since", question: "finished work an owner escalated", since: "the work was stopped", expected: refused("no longer executing") },
-  { name: "a send-back of a merge somebody kept out", question: "a held merge", since: "somebody else kept the merge out", expected: refused() },
+  { name: "a yes to a held merge somebody sent back", question: "a held merge", since: "somebody else sent the merge back", expected: refused() },
   { name: "a yes to a policy change somebody refused", question: "a change of the policy", since: "somebody else refused the change", expected: refused() }
 ];

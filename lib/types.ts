@@ -246,6 +246,8 @@ export interface OwnerView {
   otherCommit?: true;
   /** It was not shown all of the files in its area. */
   notAllShown?: true;
+  /** It said a protection gets weaker, or could not tell: a security document weakened, or a loosening the work did not name. */
+  weakens?: true;
 }
 
 /** The commit a finished-work review judged: its tree, and the commit the diff was measured from. */
@@ -326,11 +328,11 @@ export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kin
 export interface MergeOwners {
   commit: string;
   tree: string;
-  /** False: their review could not run (budget, login, an error). `since`: when it first could not, for this commit and tree. */
-  ran: boolean;
-  since?: string;
-  /** Every owner asked approved exactly this, and saw all of it. */
-  approved: boolean;
+  /**
+   * One of three, never two at once: every owner asked approved exactly this and saw all of it; their review ran and not
+   * all of them approved; or it could not run (budget, login, an error). Only "approved" lets their review be reused.
+   */
+  verdict: "approved" | "not_approved" | "not_run";
   views: OwnerView[];
 }
 
@@ -352,13 +354,19 @@ export interface IntegrationState {
   /** `awaiting_review`: the merged tree the open decision is about. */
   heldTree?: string;
   /**
-   * `awaiting_review`: what on the owner's must-ask list would take effect at this merge, with no person's yes. Asked in the
-   * day's one question about work that waits (lib/must-ask/main-door.ts, decision 0062); the merge waits for that answer.
+   * `awaiting_review`: what on the owner's must-ask list would take effect at this merge, with no person's yes, and every
+   * other reason the merge is held for a person (`holdReason`, lib/must-ask/hold-reasons.ts). Asked in the day's one
+   * question about work that waits (lib/must-ask/main-door.ts, decision 0062); the merge waits for that answer.
    * Counts only while `tree` is `heldTree`: a later hold of another kind leaves it behind. `commit`: the commit combined
    * (the merge's second parent, absent in holds of older code); a yes counts for exactly this commit and tree, once
    * (lib/must-ask/spent.ts), and the hold is cleared when the work is merged. `owners`: their review of exactly this.
    */
   mustAskHeld?: { tree: string; effects: MustAskEffect[]; commit?: string; owners?: MergeOwners };
+  /**
+   * When the work was first held for the person (`first`, kept until it is merged, whatever its commit), and when its
+   * present commit was first held (`since`): the owners' two days count from that, whatever the merge result does.
+   */
+  heldSince?: { first: string; commit: string; since: string };
   /** `merged`: what the owners said about exactly the merge that was made, for the day's question (decision 0066). */
   mergeOwners?: MergeOwners;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
@@ -1281,7 +1289,7 @@ export type DecisionAction =
    */
   | { type: "accept_work"; sessionId: string; instructionVersions?: string[]; reviewedCommit?: string; base?: string; weakenings?: string[]; securityReview?: AcceptedSecurityReview[]; escalations?: string[]; points?: ReviewPoint[]; /** What `escalations` said when the question was asked. */ waiting?: ReviewPoint[]; /** Why it was asked, as far as `points` and `waiting` do not say it (redacted). */ otherReason?: string; /** An answer to another question looked at these points: each was answered or is kept on the session. */ pointsKept?: true; /** The agent itself asked for a person, in `otherReason`: only a person's answer settles that. */ agentAsked?: true; /** Its request, whole and redacted: settled only when the question's text shows it. */ request?: string }
   /** The review of a merged change into rf/integration needs a person (lib/integration-review.ts). */
-  | { type: "integration_review"; sessionId: string; tree: string; /** Nothing was left to combine: the branch's commit, and the rf/integration commit that has it. Only then a person can state that it was merged by hand. */ present?: { commit: string; integration: string } }
+  | { type: "integration_review"; sessionId: string; tree: string; /** Nothing was left to combine: the branch's commit, and the rf/integration commit that has it. Only then a person can state that it was merged by hand. */ present?: { commit: string; integration: string }; /** Asked since 2026-12-27 only where no yes could let the merge in (the app cannot tell whether the work is in already); every other held merge is asked in the day's one question (decision 0066). */ noYes?: true }
   /** `request`: the agent's own request for a person, whole and redacted; absent for a plain question. */
   | { type: "agent_question"; sessionId: string; request?: string }
   | { type: "resume_session"; sessionId: string }
