@@ -599,6 +599,8 @@ export const mainDoorDayKey = (projectId: string) => `must-ask:main-door-day:${p
 export const mainDoorRevertsKey = (projectId: string) => `must-ask:reverts:${projectId}`;
 /** The day a person last asked for the question about work that waits once more (lib/must-ask/main-door.ts). */
 export const mainDoorAskNowKey = (projectId: string) => `must-ask:main-door-ask-now:${projectId}`;
+/** Parts of answers to that question the app could not carry out yet, tried again by itself (lib/must-ask/main-door.ts). */
+export const mainDoorUnfinishedKey = (projectId: string) => `must-ask:main-door-unfinished:${projectId}`;
 /** The yeses to something on the must-ask list whose change reached main, so that they count no more (lib/must-ask/spent.ts). */
 export const mustAskSpentKey = (projectId: string) => `must-ask:spent:${projectId}`;
 
@@ -5211,6 +5213,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(mainDoorDayKey(projectId));
   deleteMetadata(mainDoorRevertsKey(projectId));
   deleteMetadata(mainDoorAskNowKey(projectId));
+  deleteMetadata(mainDoorUnfinishedKey(projectId));
   deleteMetadata(mustAskSpentKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);
