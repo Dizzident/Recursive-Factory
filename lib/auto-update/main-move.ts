@@ -272,7 +272,7 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
   }
   const { defaultTip, chain } = inspected.value;
   if (!chain.length) {
-    return finish(projectId, attempt, { state: "waiting", reason: `${INTEGRATION_BRANCH} holds nothing new` }, now);
+    return finish(projectId, attempt, { state: "waiting", reason: NOTHING_NEW_REASON }, now);
   }
 
   // The door to main: nothing after the newest commit it allows is looked at, and each commit is asked about again
@@ -397,3 +397,6 @@ export async function runMainMoves(deps: MainMoveDeps = {}): Promise<string> {
   }
   return results.join("; ") || "nothing to move";
 }
+
+/** The reason a try records when rf/integration holds nothing that main lacks: nothing waits (the Dashboard says nothing). */
+export const NOTHING_NEW_REASON = `${INTEGRATION_BRANCH} holds nothing new`;

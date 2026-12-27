@@ -7464,3 +7464,12 @@ export function listPlaybookRunsActiveOrSince(projectIds: readonly string[], sin
     .all(JSON.stringify(projectIds), sinceIso ?? null, sinceIso ?? null) as Row[];
   return rows.map(parseJson<PlaybookRun>);
 }
+
+/** Sessions of these projects whose look back is pending or running, filtered in SQL (`listSessionsAwaitingReflection` reads every session). */
+export function listSessionsAwaitingReflectionIn(projectIds: readonly string[]): Session[] {
+  if (!projectIds.length) return [];
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'session' AND ${field("projectId")} IN (SELECT value FROM json_each(?)) AND ${field("reflectionStatus")} IN ('pending', 'running') ORDER BY r.created_at, r.id`)
+    .all(JSON.stringify(projectIds)) as Row[];
+  return rows.map(parseJson<Session>);
+}

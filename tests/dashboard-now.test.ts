@@ -9,6 +9,7 @@ import {
   describeProject,
   formatDuration,
   formatWhen,
+  MAIN_MOVE_QUIET_LIMIT_MS,
   MAX_QUOTE_CHARS,
   MERGE_QUIET_LIMIT_MS,
   mergeCardParts,
@@ -544,9 +545,13 @@ describe("plans and starts after a restart (review 2, points 4 and 5)", () => {
     expect(one({ pause: { since: ago(1), reason: "" } }).text).toContain("No task and no approved plan starts on its own until the pause ends.");
   });
 
-  it("counts tasks whose session cannot be found", () => {
-    expect(one({ tasks: tasks({ lost: 2 }) }).text).toBe("2 tasks are marked as worked on in a session that cannot be found.");
-    expect(one({ tasks: tasks({ visible: false, lost: 1 }) }).text).toBe("Tasks are queued that wait for a later date or for a person.");
+  it("counts tasks marked as in progress with no session recorded, and gives a member without the pipeline no wrong reason", () => {
+    expect(one({ tasks: tasks({ lost: 2 }) }).text).toBe("2 tasks are marked as in progress, but no session is recorded for them.");
+    expect(one({ tasks: tasks({ lost: 1 }) }).text).toBe("1 task is marked as in progress, but no session is recorded for it.");
+    expect(one({ tasks: tasks({ visible: false, lost: 1 }) }).text).toBe("Tasks are marked as in progress, but no session is recorded for them.");
+    // Neither waits for a later date or for a person.
+    expect(one({ tasks: tasks({ visible: false, checkChanges: 2 }) }).text).toBe("Proposed changes to the regular checks are queued. They are handled apart from other tasks.");
+    expect(texts(describeProject(facts({ tasks: tasks({ visible: false, lost: 1, checkChanges: 1 }) }), NOW)).join(" ")).not.toContain("later date");
   });
 });
 
@@ -564,10 +569,93 @@ describe("Claude's usage limit (review 2, point 6)", () => {
     ]);
   });
 
-  it("treats a limit it cannot read as reached, and says nothing of it when nothing waits to start", () => {
-    expect(texts(describeProject(facts({ usageLimit: { unreadable: true }, startWaits: [{ reason: "r", count: 1 }] }), NOW))[0]).toBe(
-      "Claude's usage limit is recorded, but when it ends cannot be read, so the app treats it as reached."
-    );
+  it("says of a limit it cannot read that the app cannot tell when it ends, keeps the recorded reasons, and says nothing of it when nothing waits to start", () => {
+    // The dispatcher starts work then (`usageLimitedUntil` reports none), so the recorded reasons still hold.
+    expect(describeProject(facts({ usageLimit: { unreadable: true }, tasks: tasks({ free: 1, recorded }), startWaits: [{ reason: "Waiting for a free session slot.", count: 1 }] }), NOW)).toEqual([
+      { tone: "waiting", text: "Claude's usage limit is recorded, but the app cannot tell when it ends. New work still starts; only a few retries wait while it stays so." },
+      { tone: "waiting", text: "1 task is queued and not on hold.", quotes: [{ label: 'Reason recorded for "A"', text: "No free slot." }] },
+      { tone: "waiting", text: "1 approved plan waits to start.", quotes: [{ label: "Reason recorded", text: "Waiting for a free session slot." }] }
+    ]);
     expect(describeProject(facts({ usageLimit: { until: "2026-12-27T18:00:00.000Z" } }), NOW)).toEqual([]);
+    expect(describeProject(facts({ usageLimit: { unreadable: true } }), NOW)).toEqual([]);
+  });
+});
+
+describe("what the second batch records (refused work, the day's question, main and the server's updates)", () => {
+  it("says work a person said no to is being taken out again, for how long, and that an agent has the job", () => {
+    expect(texts(describeProject(facts({ takingOut: { undos: [{ sessionId: "s-12", since: ago(125) }, { sessionId: "s-13" }], other: false } }), NOW))).toEqual([
+      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes).",
+      "Work of s-13 that a person said no to is being taken out of the shared version again."
+    ]);
+    expect(one({ takingOut: { undos: [], other: true } }).text).toBe("A change a person said no to is being taken out of the shared version again.");
+    expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [ago(30)] }) }), NOW))).toEqual(["An agent has the task of taking out a change a person said no to since 14:30 UTC (30 minutes)."]);
+    expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [ago(10), ago(60 * 26)] }) }), NOW))).toEqual([
+      "2 agents have tasks of taking out changes a person said no to, the first since 26 Dec 2026, 13:00 UTC (1 day)."
+    ]);
+    // No count for a member who may not see the pipeline.
+    expect(texts(describeProject(facts({ tasks: tasks({ visible: false, undoTasks: [ago(10), ago(20)] }) }), NOW))).toEqual([
+      "Agents have the task of taking out a change a person said no to, the first since 14:40 UTC (20 minutes)."
+    ]);
+    const many = Array.from({ length: 7 }, (_, index) => ({ sessionId: `s-${index}` }));
+    expect(texts(describeProject(facts({ takingOut: { undos: many, other: false } }), NOW)).at(-1)).toBe("Work of 2 more sessions that a person said no to is being taken out again.");
+  });
+
+  it("says a move of main is under way, waiting with its recorded reason, stopped, or has gone quiet", () => {
+    expect(one({ mainMove: { phase: "pushing", at: ago(2) } })).toEqual({ tone: "running", text: "Finished work is being put on the main branch since 14:58 UTC (2 minutes)." });
+    expect(one({ mainMove: { phase: "pushing", at: ago(MAIN_MOVE_QUIET_LIMIT_MS / 60_000 + 1) } })).toEqual({
+      tone: "attention",
+      text: "Putting finished work on the main branch started at 13:49 UTC, and nothing has been recorded about it since, more than 70 minutes ago. It may have stopped."
+    });
+    expect(one({ mainMove: { phase: "waiting", at: ago(5), reason: "the tests on GitHub have not passed yet for the newest work" } })).toEqual({
+      tone: "waiting",
+      text: "Finished work has not gone to the main branch yet. The app recorded why at 14:55 UTC, and looks again about once an hour.",
+      quotes: [{ label: "Reason recorded", text: "the tests on GitHub have not passed yet for the newest work" }]
+    });
+    expect(one({ mainMove: { phase: "refused", at: ago(5), reason: "GitHub did not accept the change" } })).toEqual({
+      tone: "attention",
+      text: "Finished work did not go to the main branch: the app stopped at 14:55 UTC and left a notice that says why.",
+      href: "/projects/p-1/autonomy",
+      quotes: [{ label: "Reason recorded", text: "GitHub did not accept the change" }]
+    });
+  });
+
+  it("says which finished work waits for a yes in the day's question, which no answer there lets in, and which waits behind other work", () => {
+    expect(one({ heldForDay: { yes: ["s-1", "s-2"], unchecked: [], refused: [], firstSince: ago(60 * 30) } })).toEqual({
+      tone: "waiting",
+      text: "The finished work of s-1 and s-2 waits for a person's yes in the day's question before they are added to the shared version, the first held since 26 Dec 2026, 09:00 UTC (1 day).",
+      href: "#decisions"
+    });
+    expect(one({ heldForDay: { yes: ["s-1"], unchecked: [], refused: [] } }).text).toBe("The finished work of s-1 waits for a person's yes in the day's question before it is added to the shared version.");
+    expect(one({ heldForDay: { yes: [], unchecked: ["s-3"], refused: [] } }).text).toBe(
+      "The finished work of s-3 is held because the app could not check everything about it. The day's question asks about it, but no answer there lets it in."
+    );
+    expect(one({ heldForDay: { yes: [], unchecked: [], refused: ["s-4", "s-5"] } }).text).toBe(
+      "The finished work of s-4 and s-5 contains work a person said no to, so they are held. The day's question asks about them, but no answer there lets them in."
+    );
+    expect(one({ waitsBehind: [{ sessionId: "s-2", waiting: ["s-6"] }] }).text).toBe("The finished work of s-6 is not added yet: it contains work of s-2 that still waits itself.");
+  });
+
+  it("says when a person chose to keep work out, so that no agent is started for it", () => {
+    expect(one({ keptOut: 1, keptOutByChoice: 1 }).text).toBe(
+      "1 piece of finished work is kept out of the shared version until a person accepts it as finished again. A person chose to keep it out, so no agent is started for it."
+    );
+    expect(one({ keptOut: 3, keptOutByChoice: 2 }).text).toBe(
+      "3 pieces of finished work are kept out of the shared version until a person accepts them as finished again. A person chose to keep 2 of them out, so no agent is started for them."
+    );
+  });
+
+  it("says the server is updating the app, getting ready to, cannot by itself, or has stopped reporting", () => {
+    expect(one({ serverUpdate: { updater: { state: "updating", at: ago(3) } } })).toEqual({ tone: "running", text: "The server is updating the app now. Its last step was recorded at 14:57 UTC." });
+    expect(one({ serverUpdate: { quiescedUntil: "2026-12-27T16:30:00Z" } })).toEqual({
+      tone: "waiting",
+      text: "The server is getting ready to update the app: until 16:30 UTC at the latest, nothing new starts, no finished work is added to the shared version and no review starts. Work already under way carries on."
+    });
+    expect(one({ serverUpdate: { updater: { state: "needs_person", at: ago(3) } } })).toEqual({
+      tone: "attention",
+      text: "The server does not update the app by itself now, and only a person can change that. The Server Updates part of this project's page says why.",
+      href: "/projects/p-1"
+    });
+    expect(one({ serverUpdate: { updater: { state: "stale", at: ago(120) } } }).text).toBe("The server has not reported on updates since 13:00 UTC, so its automatic updates may have stopped.");
+    expect(describeProject(facts({ serverUpdate: {} }), NOW)).toEqual([]);
   });
 });

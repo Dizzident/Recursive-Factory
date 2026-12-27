@@ -25,6 +25,13 @@ export const MERGE_QUIET_LIMIT_MS = 90 * 60_000;
  */
 export const START_QUIET_LIMIT_MS = 20 * 60_000;
 
+/**
+ * A push of main still recorded as under way this long after it started has most likely been cut off: the app tries
+ * again once an hour (`MAIN_MOVE_INTERVAL_MS`, lib/auto-update/main-move.ts) and each try records its outcome, so a newer
+ * record would have replaced it. The same grace as for a run is added.
+ */
+export const MAIN_MOVE_QUIET_LIMIT_MS = 60 * 60_000 + 10 * 60_000;
+
 /** A run still marked as running this long past its own time limit has most likely been cut off. */
 export const RUN_OVERDUE_GRACE_MS = 10 * 60_000;
 
@@ -98,8 +105,10 @@ export interface NowTasks {
   looksDone: number;
   /** Proposed changes to playbooks: not started as sessions. */
   checkChanges: number;
-  /** Marked as worked on in a session whose record cannot be found. */
+  /** Marked as in progress (`testing`) with no session recorded, or one whose record cannot be found. */
   lost: number;
+  /** When each open task that gives an agent the undo of a change a person said no to was made (lib/must-ask/main-door.ts). */
+  undoTasks?: string[];
   /** What the dispatcher's last pass recorded as holding back waiting work (`getWaitingBatches`). */
   recorded: Array<{ title: string; reason: string }>;
 }
@@ -110,8 +119,50 @@ export interface NowStart {
   since?: string;
 }
 
-/** Claude's usage limit, which holds for every project: until when, or stored but not readable (then treated as reached). */
+/**
+ * Claude's usage limit, which holds for every project: until when, or stored but not readable. An unreadable one holds
+ * back no new work (`usageLimitedUntil` reports none, lib/autonomy/dispatcher.ts), only a timed-out plan's second try
+ * (`mayRetryPlan`) and the delegate's trial runs (lib/delegate/shadow.ts).
+ */
 export type NowUsageLimit = { until: string } | { unreadable: true };
+
+/** The app's last recorded try at putting finished work on the main branch (`readMainMoveRecord`, lib/auto-update/main-move.ts). */
+export interface NowMainMove {
+  phase: "pushing" | "waiting" | "refused";
+  at?: string;
+  /** The app's own reason, as stored. */
+  reason?: string;
+}
+
+/**
+ * Work a person said no to that the app is taking out of the shared version again (decision 0066): undos filed for a
+ * person's no to a session's work and not done yet (`waitingWork`), with when the undo was filed, else when the person
+ * said no (`readRefused`); and whether an undo is asked for that names no session (`hasRequestedReverts`).
+ */
+export interface NowTakingOut {
+  undos: Array<{ sessionId: string; since?: string }>;
+  other: boolean;
+}
+
+/** Finished work held for a person in the day's question (`mustAskHeld`), by whether a yes there can let it in. */
+export interface NowHeldForDay {
+  /** A yes lets it in. */
+  yes: string[];
+  /** Held because the app could not check everything about it: no answer lets it in. */
+  unchecked: string[];
+  /** It contains work a person said no to: no answer lets it in. */
+  refused: string[];
+  /** The earliest time one of them was first held (`heldSince.first`). */
+  firstSince?: string;
+}
+
+/** The server's updates of the app (lib/host-updater): a request to start nothing new, and its last report. */
+export interface NowServerUpdate {
+  /** Until when the updater asked the app to start nothing new (`readQuiesceRequest`); holds for every project. */
+  quiescedUntil?: string;
+  /** Only on the factory's own project: an update running, one that only a person can let happen, or no recent report. */
+  updater?: { state: "updating" | "needs_person" | "stale"; at: string };
+}
 
 export interface ProjectNowFacts {
   projectId: string;
@@ -153,6 +204,14 @@ export interface ProjectNowFacts {
   mergeWaitsForPerson: number;
   /** Finished work kept out of the shared version until a person accepts it again. */
   keptOut: number;
+  /** Of those, the ones whose last no was "Keep it out" (`personNo.keepOut`): no agent is started for them. */
+  keptOutByChoice?: number;
+  heldForDay?: NowHeldForDay;
+  /** Finished work held because it contains another session's work that still waits (`waitsFor`), by that session. */
+  waitsBehind?: Array<{ sessionId: string; waiting: string[] }>;
+  takingOut?: NowTakingOut;
+  mainMove?: NowMainMove;
+  serverUpdate?: NowServerUpdate;
   /** What the app noted when something about the shared version needed a person (app text). */
   mergeAttention?: string;
   hold?: NowSwitch;
@@ -342,9 +401,12 @@ function taskLines(tasks: NowTasks, switchOn: boolean, now: Date): NowLine[] {
   const lines: NowLine[] = [];
   if (!tasks.visible) {
     // No count for a viewer who may not see the pipeline, but never silence while tasks are queued.
-    const waiting = tasks.looksDone + tasks.checkChanges + tasks.lost + (switchOn ? 0 : tasks.ownDate.count + tasks.declined + tasks.blocked);
+    const waiting = tasks.looksDone + (switchOn ? 0 : tasks.ownDate.count + tasks.declined + tasks.blocked);
     if (tasks.free || tasks.taken) lines.push({ tone: "waiting", text: "Tasks are queued and not on hold." });
     if (waiting) lines.push({ tone: "waiting", text: "Tasks are queued that wait for a later date or for a person." });
+    // Each with its own reason: neither waits for a date or a person.
+    if (tasks.lost) lines.push({ tone: "waiting", text: "Tasks are marked as in progress, but no session is recorded for them." });
+    if (tasks.checkChanges) lines.push({ tone: "waiting", text: "Proposed changes to the regular checks are queued. They are handled apart from other tasks." });
     return lines;
   }
   const also = (n: number, one: string, many: string, alone: string) => (switchOn ? `${n} of them ${n === 1 ? one : many}` : alone);
@@ -361,7 +423,7 @@ function taskLines(tasks: NowTasks, switchOn: boolean, now: Date): NowLine[] {
     const n = tasks.blocked;
     lines.push({ tone: "waiting", text: `${also(n, "also waits", "also wait", count(n, "task waits", "tasks wait"))} for a person's answer before ${n === 1 ? "it starts" : "they start"}.` });
   }
-  if (tasks.lost) lines.push({ tone: "waiting", text: `${count(tasks.lost, "task is", "tasks are")} marked as worked on in a session that cannot be found.` });
+  if (tasks.lost) lines.push({ tone: "waiting", text: `${count(tasks.lost, "task is", "tasks are")} marked as in progress, but no session is recorded for ${tasks.lost === 1 ? "it" : "them"}.` });
   if (tasks.taken) lines.push({ tone: "waiting", text: `${count(tasks.taken, "task is", "tasks are")} marked as taken up by a plan or a session.` });
   if (tasks.looksDone) lines.push({ tone: "waiting", text: `${count(tasks.looksDone, "task looks", "tasks look")} already done and ${tasks.looksDone === 1 ? "waits" : "wait"} for a person's answer.` });
   if (tasks.checkChanges) lines.push({ tone: "waiting", text: `${count(tasks.checkChanges, "proposed change to the regular checks is", "proposed changes to the regular checks are")} queued. ${tasks.checkChanges === 1 ? "It is" : "They are"} handled apart from other tasks.` });
@@ -387,6 +449,94 @@ function startLines(starts: NowStart[], now: Date): NowLine[] {
       tone: "attention",
       text: `Starting ${start.sessionId} has taken unusually long: the last sign of it is from ${formatWhen(start.since, now)}, more than ${START_QUIET_LIMIT_MS / 60_000} minutes ago. It may have stopped.`
     });
+  }
+  return lines;
+}
+
+/** Finished work on its way to the main branch, as the app last recorded its try. */
+function mainMoveLine(move: NowMainMove, now: Date): NowLine {
+  const reason = move.reason ? quoteStored(move.reason) : "";
+  const quotes = reason ? { quotes: [{ label: REASON_LABEL, text: reason }] } : {};
+  const when = formatWhen(move.at, now);
+  if (move.phase === "pushing") {
+    const at = move.at ? new Date(move.at).getTime() : Number.NaN;
+    if (Number.isNaN(at) || now.getTime() - at > MAIN_MOVE_QUIET_LIMIT_MS) {
+      return {
+        tone: "attention",
+        text: `Putting finished work on the main branch ${when ? `started at ${when}, and nothing has been recorded about it since, more than ${MAIN_MOVE_QUIET_LIMIT_MS / 60_000} minutes ago` : "is marked as under way, but when it started cannot be read"}. It may have stopped.`
+      };
+    }
+    return { tone: "running", text: `Finished work is being put on the main branch${since(move.at, now)}.` };
+  }
+  if (move.phase === "refused") {
+    return { tone: "attention", text: `Finished work did not go to the main branch: the app stopped${when ? ` at ${when}` : ""} and left a notice that says why.`, href: "/projects/{project}/autonomy", ...quotes };
+  }
+  return { tone: "waiting", text: `Finished work has not gone to the main branch yet. The app recorded why${when ? ` at ${when}` : ""}, and looks again about once an hour.`, ...quotes };
+}
+
+/** Work a person said no to that is being taken out again, and the agents given that job. */
+function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | undefined, now: Date): NowLine[] {
+  const lines: NowLine[] = [];
+  for (const undo of (taking?.undos ?? []).slice(0, MAX_RUN_LINES)) {
+    lines.push({ tone: "waiting", text: `Work of ${undo.sessionId} that a person said no to is being taken out of the shared version again${since(undo.since, now)}.` });
+  }
+  const more = (taking?.undos.length ?? 0) - MAX_RUN_LINES;
+  if (more > 0) lines.push({ tone: "waiting", text: `Work of ${count(more, "more session", "more sessions")} that a person said no to is being taken out again.` });
+  if (taking?.other) lines.push({ tone: "waiting", text: "A change a person said no to is being taken out of the shared version again." });
+  const agents = [...(tasks?.undoTasks ?? [])].sort();
+  if (agents.length) {
+    const first = since(agents[0], now);
+    lines.push({
+      tone: "waiting",
+      text: tasks?.visible
+        ? agents.length === 1
+          ? `An agent has the task of taking out a change a person said no to${first}.`
+          : `${agents.length} agents have tasks of taking out changes a person said no to, the first${first}.`
+        : `Agents have the task of taking out a change a person said no to${first ? `, the first${first}` : ""}.`
+    });
+  }
+  return lines;
+}
+
+/** Finished work held for the day's question, and work that waits because it contains such work. */
+function heldLines(facts: ProjectNowFacts, now: Date): NowLine[] {
+  const lines: NowLine[] = [];
+  const held = facts.heldForDay;
+  if (held?.yes.length) {
+    const one = held.yes.length === 1;
+    lines.push({
+      tone: "waiting",
+      text: `The finished work of ${names(held.yes)} waits for a person's yes in the day's question before ${one ? "it is" : "they are"} added to the shared version${since(held.firstSince, now).replace(/^ since/, `, ${one ? "held" : "the first held"} since`)}.`,
+      href: "#decisions"
+    });
+  }
+  if (held?.unchecked.length) {
+    const one = held.unchecked.length === 1;
+    lines.push({ tone: "waiting", text: `The finished work of ${names(held.unchecked)} is held because the app could not check everything about ${one ? "it" : "them"}. The day's question asks about ${one ? "it" : "them"}, but no answer there lets ${one ? "it" : "them"} in.` });
+  }
+  if (held?.refused.length) {
+    const one = held.refused.length === 1;
+    lines.push({ tone: "waiting", text: `The finished work of ${names(held.refused)} contains work a person said no to, so ${one ? "it is" : "they are"} held. The day's question asks about ${one ? "it" : "them"}, but no answer there lets ${one ? "it" : "them"} in.` });
+  }
+  for (const behind of facts.waitsBehind ?? []) {
+    lines.push({ tone: "waiting", text: `The finished work of ${names(behind.waiting)} is not added yet: ${behind.waiting.length === 1 ? "it contains" : "they contain"} work of ${behind.sessionId} that still waits itself.` });
+  }
+  return lines;
+}
+
+/** The server's updates of the app. */
+function serverUpdateLines(update: NowServerUpdate | undefined, now: Date): NowLine[] {
+  const lines: NowLine[] = [];
+  if (update?.updater?.state === "updating") lines.push({ tone: "running", text: `The server is updating the app now. Its last step was recorded at ${formatWhen(update.updater.at, now)}.` });
+  const until = formatWhen(update?.quiescedUntil, now);
+  if (until) {
+    lines.push({ tone: "waiting", text: `The server is getting ready to update the app: until ${until} at the latest, nothing new starts, no finished work is added to the shared version and no review starts. Work already under way carries on.` });
+  }
+  if (update?.updater?.state === "needs_person") {
+    lines.push({ tone: "attention", text: "The server does not update the app by itself now, and only a person can change that. The Server Updates part of this project's page says why.", href: "/projects/{project}" });
+  }
+  if (update?.updater?.state === "stale") {
+    lines.push({ tone: "attention", text: `The server has not reported on updates since ${formatWhen(update.updater.at, now)}, so its automatic updates may have stopped.`, href: "/projects/{project}" });
   }
   return lines;
 }
@@ -425,16 +575,21 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   if (facts.hold) lines.push(link(switchLine("hold", facts.hold, facts.tasks, now)));
   if (facts.pause) lines.push(link(switchLine("pause", facts.pause, facts.hold ? undefined : facts.tasks, now)));
   const usage = facts.usageLimit;
+  // Only a limit with a readable end holds new work back (`NowUsageLimit`).
+  const limited = usage && "until" in usage ? usage : undefined;
   const waitsToStart = Boolean(facts.tasks?.free || facts.startWaits.length || facts.plansWaitingToBeWritten);
   if (usage && waitsToStart) {
-    const until = "until" in usage ? formatWhen(usage.until, now) : undefined;
+    const until = limited ? formatWhen(limited.until, now) : undefined;
     lines.push({
       tone: "waiting",
-      text: until ? `Claude's usage limit is reached; the app tries again after ${until}.` : "Claude's usage limit is recorded, but when it ends cannot be read, so the app treats it as reached."
+      text: until ? `Claude's usage limit is reached; the app tries again after ${until}.` : "Claude's usage limit is recorded, but the app cannot tell when it ends. New work still starts; only a few retries wait while it stays so."
     });
   }
-  // While the usage limit holds, it is why waiting work waits: older recorded reasons are not shown.
-  if (facts.tasks) lines.push(...taskLines(usage ? { ...facts.tasks, recorded: [] } : facts.tasks, switchOn, now).map(link));
+  // While a usage limit with a readable end holds, it is why waiting work waits: older recorded reasons are not shown.
+  if (facts.tasks) lines.push(...taskLines(limited ? { ...facts.tasks, recorded: [] } : facts.tasks, switchOn, now).map(link));
+  lines.push(...takingOutLines(facts.takingOut, facts.tasks, now));
+  if (facts.mainMove) lines.push(link(mainMoveLine(facts.mainMove, now)));
+  lines.push(...serverUpdateLines(facts.serverUpdate, now).map(link));
   if (facts.mergeAttention) lines.push({ tone: "attention", text: "Something about the shared version needs a person.", quotes: [{ label: "The app's note", text: quoteStored(facts.mergeAttention) }] });
   if (facts.mergeQueue.count) {
     const more = facts.merges.length ? "more " : "";
@@ -445,6 +600,7 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   if (facts.mergeWaitsForPerson) {
     lines.push({ tone: "waiting", text: `${count(facts.mergeWaitsForPerson, "piece of accepted work waits", "pieces of accepted work wait")} for a person before ${facts.mergeWaitsForPerson === 1 ? "it is" : "they are"} added to the shared version.` });
   }
+  lines.push(...heldLines(facts, now));
   if (facts.sentBackIdle?.length) {
     const one = facts.sentBackIdle.length === 1;
     lines.push({
@@ -453,7 +609,13 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
     });
   }
   if (facts.keptOut) {
-    lines.push({ tone: "waiting", text: `${count(facts.keptOut, "piece of finished work is", "pieces of finished work are")} kept out of the shared version until a person accepts ${facts.keptOut === 1 ? "it" : "them"} as finished again.` });
+    const chosen = facts.keptOutByChoice ?? 0;
+    const choice = !chosen
+      ? ""
+      : chosen === facts.keptOut
+        ? ` A person chose to keep ${chosen === 1 ? "it" : "them"} out, so no agent is started for ${chosen === 1 ? "it" : "them"}.`
+        : ` A person chose to keep ${chosen} of them out, so no agent is started for ${chosen === 1 ? "it" : "them"}.`;
+    lines.push({ tone: "waiting", text: `${count(facts.keptOut, "piece of finished work is", "pieces of finished work are")} kept out of the shared version until a person accepts ${facts.keptOut === 1 ? "it" : "them"} as finished again.${choice}` });
   }
   // The app tries to continue these on its own, but not always (lib/autonomy/recovery.ts postpones or asks a person), so no promise.
   if (facts.interrupted.length) {
@@ -477,7 +639,7 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   if (facts.unapprovedPlans) {
     lines.push(link({ tone: "waiting", text: `${count(facts.unapprovedPlans, "session is", "sessions are")} in planning: nobody has approved ${facts.unapprovedPlans === 1 ? "its" : "their"} plan yet.`, href: "/projects/{project}/sessions?status=refining" }));
   }
-  if (usage && facts.startWaits.length) {
+  if (limited && facts.startWaits.length) {
     const total = facts.startWaits.reduce((sum, wait) => sum + wait.count, 0);
     lines.push({ tone: "waiting", text: `${count(total, "approved plan waits", "approved plans wait")} to start.` });
   } else {
