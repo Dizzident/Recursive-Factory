@@ -17,7 +17,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mustAskReason } from "@/lib/delegate/must-ask";
-import { HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain } from "@/lib/must-ask/main-door";
+import { HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, refusalWorkOpen } from "@/lib/must-ask/main-door";
 import type { MainDoorAction, MainDoorVerdict } from "@/lib/must-ask/main-door";
 import type { AttentionItem } from "@/lib/types";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
@@ -145,10 +145,12 @@ export interface MainMoveDeps {
 export interface MainMoveDoor {
   newest: (projectId: string, main: string) => Promise<MainDoorVerdict | undefined>;
   check: (input: { projectId: string; commit: string; main: string }) => Promise<MainDoorVerdict>;
+  /** Whether taking out work a person said no to is still under way (`refusalWorkOpen`); absent: taken as under way. */
+  refusalOpen?: (projectId: string) => boolean;
 }
 
 function realDoor(mode?: GitRuntimeMode): MainMoveDoor {
-  return { newest: (projectId, main) => newestForMain(projectId, main, { mode }), check: (input) => mayGoToMain(input, { mode }) };
+  return { newest: (projectId, main) => newestForMain(projectId, main, { mode }), check: (input) => mayGoToMain(input, { mode }), refusalOpen: refusalWorkOpen };
 }
 
 /** Said once while it lasts: the door could not answer, so nothing went live. */
@@ -332,10 +334,17 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
         return finish(projectId, attempt, { state: "waiting", reason: "the app could not check whether the waiting work needs your answer first" }, now);
       }
     }
-    // Work a person said no to, which the app takes out by itself first, or work still asked about or reviewed: no change
-    // the app did not make, and nothing for a person to do (decision 0066, "One rule for every no").
+    // Work a person said no to, which the app is taking out (an undo filed, agents at it, or a person asked about an
+    // agent's take-out), or work still asked about or reviewed: no change the app did not make, nothing for a person to
+    // do, and no notice (decision 0066, "One rule for every no"). Refused work nothing is under way for any more waits for
+    // the operator, and the usual notice says so.
     if (!tipVerdict.allowed && tipVerdict.open.length === 0 && tipVerdict.reasons.length && tipVerdict.reasons.every((reason) => reason === HOLDS_REFUSED || reason === HOLDS_WAITING)) {
-      return finish(projectId, attempt, { state: "waiting", reason: tipVerdict.reasons.includes(HOLDS_REFUSED) ? "the newest finished work holds work a person said no to, which the app takes out first" : "the newest finished work holds work that is still asked about or reviewed" }, now);
+      const refused = tipVerdict.reasons.includes(HOLDS_REFUSED);
+      if (refused && !(door.refusalOpen?.(projectId) ?? true)) {
+        logger.warn("the door to main holds work a person said no to, and nothing takes it out any more", { projectId, commit: tip });
+        return refuse(projectId, attempt, "the shared branch of finished work holds work a person said no to, and neither the app nor an agent could take it out, so the operator has to take it out before anything after it goes to the main branch", now, parent.defaultBranch);
+      }
+      return finish(projectId, attempt, { state: "waiting", reason: refused ? "the newest finished work holds work a person said no to, which the app is taking out" : "the newest finished work holds work that is still asked about or reviewed" }, now);
     }
     if (!tipVerdict.allowed && tipVerdict.open.length === 0) {
       logger.warn("the door to main holds work that no answer clears", { projectId, commit: tip, reasons: tipVerdict.reasons });

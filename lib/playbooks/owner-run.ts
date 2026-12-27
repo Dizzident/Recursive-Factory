@@ -63,6 +63,33 @@ export interface OwnerRunDeps {
   skipDocumentationTask?: boolean;
   /** Asked once the verdict is in: when false, no chat concern or instruction proposal is kept from it. */
   verdictCounts?: () => Promise<boolean>;
+  /** An owner's answers kept between tries of one change (`OwnerAnswerStore`). */
+  answers?: OwnerAnswerStore;
+}
+
+/**
+ * Where an owner's answers about one change are kept between tries (`askOwners`, lib/integration-review.ts; decision
+ * 0066): `about` names the change. Each answer is the owner's own answer text, keyed by a fingerprint of the whole call as
+ * it would be sent (`ownerCallKey`): the prompt with its documents part, the system prompt, the output schema, the
+ * folder, model, effort and budget. Reused, it stands in for the call only; everything the app does after the call is
+ * done again (`executeOwnerRun`, `reviewChangeAsOwner`, lib/playbooks/owner-review.ts).
+ */
+export interface OwnerAnswerStore {
+  about: string;
+  /** Words of the prompt that differ on every try of the same `about` (the trial merge's id), left out of the key. */
+  volatile?: string[];
+  find(key: string): string | undefined;
+  keep(key: string, text: string): void;
+}
+
+/**
+ * The fingerprint of one owner call exactly as it would be sent, minus the run's own id and the store's volatile words:
+ * nothing the owner is told can change without changing the key, since the key is taken from the finished call.
+ */
+export function ownerCallKey(input: ClaudeOneShotInput, volatile: string[] = []): string {
+  const masked = (text: string | undefined) => (text === undefined ? null : volatile.filter(Boolean).reduce((done, word) => done.split(word).join("<volatile>"), text));
+  const { usageRefId: _run, requestId: _request, ...call } = input;
+  return createHash("sha256").update(JSON.stringify({ ...call, prompt: masked(call.prompt), systemPrompt: masked(call.systemPrompt) })).digest("hex");
 }
 
 export type OwnerRunRefusal = "spend_limit" | "failure_limit";
@@ -471,29 +498,6 @@ export function buildOwnerSystemPrompt(agentPrompt: string, playbook: Pick<Playb
   return [agentPrompt.trim(), playbook.instructions.trim(), ROLE_SUFFIX[kind], kind === "consult" || isJointKind(kind) ? "" : PROPOSAL_ROLE, "Respond with the structured output defined by the output schema only."].filter(Boolean).join("\n\n");
 }
 
-/**
- * A fingerprint of what an owner's run takes from the app beside the question and material (decision 0066, "One rule for
- * every no", owners' stored answers): its system prompt as `executeOwnerRun` builds it, model, effort, budget, the
- * version of its instructions, its open instruction proposals and the project's name. Its documents and the project's
- * rules are read from the checkout at run time, from commits the caller keys on.
- */
-export function ownerRunFingerprint(playbook: Playbook, kind: OwnerRunRecord["kind"]): string {
-  const project = getProjectById(playbook.projectId);
-  return createHash("sha256")
-    .update(
-      JSON.stringify([
-        buildOwnerSystemPrompt(baseInstructions(playbook), playbook, kind),
-        playbook.model ?? null,
-        playbook.effort ?? null,
-        playbook.budget ?? null,
-        getCurrentPlaybookVersionNumber(playbook.id),
-        kind === "consult" || isJointKind(kind) ? null : (describeOpenProposals(playbook) ?? null),
-        project?.name ?? null
-      ])
-    )
-    .digest("hex");
-}
-
 export function buildOwnerPrompt(input: { kind: OwnerRunRecord["kind"]; documents: string; question?: string; material?: string; projectName: string; asker?: string; proposals?: string; projectRules?: string }): string {
   const docs = `## Your documents (read these first)\n${input.documents}`;
   if (input.kind === "consult") {
@@ -597,7 +601,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       projectName: project.name,
       asker: record.asker ? `${record.asker.type}${record.asker.id ? ` ${record.asker.id}` : ""}` : undefined
     });
-    const result = await (deps.oneShot ?? runClaudeOneShot)({
+    const call: ClaudeOneShotInput = {
       projectId: playbook.projectId,
       cwd: codeRoot,
       prompt,
@@ -614,7 +618,22 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
       requestId: runId,
       // The verdict can quote what redaction removes, so no CLI transcript is to be kept.
       noSessionPersistence: true
-    });
+    };
+    // The owner's answer to exactly this call on an earlier try of the same change (decision 0066): it stands in for the
+    // call, and all that follows is done again. Kept only once it reads as an answer, and only where redaction would
+    // change nothing in it, so that no secret is stored and the text used again is the very same.
+    const key = deps.answers ? ownerCallKey(call, deps.answers.volatile) : undefined;
+    const kept = key ? deps.answers!.find(key) : undefined;
+    if (kept !== undefined) logger.info("owner run reused this owner's answer to exactly the same call on an earlier try", context);
+    const result: ClaudeOneShotResult = kept !== undefined ? { ok: true, text: kept, costUsd: 0, numTurns: 0 } : await (deps.oneShot ?? runClaudeOneShot)(call);
+    const keepAnswer = () => {
+      if (!key || kept !== undefined || !result.ok || redactText(result.text) !== result.text) return;
+      try {
+        deps.answers!.keep(key, result.text);
+      } catch (error) {
+        logger.warn("could not keep the owner's answer for a later try", { ...context, error: serializeError(error) });
+      }
+    };
     const usage = result.ok ? { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns } : { costUsd: result.costUsd, usage: result.usage, claudeSessionId: result.claudeSessionId, turnsUsed: result.numTurns };
     if (!result.ok) {
       return finishFailed(result.reason, classifyUsageLimit(result.reason, clock()) ? "usage_limit" : (result.code ?? "claude_error"), usage);
@@ -622,6 +641,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     if (record.kind === "consult") {
       const parsed = parseConsultAnswer(result.text, playbook);
       if (!parsed.answer) return finishFailed("Claude finished, but the answer was not a valid consult answer.", "invalid_output", usage);
+      keepAnswer();
       let documentationTaskId: string | undefined;
       if (parsed.answer.proposedDocChange && !deps.skipDocumentationTask) {
         documentationTaskId = createDocumentationTask({
@@ -651,6 +671,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     if (isJointKind(record.kind)) {
       const joint = parseJoint(record.kind, result.text);
       if (!joint) return finishFailed("Claude finished, but the answer was not a valid joint review answer.", "invalid_output", usage);
+      keepAnswer();
       const done = updatePlaybookRun(runId, {
         status: "completed",
         ...usage,
@@ -667,6 +688,7 @@ export async function executeOwnerRun(runId: string, deps: OwnerRunDeps = {}): P
     if (quality?.dropped) logger.warn("review findings without evidence dropped", { ...context, sessionId: record.sessionId, dropped: quality.dropped });
     const parsedVerdict: (OwnerVerdict & { ownersChat?: string }) | undefined = needsEvidence ? quality?.verdict : parseVerdict(result.text);
     if (!parsedVerdict) return finishFailed("Claude finished, but the answer was not a valid review verdict.", "invalid_output", usage);
+    keepAnswer();
     // The concern goes to the members-only chat, not into the run record.
     const { ownersChat, ...verdict } = parsedVerdict;
     const finished = updatePlaybookRun(runId, {

@@ -6,6 +6,8 @@
  * mocks (the test setup loads it), the stored record it reads is broken instead, as a damaged record would be.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 
 const startAgent = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
 /** Which place throws in the next run. */
@@ -34,13 +36,13 @@ import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { resumeIntegrations, runIntegration, UNCHECKED_NOTICE_AFTER } from "@/lib/integration";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { getSessionById, integrationOwnerAnswersKey, listAttentionItems, listPlaybooks, patchSession, readMetadataValue, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { getSessionById, integrationOwnerAnswersKey, listAttentionItems, listPlaybookRuns, listPlaybooks, patchSession, readMetadataValue, setPlaybookBuilderInstructions, setProjectMaxParallelSessions, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy } from "@/lib/must-ask/answers";
 import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
-import { finishedSession, freshProject, git, githubMainIsMainTip, handOver, integrationTip, moveIntegration, repository, runner } from "./gate-conformance/repository";
+import { finishedSession, freshProject, git, githubMainIsMainTip, handOver, integrationTip, moveIntegration, repository, runner, shared } from "./gate-conformance/repository";
 
 beforeEach(() => {
   throws.at = "";
@@ -155,6 +157,9 @@ describe("a merge whose reasons could not all be worked out", () => {
   // Team-lead's review of a85b5824, point 2: "Could not check everything" must not wait for good or pay again and again.
   // A step after the owners cannot be made to throw here (the module is loaded before this file's mocks), so an owner
   // who cannot look stands in for the failure after the first owner answered: the same store serves both.
+  /** How many owners' answers are kept for the session: the one owner who looked, Security, when the Quality Manager fails. */
+  const keptAnswers = (id: string) => Object.keys((JSON.parse(readMetadataValue(integrationOwnerAnswersKey(id)) || "null") as { answers?: object } | null)?.answers ?? {}).length;
+
   it("stores each owner's answer as it comes, and does not pay for it again on the next try of the same change, until a review finishes", async () => {
     const work = await accepted();
     const stored = () => readMetadataValue(integrationOwnerAnswersKey(work.id)) ?? "";
@@ -162,8 +167,7 @@ describe("a merge whose reasons could not all be worked out", () => {
     await integrateWith(fakeOwners({ quality: "fails" }));
     expect(state(work.id).status).toBe("awaiting_review");
     // The answer of the owner who looked is kept, although the try ended without every owner's answer.
-    expect(stored()).toContain("Security");
-    expect(stored()).not.toContain("Quality Manager");
+    expect(keptAnswers(work.id)).toBe(1);
     const paid = ownerCalls;
     expect(paid).toBe(2);
     // The next try of the same commit and result asks only the owner who could not look.
@@ -184,7 +188,7 @@ describe("a merge whose reasons could not all be worked out", () => {
       const work = await accepted();
       ownerCalls = 0;
       await integrateWith(fakeOwners({ quality: "fails" }));
-      expect(readMetadataValue(integrationOwnerAnswersKey(work.id)) ?? "").toContain("Security");
+      expect(keptAnswers(work.id)).toBe(1);
       expect(ownerCalls).toBe(2);
       patchState(work.id, { updatedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(), heldSince: { ...state(work.id).heldSince!, since: new Date().toISOString() } });
       resumeIntegrations();
@@ -199,6 +203,63 @@ describe("a merge whose reasons could not all be worked out", () => {
       expect(ownerCalls).toBe(4);
     });
 
+    // Review of ce0e8fab: the key is the call as it would be sent, documents part included, not a list of fields.
+    it("asks the owner again when its accepted instructions to planners and builders changed between two tries, with no person and no new version", async () => {
+      await firstTry();
+      const content = "# Instructions for planners and builders\n\n- [when: always] Never log a session cookie. (why: it signs a person in)\n";
+      const scratch = join(shared(), ".git", "rule-blob.txt");
+      writeFileSync(scratch, content);
+      const blobId = git(shared(), "hash-object", "-w", "--no-filters", scratch);
+      handOver();
+      setPlaybookBuilderInstructions(security().id, { path: "docs/security/builder-instructions.md", blobId, content, acceptedAt: new Date().toISOString(), firstAcceptedAt: new Date().toISOString(), sessionId: "s-other" });
+      await integrateWith(fakeOwners());
+      expect(ownerCalls).toBe(4);
+    });
+
+    it("asks the owner again when its owned paths were widened between two tries, also where the change touches none of the new ones", async () => {
+      await firstTry();
+      getDb().prepare("UPDATE records SET json = json_set(json, '$.ownedPaths', json(?)) WHERE id = ?").run(JSON.stringify([...security().ownedPaths!, "docs/security/extra/**"]), security().id);
+      await integrateWith(fakeOwners());
+      expect(ownerCalls).toBe(4);
+    });
+
+    it("uses the stored answer for exactly the same call, and does all that follows the call again with it", async () => {
+      const work = await firstTry();
+      const runs = () => listPlaybookRuns(security().id).filter(({ status, owner }) => status === "completed" && owner?.verdict?.decision === "approve").length;
+      const before = runs();
+      await integrateWith(fakeOwners());
+      // One call more, for the owner who could not look; Security's answer is used again, and its run is recorded anew
+      // with its verdict, as after a call.
+      expect(ownerCalls).toBe(3);
+      expect(runs()).toBe(before + 1);
+      expect(state(work.id).status).toBe("merged");
+    });
+
+    // Team-lead's point 2: the raw answer is stored, and all that follows the call runs again on reuse with this version of
+    // the app. A stored text that this version reads otherwise than the one that stored it (here: a wider redaction) is
+    // read as this version reads it.
+    it("processes a stored answer again with this version of the app, as after an update", async () => {
+      const work = await firstTry();
+      const key = integrationOwnerAnswersKey(work.id);
+      const kept = JSON.parse(readMetadataValue(key)!) as { answers: Record<string, string> };
+      const older = JSON.stringify({ decision: "approve", summary: "Fine as stored before an update. password: hunter2hunter2", unnamedLoosenings: [] });
+      writeMetadataValue(key, JSON.stringify({ ...kept, answers: Object.fromEntries(Object.keys(kept.answers).map((each) => [each, older])) }));
+      await integrateWith(fakeOwners());
+      expect(ownerCalls).toBe(3);
+      const [run] = listPlaybookRuns(security().id).filter(({ status, owner }) => status === "completed" && owner?.verdict?.summary?.includes("as stored before an update"));
+      expect(run).toBeDefined();
+      expect(JSON.stringify(run)).not.toContain("hunter2hunter2");
+    });
+
+    it.each([
+      ["that redaction would change, so that no secret is stored", { decision: "approve", summary: "Fine. password: hunter2hunter2", unnamedLoosenings: [] }],
+      ["that is no valid verdict, so that the owner is not left unable to answer for good", { decision: "perhaps", summary: "Hm." }]
+    ])("keeps no answer %s", async (_why, said) => {
+      const work = await accepted();
+      await integrateWith(fakeOwners({ quality: "fails", security: said }));
+      expect(keptAnswers(work.id)).toBe(0);
+    });
+
     it("asks the owner again for another commit with the same result", async () => {
       const work = await firstTry();
       // The same files under another commit: the merge's result is the same, the commit is not.
@@ -210,10 +271,19 @@ describe("a merge whose reasons could not all be worked out", () => {
       expect(ownerCalls).toBe(4);
     });
 
+    it("keeps the owners' stored answers after a person's Not now in the day's question, which tells an owner nothing new", async () => {
+      const work = await accepted();
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      expect(keptAnswers(work.id)).toBe(1);
+      const { item } = requestDecision({ projectId: PROJECT, ruleId: "owner_review", dedupeKey: `main_door:${PROJECT}:t`, title: "Changes wait for you", context: "C.", question: "Q?", options: [{ id: "undo-0", label: "Send it back", description: "" }, { id: "later", label: "Not now", description: "" }], action: { type: "record_only", topic: "main_door", main: "e".repeat(40), tip: "f".repeat(40), files: [], culprits: [], groups: [{ files: [], culprits: [], fingerprints: [], held: { sessionId: work.id, tree: "t" } }] } });
+      await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "later" });
+      expect(keptAnswers(work.id)).toBe(1);
+    });
+
     it("forgets the owners' stored answers after a person's answer about the session", async () => {
       const work = await accepted();
       await integrateWith(fakeOwners({ quality: "fails" }));
-      expect(readMetadataValue(integrationOwnerAnswersKey(work.id)) ?? "").toContain("Security");
+      expect(keptAnswers(work.id)).toBe(1);
       const { item } = requestDecision({ projectId: PROJECT, ruleId: "owner_review", dedupeKey: `integration_review:${work.id}:t`, title: "Finished work waits for you", context: "C.", question: "Q?", options: [{ id: "send_back", label: "Send it back", description: "" }, { id: "keep_out", label: "Keep it out", description: "" }], action: { type: "integration_review", sessionId: work.id, tree: "t" } });
       await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "keep_out" });
       expect(readMetadataValue(integrationOwnerAnswersKey(work.id)) ?? "").toBe("");
