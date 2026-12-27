@@ -165,16 +165,43 @@ export function holdForUnanswered(session: Pick<Session, "id" | "projectId">): E
   return { ...held, concerns: linesForReviews(entries).map(clean) };
 }
 
-export async function reviewMergedChange(input: MergeReviewInput): Promise<MergeReview> {
+/** The reasons a merge is held for a person whatever the owners say, worked out before and apart from their review. */
+export interface ReasonsBeforeOwners {
+  early: Array<Extract<MergeReview, { verdict: "hold" }>>;
+  /** One of them could not be worked out: the merge is held with those known, plus "The app could not check everything". */
+  failed: boolean;
+  stored: Session | undefined;
+  heldBefore: boolean;
+  alreadyIn: boolean;
+  commit: string | undefined;
+}
+
+/**
+ * Reasons a person is needed whatever the owners say: kept out by a person, owners' points left unanswered, waiting for a
+ * person's own acceptance. Worked out one by one, before and outside the owners' review, so that a failure of any of them,
+ * or of the review, never makes them fewer (decision 0066): each that fails sets `failed`, and the others are kept.
+ */
+export function reasonsBeforeOwners(input: MergeReviewInput): ReasonsBeforeOwners {
   const { session } = input;
-  const projectId = session.projectId;
-  const context = { projectId, sessionId: session.id };
-  const stored = getSessionById(session.id);
-  // Reasons a person is needed whatever the owners say. Since decision 0066 a person's yes in the day's question can
-  // answer them, so the owners still look first: their answer is part of what the person is shown, and an owner's
-  // request for changes sends the work back before any person is asked.
+  const context = { projectId: session.projectId, sessionId: session.id };
+  let failed = false;
+  const step = <T>(what: string, run: () => T): T | undefined => {
+    try {
+      return run();
+    } catch (error) {
+      failed = true;
+      logger.error("a reason to hold a merge could not be worked out", { ...context, what, error: serializeError(error) });
+      return undefined;
+    }
+  };
+  const stored = step("the session", () => getSessionById(session.id));
+  if (!stored) failed = true;
+  // Since decision 0066 a person's yes in the day's question can answer them, so the owners still look first: their
+  // answer is part of what the person is shown, and an owner's request for changes sends the work back before any
+  // person is asked.
   const early: Array<Extract<MergeReview, { verdict: "hold" }>> = [];
-  if (stored?.integrationState?.reacceptanceRequired) {
+  step("kept out", () => {
+    if (!stored?.integrationState?.reacceptanceRequired) return;
     logger.info("integration holds work until a person accepts it again", context);
     const requests = stored.integrationState.reviewRequests ?? [];
     early.push(
@@ -185,23 +212,38 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
         requests.length ? `\n\nWhat the last review asked for:\n${requests.map((request) => `- ${request}`).join("\n")}` : ""
       )
     );
-  }
-  const unanswered = holdForUnanswered(session);
-  if (unanswered) early.push(unanswered);
+  });
+  step("unanswered", () => {
+    const unanswered = holdForUnanswered(session);
+    if (unanswered) early.push(unanswered);
+  });
   // Work that was ever held gets no credit for an earlier approval: a person's "accept the work" alone never combines
   // it. The owners are asked about this exact merge.
   const heldBefore = Boolean(stored?.integrationState?.personMustAccept);
   // Git made no merge commit: rf/integration has the branch's commit already, for example after a merge by hand.
   const alreadyIn = input.merged === input.before;
-  const parent = input.git(["--no-replace-objects", "rev-parse", "--verify", alreadyIn ? `refs/heads/${handBackBranch(session)}^{commit}` : `${input.merged}^2`]);
-  const commit = parent.status === 0 ? parent.stdout.trim() : undefined;
-  // The operator's yes does not stand in for the person's that this work waits for.
-  if (waitsForPerson(session, heldBefore, commit) || (heldBefore && alreadyIn && !(commit && personAcceptedCommit(session, commit)))) {
+  const commit = step("the commit", () => {
+    const parent = input.git(["--no-replace-objects", "rev-parse", "--verify", alreadyIn ? `refs/heads/${handBackBranch(session)}^{commit}` : `${input.merged}^2`]);
+    return parent.status === 0 ? parent.stdout.trim() : undefined;
+  });
+  step("needs a person", () => {
+    // The operator's yes does not stand in for the person's that this work waits for.
+    if (!(waitsForPerson(session, heldBefore, commit) || (heldBefore && alreadyIn && !(commit && personAcceptedCommit(session, commit))))) return;
     logger.info("integration holds work: it waits for a person, and no person accepted this commit", { ...context, heldBefore });
     const why = heldBefore ? "This work was held or sent back before" : "The question about this work needs a person";
     const asked = stored?.integrationState?.reviewRequests ?? [];
-    early.push(hold([holdReason("needs_person", asked.length ? { detail: detailLines(asked) } : {})], `${why}, and no person accepted the commit that would be combined, so it waits for a person.`, stored?.integrationState?.reviewRequests ?? []));
-  }
+    early.push(hold([holdReason("needs_person", asked.length ? { detail: detailLines(asked) } : {})], `${why}, and no person accepted the commit that would be combined, so it waits for a person.`, asked));
+  });
+  return { early, failed, stored, heldBefore, alreadyIn, commit };
+}
+
+/**
+ * The review of a merge: the reasons worked out before the owners (`known`, from `reasonsBeforeOwners`), and the owners'
+ * own. `known` must not have failed: the integration worker holds such a merge without asking the owners.
+ */
+export async function reviewMergedChange(input: MergeReviewInput, known: ReasonsBeforeOwners = reasonsBeforeOwners(input)): Promise<MergeReview> {
+  if (known.failed) throw new Error("a reason to hold the merge could not be worked out");
+  const { early, stored, heldBefore, alreadyIn, commit } = known;
   // Nothing would be combined: no yes could let anything in, so it stays a question of its own (holdForPerson).
   if (alreadyIn && early.length) return { ...early[0], reasons: [], noYes: true };
   const owners = await reviewByOwners(input, { stored, heldBefore, alreadyIn, commit });
@@ -300,8 +342,8 @@ async function reviewByOwners(input: MergeReviewInput, known: { stored: Session 
     // An owner who could not look beside others who did is a reason of its own: a yes to the others' points does not
     // stand in for that owner's look (decision 0066).
     const reasons = [
-      ...decisions.filter(({ decision }) => decision === "escalate").map(({ ownerName, recommendation }) => holdReason("escalated", { about: ownerName.slice(0, 80), ...(recommendation ? { detail: recommendation } : {}) })),
-      ...decisions.filter(({ decision }) => decision === "unavailable").map(({ ownerName }) => holdReason("not_reviewed", { about: ownerName.slice(0, 80) })),
+      ...decisions.filter(({ decision }) => decision === "escalate").map((decision) => holdReason("escalated", { about: decision.ownerName, ...(decision.recommendation ? { detail: decision.recommendation } : {}), salt: escalationKinds(decision) })),
+      ...decisions.filter(({ decision }) => decision === "unavailable").map(({ ownerName }) => holdReason("not_reviewed", { about: ownerName })),
       ...(unread.length ? [holdReason("unread", { detail: unread.slice(0, MAX_NAMED_FILES).join(", "), salt: unread })] : [])
     ];
     // A marked reversal is never sent back by itself (combineOwnerDecisions), and a yes never answers a request for
@@ -310,6 +352,19 @@ async function reviewByOwners(input: MergeReviewInput, known: { stored: Session 
     return { ...hold(reasons, notes.join("\n"), [...notes, ...pointsOf(decisions)], words), decisions, ...(changesAsked ? { noYes: true as const } : {}) };
   }
   return { verdict: "pass", decisions };
+}
+
+/**
+ * What kind of escalation an owner's is, and the files it names: a new escalation by the same owner of the same commit
+ * and result that names another kind or another file is a reason of its own, which a yes to the first does not answer.
+ * Its free words are not part of it: they differ from run to run.
+ */
+function escalationKinds(decision: OwnerDecisionSummary): string[] {
+  const question = decision.question ? [`question:${decision.question.ordinary ? "ordinary" : "person"}:${decision.question.loosening}${decision.question.namesStop ? ":stop" : ""}`] : [];
+  const weakens = (decision.weakens ?? []).map((file) => `weakens:${file}`);
+  const verdicts = (decision.weakeningVerdicts ?? []).filter(({ verdict }) => verdict !== "does_not_weaken").map(({ file, verdict }) => `${verdict}:${file}`);
+  const flags = [decision.unnamedLoosenings?.length ? "unnamed-loosening" : "", decision.sinceAcceptance?.verdict === "new_weakening" || decision.sinceAcceptance?.verdict === "cannot_judge" ? `since:${decision.sinceAcceptance.verdict}` : "", decision.convertedApproval ? "converted" : "", decision.cutPlan ? "cut" : "", decision.reversal ? "reversal" : ""].filter(Boolean);
+  return [...new Set([...question, ...weakens, ...verdicts, ...flags])];
 }
 
 interface ReuseCheck {

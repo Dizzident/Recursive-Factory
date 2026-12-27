@@ -9,7 +9,7 @@ This record changes no code and puts nothing into force. No person has accepted 
 
 The project owner (a person, in chat, 2026-12-25 about 20:40 UTC) set the goal: the factory should understand its user's intent well enough to run as independently as possible. On a new project it only needs to learn that intent and store it as part of what the orchestrator and the owners are told, each passing the relevant parts on to those under them. The source reflection of task it-962 reports 152 questions to a person for 40 merged sessions (85 owner reviews, 34 hard stops) and 13 merges combined by hand; these counts were not re-measured. It names as needless the word "weaken" in a change-log line, cut review material and a one-line change to a protected file. The goal accepts no particular weakening.
 
-Today no code gives a change one of these levels, and there is no intent document (a search of `lib`, `docs` and `tests` for one found none). Three gates decide whether a person is asked: the plan gate (`reviewBatchPlan` and `gatePlanWithoutReview`, `lib/autonomy/dispatcher.ts`), finished work (`concludeFinishedTurn`, `lib/autonomy/finished-work.ts`) and the merge review (`reviewMergedChange`, `lib/integration-review.ts:168`).
+Today no code gives a change one of these levels, and there is no intent document (a search of `lib`, `docs` and `tests` for one found none). Three gates decide whether a person is asked: the plan gate (`reviewBatchPlan` and `gatePlanWithoutReview`, `lib/autonomy/dispatcher.ts`), finished work (`concludeFinishedTurn`, `lib/autonomy/finished-work.ts`) and the merge review (`reviewMergedChange`, `lib/integration-review.ts:244`).
 
 ## Decision
 

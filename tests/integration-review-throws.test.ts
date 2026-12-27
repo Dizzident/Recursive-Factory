@@ -1,12 +1,18 @@
 /**
- * A review of a merge that throws, with real git (decision 0066, "One place for a held merge"): the merge is held for the
- * owners with a reason of its own, never combined, and a person's yes to what the question showed does not answer a later
- * review that could not run. Faked: every Claude run and the review itself, which throws when asked to.
+ * A merge whose reasons to be held could not all be worked out, with real git (decision 0066, "One place for a held
+ * merge"): it is held with the reasons known so far and "The app could not check everything", which no yes answers; it is
+ * never combined, no question is put to the person, the app tries again by itself, and after repeated failures it says so
+ * once. Faked: every Claude run, and each place that throws when asked to; where a module is loaded before this file's
+ * mocks (the test setup loads it), the stored record it reads is broken instead, as a damaged record would be.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const startAgent = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
-const review = vi.hoisted(() => ({ throws: false }));
+/** Which place throws in the next run. */
+const throws = vi.hoisted(() => ({ at: "" }));
+const boom = vi.hoisted(() => (place: string) => {
+  if (throws.at === place) throw new Error(`${place} broke`);
+});
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: startAgent }));
@@ -14,24 +20,27 @@ vi.mock("@/lib/integration-review", async (original) => {
   const actual = await original<typeof import("@/lib/integration-review")>();
   return {
     ...actual,
-    reviewMergedChange: vi.fn(async (...args: Parameters<typeof actual.reviewMergedChange>) => {
-      if (review.throws) throw new Error("the review broke");
-      return actual.reviewMergedChange(...args);
-    })
+    reasonsBeforeOwners: vi.fn((...args: Parameters<typeof actual.reasonsBeforeOwners>) => (boom("before owners"), actual.reasonsBeforeOwners(...args))),
+    reviewMergedChange: vi.fn(async (...args: Parameters<typeof actual.reviewMergedChange>) => (boom("review"), actual.reviewMergedChange(...args)))
   };
 });
+vi.mock("@/lib/autonomy/who-accepted", async (original) => {
+  const actual = await original<typeof import("@/lib/autonomy/who-accepted")>();
+  return { ...actual, waitsForPerson: vi.fn((...args: Parameters<typeof actual.waitsForPerson>) => (boom("needs a person"), actual.waitsForPerson(...args))) };
+});
 
+import { carryPoints } from "@/lib/autonomy/carried-escalations";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
-import { runIntegration } from "@/lib/integration";
-import { getSessionById, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { resumeIntegrations, runIntegration, UNCHECKED_NOTICE_AFTER } from "@/lib/integration";
+import { getSessionById, listAttentionItems, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
-import { setGitHubMainForTests } from "@/lib/must-ask/main-door";
+import { raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
 import { finishedSession, freshProject, githubMainIsMainTip, handOver, integrationTip, moveIntegration, repository, runner } from "./gate-conformance/repository";
 
 beforeEach(() => {
-  review.throws = false;
+  throws.at = "";
   githubMainIsMainTip();
   startAgent.mockClear();
   freshProject();
@@ -43,20 +52,97 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("a review of a merge that throws", () => {
-  it("holds the merge for the owners with a reason of its own, and combines nothing", async () => {
-    const work = finishedSession({ files: { "lib/auth/session.ts": "export const sessionHours = 4;\n" } });
-    await evaluateFinishedSession(work.id, { runner: runner(), owner: { oneShot: fakeOwners().oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
-    expect(getSessionById(work.id)!.status).toBe("completed");
-    moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
-    handOver();
+const integrate = () => runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+const state = (id: string) => getSessionById(id)!.integrationState!;
+const reasons = (id: string) => state(id).mustAskHeld!.effects.flatMap((effect) => holdReasonKind(effect) ?? []).sort();
+const patchState = (id: string, more: object) => patchSession(id, { integrationState: { ...state(id), ...more } });
+
+/** Accepted work whose merge would take hold at once, handed over to be combined. */
+async function accepted() {
+  const work = finishedSession({ files: { "lib/auth/session.ts": "export const sessionHours = 4;\n" } });
+  await evaluateFinishedSession(work.id, { runner: runner(), owner: { oneShot: fakeOwners().oneShot, gitMode: "real" }, startAgent: startAgent as never, gitMode: "real" });
+  expect(getSessionById(work.id)!.status).toBe("completed");
+  moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
+  handOver();
+  return work;
+}
+
+describe("a merge whose reasons could not all be worked out", () => {
+  it.each([
+    ["the reasons before the owners, as a whole", "before owners"],
+    ["the owners' points left unanswered (a damaged record)", "unanswered"],
+    ["what a person kept out and what the last review asked (a damaged record)", "kept out"],
+    ["whether it waits for a person", "needs a person"],
+    ["the review, anywhere inside it", "review"]
+  ])("is held, never combined and asked about, when %s throws: with the reasons known and one no yes answers", async (_name, place) => {
+    const work = await accepted();
+    // A person kept it out before, and an owner left a point for a person: reasons that do not need the owners.
+    patchState(work.id, { personMustAccept: true, reacceptanceRequired: true });
+    carryPoints(work.id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "A point for a person." }]);
+    if (place === "unanswered") patchSession(work.id, { carriedEscalations: "broken" as never });
+    if (place === "kept out") patchState(work.id, { reviewRequests: "broken" });
     const before = integrationTip();
-    review.throws = true;
-    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
-    const state = getSessionById(work.id)!.integrationState!;
-    expect(state.status).toBe("awaiting_review");
+    throws.at = place;
+    await integrate();
+    expect(state(work.id).status).toBe("awaiting_review");
     expect(integrationTip()).toBe(before);
-    expect(state.mustAskHeld!.effects.map((effect) => holdReasonKind(effect))).toEqual(["not_reviewed"]);
-    expect(state.mustAskHeld!.owners).toMatchObject({ verdict: "not_run" });
+    const kinds = reasons(work.id);
+    expect(kinds).toContain("unchecked");
+    expect(kinds).not.toContain("not_reviewed");
+    // What was worked out before the failure is kept: never fewer reasons because something threw.
+    if (!["before owners", "kept out"].includes(place)) expect(kinds).toContain("kept_out");
+    if (!["before owners", "unanswered"].includes(place)) expect(kinds).toContain("unanswered");
+    if (["unanswered", "review"].includes(place)) expect(kinds).toContain("needs_person");
+    await raiseMainDoorQuestions(new Date(Date.now() + 3 * 86_400_000), { mode: "real" });
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "record_only")).toEqual([]);
+  });
+
+  // The reviewer's finding 1 on f910d0ed: kept-out work whose review throws twice was combined on the yes to "No owner has looked".
+  it("keeps work a person kept out held through two failed reviews, and checks it again by itself", async () => {
+    const work = await accepted();
+    patchState(work.id, { personMustAccept: true, reacceptanceRequired: true });
+    const before = integrationTip();
+    throws.at = "review";
+    await integrate();
+    expect(reasons(work.id)).toEqual(["kept_out", "needs_person", "unchecked"]);
+    // Not before an hour has passed; then it is queued by itself.
+    resumeIntegrations();
+    expect(state(work.id).status).toBe("awaiting_review");
+    patchState(work.id, { updatedAt: new Date(Date.now() - 61 * 60_000).toISOString() });
+    resumeIntegrations();
+    expect(state(work.id).status).toBe("queued");
+    await integrate();
+    expect(state(work.id).status).toBe("awaiting_review");
+    expect(reasons(work.id)).toEqual(["kept_out", "needs_person", "unchecked"]);
+    expect(integrationTip()).toBe(before);
+    expect(state(work.id).unchecked).toEqual({ failures: 2 });
+    // The wait doubles: an hour after the second failure is not enough.
+    patchState(work.id, { updatedAt: new Date(Date.now() - 61 * 60_000).toISOString() });
+    resumeIntegrations();
+    expect(state(work.id).status).toBe("awaiting_review");
+    // Once it can be checked, it is held for the person's answer about what was kept out.
+    throws.at = "";
+    patchState(work.id, { updatedAt: new Date(Date.now() - 121 * 60_000).toISOString() });
+    resumeIntegrations();
+    await integrate();
+    expect(reasons(work.id)).toContain("kept_out");
+    expect(reasons(work.id)).not.toContain("unchecked");
+    expect(state(work.id).unchecked).toBeUndefined();
+  });
+
+  it(`says so once, in a notice, after ${UNCHECKED_NOTICE_AFTER} failures in a row, and keeps trying`, async () => {
+    const work = await accepted();
+    throws.at = "review";
+    const notices = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "The app could not check a piece of finished work");
+    for (let round = 1; round <= UNCHECKED_NOTICE_AFTER + 2; round += 1) {
+      if (round > 1) {
+        patchState(work.id, { updatedAt: new Date(Date.now() - 2 * 86_400_000).toISOString() });
+        resumeIntegrations();
+        expect(state(work.id).status).toBe("queued");
+      }
+      await integrate();
+      expect(notices()).toHaveLength(round >= UNCHECKED_NOTICE_AFTER ? 1 : 0);
+    }
+    expect(notices()[0].detail).not.toMatch(/\bgit\b|terminal|merge it|by hand/i);
   });
 });

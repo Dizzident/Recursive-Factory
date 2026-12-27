@@ -10,10 +10,11 @@ import { createHash } from "node:crypto";
 import { redactText } from "@/lib/playbooks/text";
 
 import type { MustAskEffect } from "./effects";
+import { ownerWords } from "./owner-words";
 
 export const HOLD_KEY = "held:";
 
-export type HoldReasonKind = "escalated" | "unread" | "unanswered" | "needs_person" | "kept_out" | "not_reviewed";
+export type HoldReasonKind = "escalated" | "unread" | "unanswered" | "needs_person" | "kept_out" | "not_reviewed" | "unchecked";
 
 /** The app's own sentence for each reason, for a person who does not program. */
 const WHAT: Record<HoldReasonKind, string> = {
@@ -22,7 +23,8 @@ const WHAT: Record<HoldReasonKind, string> = {
   unanswered: "The owners left questions about this work for you, and they have not been answered yet.",
   needs_person: "This work needs your own yes, and you have not given it for this version.",
   kept_out: "You kept this work out before, or it could not be given back to an agent. If you allow it now, it is added.",
-  not_reviewed: "No owner could look at this change."
+  not_reviewed: "No owner could look at this change.",
+  unchecked: "The app could not check everything about this change. It tries again by itself, and adds nothing meanwhile."
 };
 
 /** The sentence when the reason names one owner. */
@@ -37,7 +39,8 @@ export const HOLD_RISKS: Record<HoldReasonKind, string> = {
   unanswered: "If what the owners asked about is a real problem, it goes in without an answer.",
   needs_person: "If this is wrong, work you did not accept goes in.",
   kept_out: "If you still do not want it, it goes in anyway.",
-  not_reviewed: "Nobody but the agent that wrote it has looked at it."
+  not_reviewed: "Nobody but the agent that wrote it has looked at it.",
+  unchecked: "What the app could not check could be something that needs you."
 };
 
 /**
@@ -45,16 +48,21 @@ export const HOLD_RISKS: Record<HoldReasonKind, string> = {
  * what makes another reason of the same kind a new one (the files that could not be read, the questions' ids).
  */
 export function holdReason(kind: HoldReasonKind, options: { about?: string; detail?: string; salt?: readonly string[] } = {}): MustAskEffect {
-  const key = `${HOLD_KEY}${kind}${options.about ? `:${options.about}` : ""}`;
+  // An owner's name is the owner's own text: cleaned like the owners' words before it stands in the app's own sentence.
+  const about = options.about === undefined ? "" : ownerWords(options.about, ABOUT_CHARS);
+  const key = `${HOLD_KEY}${kind}${about ? `:${about}` : ""}`;
   return {
     item: "rules",
     key,
-    what: options.about && WHAT_OF[kind] ? WHAT_OF[kind]!(options.about) : WHAT[kind],
+    what: about && WHAT_OF[kind] ? WHAT_OF[kind]!(about) : WHAT[kind],
     // Redacted when stored: it is shown to a person and kept with the hold.
     ...(options.detail ? { detail: redactText(options.detail).slice(0, HOLD_DETAIL_CHARS) } : {}),
     fingerprint: createHash("sha256").update(JSON.stringify([key, ...[...(options.salt ?? [])].sort()])).digest("hex").slice(0, 32)
   };
 }
+
+/** At most this many characters of an owner's name in a reason. */
+const ABOUT_CHARS = 80;
 
 /** At most this many characters of a reason's detail, and of each line in it. */
 export const HOLD_DETAIL_CHARS = 4000;
@@ -81,4 +89,15 @@ export function holdReasonKind(effect: Pick<MustAskEffect, "key">): HoldReasonKi
  */
 export function ownerMissing(held: { effects: readonly Pick<MustAskEffect, "key">[]; owners?: { verdict: string } }): boolean {
   return held.owners?.verdict === "not_run" || held.effects.some((effect) => holdReasonKind(effect) === "not_reviewed");
+}
+
+/** Reasons no yes in the day's question answers: the merge is checked again, by itself, until they are gone. */
+export const answeredByNoYes = (effect: Pick<MustAskEffect, "key">): boolean => holdReasonKind(effect) === "unchecked";
+
+/**
+ * The reasons of one held merge, bound to its session and the commit it would combine: a yes to the same reason of
+ * another held merge, in the same question or another, never answers them, and "Send one back" leaves the others allowed.
+ */
+export function boundReasons(reasons: readonly MustAskEffect[], at: { sessionId: string; commit: string }): MustAskEffect[] {
+  return reasons.map((reason) => (isHoldReason(reason) ? { ...reason, fingerprint: createHash("sha256").update(JSON.stringify(["merge", reason.fingerprint, at.sessionId, at.commit])).digest("hex").slice(0, 32) } : reason));
 }

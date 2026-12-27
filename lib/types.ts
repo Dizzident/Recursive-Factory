@@ -367,6 +367,10 @@ export interface IntegrationState {
    * present commit was first held (`since`): the owners' two days count from that, whatever the merge result does.
    */
   heldSince?: { first: string; commit: string; since: string };
+  /** Held because the app could not check everything about the merge: failures in a row, and whether the person was told. */
+  unchecked?: { failures: number; noticed?: true };
+  /** Old-format questions about this session's hold that were queued again once, ever (`requeueOldHolds`, lib/integration.ts). */
+  requeuedQuestions?: string[];
   /** `merged`: what the owners said about exactly the merge that was made, for the day's question (decision 0066). */
   mergeOwners?: MergeOwners;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */

@@ -25,6 +25,7 @@ import { carryPoints } from "@/lib/autonomy/carried-escalations";
 import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { mergeYeses } from "@/lib/must-ask/spent";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
 import { admitOperator, commit, defaultBranch, finishedSession, freshProject, git, githubMainIsMainTip, handOver, moveIntegration, repository, runner, shared } from "./gate-conformance/repository";
@@ -322,7 +323,19 @@ describe("whose yes counts, and for what", () => {
       expect(hold(work.id).owners).toMatchObject({ verdict: "approved" });
     });
 
+    // A scan must not start a paid review again without a change (the reviewer's finding 2 on f910d0ed, looked at for
+    // every path): once the person is asked, the owners are not tried again by themselves.
+    it("stops trying the owners again by itself once the person is asked, two days after the first hold", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      const since = new Date(Date.now() - 3 * 86_400_000).toISOString();
+      patchSession(work.id, { integrationState: { ...getSessionById(work.id)!.integrationState!, heldSince: { ...getSessionById(work.id)!.integrationState!.heldSince!, since }, updatedAt: new Date(Date.now() - 21 * 3_600_000).toISOString() } });
+      resumeIntegrations();
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
+    });
+
     // --- One place for a held merge (decision 0066): every reason stored, shown, and answered one by one ---------------
+    const ESCALATES = { quality: "escalates" } as const;
     const reasons = (id: string) => hold(id).effects.flatMap((effect) => holdReasonKind(effect) ?? []);
     const DAY = 86_400_000;
     /** The day's one question about what waits, on the given day, answered by a person with Allow. */
@@ -389,6 +402,35 @@ describe("whose yes counts, and for what", () => {
       await integrateWith(fakeOwners(said));
       expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
       expect(reasons(work.id)).toContain(kind);
+    });
+
+    // A minor of the review of f910d0ed: an escalation that names another kind of reason is a reason of its own.
+    it("asks again when the same owner escalates the same commit and result anew, naming another kind of reason", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners(ESCALATES));
+      await allow();
+      const looser = { decision: "escalate", summary: "A person should look at this.", recommendation: "Look.", question: { kind: "person", loosenings: [{ what: "It removes a check.", harmless: false, reason: "It matters." }], hardStops: [] } };
+      await integrateWith(fakeOwners({ quality: looser }));
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("awaiting_review");
+      expect(reasons(work.id)).toEqual(["escalated"]);
+    });
+
+    it("combines it on a yes to the owners' points left for a person, also at the last look before the branch moves", async () => {
+      const work = await held();
+      carryPoints(work.id, [{ ownerId: "o", ownerName: "Security", kind: "escalate", text: "A point for a person." }]);
+      await integrateWith(fakeOwners());
+      expect(reasons(work.id)).toEqual(["unanswered"]);
+      await allow();
+      await integrateWith(fakeOwners());
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
+    });
+
+    it("combines it on the yes when the same owner escalates the same commit and result again in the same way", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners(ESCALATES));
+      await allow();
+      await integrateWith(fakeOwners(ESCALATES));
+      expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
     });
 
     it("reuses the owners' look only when all of them approved exactly this commit and result, never an escalation", async () => {
@@ -559,6 +601,123 @@ describe("whose yes counts, and for what", () => {
       await raiseMainDoorQuestions(new Date(), { mode: "real" });
       expect(mainDoor()).toHaveLength(1);
       expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).map(({ id }) => id)).not.toContain(older.id);
+    });
+
+    // The reviewer's finding 2 on f910d0ed: an older question that the re-merge does not replace was queued again on every
+    // scan, each time with a paid review. An owner's marked reversal beside a request for changes ends in a question of its
+    // own, which no yes answers.
+    const reversal = { decision: "request_changes", summary: "Not yet.", reasons: ["Reverses an earlier request: put the old check back."], findings: [{ file: "lib/a.ts", line: 1, input: "none", problem: "Reverses an earlier request: put the old check back.", fix: "Put it back." }] };
+    const olderQuestion = (id: string, key: string) => {
+      const state = getSessionById(id)!.integrationState!;
+      const { item } = requestDecision({ projectId: PROJECT, ruleId: "owner_review", dedupeKey: key, title: "Finished work waits for you before it is combined", context: "Older.", question: "Combine it?", options: [{ id: "send_back", label: "Send it back", description: "" }, { id: "keep_out", label: "Keep it out", description: "" }], action: { type: "integration_review", sessionId: id, tree: state.heldTree! } });
+      patchState(id, { mustAskHeld: { ...state.mustAskHeld!, tree: "f".repeat(40) } });
+      return item;
+    };
+    const reviewQuestions = (id: string) => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "integration_review" && decision.action.sessionId === id);
+
+    it("queues an older question again once, ever: ten scans start one review, also when the re-merge asks under another key", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      // A question of older code under a key of a later round, which the re-merge's own question does not take over.
+      const older = olderQuestion(work.id, `integration_review:${work.id}:${getSessionById(work.id)!.integrationState!.heldTree}:1`);
+      const owners = fakeOwners({ architect: reversal, security: reversal, ux: reversal, quality: reversal });
+      calls = 0;
+      let first = -1;
+      for (let scan = 0; scan < 10; scan += 1) {
+        resumeIntegrations();
+        await integrateWith(owners);
+        if (scan === 0) first = calls;
+      }
+      expect(first).toBeGreaterThan(0);
+      expect(calls).toBe(first);
+      expect(getSessionById(work.id)!.integrationState!.requeuedQuestions).toEqual([older.id]);
+    });
+
+    // The reviewer's finding 3 on f910d0ed: the same reason of several held merges had one fingerprint, so "Allow all"
+    // counted for the first of them only, and "Send one back" left none of the others allowed.
+    /** Finished, accepted works, each changing a file of its own, handed over together. */
+    async function heldMany(works: Array<Record<string, string>>) {
+      repository({ ...cap(20), "vitest.config.ts": VITEST });
+      const ids: string[] = [];
+      for (const files of works) {
+        const work = finishedSession({ files });
+        await evaluate(work.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === work.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        expect(getSessionById(work.id)!.status).toBe("completed");
+        ids.push(work.id);
+      }
+      moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
+      handOver();
+      return ids;
+    }
+    /** Whether a person's yes covers everything the session's hold waits for, at exactly its commit and result. */
+    const allowedFor = (id: string) => {
+      const held = hold(id);
+      const yes = mergeYeses(PROJECT, { sessionId: id, commit: held.commit!, tree: held.tree });
+      return held.effects.every(({ fingerprint }) => yes.has(fingerprint));
+    };
+    const ESCALATED = { quality: "escalates" } as const;
+
+    it.each([
+      ["Allow all", "allow", [true, true, true]],
+      ["Send the second back, allow the rest", "undo-1", [true, false, true]]
+    ] as const)("counts %s for each of three held merges that share a reason", async (_name, option, expected) => {
+      const ids = await heldMany([1, 2, 3].map((n) => ({ [`lib/part-${n}.ts`]: `export const part = ${n};\n` })));
+      await integrateWith(fakeOwners(ESCALATED));
+      for (const id of ids) expect(reasons(id)).toEqual(["escalated"]);
+      // The same reason, but a fingerprint of each merge's own.
+      expect(new Set(ids.map((id) => hold(id).effects[0].fingerprint)).size).toBe(3);
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      const [item] = mainDoor();
+      const order = (item.decision!.action as { groups: Array<{ held?: { sessionId: string } }> }).groups.map(({ held: one }) => one!.sessionId);
+      expect(order.sort()).toEqual([...ids].sort());
+      expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: option })).toMatchObject({ ok: true });
+      const groups = (item.decision!.action as { groups: Array<{ held?: { sessionId: string } }> }).groups.map(({ held: one }) => one!.sessionId);
+      expect(groups.map((id) => allowedFor(id))).toEqual(expected);
+    });
+
+    it("counts the yes for an older held merge when a new one with the same reason arrives each day and is shown first", async () => {
+      const [older, ...newer] = await heldMany([1, 2, 3].map((n) => ({ [`lib/part-${n}.ts`]: `export const part = ${n};\n` })));
+      await integrateWith(fakeOwners(ESCALATED));
+      // As if the newer ones had come on later days: each later one stands before the older one in the question.
+      for (const [day, id] of newer.entries()) patchState(id, { heldSince: { ...getSessionById(id)!.integrationState!.heldSince!, since: new Date(Date.now() + (day + 1) * DAY).toISOString() } });
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      const [item] = mainDoor();
+      expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+      for (const id of [older, ...newer]) expect(allowedFor(id)).toBe(true);
+    });
+
+    it("counts Allow all for each of two held merges with the very same change on the list", async () => {
+      const POLICY = { "docs/security/policy.md": "# Policy\n\nOne rule.\nAnother rule.\n" };
+      repository({ ...cap(20), "vitest.config.ts": VITEST, "docs/security/policy.md": "# Policy\n\nOne rule.\n" });
+      const ids: string[] = [];
+      for (const n of [1, 2]) {
+        const work = finishedSession({ files: { ...POLICY, [`lib/part-${n}.ts`]: `export const part = ${n};\n` } });
+        await evaluate(work.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === work.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        ids.push(work.id);
+      }
+      moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
+      handOver();
+      await integrateWith(fakeOwners());
+      const shared = (id: string) => hold(id).effects.find(({ key }) => key === "protected:docs/security/policy.md")!.fingerprint;
+      expect(shared(ids[0])).toBe(shared(ids[1]));
+      await raiseMainDoorQuestions(new Date(), { mode: "real" });
+      const [item] = mainDoor();
+      expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+      for (const id of ids) expect(allowedFor(id)).toBe(true);
+    });
+
+    it("gives the re-merge's own question no yes when it takes the place of an older one", async () => {
+      const work = await held();
+      await integrateWith(fakeOwners({ quality: "escalates" }));
+      const older = olderQuestion(work.id, `integration_review:${work.id}:${getSessionById(work.id)!.integrationState!.heldTree}`);
+      resumeIntegrations();
+      await integrateWith(fakeOwners({ architect: reversal, security: reversal, ux: reversal, quality: reversal }));
+      const open = reviewQuestions(work.id);
+      expect(open.map(({ id }) => id)).not.toContain(older.id);
+      expect(open).toHaveLength(1);
+      expect(open[0].decision!.action).toMatchObject({ type: "integration_review", noYes: true });
     });
   });
 

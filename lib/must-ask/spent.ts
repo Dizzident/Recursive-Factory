@@ -71,8 +71,10 @@ export function mergeYeses(projectId: string, at: { sessionId: string; commit: s
     const action = item.decision!.action;
     if (action.type === "accept_work") return action.sessionId === at.sessionId && action.reviewedCommit === at.commit ? [fingerprint] : [];
     if (action.type !== "record_only" || action.topic !== "main_door" || at.tree === undefined) return [];
-    const held = action.groups?.find(({ fingerprints }) => fingerprints.includes(fingerprint))?.held;
-    return held?.sessionId === at.sessionId && exact(held) && exact(state?.mustAskHeld) ? [fingerprint] : [];
+    // Every held merge of the question that showed this effect, not only the first: the same change in two held merges
+    // was allowed for each.
+    const mine = action.groups?.some(({ fingerprints, held }) => fingerprints.includes(fingerprint) && held?.sessionId === at.sessionId && exact(held));
+    return mine && exact(state?.mustAskHeld) ? [fingerprint] : [];
   });
   const owners = personOnly || at.tree === undefined ? [] : settled(projectId).filter(({ sessionId, commit, tree }) => sessionId === at.sessionId && commit === at.commit && tree === at.tree);
   return new Set([...covered, ...owners.map(({ fingerprint }) => fingerprint)]);
