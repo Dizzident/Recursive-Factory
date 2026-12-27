@@ -384,6 +384,13 @@ describe("the open must-ask questions guard", () => {
     expect(openMustAskQuestions(input)).toEqual([]);
   });
 
+  it("still counts the door's own question while one of its groups is about a held merge, which the door does not judge yet, whatever its words", () => {
+    const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [] };
+    const id = doorQuestion((decision) => void (action(decision).groups as Array<Record<string, unknown>>).push({ files: [], culprits: [], fingerprints: ["f-a"], held: { sessionId: "s-held", tree: "t", commit: C2 } }));
+    requireDb().getDb().prepare("UPDATE records SET json = json_set(json, '$.title', 'Heading', '$.detail', 'A heading.') WHERE type = ? AND id = ?").run(ATTENTION, id);
+    expect(openMustAskQuestions(input)).toEqual([expect.objectContaining({ guard: "open_must_ask_question", reason: expect.stringContaining('the question "Heading" is still open') })]);
+  });
+
   it("still counts any other must-ask question beside the door's own", () => {
     const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [] };
     doorQuestion();

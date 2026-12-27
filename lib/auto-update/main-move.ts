@@ -82,9 +82,10 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 /**
  * Whether an open item is, in full, the door to main's own daily question about what waits before main
  * (`raiseMainDoorQuestions`, lib/must-ask/main-door.ts): `undefined` when it is not one at all, `false` when it says it is
- * one but cannot be read as one (then it is judged like any other question, and stops the move).
+ * one but cannot be read as one (it then stops the move), `"held"` when it is one with a group about a held merge, which
+ * the door does not judge yet (it then stops the move, as every such question did before).
  */
-export function doorsOwnQuestion(item: AttentionItem): boolean | undefined {
+export function doorsOwnQuestion(item: AttentionItem): boolean | "held" | undefined {
   const action = item.decision?.action as Partial<MainDoorAction> | undefined;
   if (action?.topic !== "main_door") return undefined;
   const effects = item.decision?.mustAsk;
@@ -94,17 +95,22 @@ export function doorsOwnQuestion(item: AttentionItem): boolean | undefined {
   if (fingerprints.has("")) return false;
   const groups = action.groups;
   if (groups !== undefined && (!Array.isArray(groups) || !groups.length || !groups.every((group) => group && strings(group.files) && strings(group.culprits) && strings(group.fingerprints) && group.fingerprints.every((fingerprint) => fingerprints.has(fingerprint))))) return false;
+  // What a held merge's group asks (its hold reasons) the door does not judge for a commit that brings that work in
+  // another way: until it does (build-guards), such a question stops the move.
+  if (groups?.some((group) => group.held !== undefined)) return "held";
   return true;
 }
 
 /**
  * Any open question to a person in the project that the must-ask filter marks stands against the move, whatever work it
  * names: a question can be about the move's work without naming its session or commit (a task, a plan, a feature).
- * Except the door's own daily question about what waits before main (decided by the operator session on 2026-12-27, a
- * weakening of this guard that no person has accepted, docs/security/change-log.md): the door judges each commit against
- * exactly what that question asks (`mayGoToMain`, asked about every candidate), so this guard added nothing there and
- * only stopped work the door allows for as long as the question was open. One that names itself the door's question but
- * cannot be read as one still stops the move, also when its words would not.
+ * Except the door's own daily question about what waits before main when none of its groups is about a held merge
+ * (decided by the operator session on 2026-12-27, a weakening of this guard that no person has accepted,
+ * docs/security/change-log.md): the door judges each commit against the effects on the must-ask list that such a question
+ * asks about (`mayGoToMain`, asked about every candidate), so this guard added nothing there and only stopped work the door
+ * allows for as long as the question was open. One with a held merge's group still stops the move: the door does not yet
+ * judge a commit that brings held work in another way. One that names itself the door's question but cannot be read as
+ * one still stops the move, also when its words would not.
  */
 export const openMustAskQuestions: MainMoveGuard = ({ projectId }) =>
   listAttentionItems({ projectIds: [projectId], status: "open" })
@@ -112,6 +118,7 @@ export const openMustAskQuestions: MainMoveGuard = ({ projectId }) =>
     .flatMap((item) => {
       const own = doorsOwnQuestion(item);
       if (own === true) return [];
+      if (own === "held") return [{ guard: "open_must_ask_question", reason: `the question "${item.title.slice(0, 120)}" is still open, and only a person can answer it (it is on the Dashboard)` }];
       if (own === false) return [{ guard: "open_must_ask_question", reason: "a question about finished work that waits before going live could not be read, so the app cannot tell what it asks (it is on the Dashboard)" }];
       return mustAskReason({ texts: [item.detail, item.recommendation ?? ""], titles: [item.title] }) !== undefined
         ? [{ guard: "open_must_ask_question", reason: `the question "${item.title.slice(0, 120)}" is still open, and only a person can answer it (it is on the Dashboard)` }]
