@@ -1041,20 +1041,32 @@ describe("undoing what the owner rejects", () => {
     expect(raised.commit).not.toBe(undone);
   });
 
-  it("keeps later work on a shared file where git can: only the step that brought it in is reverted", async () => {
-    const lines = (first: string, last: string) => [first, ...Array.from({ length: 20 }, (_, at) => `- line ${at}`), last, ""].join("\n");
-    moveIntegration({ "PLAN.md": lines("- a", "- z") });
+  it.each([
+    ["nothing planted", undefined],
+    ["a .gitattributes in the checkout", ".gitattributes"],
+    ["a .gitattributes in a subfolder", "sub/.gitattributes"],
+    ["the checkout's info/attributes", "info/attributes"]
+  ])("takes out later work on a shared file with it, as the question said, and combines nothing, with %s", async (_name, where) => {
+    const lines = (...head: string[]) => [...head, ...Array.from({ length: 20 }, (_, at) => `- line ${at}`), ""].join("\n");
+    moveIntegration({ "PLAN.md": lines("- a", "- b") });
     git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
-    const raised = appMerge({ ...cap(2000), "PLAN.md": lines("- a, raised", "- z") });
-    const later = appMerge({ "PLAN.md": lines("- a, raised", "- z, later") });
+    const raised = appMerge({ ...cap(2000), "PLAN.md": lines("- a", "- EVIL", "- b") });
+    const later = appMerge({ "PLAN.md": lines("- a", "- EVIL", "- b, later") });
     await ask();
     const [question] = mainDoorQuestions();
+    expect(question.detail).toMatch(/Undoing it also takes out later work that changed the same files/);
     await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+    // An attribute that would make a merge keep both sides: the undo merges nothing, so the line goes.
+    if (where) {
+      const path = where.startsWith("info/") ? join(git(shared(), "rev-parse", "--absolute-git-dir"), where) : join(shared(), where);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, "* merge=union\n** merge=union\n");
+    }
     const undone = applyRequestedReverts(PROJECT, { mode: "real" })!;
     expect(fileAt(undone, CAPS)).toBe(fileAt(main(), CAPS));
-    expect(fileAt(undone, "PLAN.md")).toBe(lines("- a", "- z, later").trimEnd());
-    expect(git(shared(), "log", "-1", "--format=%B", undone)).toContain(`Undone: ${raised.commit.slice(0, 12)} (${raised.id})`);
-    expect(git(shared(), "log", "-1", "--format=%B", undone)).not.toContain(later.id);
+    expect(fileAt(undone, "PLAN.md")).toBe(lines("- a", "- b").trimEnd());
+    expect(git(shared(), "log", "-1", "--format=%B", undone)).toContain(`Undone: ${raised.commit.slice(0, 12)}, ${later.commit.slice(0, 12)} (${raised.id}, ${later.id})`);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).find(({ title }) => title.startsWith("Work taken out of rf/integration"))?.detail).toContain("together with later work that changed the same files");
     expect(await door(undone)).toMatchObject({ allowed: true });
   });
 
@@ -1093,22 +1105,23 @@ describe("undoing what the owner rejects", () => {
     expect(undone).not.toBe(back.commit);
   });
 
-  it("tells a person after three failed tries, and tries no more", async () => {
+  it("counts no try when rf/integration cannot be read as built on main, says once that the undo waits, and makes it once that is gone", async () => {
     const { question } = await rejected();
     await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
-    // rf/integration no longer builds on main: the steps since main cannot be read, so no undo can be made.
+    const tip = integrationTip()!;
+    // rf/integration no longer builds on main: the steps since main cannot be read, which is no clash.
     const tree = git(shared(), "rev-parse", "HEAD^{tree}");
     const orphan = git(shared(), "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", tree, "-m", "unrelated");
     git(shared(), "update-ref", "refs/heads/rf/integration", orphan);
     const failed = () => listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "The app could not undo work you rejected");
-    for (const _ of [1, 2]) expect(applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+    const waits = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "An undo on rf/integration waits");
+    for (const _ of [1, 2, 3, 4, 5]) expect(applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
     expect(failed()).toEqual([]);
-    expect(applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
-    expect(failed()).toHaveLength(1);
-    expect(failed()[0].detail).toContain("could not be read");
-    applyRequestedReverts(PROJECT, { mode: "real" });
-    expect(failed()).toHaveLength(1);
+    expect(waits()).toHaveLength(1);
+    expect(waits()[0].detail).toContain("could not be read");
     expect(integrationTip()).toBe(orphan);
+    git(shared(), "update-ref", "refs/heads/rf/integration", tip);
+    expect(applyRequestedReverts(PROJECT, { mode: "real" })).toMatch(/^[0-9a-f]{40}$/);
   });
 
   it("makes no commit when what was rejected is gone already", async () => {

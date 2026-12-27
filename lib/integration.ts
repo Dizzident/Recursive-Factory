@@ -35,7 +35,7 @@ import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { applyRequestedReverts, askUndo, hasRequestedReverts, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, STOPPED, undosOf } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, askUndo, clearingUndos, hasRequestedReverts, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, STOPPED } from "@/lib/must-ask/main-door";
 import type { KeptMove } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
@@ -1393,17 +1393,18 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
     }
   }
   // What git says, read before the write below: whether each merge is on rf/integration's first-parent line, with an undo
-  // of the app's after it, and, only to keep the list short, whether main on GitHub holds it.
-  const undos = undosOf(projectId);
+  // of the app's after it there that puts back what it changed (`clearingUndos`, as the door counts it), and, only to keep
+  // the list short, whether main on GitHub holds it.
+  const merges = [...new Set([...kept, ...(added ? [added.move] : [])].flatMap((move) => (move.mergeCommit ? [move.mergeCommit] : [])))];
   const githubMain = kept.length > MAX_KEPT_MOVES ? mainOnGitHub(projectId, mode) : undefined;
   const facts = new Map<string, { here: boolean; undone: boolean; inMain: boolean }>();
-  for (const merge of [...kept, ...(added ? [added.move] : [])].flatMap((move) => (move.mergeCommit ? [move.mergeCommit] : []))) {
-    if (facts.has(merge)) continue;
-    const here = onLine(merge, tip) === true;
-    // `onLine` above has looked for merge overrides: with any, nothing is read from history.
-    const trusted = overrides?.ok === true && overrides.found.length === 0;
+  const here = new Map(merges.map((merge) => [merge, onLine(merge, tip) === true]));
+  // `onLine` above has looked for merge overrides: with any, nothing is read from history.
+  const trusted = overrides?.ok === true && overrides.found.length === 0;
+  const undos = trusted ? clearingUndos(projectId, merges, mode) : new Map<string, string[]>();
+  for (const merge of merges) {
     const inMain = Boolean(githubMain) && trusted && git(["merge-base", "--is-ancestor", merge, githubMain!]).ok;
-    facts.set(merge, { here, undone: (undos.get(merge) ?? []).some((undo) => onLine(undo, tip) === true), inMain });
+    facts.set(merge, { here: here.get(merge)!, undone: (undos.get(merge) ?? []).some((undo) => onLine(undo, tip) === true), inMain });
   }
   // The list read again and changed in one transaction, so that a no or a move another process wrote meanwhile stays.
   deps.interrupt?.("before-kept-write");
