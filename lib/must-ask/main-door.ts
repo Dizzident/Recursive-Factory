@@ -207,24 +207,49 @@ function madeByApp(projectId: string): Set<string> {
   return made;
 }
 
+/** The states of an entry whose commit landed or may have; "not_landed" and anything else is no. */
+const LANDED: ReadonlySet<string> = new Set(["written", "pending", "database_only"]);
+/** The only kind of file the app writes in its records commits (`commitFiles`, lib/records/write.ts). */
+const ORDINARY_FILE = "100644";
+
 /**
- * The commits on `steps` the app wrote on top of its merges for its own records (decision 0060, lib/records/write.ts):
- * saved with one of its entries, with one parent, which is a merge the app made, and changing nothing but what the app
- * writes there (the records folder, the generated indexes, and the plan's status part, the rest of the plan unchanged).
- * Anything that cannot be read is not one.
+ * The commits on `steps` (the first-parent line from `main`, oldest first) that the app wrote for its own records
+ * (decision 0060, lib/records/write.ts): saved as one it built itself on one of its entries that landed or may have
+ * (`recordCommit`, the commit that holds the entry, or `appCommit`, stored when the app built it, which is the records
+ * commit where the project keeps no log file; never `head`, which can be a tip the project's agents moved), with one
+ * parent, and changing nothing but what the app writes there, as ordinary files (the records folder, the generated
+ * indexes, and the plan's status part, the rest of the plan unchanged). The parent is a merge or revert the app made, a
+ * records commit found so on this same line before it, or exactly `main`: held work that was in rf/integration already
+ * gets its records commit on top of whatever rf/integration was at, which is often the records commit of the merge
+ * before it, and after main moved there, main itself. Anything that cannot be read is not one.
  */
-function recordCommits(projectId: string, git: Git, steps: readonly string[], made: ReadonlySet<string>): Set<string> {
-  const saved = new Set(listAppLogEntries(projectId).flatMap((entry) => (entry.recordCommit && (entry.status === "written" || entry.status === "pending") ? [entry.recordCommit] : [])));
-  return new Set(steps.filter((step) => saved.has(step) && onlyRecords(git, step, made)));
+function recordCommits(projectId: string, git: Git, main: string, steps: readonly string[], made: ReadonlySet<string>): Set<string> {
+  const saved = new Set(listAppLogEntries(projectId).flatMap((entry) => (LANDED.has(entry.status) ? [entry.recordCommit, entry.appCommit].filter((commit): commit is string => typeof commit === "string") : [])));
+  const found = new Set<string>();
+  for (const step of steps) {
+    if (made.has(step) || !saved.has(step)) continue;
+    if (onlyRecords(git, step, (parent) => made.has(parent) || found.has(parent) || parent === main)) found.add(step);
+  }
+  return found;
 }
 
-function onlyRecords(git: Git, step: string, made: ReadonlySet<string>): boolean {
+function onlyRecords(git: Git, step: string, parentAccepted: (parent: string) => boolean): boolean {
   const parents = git.text(["rev-list", "--parents", "--max-count=1", step])?.trim().split(" ");
-  if (!parents || parents.length !== 2 || parents[0] !== step || !made.has(parents[1]!)) return false;
-  const listed = git.text(["diff", "--name-only", "--no-renames", "--no-ext-diff", `${step}^1`, step]);
+  if (!parents || parents.length !== 2 || parents[0] !== step || !parentAccepted(parents[1]!)) return false;
+  // Plumbing, with submodules never left out, as `appWrittenChanges` and `readChangedFiles` read changes: neither the
+  // repository's settings nor a `.gitmodules` file can hide a path.
+  const listed = git.text(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", `${step}^1`, step]);
   if (listed === undefined) return false;
-  const paths = listed.split("\n").filter(Boolean);
-  return paths.every((path) => isWrittenByApp(path) || (path === PLAN_FILE && samePlanBesideStatus(git, step)));
+  const fields = listed.split("\0");
+  if (fields.at(-1) === "") fields.pop();
+  for (let index = 0; index < fields.length; index += 2) {
+    const meta = /^:[0-7]{6} ([0-7]{6}) [0-9a-f]+ [0-9a-f]+ [A-Z]$/.exec(fields[index]!);
+    const path = fields[index + 1];
+    // An ordinary file afterwards: no removal (mode 000000), link, executable or submodule.
+    if (!meta || meta[1] !== ORDINARY_FILE || path === undefined) return false;
+    if (!isWrittenByApp(path) && !(path === PLAN_FILE && samePlanBesideStatus(git, step))) return false;
+  }
+  return true;
 }
 
 /** Whether the plan at `step` differs from its parent's in the app's status part only. */
@@ -242,7 +267,7 @@ function samePlanBesideStatus(git: Git, step: string): boolean {
  * can write, and a later one there would take steps out of what is judged. All of these must hold: the commit is a full
  * id that exists, on rf/integration, with `main` on its first-parent line within MAX_STEPS (so the move is a fast-forward
  * and never forced); the checkout has no grafts, shallow list or alternate object store, which could hide or forge steps;
- * every step on that line is a merge the app made, a revert it made or the commit it wrote for its own records after a merge (`recordCommits`); and the change from `main` to it does nothing on
+ * every step on that line is a merge the app made, a revert it made or a commit it wrote for its own records (`recordCommits`); and the change from `main` to it does nothing on
  * the must-ask list that no person allowed. Anything that cannot be read or judged means no. It does not look at the
  * checks or GitHub's CI: the caller does.
  */
@@ -264,7 +289,7 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const steps = firstParentSteps(git, main, commit);
     if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
     const made = madeByApp(projectId);
-    const records = recordCommits(projectId, git, steps.filter((step) => !made.has(step)), made);
+    const records = recordCommits(projectId, git, main, steps, made);
     const strange = steps.filter((step) => !made.has(step) && !records.has(step));
     const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge, revert or records commit the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
     const open = await openEffects(projectId, git, main, commit);

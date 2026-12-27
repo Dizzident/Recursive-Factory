@@ -591,6 +591,11 @@ export const ownerFindingsLeftKey = (projectId: string) => `owner_findings_left:
 
 /** Metadata key of the commit the app's last integration merge left rf/integration at (lib/autonomy/acceptance-carry.ts). */
 export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
+/**
+ * Metadata key of the move of rf/integration the app is about to make (lib/integration.ts, `MergeIntent`): written before
+ * the move, emptied once the session is recorded as merged or the move failed; deleted with the project.
+ */
+export const integrationIntentKey = (projectId: string) => `integration_intent:${projectId}`;
 
 /** The app's moves of the default branch (lib/auto-update/main-move.ts), and the commits the operator recorded for them. */
 export const mainMoveKey = (projectId: string) => `main_move:${projectId}`;
@@ -5210,6 +5215,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(integrationHeadKey(projectId));
   deleteMetadata(mainMoveKey(projectId));
   deleteMetadata(mainMoveRecordedKey(projectId));
+  deleteMetadata(integrationIntentKey(projectId));
   deleteMetadata(mainDoorDayKey(projectId));
   deleteMetadata(mainDoorRevertsKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
@@ -7331,6 +7337,12 @@ export interface AppLogEntryRecord {
   rendered: string;
   mergeCommit?: string;
   recordCommit?: string;
+  /**
+   * The records commit the app itself built for this merge (lib/records/write.ts, `commitFiles`), saved when it was built,
+   * whether or not it holds the log: where a project keeps no log file it holds only generated files. Never another
+   * commit; the door to main (lib/must-ask/main-door.ts) counts this and `recordCommit` only, never `head`.
+   */
+  appCommit?: string;
   head?: string;
   /** The notes this merge's commit writes (all its entries), saved on its own entry: once that landed, they never wait again. */
   noteIds?: string[];
