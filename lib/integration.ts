@@ -40,7 +40,7 @@ import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesE
 import { answeredByNoYes, boundReasons, carriesRefused, holdReason, holdReasonKind, isHoldReason, isUnchecked, ownerMissing, notCombined, refusedCarried, refusedCarryDetail, shownAlready, UNCHECKED_ASK_AFTER } from "@/lib/must-ask/hold-reasons";
 import { carriedYes, mergeYeses } from "@/lib/must-ask/spent";
 import type { CarryCheck } from "@/lib/must-ask/spent";
-import { applyRequestedReverts, askUndo, carryOutAnswers, clearingUndos, endedWorkIn, hasRequestedReverts, hasUnfinishedAnswers, heldNoFor, heldWorkIn, joinedByAllowedIn, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, PART_STAYS_OUT, sentBackNotDone, STOPPED, openNoIn, REDO_SAID, redoWithout, surelyContains, undoForNo, undoRefusedOnLine, yesEndsNoes } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, askUndo, refusedUndoWaits, carryOutAnswers, clearingUndos, endedWorkIn, hasRequestedReverts, hasUnfinishedAnswers, heldNoFor, heldWorkIn, joinedByAllowedIn, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, PART_STAYS_OUT, sentBackNotDone, STOPPED, openNoIn, REDO_SAID, redoWithout, surelyContains, undoForNo, undoRefusedOnLine, yesEndsNoes } from "@/lib/must-ask/main-door";
 import type { HeldAbout } from "@/lib/must-ask/main-door";
 import { claimNo, endNo, newerNo, readHeldNoes, readRefused, updateNo, writeNo } from "@/lib/must-ask/held-noes";
 import type { HeldNo } from "@/lib/must-ask/held-noes";
@@ -339,6 +339,14 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
       saveProjectIntegrationState(projectId, { ...getProjectIntegrationState(projectId), head: undone });
       // So that the undo is pushed like a merge: the push needs the worktree on the branch.
       await prepareIntegrationWorktree(projectId, parent.defaultBranch, deps);
+    }
+    // A refused change still on rf/integration whose undo has not landed: nothing is combined and no records commit is
+    // written meanwhile, so that what the person is asked about stays the same until they answer (`refusedUndoWaits`).
+    if (resolveGitMode(deps.mode) !== "mock" && refusedUndoWaits(projectId)) {
+      for (const session of queuedSessions(projectId)) if (session.integrationState?.message !== WAITS_FOR_REFUSED_OUT) setState(session, { status: "queued", message: WAITS_FOR_REFUSED_OUT });
+      logger.info("integration combines nothing while a refused change waits to be taken out", { projectId });
+      await finishRun(projectId, parent, deps);
+      return outcomes;
     }
     // Held work that contained other waiting work goes on once that no longer waits; each at most once a run.
     const released = new Set<string>();
@@ -1625,8 +1633,9 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
       const fact = move.mergeCommit ? facts.get(move.mergeCommit) : undefined;
       // A no whose merge is on rf/integration and not undone after it there: the app's undo takes out exactly that merge.
       // Asked whenever that is so and no request waits, until an undo of it gave up after its tries (askUndo).
-      if (move.no && fact?.here && !fact.undone && askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`, tip!)) {
-        logger.info("the app asked its undo to take a kept merge out of the integration branch", { projectId, sessionId: move.sessionId, mergeCommit: move.mergeCommit, why: move.no.why });
+      const no = keptNo(move);
+      if (no && fact?.here && !fact.undone && askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${no.why}.`, tip!)) {
+        logger.info("the app asked its undo to take a kept merge out of the integration branch", { projectId, sessionId: move.sessionId, mergeCommit: move.mergeCommit, why: no.why });
       }
     }
     const next = list.length ? JSON.stringify(list) : "";
@@ -2216,6 +2225,9 @@ async function carryOutClaimedNo(no: HeldNo, deps: IntegrationDeps, tree?: strin
   if (no.choice === "keep_out" && session.status === "executing") return finish({ done: true, outcome: "kept_out", said: KEPT_OUT_AT_WORK });
   return finish({ done: true, outcome: no.choice === "send_back" && session.status === "executing" ? "sent_back" : "kept_out", said: no.choice === "send_back" ? (session.status === "executing" ? "Its agent is at work on it already. What it hands back is added only once a person accepts it." : `Kept out: the session ended, so nothing of it is combined into ${INTEGRATION_BRANCH} before it is accepted again.`) : tree ? `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.` : KEPT_OUT_OTHER(no) });
 }
+
+/** What finished work in the queue says while a refused change waits to be taken out (`refusedUndoWaits`). */
+export const WAITS_FOR_REFUSED_OUT = "Waits until a refused change is out of the shared version of the project. Nothing of this work is lost, and it goes on by itself.";
 
 /** Said where the app could not tell whether a merge holds work a person said no to (L-c of the review of dca3858e). */
 export const COULD_NOT_CHECK_NOES = "The app could not check whether this work holds work a person said no to. Nothing of it was added; the app tries again by itself.";
