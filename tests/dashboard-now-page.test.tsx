@@ -68,6 +68,7 @@ import {
   mainDoorUnfinishedKey,
   mainMoveKey,
   newTaskHoldKey,
+  listImprovementTasks,
   patchImprovementTask,
   patchSession,
   recordAgentTurn,
@@ -788,14 +789,14 @@ describe("what the second batch records, read from the stored records", () => {
     undoFiled(refused, 90);
     const { panel } = await page();
     expect(panel).toMatch(new RegExp(`Work of ${refused} that a person said no to is being taken out of the shared version again since (\\d+ \\w+ \\d+, )?\\d\\d:\\d\\d UTC \\(1 hour 30 minutes\\)\\.`));
-    expect(panel).not.toContain("kept out before is being taken out");
+    expect(panel).not.toContain("that was refused is being taken out");
   });
 
-  it("says \"kept out before\", not \"a person said no to\", where the no was not a person's", async () => {
+  it("says \"that was refused\", not \"a person said no to\", where the no was not a person's", async () => {
     const kept = completed();
     undoFiled(kept, 90, null);
     const { panel } = await page();
-    expect(panel).toContain(`Work of ${kept} that was kept out before is being taken out of the shared version again since`);
+    expect(panel).toContain(`Work of ${kept} that was refused is being taken out of the shared version again since`);
     expect(panel).not.toContain("a person said no to");
   });
 
@@ -815,18 +816,65 @@ describe("what the second batch records, read from the stored records", () => {
     const { panel } = await page();
     expect(panel).toContain(`Work of ${refused} that a person said no to is being taken out of the shared version again`);
     expect(panel).toContain("Work that must not go live is being taken out of the shared version again.");
-    expect(panel).toContain("A change that was kept out before is being taken out of the shared version again.");
+    expect(panel).toContain("A change that was refused is being taken out of the shared version again.");
   });
 
   it("says there is a task for an agent to take out a change, a person's no only where its refusal says so", async () => {
     createImprovementTaskFromPlaybook({ projectId: CORE, title: "Take out a change the project's owner said no to: x", detail: "d", recommendation: "r", reviewKey: "main-door-undo:d-1:0:1", labels: ["undo"], triageKept: true, sourceSessionId: "app" });
-    expect((await page()).panel).toMatch(/There is a task for an agent to take out a change that was kept out before, since \d\d:\d\d UTC/);
+    expect((await page()).panel).toMatch(/There is a task for an agent to take out a change that was refused, since \d\d:\d\d UTC/);
+    // Its refusal, found through the undo request of the task's question and group.
     writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId: "s-x", commit: COMMIT, at: minutesAgo(100), by: "u-power", decisionId: "d-1" }]));
+    writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify([{ decisionId: "d-1", group: 0, files: [], culprits: [COMMIT], what: ["x"], tries: 0, noOf: { sessionId: "s-x", commit: COMMIT } }]));
     expect((await page()).panel).toMatch(/There is a task for an agent to take out a change a person said no to, since \d\d:\d\d UTC/);
-    // A no whose work is live already names its session and commit in the task's key.
-    writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId: "s-x", commit: COMMIT, at: minutesAgo(100), by: "u-power", decisionId: "d-9" }]));
+    // A no whose work is live already names its session and commit in the task's key; the first task's request is gone.
+    writeMetadataValue(mainDoorRevertsKey(CORE), "[]");
     createImprovementTaskFromPlaybook({ projectId: CORE, title: "Take out", detail: "d", recommendation: "r", reviewKey: `main-door-undo:person-no:s-x:${COMMIT}:0:1`, sourceSessionId: "app" });
-    expect((await page()).panel).toContain("There are 2 tasks for agents to take out changes that were kept out before, the first since");
+    expect((await page()).panel).toContain("There are 2 tasks for agents to take out changes that were refused, the first since");
+  });
+
+  it("finds an agent's task's refusal by its own group, so a done refusal of another group of the same answer does not hide it", async () => {
+    const other = "e".repeat(40);
+    const { id: question } = createDecisionItem({
+      projectId: CORE,
+      title: "Finished work waits before going live",
+      detail: "May it go live?",
+      severity: "warning",
+      decision: {
+        question: "May it go live?",
+        options: [{ id: "revert", label: "Undo all", description: "d" }],
+        ruleId: "owner_review",
+        dedupeKey: "main-door:two",
+        batchId: "b-3",
+        action: {
+          type: "record_only",
+          topic: "main_door",
+          main: COMMIT,
+          tip: COMMIT,
+          files: [],
+          culprits: [],
+          groups: [
+            { files: [], culprits: [], fingerprints: [], held: { sessionId: "s-a", tree: "t-1", commit: COMMIT } },
+            { files: [], culprits: [], fingerprints: [], held: { sessionId: "s-b", tree: "t-2", commit: other } }
+          ]
+        }
+      }
+    });
+    writeMetadataValue(
+      refusedCommitsKey(CORE),
+      JSON.stringify([
+        { sessionId: "s-a", commit: COMMIT, at: minutesAgo(100), by: "u-power", decisionId: question, undoneBy: "d".repeat(40) },
+        { sessionId: "s-b", commit: other, at: minutesAgo(100), by: "u-power", decisionId: question }
+      ])
+    );
+    createImprovementTaskFromPlaybook({ projectId: CORE, title: "Take out", detail: "d", recommendation: "r", reviewKey: `main-door-undo:${question}:1:1`, sourceSessionId: "app" });
+    // Through the work that group of the question held.
+    expect((await page()).panel).toMatch(/There is a task for an agent to take out a change a person said no to, since \d\d:\d\d UTC/);
+    // Through the undo request of that question and group.
+    writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify([{ decisionId: question, group: 1, files: [], culprits: [other], what: ["x"], tries: 0, noOf: { sessionId: "s-b", commit: other } }]));
+    expect((await page()).panel).toMatch(/There is a task for an agent to take out a change a person said no to, since \d\d:\d\d UTC/);
+    // The done group's own task says nothing.
+    writeMetadataValue(refusedCommitsKey(CORE), JSON.stringify([{ sessionId: "s-b", commit: other, at: minutesAgo(100), by: "u-power", decisionId: question, undoneBy: "d".repeat(40) }]));
+    expect((await page()).panel).not.toContain("take out");
   });
 
   it("says a move of main only while the rule is Automatically, reads the rule without writing one, and says nothing for a try that found nothing new", async () => {
@@ -890,7 +938,7 @@ describe("what the second batch records, read from the stored records", () => {
     expect(panel).toContain(`The finished work of ${yes} and ${ownersLong} waits for a person's yes in the day's question before they are added to the shared version, the first held since`);
     expect(panel).toContain(`The finished work of ${owners} is held for a person's yes, but an owner could not look at it yet and tries again first.`);
     expect(panel).toContain(`The finished work of ${retrying} is held because the app could not check everything about it. The app tries to check it again by itself.`);
-    expect(panel).toContain(`The finished work of ${unchecked} is held because the app could not check everything about it, even after trying again.`);
+    expect(panel).toContain(`The finished work of ${unchecked} is held because the app could not check everything about it, even after trying again. The app looks at it again by itself, less often each time and then about once a day.`);
     expect(panel).toContain(`The finished work of ${refused} contains work a person said no to, so it is held.`);
     expect(panel).toContain(`The finished work of ${keptBefore} contains work that was kept out before, so it is held.`);
     expect(panel).toContain(`The finished work of ${behind} is not added yet: it contains work of ${yes} that still waits itself.`);
@@ -900,12 +948,17 @@ describe("what the second batch records, read from the stored records", () => {
     expect(panel).not.toContain("accepted work waits for a person");
   });
 
-  it("says kept-out work sent back while it held refused work is done again without that part, and never who chose to keep it out", async () => {
-    redoneWithoutRefused();
+  it("says there is a task to do kept-out work again without the refused part only while that task is open, and never who chose to keep it out", async () => {
+    const redone = redoneWithoutRefused();
     integrating("awaiting_review", CORE, 20, undefined, { reacceptanceRequired: true, personNo: { at: minutesAgo(10), commits: [COMMIT], keepOut: true } });
     const { panel } = await page();
-    expect(panel).toContain("2 pieces of finished work are kept out of the shared version until a person accepts them as finished again. 1 of them is done again without the part that was refused.");
+    expect(panel).toContain("2 pieces of finished work are kept out of the shared version until a person accepts them as finished again. For 1 of them there is a task to do it again without the part that was refused.");
     expect(panel).not.toContain("chose");
+    const redo = listImprovementTasks("all").find((task) => task.reviewKey === `redo-without:${redone}:${COMMIT}`)!;
+    patchImprovementTask(redo.id, { status: "deployed" } as never);
+    const after = (await page()).panel;
+    expect(after).toContain("2 pieces of finished work are kept out of the shared version until a person accepts them as finished again.");
+    expect(after).not.toContain("a task to do");
   });
 
   it("says the server has asked the app to start nothing new, in every project, with no end promised", async () => {

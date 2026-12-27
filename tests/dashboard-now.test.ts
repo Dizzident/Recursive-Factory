@@ -581,34 +581,34 @@ describe("Claude's usage limit (review 2, point 6)", () => {
 });
 
 describe("what the second batch records (refused work, the day's question, main and the server's updates)", () => {
-  it("says refused work is being taken out again, for how long, and that there is a task for an agent, with \"a person said no to\" only for a person's no", () => {
+  it("says refused work is being taken out again, for how long, and that there is a task for an agent, with \"a person said no to\" only for a person's no and otherwise \"that was refused\"", () => {
     expect(texts(describeProject(facts({ takingOut: { undos: [{ sessionId: "s-12", since: ago(125), byPerson: true }, { sessionId: "s-13", byPerson: false }], appOwn: 0, other: 0 } }), NOW))).toEqual([
       "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes).",
-      "Work of s-13 that was kept out before is being taken out of the shared version again."
+      "Work of s-13 that was refused is being taken out of the shared version again."
     ]);
     expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(30), byPerson: true }] }) }), NOW))).toEqual(["There is a task for an agent to take out a change a person said no to, since 14:30 UTC (30 minutes)."]);
-    expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(30), byPerson: false }] }) }), NOW))).toEqual(["There is a task for an agent to take out a change that was kept out before, since 14:30 UTC (30 minutes)."]);
+    expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(30), byPerson: false }] }) }), NOW))).toEqual(["There is a task for an agent to take out a change that was refused, since 14:30 UTC (30 minutes)."]);
     expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(10), byPerson: true }, { since: ago(60 * 26), byPerson: true }] }) }), NOW))).toEqual([
       "There are 2 tasks for agents to take out changes a person said no to, the first since 26 Dec 2026, 13:00 UTC (1 day)."
     ]);
     expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(10), byPerson: true }, { since: ago(20), byPerson: false }] }) }), NOW))).toEqual([
-      "There are 2 tasks for agents to take out changes that were kept out before, the first since 14:40 UTC (20 minutes)."
+      "There are 2 tasks for agents to take out changes that were refused, the first since 14:40 UTC (20 minutes)."
     ]);
     // No count for a member who may not see the pipeline.
     expect(texts(describeProject(facts({ tasks: tasks({ visible: false, undoTasks: [{ since: ago(10), byPerson: true }, { since: ago(20), byPerson: true }] }) }), NOW))).toEqual([
       "There is at least one task for an agent to take out a change a person said no to, the first since 14:40 UTC (20 minutes)."
     ]);
     const many = Array.from({ length: 7 }, (_, index) => ({ sessionId: `s-${index}`, byPerson: index !== 6 }));
-    expect(texts(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW)).at(-1)).toBe("Work of 2 more sessions that was kept out before is being taken out again.");
+    expect(texts(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW)).at(-1)).toBe("Work of 2 more sessions that was refused is being taken out again.");
   });
 
   it("says an undo the app asked for itself as its own notice does, and names undos without a session beside others", () => {
     expect(texts(describeProject(facts({ takingOut: { undos: [{ sessionId: "s-12", byPerson: true }], appOwn: 1, other: 2 } }), NOW))).toEqual([
       "Work of s-12 that a person said no to is being taken out of the shared version again.",
       "Work that must not go live is being taken out of the shared version again.",
-      "2 changes that were kept out before are being taken out of the shared version again."
+      "2 changes that were refused are being taken out of the shared version again."
     ]);
-    expect(one({ takingOut: { undos: [], appOwn: 0, other: 1 } }).text).toBe("A change that was kept out before is being taken out of the shared version again.");
+    expect(one({ takingOut: { undos: [], appOwn: 0, other: 1 } }).text).toBe("A change that was refused is being taken out of the shared version again.");
   });
 
   it("says a move of main was cut off, waits with its recorded reason, could not be checked, or stopped, linking the stop to its notice", () => {
@@ -651,7 +651,7 @@ describe("what the second batch records (refused work, the day's question, main 
     expect(one(held({ ownersWaiting: ["s-7"] })).text).toBe("The finished work of s-7 is held for a person's yes, but an owner could not look at it yet and tries again first.");
     expect(one(held({ retrying: ["s-8"] })).text).toBe("The finished work of s-8 is held because the app could not check everything about it. The app tries to check it again by itself.");
     expect(one(held({ unchecked: ["s-3"] })).text).toBe(
-      "The finished work of s-3 is held because the app could not check everything about it, even after trying again. The day's question asks about it, but no answer there lets it in."
+      "The finished work of s-3 is held because the app could not check everything about it, even after trying again. The app looks at it again by itself, less often each time and then about once a day. The day's question asks about it, but no answer there lets it in."
     );
     expect(one(held({ refused: ["s-4", "s-5"] })).text).toBe(
       "The finished work of s-4 and s-5 contains work a person said no to, so they are held. The day's question asks about them, but no answer there lets them in."
@@ -661,10 +661,16 @@ describe("what the second batch records (refused work, the day's question, main 
     expect(one({ waitsBehind: [{ sessionId: "s-2", waiting: ["s-6"] }] }).text).toBe("The finished work of s-6 is not added yet: it contains work of s-2 that still waits itself.");
   });
 
-  it("says kept-out work sent back while it held refused work is done again without that part, and nothing about who chose", () => {
-    expect(one({ keptOut: 1, keptOutRedone: 1 }).text).toBe("1 piece of finished work is kept out of the shared version until a person accepts it as finished again. It is done again without the part that was refused.");
+  it("says there is a task to do kept-out work again without the refused part while that task is open, and nothing about who chose", () => {
+    expect(one({ keptOut: 1, keptOutRedone: 1 }).text).toBe("1 piece of finished work is kept out of the shared version until a person accepts it as finished again. There is a task to do it again without the part that was refused.");
+    expect(one({ keptOut: 2, keptOutRedone: 2 }).text).toBe(
+      "2 pieces of finished work are kept out of the shared version until a person accepts them as finished again. There are tasks to do them again without the parts that were refused."
+    );
+    expect(one({ keptOut: 2, keptOutRedone: 1 }).text).toBe(
+      "2 pieces of finished work are kept out of the shared version until a person accepts them as finished again. For 1 of them there is a task to do it again without the part that was refused."
+    );
     expect(one({ keptOut: 3, keptOutRedone: 2 }).text).toBe(
-      "3 pieces of finished work are kept out of the shared version until a person accepts them as finished again. 2 of them are done again without the part that was refused."
+      "3 pieces of finished work are kept out of the shared version until a person accepts them as finished again. For 2 of them there are tasks to do them again without the parts that were refused."
     );
     expect(one({ keptOut: 1 }).text).toBe("1 piece of finished work is kept out of the shared version until a person accepts it as finished again.");
   });

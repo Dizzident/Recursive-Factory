@@ -2812,10 +2812,11 @@ function rebuild(git: Git, tree: string | undefined, prefix: string, changes: Re
 
 /**
  * For the Dashboard's panel (lib/dashboard/now-facts.ts), read only. The undo requests waiting (`readReverts`), each with
- * whose no it carries out (`noOf`) and whether the app asked for it itself (`only`, `askUndo`).
+ * its question and group (as in an agent's task key, `handToAgent`), whose no it carries out (`noOf`) and whether the app
+ * asked for it itself (`only`, `askUndo`).
  */
-export function undoRequestsForDashboard(projectId: string): Array<{ noOf?: { sessionId: string; commit: string }; only: boolean }> {
-  return readReverts(projectId).map((request) => ({ ...(request.noOf ? { noOf: { sessionId: request.noOf.sessionId, commit: request.noOf.commit } } : {}), only: request.only === true }));
+export function undoRequestsForDashboard(projectId: string): Array<{ decisionId: string; group: number; noOf?: { sessionId: string; commit: string }; only: boolean }> {
+  return readReverts(projectId).map((request) => ({ decisionId: request.decisionId, group: request.group ?? 0, ...(request.noOf ? { noOf: { sessionId: request.noOf.sessionId, commit: request.noOf.commit } } : {}), only: request.only === true }));
 }
 
 /** For the Dashboard, read only: the parts of answers to the day's question still to be carried out that still stand and were not given up (`readUnfinished`, `stillStands`). */

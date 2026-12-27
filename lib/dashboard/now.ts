@@ -102,7 +102,7 @@ export interface NowTasks {
   lost: number;
   /**
    * Open tasks that give an agent the undo of a refused change (lib/must-ask/main-door.ts): when each was made, and whether
-   * the no it carries out was a person's (`refusedByPerson`). None for a refusal that is done (`undoneBy`, `passedBy`).
+   * the no it carries out was a person's (`refusedByPerson`). None for a refusal that is done (`undoneBy`).
    */
   undoTasks?: Array<{ since: string; byPerson: boolean }>;
   /** What the dispatcher's last pass recorded as holding back waiting work (`getWaitingBatches`). */
@@ -226,8 +226,9 @@ export interface ProjectNowFacts {
   /** Finished work kept out of the shared version until a person accepts it again. */
   keptOut: number;
   /**
-   * Of those, the ones a person sent back while they held refused work, which are done again as a new task without that
-   * part (`redoWithout`, lib/must-ask/main-door.ts: their task is closed as replaced by one with a `redo-without:` key).
+   * Of those, the ones a person sent back while they held refused work whose new task, to do them again without that part,
+   * is still open (`redoWithout`, lib/must-ask/main-door.ts: their task is closed as replaced by one with a
+   * `redo-without:` key).
    */
   keptOutRedone?: number;
   heldForDay?: NowHeldForDay;
@@ -507,8 +508,11 @@ function mainMoveLine(move: NowMainMove, now: Date): NowLine {
   return { tone: "waiting", text: `Finished work has not gone to the main branch yet. The app recorded why${when ? ` at ${when}` : ""}, and looks again about once an hour.`, ...quotes };
 }
 
-/** "that a person said no to" only for a person's no (`refusedByPerson`); otherwise "that was kept out before". */
-const refusedBy = (byPerson: boolean) => (byPerson ? "that a person said no to" : "that was kept out before");
+/**
+ * "that a person said no to" only for a person's no (`refusedByPerson`); otherwise "that was refused": an undo of
+ * combined work chosen in the day's question was never kept out before.
+ */
+const refusedBy = (byPerson: boolean) => (byPerson ? "that a person said no to" : "that was refused");
 
 function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | undefined, now: Date): NowLine[] {
   const lines: NowLine[] = [];
@@ -520,18 +524,18 @@ function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | unde
   // Asked for by the app itself, as its own notice says it (`noteClash`, lib/must-ask/main-door.ts).
   if (taking?.appOwn) lines.push({ tone: "waiting", text: "Work that must not go live is being taken out of the shared version again." });
   // Whose no it carries out is not known: never said to be a person's.
-  if (taking?.other) lines.push({ tone: "waiting", text: `${taking.other === 1 ? "A change that was kept out before is" : `${taking.other} changes that were kept out before are`} being taken out of the shared version again.` });
+  if (taking?.other) lines.push({ tone: "waiting", text: `${taking.other === 1 ? "A change that was refused is" : `${taking.other} changes that were refused are`} being taken out of the shared version again.` });
   const agents = [...(tasks?.undoTasks ?? [])].sort((one, other) => (one.since < other.since ? -1 : one.since > other.since ? 1 : 0));
   if (agents.length) {
     const first = since(agents[0]!.since, now);
     const person = agents.every((agent) => agent.byPerson);
-    const change = person ? "a person said no to" : "that was kept out before";
+    const change = person ? "a person said no to" : "that was refused";
     lines.push({
       tone: "waiting",
       text: tasks?.visible
         ? agents.length === 1
           ? `There is a task for an agent to take out a change ${change}${first ? `,${first}` : ""}.`
-          : `There are ${agents.length} tasks for agents to take out changes ${person ? "a person said no to" : "that were kept out before"}${first ? `, the first${first}` : ""}.`
+          : `There are ${agents.length} tasks for agents to take out changes ${person ? "a person said no to" : "that were refused"}${first ? `, the first${first}` : ""}.`
         : `There is at least one task for an agent to take out a change ${change}${first ? `, the first${first}` : ""}.`
     });
   }
@@ -562,7 +566,11 @@ function heldLines(facts: ProjectNowFacts, now: Date): NowLine[] {
   }
   if (held?.unchecked.length) {
     const them = it(held.unchecked);
-    lines.push({ tone: "waiting", text: `The finished work of ${names(held.unchecked)} is held because the app could not check everything about ${them}, even after trying again. The day's question asks about ${them}, but no answer there lets ${them} in.` });
+    // `retryUncheckedHolds` (lib/integration.ts): an hour after a failure at first, doubling, at most 20 hours apart.
+    lines.push({
+      tone: "waiting",
+      text: `The finished work of ${names(held.unchecked)} is held because the app could not check everything about ${them}, even after trying again. The app looks at ${them} again by itself, less often each time and then about once a day. The day's question asks about ${them}, but no answer there lets ${them} in.`
+    });
   }
   for (const [ids, what] of [
     [held?.refused ?? [], "work a person said no to"],
@@ -669,7 +677,15 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   }
   if (facts.keptOut) {
     const redone = facts.keptOutRedone ?? 0;
-    const again = !redone ? "" : redone === facts.keptOut ? ` ${redone === 1 ? "It is" : "They are"} done again without the part that was refused.` : ` ${redone} of them ${redone === 1 ? "is" : "are"} done again without the part that was refused.`;
+    const again = !redone
+      ? ""
+      : redone === facts.keptOut
+        ? redone === 1
+          ? " There is a task to do it again without the part that was refused."
+          : " There are tasks to do them again without the parts that were refused."
+        : redone === 1
+          ? " For 1 of them there is a task to do it again without the part that was refused."
+          : ` For ${redone} of them there are tasks to do them again without the parts that were refused.`;
     lines.push({ tone: "waiting", text: `${count(facts.keptOut, "piece of finished work is", "pieces of finished work are")} kept out of the shared version until a person accepts ${facts.keptOut === 1 ? "it" : "them"} as finished again.${again}` });
   }
   // The app tries to continue these on its own, but not always (lib/autonomy/recovery.ts postpones or asks a person), so no promise.

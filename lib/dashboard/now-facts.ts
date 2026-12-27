@@ -22,13 +22,14 @@ import type { ListScope } from "@/lib/list-scope";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   countAttentionItems,
+  getAttentionItem,
   getImprovementTask,
   getInterventionPolicy,
   getPlaybook,
   getSessionById,
   hasProjectAccess,
   improvementTaskProjectId,
-  listAttentionItems,
+  listOpenNotices,
   listPlaybookRunsActiveOrSince,
   listSessionsAwaitingReflectionIn,
   listSessionsInIntegration,
@@ -141,7 +142,9 @@ export function countQueuedTasks(pipeline: ListScope, now: Date = new Date()): {
 function redoneWithoutRefused(session: Session): boolean {
   return (session.dispatchedTaskIds ?? []).some((id) => {
     const next = getImprovementTask(id)?.closedAsFixedByTaskId;
-    return Boolean(next && (getImprovementTask(next)?.reviewKey ?? "").startsWith(`redo-without:${session.id}:`));
+    const redo = next ? getImprovementTask(next) : undefined;
+    // Only while that task is open: queued, or worked on in a session.
+    return Boolean(redo && (redo.reviewKey ?? "").startsWith(`redo-without:${session.id}:`) && (redo.status === "queued" || redo.status === "testing"));
   });
 }
 
@@ -150,15 +153,29 @@ const refusalDone = (refusal: RefusedCommit) => Boolean(refusal.undoneBy);
 
 /**
  * A task that gives an agent the undo of a refused change: made by `handToAgent` (lib/must-ask/main-door.ts) with the review
- * key `main-door-undo:<question>:<group>:<try>`, where the question is the no's own (`decisionId` of its refusal) or, for a
- * no whose work is live already, `person-no:<session>:<commit>`. Whether that no was a person's is taken from its refusal;
- * one whose refusal cannot be found is not said to be a person's. Nothing for a task whose refusal is done.
+ * key `main-door-undo:<question>:<group>:<try>`, where the question is the no's own or, for a no whose work is live already,
+ * `person-no:<session>:<commit>`. Its refusal is found by its own group, so that a done refusal of another group of the
+ * same answer does not hide it: by the undo request of that question and group (`noOf`), by the key's session and commit,
+ * or by the work that group of the question held. Whether that no was a person's is taken from its refusal; one whose
+ * refusal cannot be found is not said to be a person's. Nothing for a task whose refusal is done.
  */
-function undoTaskOf(task: ImprovementTask, refused: readonly RefusedCommit[]): { since: string; byPerson: boolean } | undefined {
+function undoTaskOf(task: ImprovementTask, refused: readonly RefusedCommit[], requests: ReturnType<typeof undoRequestsForDashboard>): { since: string; byPerson: boolean } | undefined {
   const key = task.reviewKey ?? "";
   if (task.sourceSessionId !== "app" || !key.startsWith("main-door-undo:")) return undefined;
-  const question = key.slice("main-door-undo:".length).split(":").slice(0, -2).join(":");
-  const refusal = refused.find((entry) => entry.decisionId === question || `person-no:${entry.sessionId}:${entry.commit}` === question);
+  const parts = key.slice("main-door-undo:".length).split(":");
+  const question = parts.slice(0, -2).join(":");
+  const group = Number(parts.at(-2));
+  const work = (() => {
+    const request = requests.find((entry) => entry.decisionId === question && entry.group === group && entry.noOf);
+    if (request?.noOf) return request.noOf;
+    const live = /^person-no:(.+):([0-9a-f]{40})$/.exec(question);
+    if (live) return { sessionId: live[1]!, commit: live[2]! };
+    const action = getAttentionItem(question)?.decision?.action;
+    const held = action?.type === "record_only" && action.topic === "main_door" ? action.groups?.[group]?.held : undefined;
+    return held ? { sessionId: held.sessionId, commit: held.commit } : undefined;
+  })();
+  // A held group without a commit: that session's refusal from this question.
+  const refusal = work && refused.find((entry) => entry.sessionId === work.sessionId && (work.commit ? entry.commit === work.commit : entry.decisionId === question));
   if (refusal && refusalDone(refusal)) return undefined;
   return { since: task.createdAt, byPerson: refusal ? refusedByPerson(refusal) : false };
 }
@@ -173,8 +190,10 @@ function readTasks(projectId: string, viewer: NowViewer, held: boolean, now: Dat
   const visible = viewer.pipeline.projectIds === null || viewer.pipeline.projectIds.includes(projectId);
   const tasks: NowTasks = { visible, free: 0, switchHeld: 0, taken: 0, lost: 0, ownDate: { count: 0 }, declined: 0, blocked: 0, looksDone: 0, checkChanges: 0, recorded: [], undoTasks: [] };
   const refused = readRefused(projectId);
+  let requests: ReturnType<typeof undoRequestsForDashboard> | undefined;
   const noteUndo = (task: ImprovementTask) => {
-    const undo = undoTaskOf(task, refused);
+    if (!(task.reviewKey ?? "").startsWith("main-door-undo:")) return;
+    const undo = undoTaskOf(task, refused, (requests ??= undoRequestsForDashboard(projectId)));
     if (undo) tasks.undoTasks!.push(undo);
   };
   const dates: string[] = [];
@@ -280,7 +299,7 @@ function readMainMove(projectId: string): NowMainMove | undefined {
   const at = record.at ? { at: record.at } : {};
   if (record.phase === "refused") {
     // The notice the stop left (`refuse`, lib/auto-update/main-move.ts), to link to where the Dashboard shows it.
-    const notice = listAttentionItems({ projectIds: [projectId], status: "open" }).find((item) => item.key === "main-move/refused");
+    const notice = listOpenNotices(projectId).find((item) => item.key === "main-move/refused");
     const linked = notice ? { noticeId: notice.id } : {};
     if (record.reason === NOTHING_TAKES_IT_OUT_REASON) return { phase: "refused", ...at, nothingTakesItOut: true, ...linked };
     return { phase: "refused", ...at, ...(record.reason ? { reason: record.reason } : {}), ...linked };
@@ -377,7 +396,9 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
   // own conditions (`heldMergesForDashboard`), an answer about it still to be carried out, or held otherwise.
   const heldForDay: NowHeldForDay = { yes: [], ownersWaiting: [], retrying: [], unchecked: [], refused: [], keptBefore: [], answered: [] };
   const refusedNow = readRefused(projectId);
-  const asked = new Map(heldMergesForDashboard(projectId, now).map((entry) => [entry.sessionId, entry]));
+  // Read the question's own sorting only where something is held for it.
+  const anyHeld = settled.some((session) => session.integrationState!.mustAskHeld);
+  const asked = new Map(anyHeld ? heldMergesForDashboard(projectId, now).map((entry) => [entry.sessionId, entry]) : []);
   const unfinished = new Set(unfinishedAnswersForDashboard(projectId).map((entry) => entry.sessionId));
   const behind = new Map<string, string[]>();
   const firstHeld: string[] = [];
