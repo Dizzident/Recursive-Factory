@@ -141,6 +141,12 @@ function mainOf(projectId: string, git: Git, mode?: GitRuntimeMode): { main: str
   return main === read.value ? { main } : { reason: `GitHub's main (${read.value.slice(0, 12)}) could not be found in the app's checkout.` };
 }
 
+/** GitHub's main, as a commit the shared checkout has (`mainOf`); undefined when either cannot be read. */
+export function mainOnGitHub(projectId: string, mode?: GitRuntimeMode): string | undefined {
+  const read = mainOf(projectId, gitFor(projectId, mode), mode);
+  return "main" in read ? read.main : undefined;
+}
+
 /** Says, once while it lasts, that GitHub's main could not be read; the caller tries again at its next run. */
 function noteUnreadMain(projectId: string, what: string, reason: string): void {
   const title = "The app could not read main on GitHub";
@@ -203,44 +209,32 @@ function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?:
 /** What a yes to a change from `main` to `tip` that could not be read is for: exactly that range. */
 export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
 
-/** How long a kept move counts at the door to main, at most. */
-export const KEPT_MOVE_MS = 30 * 24 * 60 * 60_000;
-
 /**
  * A move of rf/integration the app saved and kept unrecorded after a stop (`integrationKeptIntentsKey`, written by
- * `resumeInterruptedMerge`, lib/integration.ts): the fields the door and the end of a kept move read.
+ * `resumeInterruptedMerge`, lib/integration.ts): a merge the app built, reviewed and checked and was about to put in
+ * place, which the door counts as the app's as it counts a recorded merge.
  */
 export interface KeptMove {
   sessionId: string;
-  /** When the move was saved. */
-  savedAt?: string;
   /** The merge the app made; absent when nothing was combined. */
   mergeCommit?: string;
   /** Where the move was to go: the app's records commit, or its merge. */
   target?: string;
-  /** Whether the merge was on rf/integration's first-parent line when the move was kept. */
-  landed?: boolean;
   /**
-   * Written once the move no longer counts for a lasting reason; it never counts again, unless the app's own undo of its
-   * merge follows that merge on the line judged. `no`: the session's work waits for a person, or a person or the owner
-   * said no to it. `told`: the notice that such a merge is still on rf/integration was raised.
+   * A person's or the owner's explicit no to the session's work after the move was kept (kept out, sent back, or the
+   * session stopped), written once and kept, also after a later yes. `undosWhenAsked`: how many undos of the merge the
+   * app had made when it last asked its undo to take it out (`resumeInterruptedMerge`); it asks again only after another
+   * one was made, so an undo that could not be made is not tried again and again.
    */
-  ended?: { at: string; why: string; no?: boolean; told?: boolean };
+  no?: { at: string; why: string; undosWhenAsked?: number };
 }
 
-/**
- * Why a kept move does not count. `no`: the session's work waits for a person or somebody said no to it, or the app took
- * the merge out again. `lasting`: written on the move as its end (`ended`), so that it never counts again; the one that
- * is not, the app's undo of the merge no longer following it, depends on the line judged.
- */
-export interface KeptMoveEnd {
-  why: string;
-  no: boolean;
-  lasting: boolean;
-}
+/** Why a kept move has a no (`markKeptNo`). */
+export const KEPT_OUT = "a person kept its session out or sent it back";
+export const STOPPED = "its session was stopped";
 
-/** The merges the app took out of rf/integration again (`applyRequestedReverts`), each with the undo commits that did, from its audit. */
-function undosOf(projectId: string): Map<string, string[]> {
+/** The undo commits the app made of each merge it took out of rf/integration (`applyRequestedReverts`), from its audit. */
+export function undosOf(projectId: string): Map<string, string[]> {
   const undos = new Map<string, string[]>();
   for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) {
     if (entry.ruleId !== REVERTED_RULE || entry.kind !== "automatic" || typeof entry.refs?.undone !== "string" || typeof entry.refs.commit !== "string") continue;
@@ -249,94 +243,80 @@ function undosOf(projectId: string): Map<string, string[]> {
   return undos;
 }
 
-/**
- * Why a kept move does not count at the door to main, or undefined while it counts. The door (`keptMoves`) and the end
- * of kept moves (`resumeInterruptedMerge`, lib/integration.ts, which writes a lasting end on the move) both ask this, so
- * the two cannot differ. `steps`: the first-parent line the door judges, oldest first; the run passes none.
- *
- * A kept move whose merge is followed on `steps` by an undo the app made of it counts, as a recorded merge does after
- * the app's undo: what it brought in is taken out again by the app's own commit (`applyRequestedReverts`). Otherwise it
- * counts only while all of these hold: no end was written on it (an ended move stays ended); it made a merge, and that
- * merge was on rf/integration's first-parent line when the move was kept (`landed`); its session is this project's and
- * was not stopped and did not fail; the move is less than 30 days old; the session is not held for a person and was not
- * kept out or sent back (`personMustAccept`, `reacceptanceRequired`, read from the session as it is now; setting either
- * also writes the end on the move at once, `endKeptMoves`, so a later yes does not bring it back); the app never took
- * the merge out again with an undo (where `steps` does not hold that undo after it; not lasting); and the session is not
- * recorded with that merge already. Whether the merge is on main is not asked: a merge on main is not a step after main,
- * and the checkout's `origin/<default>` is a ref the project's agents can move.
- */
-export function keptMoveEnd(projectId: string, move: KeptMove, steps?: readonly string[]): KeptMoveEnd | undefined {
-  const valid = typeof move.mergeCommit === "string" && OBJECT_ID.test(move.mergeCommit);
-  const undos = valid ? (undosOf(projectId).get(move.mergeCommit!) ?? []) : [];
-  const at = valid && steps ? steps.indexOf(move.mergeCommit!) : -1;
-  if (at >= 0 && undos.some((undo) => steps!.indexOf(undo) > at)) return undefined;
-  if (move.ended) return { why: move.ended.why, no: Boolean(move.ended.no), lasting: true };
-  if (!valid) return { why: "it made no merge", no: false, lasting: true };
-  if (move.landed !== true) return { why: `its merge was not on ${INTEGRATION_BRANCH} when it was kept`, no: false, lasting: true };
+/** The no a kept move carries: the one written on it, or its session stopped and not yet written (`resumeInterruptedMerge` writes it). */
+export function keptNo(move: KeptMove): KeptMove["no"] {
+  if (move.no) return move.no;
   const session = getSessionById(move.sessionId);
-  if (!session || session.projectId !== projectId) return { why: "its session is gone or another project's", no: false, lasting: true };
-  if (session.status === "failed") return session.endReason === "stopped" ? { why: "its session was stopped", no: true, lasting: true } : { why: "its session failed", no: false, lasting: true };
-  if (!move.savedAt || !(Date.now() - Date.parse(move.savedAt) < KEPT_MOVE_MS)) return { why: "it is 30 days old", no: false, lasting: true };
-  const state = session.integrationState;
-  if (state?.reacceptanceRequired) return { why: KEPT_OUT, no: true, lasting: true };
-  if (state?.personMustAccept) return { why: HELD, no: true, lasting: true };
-  if (undos.length) return { why: `the app took its merge out of ${INTEGRATION_BRANCH} again, and its undo does not follow it here`, no: true, lasting: false };
-  if (state?.status === "merged" && state.mergedCommit === move.mergeCommit && getProjectIntegrationState(projectId).mergedSessionIds.includes(session.id)) return { why: "its session is recorded with that merge", no: false, lasting: true };
-  return undefined;
+  return session?.status === "failed" && session.endReason === "stopped" ? { at: "", why: STOPPED } : undefined;
 }
 
-/** Why a kept move ended when its session was kept out or sent back, or held for a person (`endKeptMoves`). */
-export const KEPT_OUT = "a person kept its session out or sent it back";
-export const HELD = "its session waits for a person";
+/**
+ * Whether the door counts a kept move as the app's on `steps` (the first-parent line it judges, oldest first). Two
+ * questions. Who made it: the app, so it counts, with no end in time. Whether somebody said no to it since (`keptNo`):
+ * then it counts only where an undo the app made of its merge stands after it on `steps`, and the door refuses it
+ * otherwise. A hold of its session that only waits for an answer (`awaiting_review` with a held merge) makes the door
+ * wait while it lasts, and writes nothing.
+ */
+export function keptMoveCounts(projectId: string, move: KeptMove, steps: readonly string[], undos = undosOf(projectId)): boolean {
+  if (typeof move.mergeCommit !== "string" || !OBJECT_ID.test(move.mergeCommit)) return false;
+  if (keptNo(move)) {
+    const at = steps.indexOf(move.mergeCommit);
+    return at >= 0 && (undos.get(move.mergeCommit) ?? []).some((undo) => steps.indexOf(undo) > at);
+  }
+  const state = getSessionById(move.sessionId)?.integrationState;
+  return !(state?.status === "awaiting_review" && state.heldTree);
+}
 
 /** The kept moves as stored; a list that cannot be read gives none, and an entry that cannot be read (`isSavedMove`) is left out. */
-function readKeptMoves(projectId: string): KeptMove[] | undefined {
-  const raw = readMetadataValue(integrationKeptIntentsKey(projectId));
-  if (!raw) return [];
+function readKeptMoves(projectId: string): KeptMove[] {
   try {
-    const list: unknown = JSON.parse(raw);
-    return Array.isArray(list) ? list.filter((entry): entry is KeptMove => isSavedMove(entry)) : undefined;
+    const list: unknown = JSON.parse(readMetadataValue(integrationKeptIntentsKey(projectId)) || "[]");
+    return Array.isArray(list) ? list.filter((entry): entry is KeptMove => isSavedMove(entry)) : [];
   } catch {
-    return undefined;
+    return [];
   }
 }
 
 /**
- * Writes the end on the kept moves of one session that have none, when its work is held for a person or a person or the
- * owner keeps it out or sends it back: they never count again, also not after a later yes. One transaction, so a write of
- * the list by another process cannot fall between the read and the write; changes nothing when the list cannot be read
- * (the door then counts none of them).
+ * Writes a no on the kept moves of one session that have none, when a person or the owner keeps its work out or sends
+ * it back. In one transaction that reads the list again first, so a write of it by another process is not lost; changes
+ * nothing when the list cannot be read.
  */
-export function endKeptMoves(projectId: string, sessionId: string, why: string): void {
+export function markKeptNo(projectId: string, sessionId: string, why: string): void {
   const key = integrationKeptIntentsKey(projectId);
   inTransaction(() => {
-    const raw = readMetadataValue(key);
-    if (!raw) return;
     let list: unknown;
     try {
-      list = JSON.parse(raw);
+      list = JSON.parse(readMetadataValue(key) || "[]");
     } catch {
       return;
     }
     if (!Array.isArray(list)) return;
     const at = new Date().toISOString();
-    let changed = false;
-    for (const entry of list as Array<KeptMove | null>) {
-      if (typeof entry !== "object" || entry === null || entry.ended || entry.sessionId !== sessionId) continue;
-      entry.ended = { at, why, no: true };
-      changed = true;
-    }
-    if (changed) writeMetadataValue(key, JSON.stringify(list));
+    const marked = (list as Array<KeptMove | null>).filter((entry) => typeof entry === "object" && entry !== null && entry.sessionId === sessionId && !entry.no);
+    for (const entry of marked) entry!.no = { at, why };
+    if (marked.length) writeMetadataValue(key, JSON.stringify(list));
   });
 }
 
 /**
- * The moves of rf/integration the app kept unrecorded after a stop that still count on `steps` (`keptMoveEnd`), each with
+ * Asks the app's undo (`applyRequestedReverts`, with all its checks) to take one merge out of rf/integration, unless such
+ * a request is waiting already. `id` names the request where an undo of an owner's no names the decision.
+ */
+export function askUndo(projectId: string, id: string, merge: string, what: string): void {
+  const requests = readReverts(projectId);
+  if (requests.some((request) => request.decisionId === id)) return;
+  writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { decisionId: id, files: [], culprits: [merge], fingerprints: [], what: [what], tries: 0 }]));
+}
+
+/**
+ * The moves of rf/integration the app kept unrecorded after a stop that count on `steps` (`keptMoveCounts`), each with
  * the merge it made (`mergeCommit`; never a commit it found had brought work in) and where the move was to go (`target`,
  * its records commit).
  */
 function keptMoves(projectId: string, steps: readonly string[]): Array<{ mergeCommit: string; target?: string }> {
-  return (readKeptMoves(projectId) ?? []).flatMap((move) => (keptMoveEnd(projectId, move, steps) ? [] : [{ mergeCommit: move.mergeCommit!, ...(typeof move.target === "string" ? { target: move.target } : {}) }]));
+  const undos = undosOf(projectId);
+  return readKeptMoves(projectId).flatMap((move) => (keptMoveCounts(projectId, move, steps, undos) ? [{ mergeCommit: move.mergeCommit!, ...(typeof move.target === "string" ? { target: move.target } : {}) }] : []));
 }
 
 /**
@@ -518,7 +498,10 @@ export function revertSet(steps: readonly string[], files: ReadonlyMap<string, r
 
 /** The sessions whose merge is one of these commits. */
 function sessionsOf(projectId: string, commits: readonly string[]): string[] {
-  return listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.mergedCommit && commits.includes(session.integrationState.mergedCommit) ? [session.id] : []));
+  const recorded = listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.mergedCommit && commits.includes(session.integrationState.mergedCommit) ? [session.id] : []));
+  // Also the sessions of merges the app kept after a stop (`readKeptMoves`).
+  const kept = readKeptMoves(projectId).flatMap((move) => (move.mergeCommit && commits.includes(move.mergeCommit) ? [move.sessionId] : []));
+  return [...new Set([...recorded, ...kept])];
 }
 
 const dayKey = mainDoorDayKey;
