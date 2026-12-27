@@ -2,7 +2,11 @@
  * Reads, for the Dashboard's "What the app is doing now" panel, what each project the viewer belongs to is doing and why
  * waiting work waits. Read only: nothing here writes a record or changes when work starts, merges or is asked about.
  * Each project is read on its own, so one that cannot be read is said to be unreadable and the others still show.
+ * Some of it is kept only in this process's memory (plans being written, checks running): after a restart it is empty,
+ * and nothing is claimed for it.
  */
+import { getWaitingBatches, listBatchesBeingPlanned, SESSION_TASK_TYPES } from "@/lib/autonomy/dispatcher";
+import { runningChecks } from "@/lib/check-activity";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { getDispatchPause, getNewTaskHold, ownHold } from "@/lib/dispatch/pause";
 import { getProjectIntegrationState } from "@/lib/integration-state";
@@ -11,6 +15,7 @@ import type { ListScope } from "@/lib/list-scope";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   countAttentionItems,
+  getImprovementTask,
   getPlaybook,
   improvementTaskProjectId,
   listPlaybookRunsActiveOrSince,
@@ -20,9 +25,9 @@ import {
   pageInvestigations,
   pageSessions
 } from "@/lib/mock-db";
-import { batchesBeingPlanned, isSlotReserved, planWaitsForPerson } from "@/lib/parallel/capacity";
+import { isSlotReserved, planningSlotsHeld, planWaitsForPerson } from "@/lib/parallel/capacity";
 import type { ImprovementTask, PlaybookRun, Project, Session } from "@/lib/types";
-import type { NowMerge, NowRun, ProjectNowFacts } from "@/lib/dashboard/now";
+import type { NowMerge, NowPlan, NowRun, NowTasks, ProjectNowFacts } from "@/lib/dashboard/now";
 
 const logger = getLogger("dashboard-now");
 
@@ -32,9 +37,11 @@ export interface NowViewer {
   members: ListScope;
   /** Open questions: what "Needs your decision" lists for the viewer (`attentionScope`). */
   inbox: ListScope;
-  /** Queued tasks: the improvement pipeline's scope (`pipelineScope`); tasks are counted only where it lets the viewer see them. */
+  /** The improvement pipeline's scope (`pipelineScope`): task counts and titles are shown only where it lets the viewer see them. */
   pipeline: ListScope;
 }
+
+const INTEGRATING = ["merging", "queued", "awaiting_review", "escalated"] as const;
 
 /** Every page of a list, so a count is never cut at one page. */
 function all<T>(read: (cursor: string | undefined) => { items: T[]; nextCursor?: string }): T[] {
@@ -66,50 +73,144 @@ function toRun(run: PlaybookRun): NowRun {
   };
 }
 
-function seesTasks(viewer: NowViewer, projectId: string): boolean {
-  return viewer.pipeline.projectIds === null || viewer.pipeline.projectIds.includes(projectId);
+const isActive = (run: PlaybookRun) => run.status === "queued" || run.status === "running";
+
+type TaskWait = "planning" | "checkChange" | "looksDone" | "switch" | "date" | "declined" | "blocked" | "free";
+type OwnWait = "date" | "declined" | "blocked";
+
+/**
+ * Why a queued task is not being started, in this order: it is not a session task (playbook changes are handled apart),
+ * it is being planned, it probably is done already (a person is asked), the project's hold or pause holds it, or a
+ * reason of its own. The reason of its own is also returned for a task the switch holds, so the panel can say "of them
+ * also". Only a "free" task may be planned now (`queuedTasksFor` in lib/autonomy/dispatcher.ts).
+ */
+function taskWait(projectId: string, task: ImprovementTask, switchOn: boolean, now: Date): { wait: TaskWait; own?: OwnWait; until?: string } {
+  if (!SESSION_TASK_TYPES.has(task.type)) return { wait: "checkChange" };
+  if (task.dispatchState === "planning" || task.dispatchSessionId) return { wait: "planning" };
+  if (task.suspectedFixedByTaskId) return { wait: "looksDone" };
+  const hold = ownHold(projectId, task);
+  const dated = Boolean(hold.holdUntil && hold.holdUntil > now.toISOString());
+  const own: OwnWait | undefined = dated ? "date" : task.dispatchState === "declined" ? "declined" : task.dispatchState === "blocked" ? "blocked" : undefined;
+  return { wait: switchOn ? "switch" : (own ?? "free"), own, until: dated ? hold.holdUntil : undefined };
 }
 
-/** What one task waits for, if it cannot be planned now for a reason of its own. */
-function ownWait(projectId: string, task: ImprovementTask, now: Date): "date" | "declined" | "blocked" | undefined {
-  const own = ownHold(projectId, task);
-  if (own.holdUntil && own.holdUntil > now.toISOString()) return "date";
-  if (task.dispatchState === "declined") return "declined";
-  if (task.dispatchState === "blocked") return "blocked";
-  return undefined;
+/** An unreadable switch counts as on (`getNewTaskHold` and `getDispatchPause` fail closed). */
+const switchOn = (projectId: string) => Boolean(getNewTaskHold(projectId) || getDispatchPause(projectId));
+
+/**
+ * The queued tasks the Running Sessions card counts (the pipeline's scope), and how many of them are on hold: every one
+ * except those that may start now and those being planned.
+ */
+export function countQueuedTasks(pipeline: ListScope, now: Date = new Date()): { queued: number; onHold: number } {
+  const switches = new Map<string, boolean>();
+  let queued = 0;
+  let onHold = 0;
+  for (const task of all((cursor) => pageImprovementTasks(pipeline, { status: "queued" }, { limit: MAX_PAGE_SIZE, cursor }))) {
+    queued += 1;
+    const projectId = improvementTaskProjectId(task) ?? "";
+    if (!switches.has(projectId)) switches.set(projectId, switchOn(projectId));
+    const { wait } = taskWait(projectId, task, switches.get(projectId)!, now);
+    if (wait !== "free" && wait !== "planning") onHold += 1;
+  }
+  return { queued, onHold };
 }
 
-export function readProjectNow(project: Pick<Project, "id" | "name">, viewer: NowViewer, now: Date = new Date()): ProjectNowFacts {
+/**
+ * The project's queued tasks, by why they wait. Read for every member, so "nothing is waiting" is never said while
+ * tasks are queued; counts, titles and recorded reasons are shown only where the pipeline's scope lets the viewer see them.
+ */
+function readTasks(projectId: string, viewer: NowViewer, held: boolean, now: Date): NowTasks {
+  // One project the viewer is a member of (the caller lists only those).
+  const project: ListScope = { projectIds: [projectId], memberProjectIds: [projectId] };
+  const visible = viewer.pipeline.projectIds === null || viewer.pipeline.projectIds.includes(projectId);
+  const tasks: NowTasks = { visible, free: 0, switchHeld: 0, taken: 0, ownDate: { count: 0 }, declined: 0, blocked: 0, looksDone: 0, checkChanges: 0, recorded: [] };
+  const dates: string[] = [];
+  const free = new Set<string>();
+  for (const task of all((cursor) => pageImprovementTasks(project, { status: "queued" }, { limit: MAX_PAGE_SIZE, cursor }))) {
+    if (improvementTaskProjectId(task) !== projectId) continue;
+    const { wait, own, until } = taskWait(projectId, task, held, now);
+    if (wait === "free") free.add(task.id);
+    else if (wait === "switch") tasks.switchHeld += 1;
+    else if (wait === "planning") tasks.taken += 1;
+    else if (wait === "looksDone") tasks.looksDone += 1;
+    else if (wait === "checkChange") tasks.checkChanges += 1;
+    if (own === "date") dates.push(until!);
+    if (own === "declined") tasks.declined += 1;
+    if (own === "blocked") tasks.blocked += 1;
+  }
+  dates.sort();
+  tasks.ownDate = { count: dates.length, first: dates[0] };
+  tasks.free = free.size;
+  // What the last pass recorded, only for batches with a task that still may start.
+  if (visible && free.size) {
+    tasks.recorded = getWaitingBatches(projectId)
+      .filter((batch) => batch.taskIds.some((id) => free.has(id)))
+      .map((batch) => ({ title: batch.title, reason: batch.reason }));
+  }
+  return tasks;
+}
+
+/**
+ * Plans being written or revised now: batches the dispatcher plans outside its lock (named, with their session once it
+ * exists, except while an owner's review of that plan runs, which has its own line), batches planned inside the lock
+ * (they hold a planning slot only, so they are counted without a title) and sessions whose plan job runs.
+ */
+function plansBeingWritten(projectId: string, refining: Session[], runs: PlaybookRun[]): NowPlan[] {
+  const reviewed = new Set(runs.filter((run) => run.status === "running" && run.owner?.kind === "plan_review" && run.owner.sessionId).map((run) => run.owner!.sessionId!));
+  const batches = listBatchesBeingPlanned(projectId);
+  const plans: NowPlan[] = [];
+  for (const batch of batches) {
+    if (!batch.sessionCreated) {
+      plans.push({ title: batch.title });
+      continue;
+    }
+    const sessionId = batch.taskIds.map((id) => getImprovementTask(id)?.dispatchSessionId).find(Boolean);
+    if (!sessionId || !reviewed.has(sessionId)) plans.push({ title: batch.title, sessionId });
+  }
+  const unnamed = planningSlotsHeld(projectId) - batches.filter((batch) => !batch.sessionCreated).length;
+  for (let index = 0; index < unnamed; index += 1) plans.push({ title: "" });
+  for (const session of refining.filter((entry) => entry.planJob?.state === "running")) plans.push({ title: firstLine(session), sessionId: session.id });
+  return plans;
+}
+
+function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, now: Date, integrating: Session[], runs: PlaybookRun[]): ProjectNowFacts {
   const projectId = project.id;
   const member = viewer.members;
   const sessions = (status: "executing" | "approved" | "refining") => all((cursor) => pageSessions(member, { status, projectId }, { limit: MAX_PAGE_SIZE, cursor }));
 
   let working = 0;
-  let interrupted = 0;
-  let betweenTurns = 0;
+  const interrupted: string[] = [];
+  const betweenTurns: string[] = [];
   for (const session of sessions("executing")) {
-    if (session.agentTurn?.state === "idle") betweenTurns += 1;
+    if (session.agentTurn?.state === "idle") betweenTurns.push(session.id);
     else if (hasLiveRuntimeForAppSession(session.id)) working += 1;
-    else interrupted += 1;
+    else interrupted.push(session.id);
   }
 
   const refining = sessions("refining");
-  const plansBeingWritten = batchesBeingPlanned(projectId) + refining.filter((session) => session.planJob?.state === "running").length;
-  const plansWaitingToBeWritten = refining.filter((session) => session.planJob?.state === "queued").length;
+  const planJobActive = (session: Session) => session.planJob?.state === "running" || session.planJob?.state === "queued";
 
+  // Approved plans that need no answer and are not starting now, split as the card splits them (dashboard/page.tsx).
   const startWaits = new Map<string, number>();
+  let plansToApprove = 0;
   for (const session of sessions("approved")) {
-    if (!session.autoStart || isSlotReserved(session.id) || planWaitsForPerson(session)) continue;
-    const reason = session.waitReason ?? "";
-    startWaits.set(reason, (startWaits.get(reason) ?? 0) + 1);
+    if (isSlotReserved(session.id) || planWaitsForPerson(session)) continue;
+    if (session.autoStart) {
+      const reason = session.waitReason ?? "";
+      startWaits.set(reason, (startWaits.get(reason) ?? 0) + 1);
+    } else if (!session.dispatchedTaskIds?.length) {
+      plansToApprove += 1;
+    }
   }
 
-  const integrating = listSessionsInIntegration(projectId, ["merging", "queued", "awaiting_review", "escalated"]);
-  const merging = integrating.filter((session) => session.integrationState!.status === "merging");
-  const queued = integrating.filter((session) => session.integrationState!.status === "queued");
-  const earliestMerge = merging.map((session) => session.integrationState!.updatedAt).sort()[0];
-  const runs = listPlaybookRunsActiveOrSince(projectId, earliestMerge);
-  const active = runs.filter((run) => run.status === "queued" || run.status === "running");
+  const status = (session: Session) => session.integrationState!.status;
+  const merging = integrating.filter((session) => status(session) === "merging");
+  const queued = integrating.filter((session) => status(session) === "queued");
+  // Held work counts as waiting only for a completed session (a running one is still being worked on). Work a person
+  // must accept again is said apart: it is kept out, not merely waiting.
+  const settled = integrating.filter((session) => session.status === "completed" && (status(session) === "awaiting_review" || status(session) === "escalated"));
+  const keptOut = settled.filter((session) => session.integrationState!.reacceptanceRequired).length;
+  const checks = runningChecks(projectId);
   const merges: NowMerge[] = merging.map((session) => {
     const started = session.integrationState!.updatedAt;
     // An owner's review of the merged result is a "review" run about this session, made after the merge started.
@@ -119,30 +220,19 @@ export function readProjectNow(project: Pick<Project, "id" | "name">, viewer: No
       title: firstLine(session),
       since: started,
       lastRecorded: latest(started, ...ofMerge.flatMap((run) => [run.startedAt, run.finishedAt])) ?? started,
-      reviewers: ofMerge.filter((run) => run.status === "running").map((run) => getPlaybook(run.playbookId)?.name ?? "owner whose playbook was removed")
+      reviewers: ofMerge.filter((run) => run.status === "running").map((run) => getPlaybook(run.playbookId)?.name ?? ""),
+      checks: checks.filter((check) => check.of === "merge" && check.sessionId === session.id)
     };
   });
+  const mergingIds = new Set(merging.map((session) => session.id));
 
   const branch = getProjectIntegrationState(projectId);
-
-  let tasks: ProjectNowFacts["tasks"];
-  if (seesTasks(viewer, projectId)) {
-    const list = all((cursor) => pageImprovementTasks(viewer.pipeline, { status: "queued", projectId }, { limit: MAX_PAGE_SIZE, cursor })).filter((task) => improvementTaskProjectId(task) === projectId);
-    const dated = list.flatMap((task) => (ownWait(projectId, task, now) === "date" ? [ownHold(projectId, task).holdUntil!] : [])).sort();
-    tasks = {
-      queued: list.length,
-      ownDate: { count: dated.length, first: dated[0] },
-      declined: list.filter((task) => ownWait(projectId, task, now) === "declined").length,
-      blocked: list.filter((task) => ownWait(projectId, task, now) === "blocked").length
-    };
-  }
+  const hold = getNewTaskHold(projectId);
+  const pause = getDispatchPause(projectId);
 
   const questionScope = { status: "open", kind: "decision" as const, projectId };
   const questionTotal = countAttentionItems(viewer.inbox, questionScope);
   const questionTitles = questionTotal ? pageAttentionItems(viewer.inbox, questionScope, { limit: 3 }).items.map((item) => item.title) : [];
-
-  const hold = getNewTaskHold(projectId);
-  const pause = getDispatchPause(projectId);
 
   return {
     projectId,
@@ -150,67 +240,85 @@ export function readProjectNow(project: Pick<Project, "id" | "name">, viewer: No
     working,
     interrupted,
     betweenTurns,
-    plansBeingWritten,
-    plansWaitingToBeWritten,
-    runs: active.map(toRun),
+    plansBeingWritten: plansBeingWritten(projectId, refining, runs),
+    plansWaitingToBeWritten: refining.filter((session) => session.planJob?.state === "queued").length,
+    plansToApprove,
+    unapprovedPlans: refining.filter((session) => !planJobActive(session)).length,
+    runs: runs.filter(isActive).map(toRun),
+    checks: checks.filter((check) => !(check.of === "merge" && check.sessionId && mergingIds.has(check.sessionId))),
     merges,
     mergeQueue: { count: queued.length, firstSince: queued.map((session) => session.integrationState!.queuedAt).sort()[0] },
-    mergeWaitsForPerson: integrating.filter((session) => session.integrationState!.status === "awaiting_review" || session.integrationState!.status === "escalated").length,
+    mergeWaitsForPerson: settled.length - keptOut,
+    keptOut,
     mergeAttention: branch.status === "attention" && branch.note ? branch.note : undefined,
     hold: hold ? { since: hold.since, reason: hold.reason } : undefined,
     pause: pause ? { since: pause.since, reason: pause.reason } : undefined,
-    tasks,
+    tasks: readTasks(projectId, viewer, Boolean(hold || pause), now),
     startWaits: [...startWaits].map(([reason, count]) => ({ reason, count })),
     questions: { total: questionTotal, titles: questionTitles },
     investigations: all((cursor) => pageInvestigations(member, { status: "running", projectId }, { limit: MAX_PAGE_SIZE, cursor })).length
   };
 }
 
-/**
- * The queued tasks the Running Sessions card counts (the pipeline's scope), and how many of them cannot be planned now:
- * their project's tasks are on hold or its new work is paused (an unreadable switch counts as on), or the task waits for
- * a date of its own or for a person.
- */
-export function countQueuedTasks(pipeline: ListScope, now: Date = new Date()): { queued: number; onHold: number } {
-  const switches = new Map<string, boolean>();
-  const held = (projectId: string) => {
-    if (!switches.has(projectId)) switches.set(projectId, Boolean(getNewTaskHold(projectId) || getDispatchPause(projectId)));
-    return switches.get(projectId)!;
+function unreadable(project: Pick<Project, "id" | "name">): ProjectNowFacts {
+  return {
+    projectId: project.id,
+    projectName: project.name,
+    readFailed: true,
+    working: 0,
+    interrupted: [],
+    betweenTurns: [],
+    plansBeingWritten: [],
+    plansWaitingToBeWritten: 0,
+    plansToApprove: 0,
+    unapprovedPlans: 0,
+    runs: [],
+    checks: [],
+    merges: [],
+    mergeQueue: { count: 0 },
+    mergeWaitsForPerson: 0,
+    keptOut: 0,
+    startWaits: [],
+    questions: { total: 0, titles: [] },
+    investigations: 0
   };
-  let queued = 0;
-  let onHold = 0;
-  for (const task of all((cursor) => pageImprovementTasks(pipeline, { status: "queued" }, { limit: MAX_PAGE_SIZE, cursor }))) {
-    queued += 1;
-    const projectId = improvementTaskProjectId(task) ?? "";
-    if (held(projectId) || ownWait(projectId, task, now)) onHold += 1;
-  }
-  return { queued, onHold };
 }
 
-/** Each project the viewer belongs to; one that cannot be read is marked so, and the others still show. */
+/**
+ * Each project the viewer belongs to; one that cannot be read is marked so, and the others still show. The runs of all
+ * of them are read at once, from the earliest merge start on; if that read fails, every project is marked unreadable.
+ */
 export function readNow(projects: Array<Pick<Project, "id" | "name">>, viewer: NowViewer, now: Date = new Date()): ProjectNowFacts[] {
-  return projects.map((project) => {
+  const failed = (project: Pick<Project, "id" | "name">, error: unknown) => {
+    logger.error("dashboard now panel read failed", { userId: viewer.userId, projectId: project.id, error: serializeError(error) });
+    return unreadable(project);
+  };
+  const integrating = new Map<string, Session[] | { error: unknown }>();
+  for (const project of projects) {
     try {
-      return readProjectNow(project, viewer, now);
+      integrating.set(project.id, listSessionsInIntegration(project.id, INTEGRATING));
     } catch (error) {
-      logger.error("dashboard now panel read failed", { userId: viewer.userId, projectId: project.id, error: serializeError(error) });
-      return {
-        projectId: project.id,
-        projectName: project.name,
-        readFailed: true,
-        working: 0,
-        interrupted: 0,
-        betweenTurns: 0,
-        plansBeingWritten: 0,
-        plansWaitingToBeWritten: 0,
-        runs: [],
-        merges: [],
-        mergeQueue: { count: 0 },
-        mergeWaitsForPerson: 0,
-        startWaits: [],
-        questions: { total: 0, titles: [] },
-        investigations: 0
-      };
+      integrating.set(project.id, { error });
+    }
+  }
+  const earliestMerge = [...integrating.values()]
+    .flatMap((value) => (Array.isArray(value) ? value : []))
+    .filter((session) => session.integrationState!.status === "merging")
+    .map((session) => session.integrationState!.updatedAt)
+    .sort()[0];
+  let runs: PlaybookRun[];
+  try {
+    runs = listPlaybookRunsActiveOrSince(projects.map((project) => project.id), earliestMerge);
+  } catch (error) {
+    return projects.map((project) => failed(project, error));
+  }
+  return projects.map((project) => {
+    const sessions = integrating.get(project.id)!;
+    if (!Array.isArray(sessions)) return failed(project, sessions.error);
+    try {
+      return readProject(project, viewer, now, sessions, runs.filter((run) => run.projectId === project.id));
+    } catch (error) {
+      return failed(project, error);
     }
   });
 }

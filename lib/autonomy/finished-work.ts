@@ -27,6 +27,7 @@ import { checkTimeoutKey, findDecisionByKey, getDeveloperProfile, getParentRepos
 import { hasPackageScript } from "@/lib/package-scripts";
 import { areasFromPaths, changedPathsFromPlanText } from "@/lib/dispatch/areas";
 import { quote, redactText } from "@/lib/playbooks/text";
+import { whileCheckRuns } from "@/lib/check-activity";
 import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
@@ -182,7 +183,7 @@ export async function inspectCheckout(projectId: string, deps: FinishedWorkDeps 
       return ["unavailable", `The project has no "${script}" script.`];
     }
     const started = now();
-    const result = await runner({ projectId, cwd, command: "npm", args: script === "test" ? ["test"] : ["run", script], timeoutMs, niceness: CHECK_NICENESS });
+    const result = await whileCheckRuns({ projectId, sessionId, check: name, of: "turn" }, () => runner({ projectId, cwd, command: "npm", args: script === "test" ? ["test"] : ["run", script], timeoutMs, niceness: CHECK_NICENESS }));
     if (result.timedOut) {
       const elapsed = ((now() - started) / 60_000).toFixed(1);
       // Written at once, so a restart during a later check keeps it: this turn is not accepted on a later run.

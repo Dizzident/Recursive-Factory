@@ -7064,10 +7064,11 @@ export function listSessionsInIntegration(projectId: string, statuses: readonly 
   return rows.map(parseJson<Session>);
 }
 
-/** Runs of one project that are queued or running, and any changed at or after `sinceIso` (the Dashboard's "now" panel). */
-export function listPlaybookRunsActiveOrSince(projectId: string, sinceIso?: string): PlaybookRun[] {
+/** Runs of these projects that are queued or running, and any changed at or after `sinceIso` (the Dashboard's "now" panel). */
+export function listPlaybookRunsActiveOrSince(projectIds: readonly string[], sinceIso?: string): PlaybookRun[] {
+  if (!projectIds.length) return [];
   const rows = db()
-    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'playbook_run' AND ${field("projectId")} = ? AND (${field("status")} IN ('queued', 'running') OR (? IS NOT NULL AND r.updated_at >= ?)) ORDER BY r.created_at, r.id`)
-    .all(projectId, sinceIso ?? null, sinceIso ?? null) as Row[];
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'playbook_run' AND ${field("projectId")} IN (SELECT value FROM json_each(?)) AND (${field("status")} IN ('queued', 'running') OR (? IS NOT NULL AND r.updated_at >= ?)) ORDER BY r.created_at, r.id`)
+    .all(JSON.stringify(projectIds), sinceIso ?? null, sinceIso ?? null) as Row[];
   return rows.map(parseJson<PlaybookRun>);
 }

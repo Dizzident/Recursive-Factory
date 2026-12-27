@@ -133,7 +133,7 @@ export function parseMaxPlanRevisions(value: string | undefined): number {
 
 /** How many times a plan is revised with the owners' requested changes before a person is asked. */
 export const MAX_PLAN_REVISIONS = parseMaxPlanRevisions(process.env.RF_MAX_PLAN_REVISIONS);
-const SESSION_TASK_TYPES: ReadonlySet<ImprovementTask["type"]> = new Set(["application_update", "scaffolding_update", "documentation_update"]);
+export const SESSION_TASK_TYPES: ReadonlySet<ImprovementTask["type"]> = new Set(["application_update", "scaffolding_update", "documentation_update"]);
 
 /** Task priority 0-100: a playbook proposal carries its grade; other tasks have no grade and rank in the middle. */
 export function taskPriority(task: ImprovementTask): number {
@@ -2404,4 +2404,9 @@ export function declineTasks(taskIds: string[]): void {
   for (const id of taskIds) {
     patchImprovementTask(id, { dispatchState: "declined", startApproval: undefined });
   }
+}
+
+/** The batches of a project being planned outside the dispatch lock, read by the Dashboard: their plan is being written, reviewed or revised. */
+export function listBatchesBeingPlanned(projectId: string): Array<{ title: string; taskIds: string[]; sessionCreated: boolean }> {
+  return [...batchesBeingPlanned].filter((batch) => batch.projectId === projectId).map(({ title, taskIds, sessionCreated }) => ({ title, taskIds: [...taskIds], sessionCreated }));
 }

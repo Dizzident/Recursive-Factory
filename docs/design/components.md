@@ -27,7 +27,7 @@ Utilities in [app/globals.css](../../app/globals.css); there is no button compon
 
 - `rf-panel`, often with `rf-clip`; inner cards are black with `border-neutral-900` (DashboardScreen).
 - Stat cards: small uppercase title and a large number (DashboardScreen, ProjectOverviewScreen). No shared component.
-- The Dashboard's "What the app is doing now" panel ([now-panel.tsx](../../components/now-panel.tsx)): one line per thing that runs or waits, with a dot in `success` (pulsing, as the running row of DashboardScreen), `warning` or `danger`. Someone's own words (a hold's reason, a task's first line) sit in a muted quoted line below, never inside the app's sentence. The sentences are in [now.ts](../../lib/dashboard/now.ts). No mockup for the panel itself.
+- The Dashboard's "What the app is doing now" panel ([now-panel.tsx](../../components/now-panel.tsx)): one line per thing that runs or waits, with a dot in `success` (pulsing, as the running row of DashboardScreen), `warning` or `danger`. Someone's own words (a hold's reason, a question's title) sit in a muted quoted line below. A task's title, a regular check's name or an owner's name inside a sentence is redacted, cut short and, for titles and checks, in double quotes, with its own double quotes made single so it cannot close a quote. Lines about a hold, a pause, plans to start or sessions in planning link to where a person acts on them. The sentences are in [now.ts](../../lib/dashboard/now.ts). No mockup for the panel itself.
 
 ## Tables
 

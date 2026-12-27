@@ -34,8 +34,8 @@ export function releasePlanning(projectId: string): void {
   else planning.delete(projectId);
 }
 
-/** Batches of this project being planned right now, in this process (read by the Dashboard). */
-export function batchesBeingPlanned(projectId: string): number {
+/** Planning slots this project holds now: batches whose session does not exist yet, in this process (read by the Dashboard). */
+export function planningSlotsHeld(projectId: string): number {
   return planning.get(projectId) ?? 0;
 }
 
