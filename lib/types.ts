@@ -372,11 +372,18 @@ export interface IntegrationState {
    * rf/integration it leads to (lib/integration.ts, `MergeIntent`), so that a stop is finished only for that very try.
    */
   attemptId?: string;
-  /** Held because the app could not check everything about the merge: failures in a row, and whether the person was told. */
-  unchecked?: { failures: number; noticed?: true };
+  /**
+   * Held because the app could not check everything about the merge: failures in a row, and whether the person was told.
+   * `afterReview`: instead, the same commit and result failed after the owners approved it (`mergeOwners`), as when its
+   * checkout or the look at the git settings after the checks failed; the session stays queued and waits between tries.
+   */
+  unchecked?: { failures: number; noticed?: true; afterReview?: true };
   /** Old-format questions about this session's hold that were queued again once, ever (`requeueOldHolds`, lib/integration.ts). */
   requeuedQuestions?: string[];
-  /** `merged`: what the owners said about exactly the merge that was made, for the day's question (decision 0066). */
+  /**
+   * What the owners said about exactly the merge that was made, for the day's question (decision 0066). Stored already
+   * when their review approved a merge, before the checks: a later try of the same commit and result is not reviewed again.
+   */
   mergeOwners?: MergeOwners;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;

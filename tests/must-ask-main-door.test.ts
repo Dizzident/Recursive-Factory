@@ -1482,17 +1482,22 @@ describe("a merge held because it would take hold at once", () => {
     expect(allowedBy(getAttentionItem(question.id)!.decision!, "undo-1").map(({ fingerprint }) => fingerprint)).toEqual(["f-a"]);
   });
 
-  it("says so when a keep-out of held work could not be saved, carries out nothing more of the answer, and asks again the next day", async () => {
+  // Joined rule (door fix and decision 0066): a part that cannot be carried out is saved and tried again by itself
+  // (tests/must-ask-gate.test.ts, "an answer carried out group by group"); only when that cannot be saved either is the
+  // answer said to be not saved, with nothing more of it carried out.
+  it("says so when a keep-out of held work could not be carried out nor saved for later, carries out nothing more of the answer, and asks again the next day", async () => {
     const first = heldMerge("a");
     await ask();
     const [question] = mainDoorQuestions();
     answerDecisionItem(question.id, { optionId: "revert", answeredByUserId: PERSON.id, answeredAt: DAY.toISOString() });
+    getDb().exec("CREATE TRIGGER refuse_unfinished BEFORE INSERT ON metadata WHEN NEW.key LIKE 'must-ask:main-door-unfinished:%' BEGIN SELECT RAISE(ABORT, 'database is locked'); END");
     const said = await answerMainDoor(getAttentionItem(question.id)!, "revert", () => undefined, () => {
       throw new Error("database is locked");
     });
     expect(said).toBe(`Your answer was not saved for the work of ${first.id}: the app could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.`);
     expect(getSessionById(first.id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: first.tree });
     expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "").toBe("");
+    getDb().exec("DROP TRIGGER refuse_unfinished");
     await ask(NEXT_DAY);
     expect(groupsOf(mainDoorQuestions()[0]).map(({ held }) => held?.sessionId)).toEqual([first.id]);
   });

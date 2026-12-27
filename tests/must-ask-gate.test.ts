@@ -17,10 +17,10 @@ import { startBlocker } from "@/lib/autonomy/dispatcher";
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
-import { createSession, getSessionById, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
+import { answerDecisionItem, createSession, getAttentionItem, getSessionById, listAttentionItems, patchSession, getUserById, listUsers, OPERATOR_USER_ID, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
-import { applyRequestedReverts, mayGoToMain, raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
-import { enqueueIntegration, resumeIntegrations, runIntegration } from "@/lib/integration";
+import { answerMainDoor, applyRequestedReverts, carryOutAnswers, hasUnfinishedAnswers, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, sentBackNotDone, setGitHubMainForTests } from "@/lib/must-ask/main-door";
+import { answerIntegrationReview, enqueueIntegration, resumeIntegrations, runIntegration } from "@/lib/integration";
 import { carryPoints } from "@/lib/autonomy/carried-escalations";
 import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { requestDecision } from "@/lib/autonomy/decisions";
@@ -706,6 +706,123 @@ describe("whose yes counts, and for what", () => {
       const [item] = mainDoor();
       expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
       for (const id of ids) expect(allowedFor(id)).toBe(true);
+    });
+
+    // Team-lead's finding on the day's answer: it was recorded first and then carried out group by group, so a failure in
+    // one group left the rest undone while the answer already counted, and the person read that nothing was saved.
+    describe("an answer carried out group by group", () => {
+      type Groups = { groups: Array<{ held?: { sessionId: string; tree: string } }> };
+      const status = (id: string) => getSessionById(id)!.integrationState!.status;
+      const NOTICE = "The app could not yet do what you answered for one change";
+      /** Three held merges in one question, answered as `answerDecision` records it, carried out with `decide`. */
+      async function answered(optionId: string, decideFor: (order: string[]) => (sessionId: string, tree: string, choice: "allow" | "send_back") => Promise<string>) {
+        const ids = await heldMany([1, 2, 3].map((n) => ({ [`lib/part-${n}.ts`]: `export const part = ${n};\n` })));
+        await integrateWith(fakeOwners(ESCALATED));
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        const [item] = mainDoor();
+        const order = (item.decision!.action as Groups).groups.map(({ held: one }) => one!.sessionId);
+        expect(order.sort()).toEqual([...ids].sort());
+        answerDecisionItem(item.id, { optionId, answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        const shown = (item.decision!.action as Groups).groups.map(({ held: one }) => one!.sessionId);
+        const said = await answerMainDoor(getAttentionItem(item.id)!, optionId, () => undefined, decideFor(shown));
+        return { said, order: shown };
+      }
+      const real = (sessionId: string, tree: string, choice: "allow" | "send_back") => answerIntegrationReview(sessionId, tree, choice, { mode: "real", startAgent: startAgent as never });
+      /** Fails for `who` the first `times` times. */
+      const failing = (who: string, times: number) => {
+        let left = times;
+        return async (sessionId: string, tree: string, choice: "allow" | "send_back") => {
+          if (sessionId === who && left > 0) {
+            left -= 1;
+            throw new Error("the store is busy");
+          }
+          return real(sessionId, tree, choice);
+        };
+      };
+      const SAVED = "Your answer is saved. The app is still working on 1 of 3 changes and tries again by itself.";
+
+      it("carries out the others when the second fails once, says what is true, and carries it out on the next run", async () => {
+        const { said, order } = await answered("allow", (shown) => failing(shown[1], 1));
+        expect(said).toContain(SAVED);
+        expect([status(order[0]), status(order[1]), status(order[2])]).toEqual(["queued", "awaiting_review", "queued"]);
+        // Not asked about again meanwhile.
+        await raiseMainDoorQuestions(new Date(Date.now() + DAY), { mode: "real" });
+        expect(mainDoor()).toEqual([]);
+        const tree = hold(order[1]).tree;
+        await integrateWith(fakeOwners(ESCALATED));
+        // Queued and tried again with the others: the first one combined changes the result of the rest, which a yes to
+        // another result does not cover, so they are held again for their new result.
+        expect(hasUnfinishedAnswers(PROJECT)).toBe(false);
+        expect(order.filter((id) => status(id) === "merged")).toHaveLength(1);
+        expect(status(order[1]) === "merged" || hold(order[1]).tree !== tree).toBe(true);
+        expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).map(({ title }) => title)).not.toContain(NOTICE);
+      });
+
+      it("tells the person once after the second keeps failing, and asks about it again the next day", async () => {
+        let always = failing("", 0);
+        const { said, order } = await answered("allow", (shown) => (always = failing(shown[1], Number.POSITIVE_INFINITY)));
+        expect(said).toContain(SAVED);
+        for (let run = 1; run < MAX_ANSWER_TRIES; run += 1) await carryOutAnswers(PROJECT, always);
+        expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === NOTICE)).toHaveLength(1);
+        // No more tries by itself, and no second notice.
+        let tried = 0;
+        await carryOutAnswers(PROJECT, async () => ((tried += 1), ""));
+        expect(tried).toBe(0);
+        expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === NOTICE)).toHaveLength(1);
+        expect(status(order[1])).toBe("awaiting_review");
+        await raiseMainDoorQuestions(new Date(Date.now() + DAY), { mode: "real" });
+        const again = mainDoor();
+        expect(again).toHaveLength(1);
+        expect((again[0].decision!.action as Groups).groups.map(({ held: one }) => one?.sessionId)).toEqual([order[1]]);
+      });
+
+      it("lets a later answer about the same work take the place of a send-back that kept failing, but not a Not now", async () => {
+        let always = failing("", 0);
+        const { order } = await answered("undo-1", (shown) => (always = failing(shown[1], Number.POSITIVE_INFINITY)));
+        for (let run = 1; run < MAX_ANSWER_TRIES; run += 1) await carryOutAnswers(PROJECT, always);
+        const commitOf = hold(order[1]).commit!;
+        expect(sentBackNotDone(PROJECT, order[1], commitOf)).toBe(hold(order[1]).tree);
+        const ask = async (day: number, optionId: string) => {
+          await raiseMainDoorQuestions(new Date(Date.now() + day * DAY), { mode: "real" });
+          const [item] = mainDoor();
+          expect((item.decision!.action as Groups).groups.map(({ held: one }) => one?.sessionId)).toEqual([order[1]]);
+          answerDecisionItem(item.id, { optionId, answeredByUserId: PERSON.id, answeredAt: new Date(Date.now() + 1000).toISOString() });
+          return answerMainDoor(getAttentionItem(item.id)!, optionId, () => undefined, real);
+        };
+        await ask(1, "later");
+        expect(sentBackNotDone(PROJECT, order[1], commitOf)).toBe(hold(order[1]).tree);
+        await ask(2, "allow");
+        expect(sentBackNotDone(PROJECT, order[1], commitOf)).toBeUndefined();
+        expect(status(order[1])).toBe("queued");
+      });
+
+      it("keeps the second out at the merge and at the door while its undo is not done, and sends it back on the next run", async () => {
+        const { said, order } = await answered("undo-1", (shown) => failing(shown[1], 1));
+        expect(said).toContain(SAVED);
+        expect([status(order[0]), status(order[1]), status(order[2])]).toEqual(["queued", "awaiting_review", "queued"]);
+        const sentBack = hold(order[1]).commit!;
+        // Queued again by something else meanwhile, and the owners now approve it: it goes back on hold, and nothing of it
+        // is combined.
+        patchSession(order[1], { integrationState: { ...getSessionById(order[1])!.integrationState!, status: "queued" } });
+        const outcomes = await integrateWith(fakeOwners());
+        expect(outcomes.find(({ sessionId }) => sessionId === order[1])).toMatchObject({ result: "held" });
+        expect(status(order[1])).toBe("awaiting_review");
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        expect(() => git(shared(), "merge-base", "--is-ancestor", sentBack, tip)).toThrow();
+        // Brought into rf/integration another way: nothing that holds it goes to main.
+        git(shared(), "checkout", "-q", "--detach", tip);
+        git(shared(), "merge", "-q", "--no-ff", "--no-edit", "-m", "by hand", sentBack);
+        const byHand = git(shared(), "rev-parse", "HEAD");
+        git(shared(), "checkout", "-q", defaultBranch());
+        git(shared(), "update-ref", "refs/heads/rf/integration", byHand);
+        const door = await mayGoToMain({ projectId: PROJECT, commit: byHand, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" });
+        expect(door).toMatchObject({ allowed: false, reasons: ["It holds work a person sent back, which the app has not sent back to an agent yet."] });
+        git(shared(), "update-ref", "refs/heads/rf/integration", tip);
+        // The next run sends it back, and nothing stops the door for it any more.
+        await carryOutAnswers(PROJECT, real);
+        expect(getSessionById(order[1])!.status).not.toBe("completed");
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain("It holds work a person sent back, which the app has not sent back to an agent yet.");
+      });
     });
 
     it("gives the re-merge's own question no yes when it takes the place of an older one", async () => {

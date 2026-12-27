@@ -45,6 +45,7 @@ import {
   mainDoorAskNowKey,
   mainDoorDayKey,
   mainDoorRevertsKey,
+  mainDoorUnfinishedKey,
   readMetadataValue,
   writeMetadataValue
 } from "@/lib/mock-db";
@@ -509,6 +510,9 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     if (commit === main) return { allowed: true, reasons: [], open: [], commit, main };
     const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
     if (!tip || (tip !== commit && git.text(["merge-base", "--is-ancestor", commit, tip]) === undefined)) return no(`The commit is not on ${INTEGRATION_BRANCH}.`, main);
+    // Work a person sent back, which the app has not sent back yet, goes nowhere meanwhile.
+    const sentBack = readUnfinished(projectId).filter((entry) => entry.choice === "send_back" && entry.commit && stillStands(projectId, entry));
+    if (sentBack.some((entry) => git.text(["merge-base", "--is-ancestor", entry.commit!, commit]) !== undefined)) return no("It holds work a person sent back, which the app has not sent back to an agent yet.", main);
     const steps = firstParentSteps(git, main, commit);
     if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
     const made = madeByApp(projectId, steps);
@@ -701,7 +705,9 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   if (!getParentRepositoryByProjectId(projectId)) return;
   // No GitHub to read: as before, nothing runs in mock mode.
   if (resolveGitMode(deps.mode) === "mock") return;
-  const all = heldMerges(projectId, now);
+  // A held merge whose answer the app is still carrying out is not asked about again meanwhile; after MAX_ANSWER_TRIES it is.
+  const unfinished = readUnfinished(projectId).filter((entry) => !entry.gaveUp && stillStands(projectId, entry));
+  const all = heldMerges(projectId, now).filter(({ sessionId, tree }) => !unfinished.some((entry) => entry.sessionId === sessionId && entry.tree === tree));
   const held = all.filter(({ waiting }) => !waiting);
   const forOwners = all.length - held.length;
   // A person's "ask me now" (`askMainDoorNow`) is the one more question of the day.
@@ -1167,6 +1173,130 @@ function readReverts(projectId: string): RevertRequest[] {
 
 export const hasRequestedReverts = (projectId: string) => readReverts(projectId).length > 0;
 
+/**
+ * A held merge's part of an answer to the day's question that could not be carried out yet: let it be combined
+ * (`allow`), or send it back to an agent. Tried again by the integration worker from the stored answer, for exactly that
+ * merge; a send-back not carried out yet stops that work at the merge and at the door to main meanwhile. `gaveUp`: tried
+ * MAX_ANSWER_TRIES times; the person was told, and the merge is in the next day's question again.
+ */
+interface UnfinishedAnswer {
+  decisionId: string;
+  group: number;
+  sessionId: string;
+  tree: string;
+  commit?: string;
+  choice: "allow" | "send_back";
+  tries: number;
+  gaveUp?: true;
+}
+
+/** How often a part of an answer is tried, the first time included, before the person is told and asked again. */
+export const MAX_ANSWER_TRIES = 3;
+
+const sameWork = (one: Pick<UnfinishedAnswer, "decisionId" | "group">, other: Pick<UnfinishedAnswer, "decisionId" | "group">) => one.decisionId === other.decisionId && one.group === other.group;
+
+function readUnfinished(projectId: string): UnfinishedAnswer[] {
+  try {
+    const value = JSON.parse(readMetadataValue(mainDoorUnfinishedKey(projectId)) ?? "[]") as unknown;
+    return Array.isArray(value) ? (value as UnfinishedAnswer[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeUnfinished(projectId: string, entries: readonly UnfinishedAnswer[]): void {
+  writeMetadataValue(mainDoorUnfinishedKey(projectId), JSON.stringify(entries));
+}
+
+/** The groups an option of the day's question sends back or undoes; undefined for an option that is not one of them. */
+function chosenGroups(optionId: string, count: number): number[] | undefined {
+  const one = /^undo-(0|[1-9]\d{0,3})$/.exec(optionId);
+  return optionId === "allow" ? [] : one ? [Number(one[1])] : optionId === "revert" ? [...Array(count).keys()] : undefined;
+}
+
+/**
+ * Whether an unfinished part still stands: its question's stored answer says exactly this for exactly this merge, no later
+ * answered question shows that work, and the work is still that commit, held or queued, not combined.
+ */
+function stillStands(projectId: string, entry: UnfinishedAnswer): boolean {
+  const item = getAttentionItem(entry.decisionId);
+  const action = item?.decision?.action;
+  const answer = item?.decision?.answer;
+  if (item?.status !== "answered" || !answer || action?.type !== "record_only" || action.topic !== "main_door" || !action.groups) return false;
+  const held = action.groups[entry.group]?.held;
+  const chosen = chosenGroups(answer.optionId, action.groups.length);
+  if (!held || !chosen || held.sessionId !== entry.sessionId || held.tree !== entry.tree || held.commit !== entry.commit) return false;
+  if ((chosen.includes(entry.group) ? "send_back" : "allow") !== entry.choice) return false;
+  const later = listAttentionItems({ projectIds: [projectId], status: "answered" }).some(({ id, decision }) => {
+    const other = decision?.action;
+    return id !== item.id && other?.type === "record_only" && other.topic === "main_door" && (decision!.answer?.answeredAt ?? "") > answer.answeredAt && chosenGroups(decision!.answer!.optionId, other.groups?.length ?? 0) !== undefined && (other.groups ?? []).some(({ held: one }) => one?.sessionId === entry.sessionId);
+  });
+  if (later) return false;
+  const session = getSessionById(entry.sessionId);
+  const state = session?.integrationState;
+  if (session?.status !== "completed" || !state || (entry.commit && state.mustAskHeld?.commit !== entry.commit)) return false;
+  return state.status === "queued" || state.status === "merging" || (state.status === "awaiting_review" && state.heldTree === entry.tree);
+}
+
+/** Whether parts of answers wait to be tried again: the integration worker then runs. */
+export const hasUnfinishedAnswers = (projectId: string) => readUnfinished(projectId).some((entry) => !entry.gaveUp);
+
+/**
+ * A person's "send it back" for this session's work at `commit` that the app has not carried out yet: the work is not
+ * combined meanwhile (lib/integration.ts) and nothing that holds it goes to main. The tree it was held with, else undefined.
+ */
+export function sentBackNotDone(projectId: string, sessionId: string, commit: string): string | undefined {
+  return readUnfinished(projectId).find((entry) => entry.choice === "send_back" && entry.sessionId === sessionId && (entry.commit ?? commit) === commit && stillStands(projectId, entry))?.tree;
+}
+
+/**
+ * Tries again each part of an answer that could not be carried out, from the stored answer, for exactly the merge it was
+ * given for; drops what no longer stands. After MAX_ANSWER_TRIES the person is told once, the merge is in the next day's
+ * question again, and a send-back keeps stopping the work until a later answer or the work itself changes. Runs inside
+ * the integration worker, before anything is combined.
+ */
+export async function carryOutAnswers(projectId: string, decideHeld: (sessionId: string, tree: string, optionId: "allow" | "send_back") => Promise<string> | string): Promise<void> {
+  const entries = readUnfinished(projectId);
+  if (!entries.length) return;
+  const left: UnfinishedAnswer[] = [];
+  for (const entry of entries) {
+    if (!stillStands(projectId, entry)) continue;
+    const state = getSessionById(entry.sessionId)!.integrationState!;
+    // Queued meanwhile: a yes is carried out by that; a send-back puts it back on hold first (lib/integration.ts).
+    if (state.status !== "awaiting_review") {
+      if (entry.choice === "send_back") left.push(entry);
+      continue;
+    }
+    if (entry.gaveUp) {
+      left.push(entry);
+      continue;
+    }
+    try {
+      await decideHeld(entry.sessionId, entry.tree, entry.choice);
+      logger.info("part of an answer about work that waits was carried out on a later try", { projectId, decisionId: entry.decisionId, sessionId: entry.sessionId, group: entry.group, choice: entry.choice });
+    } catch (error) {
+      const tries = entry.tries + 1;
+      logger.error("part of an answer about work that waits could not be carried out", { projectId, decisionId: entry.decisionId, sessionId: entry.sessionId, group: entry.group, choice: entry.choice, tries, error: serializeError(error) });
+      left.push(tries >= MAX_ANSWER_TRIES ? gaveUp(projectId, { ...entry, tries }) : { ...entry, tries });
+    }
+  }
+  // What an answer given meanwhile added is kept.
+  writeUnfinished(projectId, [...left, ...readUnfinished(projectId).filter((entry) => !entries.some((one) => sameWork(one, entry)))]);
+}
+
+/** The one notice after MAX_ANSWER_TRIES: what is true, in plain words, with nothing for the person to do now. */
+function gaveUp(projectId: string, entry: UnfinishedAnswer): UnfinishedAnswer {
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    key: `main-door-unfinished/${entry.decisionId}/${entry.group}`,
+    title: "The app could not yet do what you answered for one change",
+    detail: `Your answer is saved, but the app tried ${entry.tries} times to ${entry.choice === "send_back" ? "send one change back to an agent" : "go ahead with one change you allowed"} and could not. Nothing of that change goes in meanwhile. You are asked about it again in the next day's question. There is nothing for you to do now.`,
+    link: `/projects/${projectId}/sessions/${entry.sessionId}`
+  });
+  return { ...entry, gaveUp: true };
+}
+
 /** The answer to a question about work that waits before main. A yes needs nothing more: it is the stored answer itself. */
 export async function answerMainDoor(
   item: AttentionItem,
@@ -1187,20 +1317,33 @@ export async function answerMainDoor(
   const chosen = optionId === "allow" ? [] : one ? [Number(one[1])] : groups.map((_group, index) => index);
   if (chosen.some((index) => !groups[index])) return "Nothing was changed.";
   // Merges that waited for this answer: kept out when undone, and otherwise free to be combined, where the integration
-  // worker still finds the person's yes itself before it combines anything.
+  // worker still finds the person's yes itself before it combines anything. Each on its own: one that fails stops none of
+  // the others, and is tried again by itself from the stored answer (`carryOutAnswers`).
   const notes: string[] = [];
-  const said = () => notes.filter(Boolean).map((note) => ` ${note}`).join("");
+  const unfinished: UnfinishedAnswer[] = [];
   for (const [index, { held }] of groups.entries()) {
     if (!held) continue;
+    const choice = chosen.includes(index) ? "send_back" : "allow";
     try {
-      notes.push(await decideHeld(held.sessionId, held.tree, chosen.includes(index) ? "send_back" : "allow"));
+      notes.push(await decideHeld(held.sessionId, held.tree, choice));
     } catch (error) {
-      // Nothing more of the answer is carried out: what still waits is in the next day's question again.
-      logger.error("an answer about work that waits before main could not be carried out", { projectId: item.projectId, decisionId: item.id, sessionId: held.sessionId, error: serializeError(error) });
-      return `${NOT_SAVED_START} for the work of ${held.sessionId}: the app could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.${said()}`;
+      logger.error("part of an answer about work that waits could not be carried out", { projectId: item.projectId, decisionId: item.id, sessionId: held.sessionId, group: index, choice, error: serializeError(error) });
+      unfinished.push({ decisionId: item.id, group: index, sessionId: held.sessionId, tree: held.tree, ...(held.commit ? { commit: held.commit } : {}), choice, tries: 1 });
     }
   }
-  if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said()}`;
+  if (unfinished.length) {
+    try {
+      writeUnfinished(item.projectId, [...readUnfinished(item.projectId).filter((entry) => !unfinished.some((one) => sameWork(one, entry))), ...unfinished]);
+    } catch (error) {
+      // Never read as saved what was not (the door fix): nothing more of the answer is carried out, and it is asked again.
+      logger.error("an unfinished part of an answer about work that waits could not be saved", { projectId: item.projectId, decisionId: item.id, error: serializeError(error) });
+      const said = notes.filter(Boolean).map((note) => ` ${note}`).join("");
+      return `${NOT_SAVED_START} for the work of ${unfinished.map(({ sessionId }) => sessionId).join(", ")}: the app could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.${said}`;
+    }
+  }
+  const said = notes.filter(Boolean).map((note) => ` ${note}`).join("");
+  const working = unfinished.length ? `Your answer is saved. The app is still working on ${groups.length === 1 ? "the change" : `${unfinished.length} of ${groups.length} changes`} and tries again by itself.` : "";
+  if (optionId === "allow") return working ? `${working}${said}` : `Allowed; it may go ahead. A later change of the same thing asks again.${said}`;
   const requests = readReverts(item.projectId);
   for (const index of chosen) {
     const { files, culprits, fingerprints } = groups[index];
@@ -1212,10 +1355,11 @@ export async function answerMainDoor(
   }
   writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
   schedule(item.projectId);
-  if (chosen.every((index) => groups[index].held)) return `${one ? `Sent ${Number(one[1]) + 1} back to an agent; the rest may go ahead.` : "Sent back to an agent."}${said()}`;
+  if (working) return `${working}${said}`;
+  if (chosen.every((index) => groups[index].held)) return `${one ? `Sent ${Number(one[1]) + 1} back to an agent; the rest may go ahead.` : "Sent back to an agent."}${said}`;
   return one
-    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said()}`
-    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said()}`;
+    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said}`
+    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said}`;
 }
 
 /**

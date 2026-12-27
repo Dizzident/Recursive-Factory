@@ -8,13 +8,22 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 /** What GitHub says of a commit: that rf/integration has it, unless a test sets something else (tests/git-network.test.ts reads a real one). */
 const onGitHub = vi.hoisted(() => ({ answer: "yes" as "yes" | "no" | "left out" | "unreadable", asked: [] as string[] }));
-vi.mock("@/lib/git-runtime", async (original) => ({
-  ...(await original<object>()),
-  isOnGitHub: ({ commit }: { commit: string }) => {
-    onGitHub.asked.push(commit);
-    return onGitHub.answer === "unreadable" ? { ok: false, error: "git_failure", errorDescription: "no network" } : { ok: true, value: onGitHub.answer === "left out" ? { leftOut: [".github/workflows/x.yml"] } : onGitHub.answer === "yes" };
-  }
-}));
+/** Set by a test: the checkout of the merge for its checks fails, as after the owners' review. */
+const failMergeCheckout = vi.hoisted(() => ({ on: false }));
+vi.mock("@/lib/git-runtime", async (original) => {
+  const actual = await original<{ runGit: (input: { args: string[] }) => unknown }>();
+  return {
+    ...actual,
+    runGit: (input: { args: string[] }) => {
+      if (failMergeCheckout.on && ["checkout", "--force", "--detach"].every((arg) => input.args.includes(arg))) return { ok: false, error: "git_failure", errorDescription: "the checkout failed in this test" };
+      return actual.runGit(input);
+    },
+    isOnGitHub: ({ commit }: { commit: string }) => {
+      onGitHub.asked.push(commit);
+      return onGitHub.answer === "unreadable" ? { ok: false, error: "git_failure", errorDescription: "no network" } : { ok: true, value: onGitHub.answer === "left out" ? { leftOut: [".github/workflows/x.yml"] } : onGitHub.answer === "yes" };
+    }
+  };
+});
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 const agentStart = vi.hoisted(() => vi.fn(async (input: { sessionId: string; message?: string }) => ({ ok: true as const, runtimeSessionId: `rs-${input.sessionId}`, alreadyRunning: false })));
 vi.mock("@/lib/claude/background-runtime", async (original) => ({ ...(await original<object>()), startAgentInBackground: agentStart }));
@@ -2114,6 +2123,99 @@ describe("the review of a merge, with real git", () => {
       expect(text).not.toContain(token);
     }
     expect(agentStart.mock.calls[0][0].message).toContain("Remove");
+  });
+});
+
+// Team-lead's paths (c) and (d) on f910d0ed: a try that failed after the owners' review (the merge's checkout, or a grafts
+// file written by the checks) was reviewed again, and paid for, on every scan.
+describe("a try that fails after the owners approved it", () => {
+  const UNCHECKED = "The app could not check a piece of finished work";
+  const grafts = () => join(shared(), ".git", "info", "grafts");
+  /** The branch's own test script writes a grafts file, as an agent could; it is gone again before the next scan. */
+  const writesGrafts = () => checks({ during: () => {
+    mkdirSync(dirname(grafts()), { recursive: true });
+    writeFileSync(grafts(), `${git(shared(), "rev-parse", defaultBranch())}\n`);
+  } });
+  const later = (id: string, hours: number) => patchSession(id, { integrationState: { ...state(id), updatedAt: new Date(Date.now() - hours * 3_600_000).toISOString() } });
+
+  afterEach(() => {
+    failMergeCheckout.on = false;
+  });
+
+  it.each([
+    ["a script in the checks writes a grafts file", "refused"],
+    ["the merge cannot be checked out after the review", "failed"]
+  ] as const)("reviews once in ten scans when %s, waits after the third failure, and tells the person once", async (how, result) => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const id = queue("rf/session-a");
+    // Armed once an owner is asked: the owners' own reading of the merge checks out too.
+    const fake = owners(APPROVE, () => void (failMergeCheckout.on = how.includes("checked out")));
+    const outcomes: string[][] = [];
+    for (let scan = 0; scan < 10; scan += 1) {
+      outcomes.push((await run({ runner: writesGrafts().runner, owner: { oneShot: fake.oneShot } })).map((outcome) => outcome.result));
+      if (existsSync(grafts())) rmSync(grafts());
+    }
+    expect(fake.seen.length).toBeGreaterThan(0);
+    const reviewed = fake.seen.length;
+    // Three tries, the owners asked in the first only; then no try until the wait is over.
+    expect(outcomes).toEqual([[result], [result], [result], [], [], [], [], [], [], []]);
+    expect(state(id)).toMatchObject({ status: "queued", unchecked: { failures: 3, noticed: true, afterReview: true }, mergeOwners: { verdict: "approved" } });
+    expect(attention(UNCHECKED)).toHaveLength(1);
+    later(id, 1.1);
+    expect((await run({ runner: writesGrafts().runner, owner: { oneShot: fake.oneShot } })).map((outcome) => outcome.result)).toEqual([result]);
+    if (existsSync(grafts())) rmSync(grafts());
+    expect(fake.seen).toHaveLength(reviewed);
+    expect(state(id).unchecked).toEqual({ failures: 4, noticed: true, afterReview: true });
+    // The next wait is twice as long.
+    later(id, 1.1);
+    expect(await run({ runner: writesGrafts().runner, owner: { oneShot: fake.oneShot } })).toEqual([]);
+    expect(attention(UNCHECKED)).toHaveLength(1);
+    // Once nothing fails any more, the work is combined on the stored approval.
+    failMergeCheckout.on = false;
+    later(id, 2.1);
+    expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "merged" }]);
+    expect(fake.seen).toHaveLength(reviewed);
+    expect(state(id)).toMatchObject({ status: "merged", mergeOwners: { verdict: "approved" } });
+    expect(state(id).unchecked).toBeUndefined();
+  });
+
+  it("reviews a new commit, and a new result, again", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const id = queue("rf/session-a");
+    const fake = owners(APPROVE, () => void (failMergeCheckout.on = true));
+    expect(await run({ owner: { oneShot: fake.oneShot }, runner: checks().runner })).toMatchObject([{ result: "failed" }]);
+    const once = fake.seen.length;
+    expect(once).toBeGreaterThan(0);
+    // Only an approval is reused: a stored answer of any other kind, for the very same commit and result, is asked again.
+    patchSession(id, { integrationState: { ...state(id), mergeOwners: { ...state(id).mergeOwners!, verdict: "not_approved" } } });
+    failMergeCheckout.on = false;
+    expect(await run({ owner: { oneShot: fake.oneShot }, runner: checks().runner })).toMatchObject([{ result: "failed" }]);
+    expect(fake.seen).toHaveLength(2 * once);
+    // A new commit on the branch, even one that changes nothing, and so gives the same result: its own review.
+    git(shared(), "checkout", "-q", "rf/session-a");
+    git(shared(), "commit", "-q", "--allow-empty", "-m", "nothing");
+    git(shared(), "checkout", "-q", defaultBranch());
+    failMergeCheckout.on = false;
+    expect(await run({ owner: { oneShot: fake.oneShot }, runner: checks().runner })).toMatchObject([{ result: "failed" }]);
+    expect(fake.seen).toHaveLength(3 * once);
+    git(shared(), "checkout", "-q", "rf/session-a");
+    write(shared(), AUTH, "export const a = 3;\n");
+    git(shared(), "commit", "-qam", "more");
+    git(shared(), "checkout", "-q", defaultBranch());
+    failMergeCheckout.on = false;
+    expect(await run({ owner: { oneShot: fake.oneShot }, runner: checks().runner })).toMatchObject([{ result: "failed" }]);
+    expect(fake.seen).toHaveLength(4 * once);
+    expect(state(id).unchecked).toEqual({ failures: 1, afterReview: true });
+    // A new result: other work is combined first, on a run where nothing fails.
+    const fresh = owners();
+    failMergeCheckout.on = false;
+    branchWith("rf/session-o", { "other.txt": "o\n" });
+    const other = queue("rf/session-o");
+    patchSession(other, { integrationState: { ...state(other), queuedAt: new Date(Date.UTC(2000, 0, 1)).toISOString() } });
+    expect((await run({ owner: { oneShot: fresh.oneShot }, runner: checks().runner })).map((outcome) => outcome.result)).toEqual(["merged", "merged"]);
+    expect(fresh.seen.length).toBeGreaterThan(0);
   });
 });
 
