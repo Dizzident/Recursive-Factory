@@ -178,7 +178,8 @@ function laterRunFinished(item: AttentionItem): string | undefined {
 
 /** The app's own titles in lib/integration.ts. "was not pushed: it is not where the checks left it" is not testable here. */
 const SESSION_NOT_COMBINED = /^(?:Work from (s-\d+) (?:cannot be combined with the rest|needs an update but .+)|Cannot combine (s-\d+): its branch is missing)$/;
-const NOTHING_COMBINED = ["The integration branch could not be prepared", "Accepted work is waiting: git settings can change how it is combined"];
+// The second is the title of older notices of a refused merge, the third today's (`OVERRIDES_TITLE`, lib/integration.ts).
+const NOTHING_COMBINED = ["The integration branch could not be prepared", "Accepted work is waiting: git settings can change how it is combined", "Accepted work is waiting: a setting could change how work is put together"];
 
 function combinedSince(item: AttentionItem): string | undefined {
   const match = item.title.match(SESSION_NOT_COMBINED);

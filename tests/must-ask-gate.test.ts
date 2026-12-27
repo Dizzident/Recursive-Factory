@@ -22,7 +22,7 @@ import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } f
 import { answerMainDoor, applyRequestedReverts, carryOutAnswers, hasUnfinishedAnswers, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, sentBackNotDone, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { answerIntegrationReview, enqueueIntegration, resumeIntegrations, runIntegration } from "@/lib/integration";
 import { carryPoints } from "@/lib/autonomy/carried-escalations";
-import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
+import { holdReason, holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { mergeYeses } from "@/lib/must-ask/spent";
@@ -814,12 +814,12 @@ describe("whose yes counts, and for what", () => {
         git(shared(), "checkout", "-q", defaultBranch());
         git(shared(), "update-ref", "refs/heads/rf/integration", byHand);
         const door = await mayGoToMain({ projectId: PROJECT, commit: byHand, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" });
-        expect(door).toMatchObject({ allowed: false, reasons: ["It holds work a person sent back, which the app has not sent back to an agent yet."] });
+        expect(door).toMatchObject({ allowed: false, reasons: ["It holds work that still waits for the person's answer."] });
         git(shared(), "update-ref", "refs/heads/rf/integration", tip);
         // The next run sends it back, and nothing stops the door for it any more.
         await carryOutAnswers(PROJECT, real);
         expect(getSessionById(order[1])!.status).not.toBe("completed");
-        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain("It holds work a person sent back, which the app has not sent back to an agent yet.");
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain("It holds work that still waits for the person's answer.");
       });
     });
 
@@ -940,6 +940,182 @@ describe("whose yes counts, and for what", () => {
         await integrateWith(fakeOwners(ESCALATED));
         expect(status(work.id)).toBe("awaiting_review");
         expect(hold(work.id).earlier?.different).toEqual(["More than 7 days have passed since your yes."]);
+      });
+    });
+
+    // Team-lead's addition of 2026-12-27: "Allow all" for several held merges that change one rule document lets in all of
+    // them, where each change since the hold comes from merges allowed in the same answer and git combines them cleanly.
+    describe("allow all: several held merges that change one rule document", () => {
+      const POLICY = "docs/security/policy.md";
+      const ORIGINAL = "# Policy\n\nOne.\n\nTwo.\n\nThree.\n\nFour.\n";
+      const status = (id: string) => getSessionById(id)!.integrationState!.status;
+      /** Security finds that no change to the policy weakens it; every other owner approves. */
+      const calm = () => fakeOwners({ security: approvesJudging({ [POLICY]: "does_not_weaken" }) });
+      /** Held merges, each changing one paragraph of the policy, all from the same rf/integration; the base they were held on. */
+      async function heldTogether(paragraphs: Array<[string, string]>) {
+        repository({ ...cap(20), "vitest.config.ts": VITEST, [POLICY]: ORIGINAL });
+        const works = [];
+        for (const [from, to] of paragraphs) {
+          const work = finishedSession({ files: { [POLICY]: ORIGINAL.replace(from, to) } });
+          await evaluate(work.id);
+          for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === work.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+          works.push(work);
+        }
+        const base = moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
+        handOver();
+        await integrateWith(calm());
+        for (const work of works) expect(hold(work.id)).toMatchObject({ base, effects: [expect.objectContaining({ key: `protected:${POLICY}` })] });
+        for (const work of works) expect(hold(work.id).effects).toHaveLength(1);
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        const [item] = mainDoor();
+        expect((item.decision!.action as { groups: unknown[] }).groups).toHaveLength(paragraphs.length);
+        return { works, base, item };
+      }
+      const allow = async (itemId: string) => expect(await answerDecision({ itemId, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
+
+      it("lets in all three, one after the other, without a new question, and the door lets them go", async () => {
+        const { works, base, item } = await heldTogether([["One.", "One, more strictly."], ["Three.", "Three, more strictly."], ["Four.", "Four, more strictly."]]);
+        await allow(item.id);
+        await integrateWith(calm());
+        for (const work of works) expect(status(work.id)).toBe("merged");
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        expect(git(shared(), "show", `${tip}:${POLICY}`)).toBe("# Policy\n\nOne, more strictly.\n\nTwo.\n\nThree, more strictly.\n\nFour, more strictly.");
+        await raiseMainDoorQuestions(new Date(Date.now() + DAY), { mode: "real" });
+        expect(mainDoor()).toEqual([]);
+        expect(await mayGoToMain({ projectId: PROJECT, commit: tip, main: base }, { mode: "real" })).toMatchObject({ allowed: true, open: [] });
+      });
+
+      it("asks again when a fourth change to the file, which nobody was asked about, came in between", async () => {
+        const { works, item } = await heldTogether([["One.", "One, more strictly."], ["Three.", "Three, more strictly."], ["Four.", "Four, more strictly."]]);
+        await allow(item.id);
+        moveIntegration({ [POLICY]: ORIGINAL.replace("Two.", "Two, by somebody else.") });
+        handOver();
+        await integrateWith(calm());
+        for (const work of works) {
+          expect(status(work.id)).toBe("awaiting_review");
+          expect(hold(work.id).earlier?.different).toEqual([expect.stringMatching(/^This changed again since then: /)]);
+        }
+      });
+
+      it("gives the second of two that change the same paragraph to an agent for the conflict", async () => {
+        const { works, item } = await heldTogether([["Two.", "Two, one way."], ["Two.", "Two, another way."]]);
+        await allow(item.id);
+        await integrateWith(calm());
+        expect(works.map(({ id }) => status(id)).sort()).toEqual(["conflict", "merged"]);
+      });
+
+      it("keeps every other file exact: two changes to one approved mockup, allowed together, ask again for the second", async () => {
+        const SCREEN = "screens/home.tsx";
+        const LINES = "export const a = 1;\n\nexport const b = 2;\n\nexport const c = 3;\n";
+        repository({ ...cap(20), "vitest.config.ts": VITEST, [SCREEN]: LINES });
+        const first = finishedSession({ files: { [SCREEN]: LINES.replace("a = 1", "a = 10") } });
+        await evaluate(first.id);
+        const second = finishedSession({ files: { [SCREEN]: LINES.replace("c = 3", "c = 30") } });
+        await evaluate(second.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work")) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        moveIntegration({ "lib/other.ts": "export const other = 1;\n" });
+        handOver();
+        await integrateWith(fakeOwners());
+        expect(hold(first.id).effects.map(({ key }) => key)).toContain(`protected:${SCREEN}`);
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        await allow(mainDoor()[0].id);
+        await integrateWith(fakeOwners());
+        expect([status(first.id), status(second.id)].sort()).toEqual(["awaiting_review", "merged"]);
+      });
+    });
+
+    // Team-lead's rule of 2026-12-27: work that contains another session's held commit is held with that session's reasons,
+    // and the door refuses any commit that contains held work without a yes.
+    describe("held work carried in by other work", () => {
+      const status = (id: string) => getSessionById(id)!.integrationState!.status;
+      const WAITS = "It holds work that still waits for the person's answer.";
+      const main = () => git(shared(), "rev-parse", defaultBranch());
+      /** A held, then B, finished and accepted, whose branch merged A's branch; queued for the merge. */
+      async function carried() {
+        const a = await held();
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(status(a.id)).toBe("awaiting_review");
+        const b = finishedSession({ files: { "lib/b.ts": "export const b = 1;\n" } });
+        git(b.folder, "merge", "-q", "--no-ff", "--no-edit", a.branch);
+        await evaluate(b.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === b.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        expect(status(b.id)).toBe("queued");
+        handOver();
+        return { a, b };
+      }
+      /** rf/integration with A's commit merged by hand, as another way in; the door is asked about it. */
+      async function doorWithA(a: { folder: string }) {
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        git(shared(), "checkout", "-q", "--detach", tip);
+        git(shared(), "merge", "-q", "--no-ff", "--no-edit", "-m", "brought in", git(a.folder, "rev-parse", "HEAD"));
+        const byHand = git(shared(), "rev-parse", "HEAD");
+        git(shared(), "checkout", "-q", defaultBranch());
+        git(shared(), "update-ref", "refs/heads/rf/integration", byHand);
+        const verdict = await mayGoToMain({ projectId: PROJECT, commit: byHand, main: main() }, { mode: "real" });
+        git(shared(), "update-ref", "refs/heads/rf/integration", tip);
+        return verdict;
+      }
+      const kinds: Array<[string, (id: string) => void]> = [
+        ["escalated", () => undefined],
+        ["unanswered", (id) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, mustAskHeld: { ...hold(id), effects: [holdReason("unanswered", { salt: ["q-1"] })] } } })],
+        ["needs a person", (id) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, mustAskHeld: { ...hold(id), effects: [holdReason("needs_person")] } } })],
+        ["kept out", (id) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "escalated", heldTree: undefined, reacceptanceRequired: true, personMustAccept: true } })],
+        ["sent back", (id) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "changes_requested", heldTree: undefined, reacceptanceRequired: true, personMustAccept: true } })]
+      ];
+      it.each(kinds)("holds B before any review when A is %s, names A, and the door refuses what contains A", async (_kind, make) => {
+        const { a, b } = await carried();
+        make(a.id);
+        calls = 0;
+        const outcomes = await integrateWith(fakeOwners());
+        expect(outcomes.find(({ sessionId }) => sessionId === b.id)).toMatchObject({ result: "held" });
+        expect(calls).toBe(0);
+        const state = getSessionById(b.id)!.integrationState!;
+        expect(state).toMatchObject({ status: "awaiting_review", waitsFor: { sessionId: a.id, commit: git(a.folder, "rev-parse", "HEAD") } });
+        expect(state.message).toContain(`work of session ${a.id}`);
+        expect(state.heldTree).toBeUndefined();
+        // Not in the day's question as work of its own: a yes to A counts for A only.
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        for (const item of mainDoor()) expect((item.decision!.action as { groups: Array<{ held?: { sessionId: string } }> }).groups.map(({ held: one }) => one?.sessionId)).not.toContain(b.id);
+        expect((await doorWithA(a)).reasons).toEqual([WAITS]);
+      });
+
+      it("lets B go by itself once A is allowed and combined", async () => {
+        const { a, b } = await carried();
+        await integrateWith(fakeOwners());
+        expect(status(b.id)).toBe("awaiting_review");
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        await answerDecision({ itemId: mainDoor()[0].id, user: PERSON, optionId: "allow" });
+        await integrateWith(fakeOwners());
+        expect(status(a.id)).toBe("merged");
+        expect(status(b.id)).toBe("merged");
+        expect(getSessionById(b.id)!.integrationState!.waitsFor).toBeUndefined();
+      });
+
+      it("treats a hold without its commit as contained in everything until it is queued once and gets its commit", async () => {
+        const a = await held();
+        await integrateWith(fakeOwners(ESCALATED));
+        const { commit: _commit, ...withoutCommit } = hold(a.id);
+        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: withoutCommit, heldSince: undefined } });
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).toEqual([WAITS]);
+        resumeIntegrations();
+        expect(getSessionById(a.id)!.integrationState).toMatchObject({ status: "queued", requeuedForCommit: true });
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(hold(a.id).commit).toBe(git(a.folder, "rev-parse", "HEAD"));
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).not.toContain(WAITS);
+        // Once only: held again without its commit, it is not queued again.
+        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: withoutCommit, heldSince: undefined } });
+        resumeIntegrations();
+        expect(status(a.id)).toBe("awaiting_review");
+      });
+
+      it("counts held work as contained where git cannot tell", async () => {
+        const { a, b } = await carried();
+        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: { ...hold(a.id), commit: "f".repeat(40) } } });
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).toEqual([WAITS]);
+        await integrateWith(fakeOwners());
+        expect(getSessionById(b.id)!.integrationState!.waitsFor).toMatchObject({ sessionId: a.id });
       });
     });
 

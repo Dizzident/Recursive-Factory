@@ -37,7 +37,7 @@ import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesE
 import { answeredByNoYes, boundReasons, holdReason, holdReasonKind, isHoldReason, ownerMissing, shownAlready } from "@/lib/must-ask/hold-reasons";
 import { carriedYes, mergeYeses } from "@/lib/must-ask/spent";
 import type { CarryCheck } from "@/lib/must-ask/spent";
-import { applyRequestedReverts, carryOutAnswers, hasRequestedReverts, hasUnfinishedAnswers, OWNERS_WAIT_DAYS, sentBackNotDone } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, carryOutAnswers, hasRequestedReverts, hasUnfinishedAnswers, heldWorkIn, joinedByAllowedIn, OWNERS_WAIT_DAYS, sentBackNotDone } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -259,7 +259,13 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
       // So that the undo is pushed like a merge: the push needs the worktree on the branch.
       await prepareIntegrationWorktree(projectId, parent.defaultBranch, deps);
     }
-    for (let next = dueSessions(projectId)[0]; next; next = dueSessions(projectId)[0]) {
+    // Held work that contained other waiting work goes on once that no longer waits; each at most once a run.
+    const released = new Set<string>();
+    const due = () => {
+      releaseWaiting(projectId, deps.mode, released);
+      return dueSessions(projectId)[0];
+    };
+    for (let next = due(); next; next = due()) {
       const prepared = await prepareIntegrationWorktree(projectId, parent.defaultBranch, deps);
       if (!prepared.ok) {
         logger.error("integration worktree unavailable", { projectId, reason: prepared.reason });
@@ -754,14 +760,17 @@ function resolveSharedLogConflicts(input: { projectId: string; path: string; fil
  * The session is not at fault, so it is not handed back: it stays queued and a person is asked. The autopilot scan tries
  * again, so the merge happens once the setting is gone.
  */
+/** The notice of a refused merge; lib/notices/checks.ts closes it once work is combined. */
+export const OVERRIDES_TITLE = "Accepted work is waiting: a setting could change how work is put together";
+
 function refuseMerge(session: Session, overrides: MergeOverrides, previousNote: string | undefined): IntegrationOutcome {
   const projectId = session.projectId;
   const names = overrides.ok ? overrides.found.map((name) => cleanRepositoryText(name)) : [];
   const omitted = names.length - MAX_NAMED_OVERRIDES;
   const what = overrides.ok
-    ? `the checkout's git settings can change how files are combined: ${names.slice(0, MAX_NAMED_OVERRIDES).join(", ")}${omitted > 0 ? `, and ${omitted} more` : ""}`
-    : `the app could not check the checkout's git settings: ${cleanRepositoryText(overrides.reason)}`;
-  const note = `Accepted work is not being combined because ${what}.`;
+    ? `Settings found: ${names.slice(0, MAX_NAMED_OVERRIDES).join(", ")}${omitted > 0 ? `, and ${omitted} more` : ""}.`
+    : `The settings could not be checked: ${cleanRepositoryText(overrides.reason)}.`;
+  const note = `Accepted work is not being combined: ${overrides.ok ? "a setting in the app's copy of the project could change how work is put together" : "the app could not check the settings of its copy of the project"}. Details: ${what}`;
   setState(session, { status: "queued" });
   refreshBranchState(projectId, { status: "attention", note });
   const context = { projectId, sessionId: session.id, settings: names.slice(0, MAX_NAMED_OVERRIDES) };
@@ -770,9 +779,9 @@ function refuseMerge(session: Session, overrides: MergeOverrides, previousNote: 
   createAttentionItem({
     projectId,
     severity: "warning",
-    title: "Accepted work is waiting: git settings can change how it is combined",
-    detail: `${note} Nothing was merged, and the sessions stay queued.`,
-    recommendation: `On the server, find each setting with \`git config --list --show-origin --includes\`, run as the project's user in its integration checkout (the shared checkout's .git/config, that user's global git config, or a file they include), and look at .git/info/attributes in the shared checkout. Remove them; the app then tries again.`,
+    title: OVERRIDES_TITLE,
+    // Plain words and no step for a person (decision 0066): what is wrong, that nothing was combined, that nothing is lost.
+    detail: `${overrides.ok ? "The app's copy of the project has a setting that could change how work is put together" : "The app could not check the settings of its copy of the project"}, so it combined no work. Nothing is lost: the accepted work waits, and the app tries again by itself.\n\nDetails: ${what}`,
     link: `/projects/${projectId}`
   });
   return { sessionId: session.id, result: "refused", detail: note };
@@ -811,6 +820,18 @@ async function integrateOne(projectId: string, session: Session, path: string, d
     setState(session, { status: "awaiting_review", heldTree: sentBack });
     refreshBranchState(projectId);
     logger.info("integration kept work a person sent back on hold until it is sent back", context);
+    return { sessionId: session.id, result: "held" };
+  }
+
+  // Work that contains another session's work still waiting for a person (decision 0066, "Held work carried in by other
+  // work"): held with that work's reasons, naming whose it is, before anything is merged or paid for. It goes on by itself
+  // once that work is combined or allowed (`releaseWaiting`); a yes to that work counts for that work only.
+  const carrier = pinned && mode !== "mock" ? heldWorkIn(projectId, session.id, pinned, mode) : undefined;
+  if (carrier) {
+    const message = `It contains work of session ${carrier.sessionId} that still waits for your answer, so it is not added yet. It goes on by itself once that work is added or allowed. That work waits because: ${carrier.what.join(" ")}`;
+    setState(session, { status: "awaiting_review", heldTree: undefined, waitsFor: { ...carrier, in: pinned! }, message });
+    refreshBranchState(projectId);
+    logger.info("integration held work that contains another session's waiting work", { ...context, waitsFor: carrier.sessionId });
     return { sessionId: session.id, result: "held" };
   }
 
@@ -1057,10 +1078,10 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     if (leftAtMerge.length || openReasons.length) {
       // A yes to this commit in another result carries only where this merge shows nothing the person was not shown,
       // worked out on this very merge and the owners' review of it (decision 0066, "A yes for one commit").
-      const carry = carriedYes(projectId, { sessionId: session.id, commit: source }, { atMerge: leftAtMerge, reasons: openReasons, combined: keptBoth, effects: mustAsk });
+      const carry = carriedYes(projectId, { sessionId: session.id, commit: source }, { atMerge: leftAtMerge, reasons: openReasons, combined: keptBoth, effects: mustAsk, joined: (effect, item) => effect.path !== undefined && Boolean(mergedCommit) && joinedByAllowedIn(projectId, mode, { item, merged: mergedCommit!, commit: source, path: effect.path }) });
       if (!carry.carried) {
         restore();
-        return holdForOwner(session, tree, [...leftAtMerge, ...openReasons], source, owners, review.verdict === "hold" && ran ? review.concerns : [], carry.earlier);
+        return holdForOwner(session, tree, [...leftAtMerge, ...openReasons], source, owners, review.verdict === "hold" && ran ? review.concerns : [], carry.earlier, before);
       }
       carried = carry;
       logger.info("a person's yes to an earlier result of this commit carries it into this merge", { ...context, decisionId: carry.decisionId });
@@ -1126,7 +1147,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   const late = boundReasons(unanswered?.reasons ?? [], { sessionId: session.id, commit: source }).filter((reason) => !lateYes.has(reason.fingerprint) && !(carried && shownAlready(reason, carried.shown.filter(isHoldReason))));
   if (tree && late.length) {
     restore();
-    return holdForOwner(session, tree, late, source, owners, unanswered!.concerns);
+    return holdForOwner(session, tree, late, source, owners, unanswered!.concerns, undefined, before);
   }
   // The app's entry for this merge, in a commit on top of it made from stored objects only (lib/records/write.ts), so
   // the branch moves to the merge and its entry at once. Only files the app writes differ between the two.
@@ -1322,6 +1343,35 @@ function requeueOldHolds(projectId: string): void {
   }
 }
 
+/**
+ * Work held because it contained another session's waiting work (`waitsFor`): queued again once nothing it contains still
+ * waits (that work was combined, or a person allowed it). Each session at most once per `released`.
+ */
+function releaseWaiting(projectId: string, mode: GitRuntimeMode | undefined, released: Set<string>): void {
+  for (const session of listSessionsForProject(projectId)) {
+    const state = session.integrationState;
+    if (session.status !== "completed" || state?.status !== "awaiting_review" || !state.waitsFor || state.heldTree || released.has(session.id)) continue;
+    if (heldWorkIn(projectId, session.id, state.waitsFor.in, mode)) continue;
+    released.add(session.id);
+    enqueueIntegration(session.id);
+  }
+}
+
+/**
+ * A hold of older code that did not store its commit: queued once, so that the hold gets it and the door to main can tell
+ * which work it is. Until then the door treats it as contained in everything (`waitingWork`, lib/must-ask/main-door.ts).
+ */
+function requeueHoldsWithoutCommit(projectId: string): void {
+  for (const session of listSessionsForProject(projectId)) {
+    const state = session.integrationState;
+    if (session.status !== "completed" || state?.status !== "awaiting_review" || !state.heldTree || state.reacceptanceRequired || state.requeuedForCommit || state.mustAskHeld?.commit || state.heldSince?.commit) continue;
+    getDb().transaction(() => {
+      patchSession(session.id, { integrationState: { ...state, requeuedForCommit: true } });
+      enqueueIntegration(session.id);
+    })();
+  }
+}
+
 /** Old questions remembered per session; far more than one session ever has. */
 const MAX_REQUEUED_QUESTIONS = 50;
 
@@ -1419,7 +1469,7 @@ function dueSessions(projectId: string, now = Date.now()): Session[] {
  * in the day's one question about work that waits (raiseMainDoorQuestions, lib/must-ask/main-door.ts, decision 0062), and
  * when that day's question was answered already, in the next day's. After a yes it is queued and checked again.
  */
-function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[], commit: string, owners: MergeOwners | undefined, concerns: readonly string[] = [], earlier?: { day: string; different: string[] }): IntegrationOutcome {
+function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[], commit: string, owners: MergeOwners | undefined, concerns: readonly string[] = [], earlier?: { day: string; different: string[] }, base?: string): IntegrationOutcome {
   const projectId = session.projectId;
   const said = describeMustAsk(mustAsk);
   // The owners' two days count from the first hold of this commit, whatever the merge result does; a new commit starts a
@@ -1430,7 +1480,7 @@ function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[], 
   // Failures in a row to check everything about it: counted, and told once after UNCHECKED_NOTICE_AFTER of them.
   const previous = getSessionById(session.id)?.integrationState?.unchecked;
   const unchecked = mustAsk.some(answeredByNoYes) ? countUnchecked(session, previous) : undefined;
-  setState(session, { status: "awaiting_review", heldTree: tree, heldSince, unchecked, mustAskHeld: { tree, effects: mustAsk, commit, ...(owners ? { owners } : {}), ...(earlier ? { earlier } : {}) }, message: "Waits for the owner's yes in the day's question.", reviewRequests: [...mustAsk.filter((effect) => !isHoldReason(effect)).map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...concerns], ...heldAgain(getSessionById(session.id)?.integrationState), ...NO_HANDBACK_INFO });
+  setState(session, { status: "awaiting_review", heldTree: tree, heldSince, unchecked, mustAskHeld: { tree, effects: mustAsk, commit, ...(base && isCommitId(base) ? { base } : {}), ...(owners ? { owners } : {}), ...(earlier ? { earlier } : {}) }, message: "Waits for the owner's yes in the day's question.", reviewRequests: [...mustAsk.filter((effect) => !isHoldReason(effect)).map(({ what }) => `The project's owner decides this, and has not agreed to it: ${what}`), ...concerns], ...heldAgain(getSessionById(session.id)?.integrationState), ...NO_HANDBACK_INFO });
   refreshBranchState(projectId);
   // A question of its own, from older code, stays open until the day's question shows this merge (raiseFor,
   // lib/must-ask/main-door.ts), so that nothing drops out between them.
@@ -1730,6 +1780,8 @@ export function resumeIntegrations(): string[] {
     retryUnreviewedHolds(project.id);
     retryUncheckedHolds(project.id);
     requeueOldHolds(project.id);
+    requeueHoldsWithoutCommit(project.id);
+    releaseWaiting(project.id, undefined, new Set());
     if ((dueSessions(project.id).length || hasRequestedReverts(project.id) || hasUnfinishedAnswers(project.id)) && scheduleIntegration(project.id)) {
       resumed.push(project.id);
     }

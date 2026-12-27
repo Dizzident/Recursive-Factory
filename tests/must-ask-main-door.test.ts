@@ -925,6 +925,13 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     setAnswer(member, new Date(Date.now() - 8 * 86_400_000).toISOString());
     expect((await door(other)).open.map(({ key }) => key)).toContain(`protected:${RULES}`);
     setAnswer(answeredByUserId, answeredAt);
+    // A yes that showed the same file with other content: not the same effect, and it does not carry.
+    const shownPrint = getAttentionItem(allowed.id)!.decision!.mustAsk![0].fingerprint;
+    const setShown = (print: string) => getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.mustAsk[0].fingerprint', ?, '$.decision.action.groups[0].fingerprints[0]', ?) WHERE id = ?").run(print, print, allowed.id);
+    setShown("e".repeat(32));
+    expect((await door(other)).open.map(({ key }) => key)).toContain(`protected:${RULES}`);
+    setShown(shownPrint);
+    expect((await door(other)).open.map(({ key }) => key)).not.toContain(`protected:${RULES}`);
     // A yes that showed one more effect than that merge has: the effects are not the same, and it does not carry.
     const extra = { ...getAttentionItem(allowed.id)!.decision!.mustAsk![0], key: "protected:docs/security/other.md", fingerprint: "f".repeat(32), path: "docs/security/other.md" };
     getDb().prepare("UPDATE records SET json = json_insert(json, '$.decision.mustAsk[#]', json(?), '$.decision.action.groups[0].fingerprints[#]', ?) WHERE id = ?").run(JSON.stringify(extra), extra.fingerprint, allowed.id);

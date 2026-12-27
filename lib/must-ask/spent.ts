@@ -26,7 +26,7 @@ export interface DoorYes {
    * A held merge's yes may count for one merge of the same commit with another result (decision 0066), where the door
    * finds that merge's effects at the merge itself to be exactly `shown`, and the merge was made by `until`.
    */
-  carry?: { shown: string[]; until: number };
+  carry?: { shown: Array<{ key: string; fingerprint: string }>; until: number; item: AttentionItem };
   /** The commit its question judged from, where the door judges from as well. */
   from?: string;
 }
@@ -132,14 +132,15 @@ export type CarryCheck = { carried: true; decisionId: string; shown: MustAskEffe
  * (decision 0066, "A yes for one commit"): the yes is for that commit, for the must-ask effects it showed and for the
  * reasons it showed. It carries only where, at this merge:
  * - `atMerge`, the must-ask effects that take effect here and that no other yes answers, are exactly those shown, each
- *   with the same fingerprint (made from the file as it becomes, or from the place and what was found there);
+ *   with the same fingerprint (made from the file as it becomes, or from the place and what was found there), or a rule
+ *   document changed since only by other merges allowed in the same answer (`joined`, `joinedByAllowed` in main-door.ts);
  * - every open reason (`reasons`, worked out on this very merge, with the owners' review of exactly this result) was
  *   shown already: the same kind and owner, naming nothing more (`shownAlready`); what no yes answers never carries;
  * - the app combined no file with such an effect by itself (`combined`: the files it kept both sides of);
  * - the yes is at most CARRY_DAYS old, and was not used for a merge of this session already (`carriedYes`).
  * Otherwise `earlier` says, in plain words, when an earlier version was allowed and what is different now.
  */
-export function carriedYes(projectId: string, at: { sessionId: string; commit: string; now?: number }, merge: { atMerge: readonly MustAskEffect[]; reasons: readonly MustAskEffect[]; combined: readonly string[]; effects: readonly MustAskEffect[] }): CarryCheck {
+export function carriedYes(projectId: string, at: { sessionId: string; commit: string; now?: number }, merge: { atMerge: readonly MustAskEffect[]; reasons: readonly MustAskEffect[]; combined: readonly string[]; effects: readonly MustAskEffect[]; joined?: (effect: MustAskEffect, item: AttentionItem) => boolean }): CarryCheck {
   const state = getSessionById(at.sessionId)?.integrationState;
   if (state?.status === "merged") return { carried: false };
   const yes = heldYesFor(projectId, at.sessionId, at.commit);
@@ -155,6 +156,8 @@ export function carriedYes(projectId: string, at: { sessionId: string; commit: s
   const shownPrints = new Set(shownEffects.map(({ fingerprint }) => fingerprint));
   for (const effect of now) {
     if (shownPrints.has(effect.fingerprint)) continue;
+    // "Allow all": a rule document changed since only by other merges allowed in the same answer, combined by git.
+    if (shownEffects.some(({ key }) => key === effect.key) && merge.joined?.(effect, yes.item)) continue;
     different.push(shownEffects.some(({ key }) => key === effect.key) ? `This changed again since then: ${say(effect.what)}` : `This is new: ${say(effect.what)}`);
   }
   for (const effect of shownEffects) if (!nowPrints.has(effect.fingerprint) && !now.some(({ key }) => key === effect.key)) different.push(`This is no longer part of it: ${say(effect.what)}`);
@@ -185,9 +188,9 @@ export function doorYeses(projectId: string): DoorYes[] {
     if (group?.held) {
       if (!group.held.commit) return [];
       const mine = new Set(group.fingerprints);
-      const shown = (item.decision!.mustAsk ?? []).filter((effect) => mine.has(effect.fingerprint) && !isHoldReason(effect)).map(({ fingerprint: one }) => one);
+      const shown = (item.decision!.mustAsk ?? []).filter((effect) => mine.has(effect.fingerprint) && !isHoldReason(effect)).map(({ key, fingerprint: one }) => ({ key, fingerprint: one }));
       const until = Date.parse(item.decision!.answer!.answeredAt) + CARRY_DAYS * 86_400_000;
-      return [{ fingerprint, merge: { commit: group.held.commit, tree: group.held.tree }, from, carry: { shown: [...new Set(shown)].sort(), until } }];
+      return [{ fingerprint, merge: { commit: group.held.commit, tree: group.held.tree }, from, carry: { shown, until, item } }];
     }
     // A question of older code, without groups, names no merges; one about what could not be read names its range in the fingerprint.
     return [{ fingerprint, steps: group?.culprits ?? [], from }];
