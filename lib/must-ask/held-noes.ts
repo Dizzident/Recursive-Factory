@@ -77,6 +77,12 @@ export interface RefusedCommit {
   };
   /** The app's undo of that step, found standing on rf/integration's line once: a commit that holds it is clear of this refusal. */
   undoneBy?: string;
+  /**
+   * Where `undoneBy` is no undo of the app's but the tip at which every file of the refused step (`from`) was found back
+   * as before it, by other work, on a person's "Yes, the change stays out" (S1 of the review of aedbc2cc): no undo of the
+   * app may take out a step between `from` and `to` where that would change a file of the refused step (`breaksRest`).
+   */
+  restsOn?: { from: string; to: string };
 }
 
 export function readRefused(projectId: string): RefusedCommit[] {

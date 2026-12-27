@@ -1417,22 +1417,27 @@ describe("whose yes counts, and for what", () => {
         expect(reasons).not.toContain(WAITS);
       });
 
-      it("keeps newer work of a kept-out session waiting for a person after \"Let in\" about its refused commit (G2)", async () => {
+      it("never lifts a kept-out session's need for a person by \"Let in\", whatever its branch points at: a later hand-in still needs a person (G2)", async () => {
         const { a, question, refused } = await stalled();
         const kept = getSessionById(a.id)!.integrationState!;
         patchSession(a.id, { integrationState: { ...kept, status: "escalated", personMustAccept: true, reacceptanceRequired: true, personNo: { at: new Date().toISOString(), commits: [refused] }, triedCommit: refused } });
-        // The agent went on and handed in B, which waits for a person.
-        const b = commit(a.folder, { "lib/refused-part.ts": "export const refused = 2;\n" }, "more work");
+        // At the moment of the answer, the session's branch points at a commit on rf/integration.
+        git(a.folder, "reset", "-q", "--hard", tip());
+        answerDecisionItem(question.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        expect(answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real")).toContain("That change is no longer refused.");
+        // The let-in commit is no longer held for the session; the need for a person stays.
+        expect(readRefused(PROJECT)).toEqual([]);
+        expect(getSessionById(a.id)!.integrationState).toMatchObject({ personMustAccept: true });
+        expect(getSessionById(a.id)!.integrationState?.reacceptanceRequired).toBeUndefined();
+        // The agent hands in B later: only a person may accept it.
+        commit(a.folder, { "lib/refused-part.ts": "export const refused = 2;\n" }, "more work");
         endTurn(a.id);
         await evaluate(a.id);
-        const handIn = questions().find(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === a.id);
+        const handIn = questions().find(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === a.id)!;
         expect(handIn).toBeDefined();
-        answerDecisionItem(question.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
-        answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real");
-        // The refusal of A ends; B still needs a person, and A leaves the kept-out list.
-        expect(readRefused(PROJECT)).toEqual([]);
-        expect(getSessionById(a.id)!.integrationState).toMatchObject({ personMustAccept: true, reacceptanceRequired: true, personNo: { commits: [] } });
-        expect(git(a.folder, "rev-parse", "HEAD")).toBe(b);
+        admitOperator();
+        expect((await answerDecision({ itemId: handIn.id, user: { id: OPERATOR_USER_ID }, optionId: "accept" })).ok).toBe(false);
+        expect(getAttentionItem(handIn.id)!.status).toBe("open");
       });
 
       it("goes on once the refusal ends by a person's later yes (E2)", async () => {

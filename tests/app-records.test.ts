@@ -1289,6 +1289,33 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(git(repo, "ls-tree", "--name-only", undone, "a.txt")).toBe("");
     expect(reverts()).toEqual([]);
     expect(refusedQuestions()).toEqual([]);
+    // The operator's one-time notice that it needs taking out closes with it (the review of aedbc2cc).
+    expect(notices("Work that must not go live needs the operator to take it out")).toEqual([]);
+  });
+
+  it("keeps a kept merge's undo the no's, with its question, where its retry after the wait fails another way (the review of aedbc2cc)", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    const failing: CheckoutRunner = async ({ command, args }) => ({ status: `${command} ${args.join(" ")}` === "npm test" ? 1 : 0, stdout: "", stderr: "", timedOut: false });
+    await runWithMain(repo, { runner: failing });
+    await runWithMain(repo, { runner: failing });
+    expect(reverts()).toEqual([expect.objectContaining({ noOf: expect.anything(), noUndo: expect.stringContaining("does not pass the project's checks") })]);
+    expect(notices("Work that must not go live needs the operator to take it out")).toHaveLength(1);
+    // Later work changed the same file: the retry clashes.
+    const checkout = shared();
+    git(checkout, "checkout", "-q", "--detach", "rf/integration");
+    writeFileSync(join(checkout, "a.txt"), "later\n");
+    git(checkout, "commit", "-q", "-am", "later work on the same file");
+    git(checkout, "update-ref", "refs/heads/rf/integration", "HEAD");
+    git(checkout, "checkout", "-q", defaultBranch());
+    const at = tip(repo);
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(reverts().map((entry) => ({ ...entry, checkTries: { count: 1, at: new Date(Date.now() - 2 * 3_600_000).toISOString() } }))));
+    await runWithMain(repo);
+    expect(tip(repo)).toBe(at);
+    expect(reverts()).toEqual([expect.objectContaining({ noOf: expect.anything(), noUndo: expect.stringContaining("does not pass the project's checks"), checkTries: expect.objectContaining({ count: 2 }) })]);
+    expect(refusedQuestions()).toHaveLength(1);
+    expect(notices("Work that must not go live needs the operator to take it out")).toHaveLength(1);
   });
 
   it.each(["keep_out", "send_back"])("after a %s, takes the old merge out again each time it is brought back, and main goes on without any of that work", async (answer) => {
