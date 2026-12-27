@@ -64,7 +64,7 @@ function onBranch(session: Session, act: (folder: string) => void) {
 /** Other accepted work the app combined: a commit on rf/integration, recorded as another session's merge. */
 function otherMerge(files: Files): void {
   const other = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Other work" });
-  patchSession(other.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: moveIntegration(files) } });
+  patchSession(other.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: moveIntegration(files), mergeMadeByApp: true } });
 }
 
 function happen(event: Event | undefined, session: Session): void {

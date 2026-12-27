@@ -138,11 +138,11 @@ export function integrationEnabled(projectId: string): boolean {
 }
 
 /**
- * `earlierMerges` of the next state: the earlier ones, and the merge recorded now when the next state leaves it (another
- * status, or another merge). Never shortened.
+ * `earlierMerges` of the next state: the earlier ones, and the merge the app made that is recorded now (`mergeMadeByApp`)
+ * when the next state leaves it (another status, or another merge). Never shortened.
  */
 function earlierMerges(previous: IntegrationState | undefined, next: Partial<IntegrationState> & Pick<IntegrationState, "status">): Pick<IntegrationState, "earlierMerges"> {
-  const recorded = previous?.status === "merged" && previous.mergedCommit ? previous.mergedCommit : undefined;
+  const recorded = previous?.status === "merged" && previous.mergeMadeByApp === true && previous.mergedCommit ? previous.mergedCommit : undefined;
   const left = recorded && (next.status !== "merged" || ("mergedCommit" in next && next.mergedCommit !== recorded)) ? [recorded] : [];
   const list = [...new Set([...(previous?.earlierMerges ?? []), ...left])];
   return list.length ? { earlierMerges: list } : {};
@@ -1174,7 +1174,7 @@ function finishMerge(session: Session, intent: MergeIntent, mode: GitRuntimeMode
   // What a later carried acceptance may compare against: rf/integration only where a merge of the app left it (with the
   // app's record commit on top).
   if (mode !== "mock" && intent.combined && intent.target) writeMetadataValue(integrationHeadKey(projectId), intent.target);
-  setState(session, { status: "merged", mergedCommit: intent.broughtInBy ?? intent.mergeCommit, acceptedCommit: intent.acceptedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
+  setState(session, { status: "merged", mergedCommit: intent.broughtInBy ?? intent.mergeCommit, mergeMadeByApp: !intent.broughtInBy && Boolean(intent.mergeCommit), acceptedCommit: intent.acceptedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
   if (mode !== "mock") deps.interrupt?.("after-state");
   // Where nothing was combined, the commit the push goes by stays the last one the app itself merged and checked.
   countAsMerged(session, intent.combined ? intent.target : getProjectIntegrationState(projectId).head);

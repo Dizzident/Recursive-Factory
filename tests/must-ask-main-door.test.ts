@@ -56,7 +56,7 @@ function appMerge(files: Files, options: { asMerge?: boolean } = {}): { id: stri
     git(repo, "checkout", "-q", defaultBranch());
     git(repo, "update-ref", "refs/heads/rf/integration", at);
   } else work = at = moveIntegration(files);
-  patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at } });
+  patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
   return { id: session.id, commit: at, work };
 }
 const door = (commit: string, at = main()) => mayGoToMain({ projectId: PROJECT, commit, main: at }, { mode: "real" });
@@ -490,6 +490,23 @@ describe("which commit may go to main", () => {
     expect(verdict.allowed).toBe(false);
     expect(verdict.reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
     expect(verdict.open).toEqual([]);
+  });
+
+  it("not a merge recorded without saying that the app made it, or saying that it found it; an old record's merge already in main holds nothing back", async () => {
+    const recorded = appMerge({ "lib/a.ts": "export const a = 2;\n" }, { asMerge: true });
+    const stored = getSessionById(recorded.id)!.integrationState!;
+    // A merge the app found had brought held work in (`broughtInBy`), and a record of older code, which has only `mergedCommit`.
+    for (const state of [{ ...stored, mergeMadeByApp: false }, { ...stored, mergeMadeByApp: undefined }]) {
+      patchSession(recorded.id, { integrationState: state });
+      const verdict = await door(recorded.commit);
+      expect(verdict.allowed).toBe(false);
+      expect(verdict.reasons[0]).toContain(`not a merge, revert or records commit the app recorded: ${recorded.commit.slice(0, 12)}`);
+    }
+    // After the update, with main at rf/integration as it is on the live app: the old record holds nothing back.
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, recorded.commit);
+    const next = appMerge({ "lib/b.ts": "export const b = 1;\n" }, { asMerge: true });
+    expect(getSessionById(recorded.id)!.integrationState!.mergeMadeByApp).toBeUndefined();
+    expect(await door(next.commit)).toMatchObject({ allowed: true, reasons: [] });
   });
 
   it("not when the change cannot be read", async () => {

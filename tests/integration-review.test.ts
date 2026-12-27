@@ -720,7 +720,7 @@ describe("whose acceptance counts at the merge", () => {
         expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary === `${id} was in rf/integration already`)).toMatchObject([{ outcome: expect.stringContaining(made.slice(0, 8)) }]);
       });
 
-      it("writes its records commit on top of the one of a later merge, and the door to main lets both go", async () => {
+      it("writes its records commit on top of the one of a later merge; the door refuses the merge made by hand and lets the app's commits after it go", async () => {
         const { id } = await accepted("u-admin", { "lib/held.ts": "export const held = 1;\n" }, {}, HELD);
         // The project keeps the app's log, so each merge of the app ends in a records commit (lib/records/write.ts).
         git(shared(), "branch", "rf/integration", defaultBranch());
@@ -747,15 +747,58 @@ describe("whose acceptance counts at the merge", () => {
         expect(git(shared(), "rev-parse", `${second}^`)).toBe(first);
         expect(listAppLogEntries(PROJECT).find((entry) => entry.sessionId === id)).toMatchObject({ recordCommit: second });
         const door = (commit: string, main: string) => mayGoToMain({ projectId: PROJECT, commit, main }, { mode: "real" });
-        expect(await door(second, base)).toMatchObject({ allowed: true, reasons: [] });
-        // And once main went to the other merge's records commit.
+        // The merge made by hand is not one the app made, although it ended the held work as merged.
+        expect(state(id).mergeMadeByApp).toBe(false);
+        expect(await door(second, base)).toMatchObject({ allowed: false, reasons: [expect.stringContaining(`not a merge, revert or records commit the app recorded: ${made.slice(0, 12)}.`)] });
+        // Once main is past it, the app's commits after it go.
         expect(await door(second, first)).toMatchObject({ allowed: true, reasons: [] });
+      });
+
+      it.each<[string, boolean]>([
+        ["exactly", false],
+        ["with something added in the merge itself", true]
+      ])("ends as merged when a merge made by hand %s brought it in, and the door refuses that merge", async (_name, added) => {
+        const { id } = await accepted("u-admin", { "lib/held.ts": "export const held = 1;\n" }, {}, HELD);
+        const base = git(shared(), "rev-parse", defaultBranch());
+        if (!succeeds(shared(), "rev-parse", "--verify", "refs/heads/rf/integration")) git(shared(), "branch", "rf/integration", defaultBranch());
+        const made = added
+          ? onTop(() => {
+              git(shared(), "merge", "-q", "--no-ff", "--no-commit", "rf/session-a");
+              write(shared(), "lib/extra.ts", "export const extra = 1;\n");
+              git(shared(), "add", "-A");
+              git(shared(), "commit", "-q", "--no-edit");
+            })
+          : byHand();
+        if (added) expect(git(shared(), "show", "--format=", "--name-only", "--first-parent", made)).toContain("lib/extra.ts");
+        expect(await attempt()).toEqual({ result: "merged", asked: 0 });
+        expect(state(id)).toMatchObject({ status: "merged", mergedCommit: made, mergeMadeByApp: false });
+        const verdict = await mayGoToMain({ projectId: PROJECT, commit: tip(), main: base }, { mode: "real" });
+        expect(verdict.allowed).toBe(false);
+        expect(verdict.reasons[0]).toContain(made.slice(0, 12));
+      });
+
+      it("lets the app's own merge of another session that brought it in go through the door", async () => {
+        const { id } = await accepted("u-admin", { "lib/held.ts": "export const held = 1;\n" }, {}, HELD);
+        const base = git(shared(), "rev-parse", defaultBranch());
+        // Another session's branch holds the held work and more; the app combines it first.
+        branchWith("rf/session-b", { "lib/other.ts": "export const other = 1;\n" }, "rf/session-a");
+        const b = queue("rf/session-b");
+        patchSession(b, { integrationState: { ...state(b), queuedAt: "2020-01-01T00:00:00.000Z" } });
+        const out = await run({ runner: checks().runner, owner: { oneShot: owners(APPROVE).oneShot } });
+        // The held work itself is not counted as merged by another session's merge (`whatBroughtIn`); it waits for a person.
+        expect(out).toEqual([
+          { sessionId: b, result: "merged" },
+          { sessionId: id, result: "held" }
+        ]);
+        expect(state(b)).toMatchObject({ status: "merged", mergeMadeByApp: true });
+        expect(state(id).message).toContain(`is the one of ${b}`);
+        expect(await mayGoToMain({ projectId: PROJECT, commit: tip(), main: base }, { mode: "real" })).toMatchObject({ allowed: true, reasons: [] });
       });
 
       it("records nothing as the app's own when no records commit is made, in a project that keeps no log, and the door refuses an agent's commit of records files on top", async () => {
         const { id } = await accepted("u-admin", { "lib/held.ts": "export const held = 1;\n" }, {}, HELD);
         const base = git(shared(), "rev-parse", defaultBranch());
-        byHand();
+        const made = byHand();
         const parked = state(id);
         patchSession(id, { integrationState: { ...parked, status: "changes_requested" } });
         branchWith("rf/session-b", { "lib/other.ts": "export const other = 1;\n" });
@@ -775,7 +818,8 @@ describe("whose acceptance counts at the merge", () => {
         expect(own).toEqual([expect.objectContaining({ status: "database_only", head: forged })]);
         expect(own[0].appCommit).toBeUndefined();
         const door = (commit: string) => mayGoToMain({ projectId: PROJECT, commit, main: base }, { mode: "real" });
-        expect((await door(forged)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${forged.slice(0, 12)}.`);
+        // The merge made by hand before it is refused too.
+        expect((await door(forged)).reasons[0]).toContain(`2 steps since main are not a merge, revert or records commit the app recorded: ${made.slice(0, 12)}, ${forged.slice(0, 12)}.`);
         branchWith("rf/session-c", { "lib/third.ts": "export const third = 1;\n" });
         const c = queue("rf/session-c");
         expect(await run({ runner: checks().runner, owner: { oneShot: owners(APPROVE).oneShot } })).toEqual([{ sessionId: c, result: "merged" }]);
@@ -790,7 +834,7 @@ describe("whose acceptance counts at the merge", () => {
           git(shared(), "add", "-A");
           git(shared(), "commit", "-q", "-m", "the app's log");
         });
-        byHand();
+        const made = byHand();
         // The held work waits while another session's work is combined by the app.
         const parked = state(id);
         patchSession(id, { integrationState: { ...parked, status: "changes_requested" } });
@@ -812,7 +856,8 @@ describe("whose acceptance counts at the merge", () => {
         expect(own.length).toBeGreaterThan(0);
         expect(own.every((entry) => entry.head === forged && entry.appCommit === undefined && entry.recordCommit === undefined)).toBe(true);
         const door = (commit: string) => mayGoToMain({ projectId: PROJECT, commit, main: base }, { mode: "real" });
-        expect((await door(forged)).reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${forged.slice(0, 12)}.`);
+        // The merge made by hand before it is refused too.
+        expect((await door(forged)).reasons[0]).toContain(`2 steps since main are not a merge, revert or records commit the app recorded: ${made.slice(0, 12)}, ${forged.slice(0, 12)}.`);
         // Work the app combines after it does not make it pass.
         branchWith("rf/session-c", { "lib/third.ts": "export const third = 1;\n" });
         const c = queue("rf/session-c");

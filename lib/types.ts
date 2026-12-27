@@ -333,7 +333,14 @@ export interface IntegrationState {
   /** Commit on rf/integration after a clean merge. Absent where the app combined nothing and no merge of this work was found. */
   mergedCommit?: string;
   /**
-   * The merges recorded for this session (`mergedCommit` of a `merged` state) before it was queued or combined again,
+   * Set with `mergedCommit` when the session is recorded as merged: true where the app made that merge itself, false where
+   * it found the work in rf/integration already and `mergedCommit` is the commit that brought it in (`broughtInBy`). Only a
+   * merge with true counts at the door to main as made by the app (lib/must-ask/main-door.ts); records from before it have
+   * none, and count as not made by the app.
+   */
+  mergeMadeByApp?: boolean;
+  /**
+   * The merges the app made for this session (`mergedCommit` of a `merged` state with `mergeMadeByApp`) before it was queued or combined again,
    * oldest first: the door to main still counts them as made by the app (lib/must-ask/main-door.ts), since they stay on
    * rf/integration after the session's state moved on.
    */

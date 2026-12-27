@@ -1143,17 +1143,20 @@ describe("a session combined again", REAL_GIT, () => {
     expect(await door(repo, tip(repo))).toMatchObject({ allowed: true, reasons: [] });
   });
 
-  it("takes no earlier merge from a state that is not merged", async () => {
+  it("takes no earlier merge from a state that is not merged, nor from a merge the app did not make", async () => {
     const repo = setupRepo();
     branch(repo, "rf/session-a", (dir) => write(dir, "a.txt", "a\n"));
     const id = acceptedSession("rf/session-a");
-    // A commit nobody recorded as a merge, named where a merge would be.
+    // A commit nobody recorded as a merge of the app, named where a merge would be: in another state, as a commit that
+    // brought held work in, and in a record of older code, which does not say.
     const foreign = git(repo, "rev-parse", "refs/heads/rf/session-a");
-    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "changes_requested", mergedCommit: foreign } });
-    transitionSessionStatus(id, "executing");
-    transitionSessionStatus(id, "completed");
-    expect(enqueueIntegration(id)).toBe(true);
-    expect(getSessionById(id)!.integrationState!.earlierMerges).toBeUndefined();
+    for (const named of [{ status: "changes_requested" as const, mergeMadeByApp: true }, { status: "merged" as const, mergeMadeByApp: false }, { status: "merged" as const, mergeMadeByApp: undefined }]) {
+      patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, ...named, mergedCommit: foreign } });
+      transitionSessionStatus(id, "executing");
+      transitionSessionStatus(id, "completed");
+      expect(enqueueIntegration(id)).toBe(true);
+      expect(getSessionById(id)!.integrationState!.earlierMerges).toBeUndefined();
+    }
   });
 });
 
