@@ -354,6 +354,69 @@ describe("the open must-ask questions guard", () => {
     expect(openMustAskQuestions(input)).toEqual([]);
   });
 
+  /** The door's own daily question, stored as the door writes it, with `change` applied to its decision. */
+  const doorQuestion = (change: (decision: Record<string, unknown>) => void = () => {}) => {
+    const item = ask("Your yes is needed: a change waits before going live", "A change does something only you may allow: a spending limit would go from $20 to $2000. It stores a deploy key.");
+    const { getDb } = requireDb();
+    const row = getDb().prepare("SELECT json FROM records WHERE type = ? AND id = ?").get(ATTENTION, item.id) as { json: string };
+    const value = JSON.parse(row.json) as Record<string, unknown>;
+    const decision: Record<string, unknown> = {
+      question: "Should it go ahead?",
+      options: [],
+      ruleId: "must_ask:money",
+      dedupeKey: "main-door:x",
+      batchId: "b",
+      action: { type: "record_only", topic: "main_door", main: MAIN, tip: C3, files: ["lib/autonomy/guards.ts"], culprits: [C3], groups: [{ files: ["lib/autonomy/guards.ts"], culprits: [C3], fingerprints: ["f-a"] }] },
+      mustAsk: [{ item: "limit", key: "limit:x", what: "A spending limit would go from $20 to $2000", fingerprint: "f-a" }]
+    };
+    change(decision);
+    getDb().prepare("UPDATE records SET json = ? WHERE type = ? AND id = ?").run(JSON.stringify({ ...value, kind: "decision", decision }), ATTENTION, item.id);
+    return item.id;
+  };
+  const action = (decision: Record<string, unknown>) => decision.action as Record<string, unknown>;
+
+  it("does not count the door's own daily question, which the door judges for every commit, though its words are must-ask words", () => {
+    const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [] };
+    doorQuestion();
+    expect(openMustAskQuestions(input)).toEqual([]);
+    // Of an older version, without groups: still the door's question.
+    doorQuestion((decision) => delete action(decision).groups);
+    expect(openMustAskQuestions(input)).toEqual([]);
+  });
+
+  it("still counts any other must-ask question beside the door's own", () => {
+    const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [] };
+    doorQuestion();
+    patchDecision(ask("Task it-1234 adds a deploy key", "It stores a deploy key in the repository."));
+    expect(openMustAskQuestions(input)).toEqual([expect.objectContaining({ guard: "open_must_ask_question", reason: expect.stringContaining("Task it-1234 adds a deploy key") })]);
+  });
+
+  it.each<[string, (decision: Record<string, unknown>) => void]>([
+    ["a group asking about a change the question does not hold", (decision) => void ((action(decision).groups as Array<Record<string, unknown>>)[0]!.fingerprints = ["f-b"])],
+    ["fingerprints that are not text", (decision) => void ((action(decision).groups as Array<Record<string, unknown>>)[0]!.fingerprints = [7])],
+    ["no changes", (decision) => void (decision.mustAsk = [])],
+    ["no changes, in a question without groups", (decision) => void ((decision.mustAsk = []), delete action(decision).groups)],
+    ["no list of changes, in a question without groups", (decision) => void (delete decision.mustAsk, delete action(decision).groups)],
+    ["a change without a fingerprint, in a question without groups", (decision) => void ((decision.mustAsk = [{ item: "limit", key: "k", what: "w" }]), delete action(decision).groups)],
+    ["groups that are a record with a length", (decision) => void (action(decision).groups = { length: 1, 0: { files: [], culprits: [], fingerprints: ["f-a"] } })],
+    ["a change without a fingerprint", (decision) => void (decision.mustAsk = [{ item: "limit", key: "k", what: "w" }])],
+    ["no groups in a list", (decision) => void (action(decision).groups = [])],
+    ["a commit that is not a full id", (decision) => void (action(decision).tip = C3.slice(0, 12))],
+    ["files that are not a list", (decision) => void (action(decision).files = "lib/autonomy/guards.ts")],
+    ["culprits that are not a list", (decision) => void (action(decision).culprits = C3)],
+    ["groups that are not a list", (decision) => void (action(decision).groups = { files: [], culprits: [], fingerprints: ["f-a"] })],
+    ["a group's files that are not a list", (decision) => void ((action(decision).groups as Array<Record<string, unknown>>)[0]!.files = "x")],
+    ["a group's culprits that are not a list", (decision) => void ((action(decision).groups as Array<Record<string, unknown>>)[0]!.culprits = C3)],
+    ["another type of action with its topic", (decision) => void (action(decision).type = "accept_work")]
+  ])("counts a question that says it is the door's but cannot be read as one, whatever its words: %s", (_what, damage) => {
+    const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [] };
+    const id = doorQuestion(damage);
+    const { getDb } = requireDb();
+    // Words that are no must-ask words: the finding comes from the damage alone.
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.title', 'Heading', '$.detail', 'A heading.') WHERE type = ? AND id = ?").run(ATTENTION, id);
+    expect(openMustAskQuestions(input)).toEqual([expect.objectContaining({ guard: "open_must_ask_question", reason: expect.stringContaining("could not be read") })]);
+  });
+
   it("finds a must-ask question that names neither a session nor a commit of the move, such as one about a task", () => {
     const input = { projectId, from: MAIN, to: C1, chain: [C1], sessionIds: [] };
     patchDecision(ask("Task it-1234 adds a deploy key", "It stores a deploy key in the repository."));

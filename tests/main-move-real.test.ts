@@ -22,7 +22,8 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
   };
 });
 
-import { answerDecision } from "@/lib/autonomy/decisions";
+import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
+import { getDb } from "@/lib/db/connection";
 import { applyPolicyChange } from "@/lib/autonomy/policy-store";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { MAIN_MOVE_INTERVAL_MS, moveMainIfReady } from "@/lib/auto-update/main-move";
@@ -252,18 +253,54 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     expect(updaterDoor(base, waiting)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${waiting}\n` });
   }, 240_000);
 
-  it("moves nothing at all while the person's question is open, even what the door allows, says what to do, and closes that notice after the move", async () => {
-    // Stricter than the door: the guard for open must-ask questions (MAIN_MOVE_GUARDS) stops every move while one is open.
+  it("with the day's question open before main moved, moves main to the last allowed commit only, and the question is the one thing the person sees", async () => {
+    // The door's own question no longer stops what the door allows (the guard's exception, decided 2026-12-27).
     const { base, first, waiting } = await cleanThenWaiting();
     await raiseMainDoorQuestions(new Date(NOW), { mode: "real" });
+    expect(doorQuestions()).toHaveLength(1);
+    expect(doorQuestions()[0]!.detail).toContain("A spending limit would go from $20 to $2000");
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: first });
+    expect(githubMain()).toBe(first);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "the waiting work needs your answer to the daily question about it first" });
+    expect(githubMain()).toBe(first);
+    // One thing for the person: the question that B waits for an answer; the move adds no notice of its own.
+    expect(moveNotices()).toEqual([]);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.kind === "decision")).toEqual([doorQuestions()[0]]);
+    // The updater deploys A only: the door allows the change up to A and holds the one up to B.
+    expect(updaterDoor(base, first)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${first}\n` });
+    expect(updaterDoor(first, waiting)).toMatchObject({ status: 2, stdout: expect.stringContaining(`DOOR-WAITS ${waiting}\n`) });
+    await ownerAllows();
+    expect(await moveMainIfReady(PROJECT, deps(2))).toEqual({ state: "moved", from: first, to: waiting });
+  }, 240_000);
+
+  it("moves nothing while another kind of must-ask question is open, says what to do, and closes that notice after the move", async () => {
+    const base = (setupRepo("records"), githubMain());
+    const a = acceptedWork("rf/session-a", "a.txt");
+    await merge();
+    const first = recordsCommitOn(getSessionById(a)!.integrationState!.mergedCommit!);
+    ciPassed.add(first);
+    const { item } = requestDecision({ projectId: PROJECT, dedupeKey: "deploy-key", title: "Task it-1234 adds a deploy key", question: "It stores a deploy key in the repository. Allow it?", context: "c", options: [{ id: "allow", label: "Allow it", description: "d" }], ruleId: "must_ask:secrets", action: { type: "approve_plan", sessionId: a } });
     expect(await moveMainIfReady(PROJECT, deps())).toMatchObject({ state: "refused", reason: expect.stringContaining("only a person can answer it") });
     expect(githubMain()).toBe(base);
     expect(moveNotices()).toEqual([expect.objectContaining({ title: "Finished work did not go to the main branch", recommendation: expect.stringContaining("Answer the open question on the Dashboard") })]);
     expect(`${moveNotices()[0]!.detail} ${moveNotices()[0]!.recommendation}`).not.toMatch(/[0-9a-f]{12}|commit|git |rf\/integration|CI\b/i);
-    expect(updaterDoor(base, first)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${first}\n` });
-    await ownerAllows();
-    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: base, to: waiting });
+    expect((await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "allow" })).ok).toBe(true);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: base, to: first });
     expect(moveNotices()).toEqual([]);
+  }, 240_000);
+
+  it.each([
+    ["groups that do not match the question's changes", "UPDATE records SET json = json_set(json, '$.decision.action.groups[0].fingerprints', json_array('not-asked')) WHERE id = ?"],
+    ["no changes at all", "UPDATE records SET json = json_remove(json, '$.decision.mustAsk') WHERE id = ?"],
+    ["a broken commit", "UPDATE records SET json = json_set(json, '$.decision.action.main', 'x') WHERE id = ?"],
+    ["no longer stored as a decision", "UPDATE records SET json = json_set(json, '$.kind', 'notice') WHERE id = ?"]
+  ])("moves nothing, not even what the door allows, while the day's question cannot be read (%s)", async (_what, damage) => {
+    const { base } = await cleanThenWaiting();
+    await raiseMainDoorQuestions(new Date(NOW), { mode: "real" });
+    getDb().prepare(damage).run(doorQuestions()[0]!.id);
+    expect(await moveMainIfReady(PROJECT, deps())).toMatchObject({ state: "refused", reason: expect.stringContaining("could not be read") });
+    expect(githubMain()).toBe(base);
+    expect(moveNotices()).toHaveLength(1);
   }, 240_000);
 
   it("moves main to the merge itself in a project that keeps no log, where no records commit is made", async () => {
