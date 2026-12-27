@@ -8,7 +8,8 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration as appRunIntegration } from "@/lib/integration";
-import { getProjectIntegrationState } from "@/lib/integration-state";
+import type { IntegrationStop } from "@/lib/integration";
+import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import {
   answerDecisionItem,
@@ -23,16 +24,20 @@ import {
   getSystemSettings,
   installOwnerTemplatesForProject,
   integrationHeadKey,
+  integrationIntentKey,
   listAppLogEntries,
   listAppLogNotes,
+  listAllProjects,
   listAttentionItems,
+  listAutopilotAudit,
   listPlaybooks,
   patchImprovementTask,
   patchSession,
   readMetadataValue,
   setProjectMaxParallelSessions,
   setSessionPlan,
-  transitionSessionStatus
+  transitionSessionStatus,
+  writeMetadataValue
 } from "@/lib/mock-db";
 import { closeRecordedSecurityTasks, recordSecurityChanges } from "@/lib/playbooks/owner-review";
 import { APP_LOG, DECISIONS_INDEX, FROZEN_CHANGE_LOG, GAPS_INDEX, PLAN_FILE, STATUS_END, STATUS_START, appWrittenChanges, isAppWrittenPath, statusBlock } from "@/lib/records/app-written";
@@ -868,6 +873,122 @@ describe("held work that was in rf/integration already", REAL_GIT, () => {
     // The merge by hand itself is written too, as one the app did not review.
     expect(entries.some((entry) => entry.text.includes("outside the app's merge"))).toBe(true);
     expect(git(repo, "rev-parse", `${started.target}^`)).toBe(before);
+  });
+});
+
+describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
+  const intent = () => readMetadataValue(integrationIntentKey(PROJECT)) ?? "";
+  const stopAt = (point: IntegrationStop) => (at: IntegrationStop) => {
+    if (at === point) throw new Error(`the app stopped (${at})`);
+  };
+  const door = (repo: string, commit: string) => mayGoToMain({ projectId: PROJECT, commit, main: git(repo, "rev-parse", defaultBranch()) }, { mode: "real" });
+  const resumedNote = "Recorded at the app's next run";
+  const started = async (point: IntegrationStop) => {
+    const repo = setupRepo();
+    branch(repo, "rf/session-a", (dir) => write(dir, "a.txt", "a\n"));
+    const id = acceptedSession("rf/session-a");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: stopAt(point) }))).toEqual([]);
+    const saved = JSON.parse(intent()) as { sessionId: string; target: string; before: string; mergeCommit: string };
+    expect(saved).toMatchObject({ sessionId: id, before: git(repo, "rev-parse", defaultBranch()) });
+    return { repo, id, before: saved.before, saved };
+  };
+
+  it("before the move: nothing moved, the intent is dropped at the next run and the work is combined as usual", async () => {
+    const { repo, id, before, saved } = await started("before-move");
+    expect(tip(repo)).toBe(before);
+    expect(getSessionById(id)!.integrationState!.status).toBe("merging");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: id, result: "merged" }]);
+    expect(intent()).toBe("");
+    expect(tip(repo)).not.toBe(saved.target);
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.outcome?.includes(resumedNote))).toBe(false);
+    expect(await door(repo, tip(repo))).toMatchObject({ allowed: true });
+  });
+
+  it.each<IntegrationStop>(["after-move", "after-records", "after-state"])("%s: the next run records the session as merged, and the door lets the app's commits go", async (point) => {
+    const { repo, id, saved } = await started(point);
+    expect(tip(repo)).toBe(saved.target);
+    expect(git(repo, "rev-parse", `${saved.target}^`)).toBe(saved.mergeCommit);
+    // Until it is recorded, the app's own merge is a step nobody recorded.
+    if (point !== "after-state") expect((await door(repo, saved.target)).allowed).toBe(false);
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([]);
+    expect(intent()).toBe("");
+    expect(getSessionById(id)!.integrationState).toMatchObject({ status: "merged", mergedCommit: saved.mergeCommit });
+    expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toContain(id);
+    expect(readMetadataValue(integrationHeadKey(PROJECT))).toBe(saved.target);
+    expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary === `Merged ${id} into rf/integration`)).toEqual([expect.objectContaining({ outcome: expect.stringContaining(resumedNote) })]);
+    expect(await door(repo, saved.target)).toMatchObject({ allowed: true, reasons: [] });
+  });
+
+  it("drops the intent when rf/integration was moved elsewhere meanwhile, and combines the work again", async () => {
+    const { repo, id, before, saved } = await started("after-move");
+    // Moved back while the app was down (by an agent or a person).
+    git(repo, "update-ref", "refs/heads/rf/integration", before);
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: id, result: "merged" }]);
+    expect(intent()).toBe("");
+    // Combined again by an ordinary merge (whose commit can be the same as before), not finished from the intent.
+    expect(getSessionById(id)!.integrationState!.status).toBe("merged");
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.outcome?.includes(resumedNote))).toBe(false);
+    expect(saved.target).toBeDefined();
+  });
+
+  it("drops the intent, recording nothing, when rf/integration holds more than its target", async () => {
+    const { repo, id, saved } = await started("after-move");
+    git(integration(), "checkout", "-q", "rf/integration");
+    write(integration(), "extra.txt", "x\n");
+    git(integration(), "add", "-A");
+    git(integration(), "commit", "-q", "-m", "on top");
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(intent()).toBe("");
+    expect(getSessionById(id)!.integrationState!.mergedCommit).not.toBe(saved.mergeCommit);
+    expect(listAutopilotAudit(PROJECT).some((entry) => entry.outcome?.includes(resumedNote))).toBe(false);
+  });
+
+  it("drops an intent left after the session was recorded in full, or as merged by another commit, and records nothing twice", async () => {
+    const { repo, id, saved } = await started("after-move");
+    const left = intent();
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    const once = () => listAutopilotAudit(PROJECT).filter((entry) => entry.outcome?.includes(resumedNote)).length;
+    expect(once()).toBe(1);
+    // As if the app stopped after recording everything and before emptying the intent.
+    writeMetadataValue(integrationIntentKey(PROJECT), left);
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(intent()).toBe("");
+    expect(once()).toBe(1);
+    // Merged by another commit, and not counted: not this move's.
+    writeMetadataValue(integrationIntentKey(PROJECT), left);
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, mergedCommit: git(repo, "rev-parse", defaultBranch()) } });
+    saveProjectIntegrationState(PROJECT, { ...getProjectIntegrationState(PROJECT), mergedSessionIds: [] });
+    expect(tip(repo)).toBe(saved.target);
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(intent()).toBe("");
+    expect(once()).toBe(1);
+  });
+
+  it("drops the intent when its session is no longer waiting to be combined", async () => {
+    const { id } = await started("after-move");
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "escalated" } });
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(intent()).toBe("");
+    expect(getSessionById(id)!.integrationState!.status).toBe("escalated");
+  });
+
+  it("drops an intent it cannot read, or one that names another project's session", async () => {
+    const { repo, id, saved } = await started("after-move");
+    const other = listAllProjects().find((project) => project.id !== PROJECT)!;
+    const elsewhere = createSession({ projectId: other.id, userId: "u-admin", initialPrompt: "Other work" });
+    patchSession(elsewhere.id, { integrationState: { status: "merging", attempts: 0, queuedAt: "", updatedAt: "" } });
+    const stored = JSON.parse(intent()) as Record<string, unknown>;
+    // rf/integration is at the saved target in each case: only the intent itself is wrong.
+    for (const value of ["{not json", JSON.stringify({ ...stored, combined: "yes" }), JSON.stringify({ ...stored, mergeCommit: "not a commit" }), JSON.stringify({ ...stored, sessionId: elsewhere.id })]) {
+      expect(tip(repo)).toBe(saved.target);
+      writeMetadataValue(integrationIntentKey(PROJECT), value);
+      patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "merging" } });
+      await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: stopAt("before-move") }));
+      expect(intent()).not.toBe(value);
+      expect(listAutopilotAudit(PROJECT).some((entry) => entry.outcome?.includes(resumedNote))).toBe(false);
+      expect(getSessionById(elsewhere.id)!.integrationState!.status).toBe("merging");
+      git(repo, "update-ref", "refs/heads/rf/integration", saved.target);
+    }
   });
 });
 

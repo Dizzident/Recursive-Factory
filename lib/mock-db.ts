@@ -591,6 +591,11 @@ export const ownerFindingsLeftKey = (projectId: string) => `owner_findings_left:
 
 /** Metadata key of the commit the app's last integration merge left rf/integration at (lib/autonomy/acceptance-carry.ts). */
 export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
+/**
+ * Metadata key of the move of rf/integration the app is about to make (lib/integration.ts, `MergeIntent`): written before
+ * the move, emptied once the session is recorded as merged or the move failed; deleted with the project.
+ */
+export const integrationIntentKey = (projectId: string) => `integration_intent:${projectId}`;
 
 /** Metadata key of the carried acceptances a daily digest has listed (lib/autonomy/skipped-questions.ts). */
 export const carriedDigestKey = (projectId: string) => `carried_acceptance_digest:${projectId}`;
@@ -5204,6 +5209,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(developerProfileDigestKey(projectId));
   deleteMetadata(carriedDigestKey(projectId));
   deleteMetadata(integrationHeadKey(projectId));
+  deleteMetadata(integrationIntentKey(projectId));
   deleteMetadata(mainDoorDayKey(projectId));
   deleteMetadata(mainDoorRevertsKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
