@@ -1401,6 +1401,11 @@ export type DecisionAction =
         unchecked?: true;
       }>;
     }
+  /**
+   * Whether finished work may go live after an agent's merge took out a commit a person said no to, where the app's own
+   * undo could not be made (decision 0066, "One rule for every no"; `askAboutTakeOut`, lib/must-ask/main-door.ts).
+   */
+  | { type: "record_only"; topic: "refused_takeout"; sessionId: string; commit: string; merge: string }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */
   | { type: "record_only"; topic: "earlier_slice"; sessionId: string; fromTaskId: string; skip: SkippedSlice[]; taskIds: string[] }
   /** Items the owners disagree about that involve a hard stop (lib/workflows/owners-review). */

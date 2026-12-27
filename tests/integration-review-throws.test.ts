@@ -36,7 +36,7 @@ import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { resumeIntegrations, runIntegration, UNCHECKED_NOTICE_AFTER } from "@/lib/integration";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { getSessionById, integrationOwnerAnswersKey, listAttentionItems, listPlaybookRuns, listPlaybooks, patchSession, readMetadataValue, setPlaybookBuilderInstructions, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { getSessionById, integrationOwnerAnswersKey, listAttentionItems, listPlaybookRuns, listPlaybooks, patchSession, readMetadataValue, setPlaybookBuilderInstructions, setProjectMaxParallelSessions, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy } from "@/lib/must-ask/answers";
 import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
@@ -233,6 +233,22 @@ describe("a merge whose reasons could not all be worked out", () => {
       expect(ownerCalls).toBe(3);
       expect(runs()).toBe(before + 1);
       expect(state(work.id).status).toBe("merged");
+    });
+
+    // Team-lead's point 2: the raw answer is stored, and all that follows the call runs again on reuse with this version of
+    // the app. A stored text that this version reads otherwise than the one that stored it (here: a wider redaction) is
+    // read as this version reads it.
+    it("processes a stored answer again with this version of the app, as after an update", async () => {
+      const work = await firstTry();
+      const key = integrationOwnerAnswersKey(work.id);
+      const kept = JSON.parse(readMetadataValue(key)!) as { answers: Record<string, string> };
+      const older = JSON.stringify({ decision: "approve", summary: "Fine as stored before an update. password: hunter2hunter2", unnamedLoosenings: [] });
+      writeMetadataValue(key, JSON.stringify({ ...kept, answers: Object.fromEntries(Object.keys(kept.answers).map((each) => [each, older])) }));
+      await integrateWith(fakeOwners());
+      expect(ownerCalls).toBe(3);
+      const [run] = listPlaybookRuns(security().id).filter(({ status, owner }) => status === "completed" && owner?.verdict?.summary?.includes("as stored before an update"));
+      expect(run).toBeDefined();
+      expect(JSON.stringify(run)).not.toContain("hunter2hunter2");
     });
 
     it.each([

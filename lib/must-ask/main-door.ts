@@ -70,9 +70,9 @@ export { OWNER_WORDS_CHARS, ownerWords } from "./owner-words";
 import { MAIN_DOOR_LATER, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
-import { allowedBy } from "./answers";
+import { allowedBy, personAnswered } from "./answers";
 import { endForYes, readHeldNoes, readRefused, updateRefused, writeHeldNoes } from "./held-noes";
-import type { HeldNo } from "./held-noes";
+import type { HeldNo, RefusedCommit } from "./held-noes";
 import { doorYeses, mergeYeses, publishedYes } from "./spent";
 import type { DoorYes } from "./spent";
 import type { ReadGit } from "./read";
@@ -122,17 +122,24 @@ export interface MainDoorVerdict {
 interface Git {
   /** Exact output, or undefined when git failed. */
   text(args: string[], input?: string): string | undefined;
+  /** Git's exit status where it ran to its own end; undefined where it did not (killed, not started). Absent: not known. */
+  status?(args: string[]): number | undefined;
   read: ReadGit;
 }
 
 function gitFor(projectId: string, mode?: GitRuntimeMode): Git {
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
+  const run = (args: string[], input?: string) => runGit({ projectId, cwd, args: [...TRUE_HISTORY, "--no-replace-objects", ...args], mode, env: NO_GRAFTS, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: MAX_READ_BYTES, ...(input === undefined ? {} : { input }) });
   const text = (args: string[], input?: string) => {
-    const result = runGit({ projectId, cwd, args: [...TRUE_HISTORY, "--no-replace-objects", ...args], mode, env: NO_GRAFTS, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: MAX_READ_BYTES, ...(input === undefined ? {} : { input }) });
+    const result = run(args, input);
     return result.ok ? result.value.stdout : undefined;
   };
   return {
     text,
+    status: (args) => {
+      const result = run(args);
+      return result.ok ? 0 : result.completed?.status;
+    },
     read: async (args) => {
       const out = text(args);
       return { status: out === undefined ? 1 : 0, stdout: out ?? "" };
@@ -1028,7 +1035,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
     const answersSaid = [
       allowable ? `If you allow ${blocked.length ? "the others" : several ? "all" : "it"}, ${blocked.length || several ? "they" : "it"} ${waiting === parts.length ? `${blocked.length || several ? "are" : "is"} added` : "may go ahead"}; a later change of the same thing asks you again.` : "",
       sentHeld.length ? `If you send ${name(sentHeld)} back, an agent works on ${them(sentHeld).it} again, and ${them(sentHeld).is} asked about again once the owners have looked at ${them(sentHeld).it}.` : "",
-      sentRefused.length ? `If you send ${name(sentRefused)} back, ${them(sentRefused).is} done again without that part.` : "",
+      ...sentRefused.map((index) => `If you send ${name([index])} back, ${several ? "" : "it "}${several ? `${index + 1} ` : ""}${SEND_REFUSED[sendRefusedDoes(parts[index])]}.`),
       sentUnchecked.length ? `If you send ${name(sentUnchecked)} back, an agent works on ${them(sentUnchecked).it} again.` : "",
       undone.length ? `If you undo ${name(undone)}, the app takes ${them(undone).it} out by itself. When it cannot do that without also taking out later work, it gives the job to an agent.` : "",
       "Either way there is nothing more for you to do."
@@ -1060,7 +1067,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
           ? undoable.map((index) => {
               const rest = allowable - (blocked.includes(index) ? 0 : 1);
               const keeps = blocked.filter((other) => other !== index).length ? ` What cannot be allowed yet (${blocked.filter((other) => other !== index).map((other) => other + 1).join(", ")}) keeps waiting.` : "";
-              const goes = refusedIn(index) ? `${index + 1} is done again without that part` : `${index + 1} goes back to an agent, who works on it again`;
+              const goes = refusedIn(index) ? `${index + 1} ${SEND_REFUSED[sendRefusedDoes(parts[index])]}` : `${index + 1} goes back to an agent, who works on it again`;
               return parts[index].held
                 ? rest
                   ? { id: `undo-${index}`, label: `Send ${index + 1} back, allow the rest`, description: `${goes}; the rest may go ahead.${keeps}` }
@@ -1071,7 +1078,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
         ...(undoable.length
           ? [
               waiting === parts.length
-                ? { id: "revert", label: several ? "Send all back" : "Send it back", description: sentRefused.length === parts.length ? `${several ? "They are" : "It is"} done again without that part. Nothing of ${several ? "them" : "it"} is added.` : sentRefused.length ? `They go back to an agent, who works on them again; what contains work that was kept out before is done again without that part. Nothing of them is added.` : `${several ? "They go" : "It goes"} back to an agent, who works on ${several ? "them" : "it"} again. Nothing of ${several ? "them" : "it"} is added.` }
+                ? { id: "revert", label: several ? "Send all back" : "Send it back", description: !sentRefused.length ? `${several ? "They go" : "It goes"} back to an agent, who works on ${several ? "them" : "it"} again. Nothing of ${several ? "them" : "it"} is added.` : several ? `Nothing of them is added. ${parts.map((part, index) => `${index + 1} ${refusedIn(index) ? SEND_REFUSED[sendRefusedDoes(part)] : "goes back to an agent, who works on it again"}.`).join(" ")}` : `It ${SEND_REFUSED[sendRefusedDoes(parts[0]!)]}. Nothing of it is added.` }
                 : { id: "revert", label: several ? (undoable.length === parts.length ? "Undo all" : "Undo all that can be undone") : "Undo it", description: `The app takes ${several ? "them" : "it"} out, or gives that job to an agent${waiting ? "; what is not added yet goes back to an agent" : ""}. Nothing of ${several ? "them" : "it"} goes live.` }
             ]
           : []),
@@ -1126,9 +1133,27 @@ function personRefused(projectId: string, part: Pick<Part, "effects">): boolean 
     const refused = refusedCarried(effect);
     if (!refused) return false;
     const same = (entry: { sessionId: string; commit: string }) => entry.sessionId === refused.sessionId && entry.commit === refused.commit;
-    return readRefused(projectId).some(same) || readHeldNoes(projectId).some(same) || Boolean(getSessionById(refused.sessionId)?.integrationState?.personNo?.commits.includes(refused.commit));
+    // Only a no whose answerer was a person (`refusedByPerson`): the operator's "Keep it out" is not "you said no".
+    return [...readRefused(projectId), ...readHeldNoes(projectId)].some((entry) => same(entry) && refusedByPerson(entry));
   });
 }
+
+/**
+ * What "Send it back" does to a held part that contains refused work, as `carryOutClaimedNo` (lib/integration.ts) will
+ * do it (C6 of the review of f615b42a): done again without that part only for finished work held at the same commit with
+ * a task of its own (`redoWithout`); kept out with nothing done again where it has no task; otherwise back to its agent.
+ */
+function sendRefusedDoes(part: Pick<Part, "held">): keyof typeof SEND_REFUSED {
+  const session = part.held ? getSessionById(part.held.sessionId) : undefined;
+  if (!session || session.status !== "completed" || !part.held?.commit || session.integrationState?.mustAskHeld?.commit !== part.held.commit) return "agent";
+  return (session.dispatchedTaskIds ?? []).some((id) => getImprovementTask(id)) ? "redo" : "kept";
+}
+
+const SEND_REFUSED = {
+  redo: "is done again without that part",
+  kept: "is kept out; it had no task of its own, so nothing is done again by itself",
+  agent: "goes back to its agent, and is held again while it still contains that part"
+};
 
 /** The words for the refused work a part contains (f of "One rule for every no"). */
 const refusedWork = (projectId: string, part: Pick<Part, "effects">) => (personRefused(projectId, part) ? "work you said no to" : "work that was kept out before");
@@ -1183,12 +1208,12 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
   const undo = unread ? "Undo it. The app cannot tell what it does." : owners.recommended;
   // Held work is not added yet: its undo is "Send it back", as its answer says. A part without "Allow" is never
   // recommended to be allowed: refused work inside is sent back, what could not be checked waits while the app tries again.
-  const recommended = part.unchecked ? (refused ? "Send it back. It is done again without that part." : "Not now. The app keeps trying to check it.") : part.held ? undo.replace(/^Undo it\./, "Send it back.") : undo;
+  const recommended = part.unchecked ? (refused ? `Send it back. It ${SEND_REFUSED[sendRefusedDoes(part)]}.` : "Not now. The app keeps trying to check it.") : part.held ? undo.replace(/^Undo it\./, "Send it back.") : undo;
   return [
     // The app's own sentence first, so that an owner's words cannot hide what kind of change it is.
     `${number === undefined ? "" : `${number}. `}What changes: ${[...new Set(effects.map(({ what }) => redactText(what)))].join(" ")}${!part.held ? "" : effects.every(isHoldReason) ? " It is not added to the rest of the work yet: it waits for your answer." : " It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer."}`,
     // A part without "Allow": its own opening, then why, then what each answer does.
-    !part.unchecked ? "" : refused ? `This cannot be added as it is. It contains ${refusedWork(projectId, part)}. If you send it back, it is done again without that part. "Not now" lets it wait.` : `This cannot be added as it is. The app could not check it, after ${UNCHECKED_ASK_AFTER} tries or more. If you send it back, an agent works on it again. "Not now" lets it wait while the app keeps trying.`,
+    !part.unchecked ? "" : refused ? `This cannot be added as it is. It contains ${refusedWork(projectId, part)}. If you send it back, it ${SEND_REFUSED[sendRefusedDoes(part)]}. "Not now" lets it wait.` : `This cannot be added as it is. The app could not check it, after ${UNCHECKED_ASK_AFTER} tries or more. If you send it back, an agent works on it again. "Not now" lets it wait while the app keeps trying.`,
     waitedSince(projectId, part),
     allowedBefore(projectId, part),
     publishedBefore(projectId, git, part),
@@ -1545,13 +1570,8 @@ function stillStands(projectId: string, entry: UnfinishedAnswer): boolean {
   return state.status === "queued" || state.status === "merging" || (state.status === "awaiting_review" && state.heldTree === entry.tree);
 }
 
-/** The tip of a session's branch, for a no whose question stored no commit (decision 0066, "One rule for every no"). */
-export function branchTipOf(projectId: string, sessionId: string, mode?: GitRuntimeMode): string | undefined {
-  return branchTip(gitFor(projectId, mode), sessionId)?.[0];
-}
-
 /** What became of a no whose commit may be in already (`undoForNo`). `step`: the step of rf/integration that brought it in. */
-export type NoUndo = { filed: true; said: string; step?: string } | { filed: false; why: "not_in" | "unknown" };
+export type NoUndo = { filed: true; said: string; step?: string; carrier?: string } | { filed: false; why: "not_in" | "unknown" };
 
 /** What a person reads when a no is carried out by an undo, or by a task where the work is live already. */
 export const NO_UNDO_SAID = {
@@ -1571,8 +1591,9 @@ export const NO_UNDO_SAID = {
  */
 export function undoForNo(projectId: string, no: HeldNo, mode?: GitRuntimeMode): NoUndo {
   const done = fileUndoForNo(projectId, no, mode);
-  // Filed once for that step, by the job or by `undoRefusedOnLine`: not filed again for it once given up.
-  if (done.filed && done.step) updateRefused(projectId, no, { undoFiled: { step: done.step, at: new Date().toISOString() } });
+  // Filed once for that step, by the job or by `undoRefusedOnLine`: not filed again for it once given up. Another
+  // session's merge it takes out whole is told only once the undo stands (`undoRefusedOnLine`, `takeOutCarrier`).
+  if (done.filed && done.step) updateRefused(projectId, no, { undoFiled: { step: done.step, at: new Date().toISOString(), ...(done.carrier ? { carrier: done.carrier } : {}) } });
   return done;
 }
 
@@ -1584,16 +1605,25 @@ function fileUndoForNo(projectId: string, no: HeldNo, mode?: GitRuntimeMode): No
   const found = stepThatBrought(git, tip, no.commit);
   if (!found) return { filed: false, why: "unknown" };
   const step = found.line[found.index]!;
+  // Every path of that step: only the undo of the whole step is exact, and the door counts only such an undo (`undoneOnLine`).
+  const listed = git.text(["diff", "--name-only", "--no-renames", `${step}^1`, step]);
+  if (listed === undefined) return { filed: false, why: "unknown" };
+  const files = listed.split("\n").filter(Boolean);
+  // Brought in by another session's merge (rule 2): the undo takes out that whole merge, the only exact undo.
+  const carrier = sessionsOf(projectId, [step]).find((sessionId) => sessionId !== no.sessionId);
   const requests = readReverts(projectId);
-  // An undo of that step is asked for already: by an answer, or by the app for a merge it kept after a stop, which a
-  // person's no ends (`markKeptNo`, `askUndo`) and the door counts until that undo stands (`keptMoves`).
-  if (requests.some((entry) => entry.culprits.includes(step)) || readKeptMoves(projectId).some((move) => move.mergeCommit === step && keptNo(move))) return { filed: true, said: NO_UNDO_SAID.undo, step };
+  // An undo of that whole step is asked for already: by an answer, or by the app for a merge it kept after a stop, which
+  // a person's no ends (`markKeptNo`, `askUndo`) and the door counts until that undo stands (`keptMoves`). A narrower one
+  // (a group's files only) does not count: it does not stop the whole one from being filed.
+  const whole = (entry: RevertRequest) => entry.culprits.includes(step) && files.every((file) => entry.files.includes(file));
+  if (requests.some(whole) || readKeptMoves(projectId).some((move) => move.mergeCommit === step && keptNo(move))) return { filed: true, said: carrier ? `${NO_UNDO_SAID.undo} ${CARRIER_BEING_TAKEN_OUT}` : NO_UNDO_SAID.undo, step, ...(carrier ? { carrier } : {}) };
   const main = mainOnGitHub(projectId, mode);
   if (!main) return { filed: false, why: "unknown" };
   const id = `person-no:${no.sessionId}:${no.commit}`;
-  // Every path of that step: only the undo of the whole step is exact, and the door counts only such an undo (`undoneOnLine`).
-  const files = (git.text(["diff", "--name-only", "--no-renames", `${step}^1`, step]) ?? "").split("\n").filter(Boolean);
-  const request: RevertRequest = { decisionId: no.decisionId || id, group: no.undo?.group ?? 0, files: files.length ? files : (no.undo?.files ?? []), culprits: [step], fingerprints: no.undo?.fingerprints ?? [], what: no.undo?.what.length ? no.undo.what : ["A change you said no to."], tries: 0, ...(no.undo?.from ? { from: no.undo.from } : {}) };
+  const group = no.undo?.group ?? 0;
+  // A narrower request of the same question and group keeps its own id; this one gets the no's own.
+  const decisionId = no.decisionId && !requests.some((entry) => entry.decisionId === no.decisionId && (entry.group ?? 0) === group) ? no.decisionId : id;
+  const request: RevertRequest = { decisionId, group, files: files.length ? files : (no.undo?.files ?? []), culprits: [step], fingerprints: no.undo?.fingerprints ?? [], what: no.undo?.what.length ? no.undo.what : ["A change you said no to."], tries: 0, ...(no.undo?.from ? { from: no.undo.from } : {}) };
   // Live already: an agent takes exactly this change out the usual way (a task, as for an undo the app cannot make).
   if (containsSurely(git, main, no.commit)) {
     const handed = handToAgent(projectId, { ...request, decisionId: id }, "It is live on main already.", true);
@@ -1603,18 +1633,22 @@ function fileUndoForNo(projectId: string, no: HeldNo, mode?: GitRuntimeMode): No
     logger.warn("a change a person said no to came in with a step the app did not make; the door refuses that step", { projectId, sessionId: no.sessionId, step });
     return { filed: true, said: NO_UNDO_SAID.byHand, step };
   }
-  // Brought in by another session's merge (rule 2): the undo takes out that whole merge, the only exact undo, and never
-  // silently: the person reads which other work comes out with it, and that work is done again without the refused part.
-  const carrier = sessionsOf(projectId, [step]).find((sessionId) => sessionId !== no.sessionId);
+  // Never silently (rule 2): the person reads that other work is being taken out with it; that work's record, its task
+  // and the notice change only once the undo stands (`takeOutCarrier`, from `undoRefusedOnLine`).
   if (!requests.some((entry) => entry.decisionId === request.decisionId && (entry.group ?? 0) === request.group)) {
     writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { ...request, ...(carrier ? { what: [...request.what, CARRIER_COMES_OUT] } : {}), noOf: { sessionId: no.sessionId, commit: no.commit } }]));
   }
-  if (carrier) return { filed: true, said: `${NO_UNDO_SAID.undo} ${takeOutCarrier(projectId, carrier, no)}`, step };
+  if (carrier) return { filed: true, said: `${NO_UNDO_SAID.undo} ${CARRIER_BEING_TAKEN_OUT}`, step, carrier };
   return { filed: true, said: NO_UNDO_SAID.undo, step };
 }
 
 /** What an undo of another session's whole merge says it also takes out (rule 2 of "One rule for every no"). */
 const CARRIER_COMES_OUT = "Other finished work that brought it in comes out with it, and is done again without it.";
+/** What the person reads of that other work while the undo is filed and does not stand yet. */
+export const CARRIER_BEING_TAKEN_OUT = "It had come in with other finished work, which is being taken out with it.";
+
+/** What a person reads of a yes after the app's undo took a part out (rule 3): git does not add a commit it holds again. */
+export const PART_STAYS_OUT = "The part the app took out again stays out until it is done again.";
 
 /** What a person reads where work that contains work they said no to is kept out and done again without that part. */
 export const REDO_SAID = {
@@ -1668,19 +1702,19 @@ export function redoWithout(projectId: string, sessionId: string, refused: { ses
  * record says so, its work is filed anew without the refused part (`redoWithout`), and the person is told once which
  * other work comes out with it. What the person reads, in plain words.
  */
-function takeOutCarrier(projectId: string, carrierId: string, no: Pick<HeldNo, "sessionId" | "commit">): string {
+function takeOutCarrier(projectId: string, carrierId: string, no: Pick<RefusedCommit, "sessionId" | "commit" | "by" | "at">): void {
   const carrier = getSessionById(carrierId);
   const state = carrier?.integrationState;
-  if (!carrier || !state) return "";
-  if (state.takenOut?.refused.commit === no.commit) return state.takenOut.taskId ? REDO_SAID.filed : REDO_SAID.none;
+  if (!carrier || !state || state.takenOut?.refused.commit === no.commit) return;
+  const person = refusedByPerson(no);
   const taskId = redoWithout(projectId, carrierId, no);
   const title = (carrier.dispatchedTaskIds ?? []).map((id) => getImprovementTask(id)?.description).find(Boolean);
-  patchSession(carrierId, { integrationState: { ...state, message: `Taken out of ${INTEGRATION_BRANCH} again: it brought in work a person said no to.${taskId ? " It is done again without that part." : ""}`, takenOut: { at: new Date().toISOString(), refused: { sessionId: no.sessionId, commit: no.commit }, ...(taskId ? { taskId } : {}) } } });
+  patchSession(carrierId, { integrationState: { ...state, message: `Taken out of ${INTEGRATION_BRANCH} again: it brought in work ${person ? "a person said no to" : "that was kept out"}.${taskId ? " It is done again without that part." : ""}`, takenOut: { at: new Date().toISOString(), refused: { sessionId: no.sessionId, commit: no.commit }, ...(taskId ? { taskId } : {}) } } });
+  const refusedPart = person ? "work you said no to" : "work that was kept out";
   noteOnce(projectId, `taken-out/${carrierId}/${no.commit}`, {
-    title: "Other work comes out with work you said no to",
-    detail: `Work you said no to had been added inside other finished work${title ? ` ("${redactText(title).slice(0, 160)}")` : ""}. The app takes that whole piece of work out again, as with Undo, because only so does exactly the part you said no to come out. Nothing of either goes live meanwhile. ${taskId ? REDO_SAID.filed.replace("It is", "The other work is") : "The other work had no task of its own, so nothing is done again by itself."} There is nothing for you to do.\n\nDetails: session ${carrierId} brought in commit ${no.commit.slice(0, 12)} of session ${no.sessionId}.`
+    title: `Other work came out with ${refusedPart}`,
+    detail: `${person ? "Work you said no to" : "Work that was kept out"} had been added inside other finished work${title ? ` ("${redactText(title).slice(0, 160)}")` : ""}. The app has taken that whole piece of work out again, as with Undo, because only so does exactly that part come out. Nothing of either goes live. ${taskId ? "The other work is done again without that part." : "The other work had no task of its own, so nothing is done again by itself."} There is nothing for you to do.\n\nDetails: session ${carrierId} brought in commit ${no.commit.slice(0, 12)} of session ${no.sessionId}.`
   });
-  return `It had come in with other finished work, which comes out with it. ${taskId ? REDO_SAID.filed.replace("It is", "That work is") : "That work had no task of its own, so nothing is done again by itself."}`;
 }
 
 /**
@@ -1697,8 +1731,26 @@ export function undoRefusedOnLine(projectId: string, mode?: GitRuntimeMode): voi
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   if (!tip) return;
   const jobs = readHeldNoes(projectId);
-  for (const refusal of refused) {
-    if (refusal.undoFiled || jobs.some((job) => job.sessionId === refusal.sessionId && job.commit === refusal.commit)) continue;
+  for (const found of refused) {
+    if (jobs.some((job) => job.sessionId === found.sessionId && job.commit === found.commit)) continue;
+    const refusal = { ...found };
+    // The app's undo stands: kept on the refusal (C1), and only now is another session's merge it took out whole told.
+    if (!refusal.undoneBy && refusal.undoFiled && containsSurely(git, tip, refusal.commit)) {
+      const undo = undoOnLine(projectId, git, tip, refusal.commit);
+      if (undo) {
+        refusal.undoneBy = undo;
+        updateRefused(projectId, refusal, { undoneBy: undo });
+      }
+    }
+    if (refusal.undoneBy || refusal.passedBy) {
+      if (refusal.undoneBy && refusal.undoFiled?.carrier) takeOutCarrier(projectId, refusal.undoFiled.carrier, refusal);
+      continue;
+    }
+    // An agent took it out where the app could not: a person is asked whether the rest may go live (`askAboutTakeOut`).
+    if (refusal.undoFiled) {
+      askAboutTakeOut(projectId, git, tip, refusal);
+      continue;
+    }
     if (!containsSurely(git, tip, refusal.commit) || undoneOnLine(projectId, git, tip, refusal.commit)) continue;
     try {
       const filed = undoForNo(projectId, { sessionId: refusal.sessionId, commit: refusal.commit, decisionId: refusal.decisionId, at: refusal.at }, mode);
@@ -1712,12 +1764,96 @@ export function undoRefusedOnLine(projectId: string, mode?: GitRuntimeMode): voi
 }
 
 /**
+ * The merge of an agent's work that took out a refused commit, where the app's own undo could not be made (its request
+ * went to agents, `handToAgent`): the merge of the session of one of its tasks, made by the app and on rf/integration's
+ * tip, after the owners' review of that merge. Undefined where there is none yet.
+ */
+function agentTakeOut(git: Git, tip: string, request: RevertRequest): string | undefined {
+  for (const id of request.agentTasks ?? []) {
+    const sessionId = getImprovementTask(id)?.dispatchSessionId;
+    const state = sessionId ? getSessionById(sessionId)?.integrationState : undefined;
+    if (state?.status === "merged" && state.mergedCommit && OBJECT_ID.test(state.mergedCommit) && containsSurely(git, tip, state.mergedCommit)) return state.mergedCommit;
+  }
+  return undefined;
+}
+
+const requestOf = (projectId: string, refusal: Pick<RefusedCommit, "sessionId" | "commit">) => readReverts(projectId).find((entry) => entry.noOf?.sessionId === refusal.sessionId && entry.noOf.commit === refusal.commit);
+
+/**
+ * C2 of the review of f615b42a (decision 0066, "One rule for every no"): an agent's take-out never counts by itself. Once
+ * it is in rf/integration, the person is asked one question, once a day until answered with a yes: later work had
+ * changed the same files, an agent took the refused work out, the owners checked it; may the rest go live? Only a
+ * person's yes counts (`answerTakeOut`), stored on the refusal with that merge: only commits that hold it pass.
+ */
+function askAboutTakeOut(projectId: string, git: Git, tip: string, refusal: RefusedCommit): void {
+  const request = requestOf(projectId, refusal);
+  const merge = request ? agentTakeOut(git, tip, request) : undefined;
+  if (!request || !merge) return;
+  const day = new Date().toISOString().slice(0, 10);
+  const earlier = refusal.asked?.merge === merge ? getAttentionItem(refusal.asked.decisionId) : undefined;
+  if (earlier && (earlier.status === "open" || (earlier.decision?.answer?.answeredAt ?? "").slice(0, 10) >= day)) return;
+  const person = refusedByPerson(refusal);
+  const { item } = requestDecision({
+    projectId,
+    ruleId: "owner_review",
+    dedupeKey: `refused-takeout:${refusal.sessionId}:${refusal.commit}:${merge}:${day}`,
+    title: "May finished work go live after an agent took out a change?",
+    context: [
+      `${person ? "You said no to a change" : "A change was kept out"}. The app could not take it out by itself, because later work had changed the same files. An agent took it out instead, and the owners checked the agent's work. Until you answer, nothing finished since then goes live.`,
+      "",
+      "What was taken out:",
+      ...request.what.filter((said) => said !== CARRIER_COMES_OUT).map((said) => `- ${redactText(said)}`),
+      "",
+      `Details: session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}; the agent's work was combined as ${merge.slice(0, 12)}.`
+    ].join("\n"),
+    question: "An agent took the change out. May the rest go live?",
+    options: [
+      { id: "allow", label: "Yes, it may go live", description: "Finished work that holds the agent's work goes live as usual. The change stays out." },
+      { id: LATER, label: "Not now", description: "Nothing finished since then goes live meanwhile. You are asked again tomorrow." }
+    ],
+    action: { type: "record_only", topic: "refused_takeout", sessionId: refusal.sessionId, commit: refusal.commit, merge }
+  });
+  updateRefused(projectId, refusal, { asked: { merge, decisionId: item.id } });
+}
+
+/**
+ * A person's answer to `askAboutTakeOut`. Only a person's yes counts: it is kept on the refusal (`passedBy`) with the
+ * merge it was about, and the undo request ends; any other answer changes nothing.
+ */
+export function answerTakeOut(item: AttentionItem, optionId: string): string {
+  const action = item.decision?.action;
+  if (action?.type !== "record_only" || action.topic !== "refused_takeout") return "Nothing was changed.";
+  if (optionId !== "allow") return "Nothing finished since then goes live meanwhile. You are asked again tomorrow.";
+  const answer = item.decision!.answer;
+  if (!answer || !personAnswered(answer)) return "Only a person's yes counts here, so nothing was changed. You are asked again tomorrow.";
+  const refusal = readRefused(item.projectId).find((entry) => entry.sessionId === action.sessionId && entry.commit === action.commit);
+  if (!refusal) return "Nothing waits for this any more.";
+  inWriteTransaction(() => {
+    updateRefused(item.projectId, refusal, { passedBy: { merge: action.merge, at: answer.answeredAt, by: answer.answeredByUserId, decisionId: item.id } });
+    writeMetadataValue(revertsKey(item.projectId), JSON.stringify(readReverts(item.projectId).filter((entry) => !(entry.noOf?.sessionId === refusal.sessionId && entry.noOf.commit === refusal.commit))));
+  });
+  recordAutopilotEvent({ projectId: item.projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "A person let finished work go live after an agent took out a change that was said no to", outcome: `Merge ${action.merge}.`, refs: { decisionId: item.id } });
+  return "Allowed: finished work that holds the agent's work goes live as usual. The change stays out.";
+}
+
+/**
+ * Whether taking out refused work is still under way (`MainMoveDoor.refusalOpen`, lib/auto-update/main-move.ts): a no
+ * not carried out yet, an undo filed for one (the app or an agent at it), or a question about an agent's take-out not
+ * answered with a yes. Otherwise a door shut by refused work waits for the operator, and main's move says so.
+ */
+export function refusalWorkOpen(projectId: string): boolean {
+  if (readHeldNoes(projectId).length) return true;
+  const requests = readReverts(projectId);
+  return readRefused(projectId).some((refusal) => !refusal.undoneBy && !refusal.passedBy && (requests.some((entry) => entry.noOf?.sessionId === refusal.sessionId && entry.noOf.commit === refusal.commit) || Boolean(refusal.asked)));
+}
+
+/**
  * A person's yes to a session's work at `commit` (rule 3): ends the refusals and jobs of that session, at `commit` or one
  * it contains, that are older than the yes by the time the person answered (`endForYes`, lib/must-ask/held-noes.ts).
  */
-export function yesEndsNoes(projectId: string, sessionId: string, commit: string, answeredAt: string | undefined, mode?: GitRuntimeMode): void {
+export function yesEndsNoes(projectId: string, sessionId: string, commit: string, answeredAt: string | undefined, mode?: GitRuntimeMode): RefusedCommit[] {
   const git = gitFor(projectId, mode);
-  endForYes(projectId, sessionId, answeredAt, (refused) => refused === commit || (resolveGitMode(mode) !== "mock" && containsSurely(git, commit, refused)));
+  return endForYes(projectId, sessionId, answeredAt, (refused) => refused === commit || (resolveGitMode(mode) !== "mock" && containsSurely(git, commit, refused)));
 }
 
 /**
@@ -1775,6 +1911,9 @@ export interface WaitingWork {
   no: boolean;
   /** One of the project's refused commits (`readRefused`), whatever its session's state. */
   refused?: true;
+  /** For a refused commit: the app's undo found standing once (`undoneBy`), and an agent's merge a person let pass (`passedBy`). */
+  undoneBy?: string;
+  passedBy?: string;
 }
 
 const KEPT_OUT_WHAT = "A person kept this work out, or it could not be given back to an agent.";
@@ -1782,6 +1921,14 @@ const SENT_BACK_WHAT = "A person sent this work back, and the app has not sent i
 const OLD_HOLD_WHAT = "It waits for a person's answer.";
 const UNDO_WAITS_WHAT = "A person said no to this work, and the app is taking it out again.";
 const REFUSED_WHAT = "A person said no to this work.";
+const KEPT_OUT_BEFORE_WHAT = "This work was kept out before.";
+
+/** Whether a refusal is a person's (not the operator's, a delegate's or an owner's): only then does a text say "you said no". */
+export function refusedByPerson(refusal: Pick<RefusedCommit, "by" | "at">): boolean {
+  return Boolean(refusal.by) && personAnswered({ optionId: "", answeredByUserId: refusal.by!, answeredByKind: "person", answeredAt: refusal.at });
+}
+
+const refusedWhat = (refusal: Pick<RefusedCommit, "by" | "at">) => (refusedByPerson(refusal) ? REFUSED_WHAT : KEPT_OUT_BEFORE_WHAT);
 
 /**
  * Every session's work that waits for a person, whatever the reason, and has no valid yes (decision 0066, "Held work
@@ -1826,7 +1973,9 @@ export function waitingWork(projectId: string): WaitingWork[] {
   }
   // Every refused commit of the project (lib/must-ask/held-noes.ts), whatever became of its session, merged included:
   // until the app's undo of the step that brought it in stands (`undoneOnLine`) or a person says yes to it later.
-  for (const refusal of readRefused(projectId)) found.set(`refused:${refusal.sessionId}:${refusal.commit}`, { sessionId: refusal.sessionId, commit: refusal.commit, what: [REFUSED_WHAT], no: true, refused: true });
+  for (const refusal of readRefused(projectId)) {
+    found.set(`refused:${refusal.sessionId}:${refusal.commit}`, { sessionId: refusal.sessionId, commit: refusal.commit, what: [refusedWhat(refusal)], no: true, refused: true, ...(refusal.undoneBy ? { undoneBy: refusal.undoneBy } : {}), ...(refusal.passedBy ? { passedBy: refusal.passedBy.merge } : {}) });
+  }
   // An undo filed for a person's no (`undoForNo`): what holds that work waits until the undo stands (`undoneOnLine`).
   for (const request of readReverts(projectId)) {
     if (request.noOf) found.set(`undo:${request.noOf.sessionId}:${request.noOf.commit}`, { sessionId: request.noOf.sessionId, commit: request.noOf.commit, what: [UNDO_WAITS_WHAT], no: true });
@@ -1853,14 +2002,17 @@ function saidNo(session: Session, noes: readonly HeldNo[]): boolean {
 }
 
 /**
- * Whether `commit` contains `held`; also yes when that cannot be told (git failed, no common history), except where `held`
- * is gone from the repository (its branch deleted and cleaned up) and `commit`'s whole history can be read: a commit that
- * is not there cannot be one of its ancestors (`goneFromWholeHistory`).
+ * Whether `commit` contains `held`; also yes when that cannot be told. Git answers "not an ancestor" (exit 1) also for
+ * unrelated history; that is taken as no only where `commit`'s whole history can be read (no shallow copy: the door's git
+ * reads no shallow list, so a missing parent makes the walk fail). A `held` that is gone from the repository (its branch
+ * deleted and cleaned up) is in no commit whose whole history can be read (`goneFromWholeHistory`). Anything else (git
+ * killed, unreadable objects) is unknown, which counts as yes.
  */
 function containsOrUnknown(git: Git, commit: string, held: string): boolean {
   if (!OBJECT_ID.test(held)) return true;
-  const base = git.text(["merge-base", held, commit])?.trim();
-  if (base !== undefined) return base === held;
+  const status = git.status?.(["merge-base", "--is-ancestor", held, commit]) ?? (git.text(["merge-base", "--is-ancestor", held, commit]) === undefined ? undefined : 0);
+  if (status === 0) return true;
+  if (status === 1) return git.text(["rev-list", "--quiet", commit]) === undefined;
   return !goneFromWholeHistory(git, commit, held);
 }
 
@@ -1882,18 +2034,42 @@ function goneFromWholeHistory(git: Git, commit: string, held: string): boolean {
  * merge of itself. Anything that cannot be read means no.
  */
 function undoneOnLine(projectId: string, git: Git, commit: string, held: string): boolean {
+  return undoOnLine(projectId, git, commit, held) !== undefined;
+}
+
+/** The undo `undoneOnLine` finds: its commit, or the merge itself where that merge changed nothing; undefined where none. */
+function undoOnLine(projectId: string, git: Git, commit: string, held: string): string | undefined {
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-  if (!tip || !OBJECT_ID.test(held)) return false;
+  if (!tip || !OBJECT_ID.test(held)) return undefined;
   // The step that brought it in, also where it came inside other work's merge (`stepThatBrought`).
   const found = stepThatBrought(git, tip, held);
   const merge = found?.line[found.index];
-  if (!found || !merge || objectId(git, `${merge}^2`) === undefined) return false;
+  if (!found || !merge || objectId(git, `${merge}^2`) === undefined) return undefined;
   const later = found.line.slice(0, found.index);
   const ancestor = (one: string, other: string) => git.text(["merge-base", "--is-ancestor", one, other]) !== undefined;
   // The merge brought it in: its first parent does not hold it, and the commit holds the merge.
-  if (ancestor(held, `${merge}^1`) || !ancestor(merge, commit)) return false;
+  if (ancestor(held, `${merge}^1`) || !ancestor(merge, commit)) return undefined;
   const undos = clearingUndos(projectId, [merge], undefined, git).get(merge) ?? [];
-  return undos.some((undo) => undo === NOTHING_TO_UNDO || (undo !== merge && later.includes(undo) && ancestor(undo, commit)));
+  const undo = undos.find((one) => one === NOTHING_TO_UNDO || (one !== merge && later.includes(one) && ancestor(one, commit)));
+  return undo === NOTHING_TO_UNDO ? merge : undo;
+}
+
+/**
+ * Whether `commit` holds a refused commit `held` (decision 0066, "One rule for every no"): it contains it, or that cannot
+ * be told, and it holds neither the app's undo of the step that brought it in nor an agent's merge that took it out and a
+ * person said yes to (`passedBy`). The undo is looked for (`undoOnLine`); found, its commit is kept on the refusal
+ * (`undoneBy`), and from then on a commit that holds it passes by git alone, with no audit window; one that does not
+ * (rf/integration set back past it) is looked at as before.
+ */
+function holdsRefused(projectId: string, git: Git, commit: string, work: WaitingWork, held: string): boolean {
+  if (!containsOrUnknown(git, commit, held)) return false;
+  if (work.passedBy && containsSurely(git, commit, work.passedBy)) return false;
+  if (work.undoneBy && containsSurely(git, commit, work.undoneBy)) return false;
+  // Not found yet, or rf/integration was set back past it and the app undid that step once more: looked for again.
+  const undo = undoOnLine(projectId, git, commit, held);
+  if (!undo) return true;
+  if (undo !== work.undoneBy) updateRefused(projectId, { sessionId: work.sessionId, commit: held }, { undoneBy: undo });
+  return false;
 }
 
 /**
@@ -1963,7 +2139,7 @@ export const HOLDS_REFUSED = "It holds work a person said no to; it goes to main
 /** Whether `commit` holds `work` (`holdsWaiting` for each of its commits); yes where git cannot tell which they are. */
 function holdsWork(projectId: string, git: Git, commit: string, work: WaitingWork): boolean {
   const commits = waitingCommits(projectId, git, work);
-  return !commits || commits.some((held) => holdsWaiting(projectId, git, commit, held));
+  return !commits || commits.some((held) => (work.refused ? holdsRefused(projectId, git, commit, work, held) : holdsWaiting(projectId, git, commit, held)));
 }
 
 /**
@@ -1985,7 +2161,7 @@ export function heldWorkIn(projectId: string, sessionId: string, commit: string,
       // Two sessions with exactly the same commit: the older one is asked, the other waits for it. Not where a person
       // said no to that commit: then it is refused in every session.
       if (!work.no && held === commit && me && olderThan(me, getSessionById(work.sessionId))) continue;
-      if (!holdsWaiting(projectId, git, commit, held)) continue;
+      if (!(work.refused ? holdsRefused(projectId, git, commit, work, held) : holdsWaiting(projectId, git, commit, held))) continue;
       // Refused work first: what contains it is held for the person with no yes, also where its session is asked about too.
       if (work.no) return { ...work, held };
       waits = { ...work, held };
@@ -2234,14 +2410,21 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
   const left: RevertRequest[] = [];
   // Every file that takes effect at the merge, whatever is on the list for it: the same rule as the merge's hold.
   const guarded = (path: string) => takesEffectAtMerge({ path, key: `undo:${path}` });
+  const tipNow = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   for (const request of requests) {
     // An agent is at it: nothing else is tried meanwhile, and what it undoes is not asked about again.
     if (agentAtWork(request, Date.now())) {
       left.push(noteLongWait(projectId, request, Date.now()));
       continue;
     }
-    // The agent's work took it out: done.
-    if (request.agentTasks?.length && (await undoneAlready(projectId, git, request, read.main))) {
+    // The undo of a person's no that an agent's merge took out: never done by itself, and not tried or given again; the
+    // person is asked about that merge (`askAboutTakeOut`), and only their yes ends the request (`answerTakeOut`).
+    if (request.noOf && tipNow && agentTakeOut(git, tipNow, request)) {
+      left.push(request);
+      continue;
+    }
+    // The agent's work took it out: done. Not for the undo of a person's no, which only the app's own undo or a person's yes ends.
+    if (request.agentTasks?.length && !request.noOf && (await undoneAlready(projectId, git, request, read.main))) {
       recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "Work the owner rejected was taken out by an agent", outcome: `Agent tasks: ${request.agentTasks.join(", ")}.`, refs: { decisionId: request.decisionId } });
       createAttentionItem({ projectId, severity: "info", title: "A change you said no to was taken out", detail: `You said no to a change, and an agent took it out. Nothing of it goes live. There is nothing for you to do.\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}` });
       continue;

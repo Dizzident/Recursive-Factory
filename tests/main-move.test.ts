@@ -165,9 +165,22 @@ describe("when the app moves the default branch", () => {
     doorAllows = new Set();
     doorRefused = new Set([C1, C2, C3]);
     try {
-      expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "waiting", reason: expect.stringContaining("work a person said no to, which the app takes out first") });
+      expect(await moveMainIfReady(projectId, deps({ door: { ...fakeDoor, refusalOpen: () => true } }))).toMatchObject({ state: "waiting", reason: expect.stringContaining("work a person said no to, which the app is taking out") });
       expect(pushes).toEqual([]);
       expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toEqual([]);
+    } finally {
+      doorRefused = new Set();
+    }
+  });
+
+  it("never waits silently once nothing takes the refused work out any more: the usual notice says so, with its true reason", async () => {
+    merged(C3);
+    doorAllows = new Set();
+    doorRefused = new Set([C1, C2, C3]);
+    try {
+      expect(await moveMainIfReady(projectId, deps({ door: { ...fakeDoor, refusalOpen: () => false } }))).toMatchObject({ state: "refused", reason: expect.stringContaining("work a person said no to, and neither the app nor an agent could take it out") });
+      expect(pushes).toEqual([]);
+      expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toHaveLength(1);
     } finally {
       doorRefused = new Set();
     }
