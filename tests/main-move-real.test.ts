@@ -346,6 +346,61 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     expect(doorQuestions()).toHaveLength(1);
   }, 240_000);
 
+  // The rule of build-guards' last commit (2026-12-27): waiting work stops only a commit that contains it, also a hold that
+  // stored no commit, as `holdForPerson` (lib/integration.ts) writes it with its own question that no yes answers.
+  it("keeps work held for a person out of main also inside another session's branch while its own question is open, and moves everything else", async () => {
+    const base = (setupRepo("records"), githubMain());
+    const repo = shared();
+    // H's work on its own branch, held for a person as `holdForPerson` holds it: no commit stored, a question of its own.
+    const dir = makePassableTempDir("rf-main-move-person-");
+    rmSync(dir, { recursive: true, force: true });
+    git(repo, "worktree", "add", "-q", "-b", "rf/session-h", dir, defaultBranch());
+    writeFileSync(join(dir, "h.txt"), "held for a person\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "held work");
+    git(repo, "worktree", "remove", "--force", dir);
+    const h = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Held work" });
+    setSessionPlan(h.id, "Steps:\n1. Do it");
+    patchSession(h.id, { branchName: "rf/session-h" });
+    transitionSessionStatus(h.id, "completed");
+    const tree = "e".repeat(40);
+    patchSession(h.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: new Date(NOW).toISOString(), heldTree: tree, message: "The owners' look needs you.", reviewRequests: [], personMustAccept: true } });
+    requestDecision({ projectId: PROJECT, dedupeKey: `integration_review:${h.id}:${tree}`, title: "Finished work waits for you before it is combined", question: "The app did not combine this finished work with the rest yet: the owners' look at the combined result needs you. What should happen?", context: "The owners' look needs you.", options: [{ id: "send_back", label: "Send it back", description: "d" }, { id: "keep_out", label: "Keep it out", description: "d" }], ruleId: "owner_review", action: { type: "integration_review", sessionId: h.id, tree, noYes: true } });
+    // A: other work, combined and moved. C: a branch that merged H's.
+    const a = acceptedWork("rf/session-a", "a.txt");
+    await merge();
+    const first = recordsCommitOn(getSessionById(a)!.integrationState!.mergedCommit!);
+    ciPassed.add(first);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: first });
+    git(repo, "branch", "rf/session-c", "rf/integration");
+    const cDir = makePassableTempDir("rf-main-move-pc-");
+    rmSync(cDir, { recursive: true, force: true });
+    git(repo, "worktree", "add", "-q", cDir, "rf/session-c");
+    writeFileSync(join(cDir, "c.txt"), "c\n");
+    git(cDir, "add", "-A");
+    git(cDir, "commit", "-q", "-m", "work on c");
+    git(cDir, "merge", "-q", "--no-ff", "--no-edit", "rf/session-h");
+    git(repo, "worktree", "remove", "--force", cDir);
+    // The door by itself: a commit on rf/integration that brings H in does not go to main.
+    const other = integrationTip();
+    git(repo, "checkout", "-q", "--detach", other);
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "-m", "brought in", "rf/session-c");
+    const carrying = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", defaultBranch());
+    git(repo, "update-ref", "refs/heads/rf/integration", carrying);
+    expect((await mayGoToMain({ projectId: PROJECT, commit: carrying, main: githubMain() }, { mode: "real" })).reasons).toContain("It holds work that is still asked about or reviewed.");
+    expect(updaterDoor(first, carrying).stdout).not.toContain("DOOR-ALLOWED");
+    git(repo, "update-ref", "refs/heads/rf/integration", other);
+    // Everything else goes on while H's question is open: D is combined and goes to main.
+    const d = acceptedWork("rf/session-d", "d.txt");
+    expect(await merge()).toEqual([{ sessionId: d, result: "merged" }]);
+    const later = recordsCommitOn(getSessionById(d)!.integrationState!.mergedCommit!);
+    ciPassed.add(later);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: first, to: later });
+    expect(updaterDoor(first, later)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${later}\n` });
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).some((item) => item.decision?.action.type === "integration_review")).toBe(true);
+  }, 240_000);
+
   it.each([
     ["groups that do not match the question's changes", "UPDATE records SET json = json_set(json, '$.decision.action.groups[0].fingerprints', json_array('not-asked')) WHERE id = ?"],
     ["no changes at all", "UPDATE records SET json = json_remove(json, '$.decision.mustAsk') WHERE id = ?"],
