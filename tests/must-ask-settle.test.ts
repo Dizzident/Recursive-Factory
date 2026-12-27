@@ -17,7 +17,9 @@ import { runIntegration } from "@/lib/integration";
 import { createSession, getSessionById, listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
 import { mustAskEffects } from "@/lib/must-ask/effects";
 import { isProtectedEffect } from "@/lib/must-ask/protected";
-import { answeredFingerprints, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { mayGoToMain } from "@/lib/must-ask/main-door";
+import { mergeYeses } from "@/lib/must-ask/spent";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PLACES, WHOLE_FILES } from "@/lib/must-ask/places";
@@ -71,7 +73,13 @@ async function finish(files: Files, owners: Owners, prepare?: (id: string) => vo
   // The merge may still be held for a person because it changes a protected file; held for the owner's yes is asking.
   const heldForOwner = listAttentionItems({ status: "open" }).some((item) => item.projectId === PROJECT && item.decision?.action.type === "integration_review" && item.decision.mustAsk?.length);
   const run = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
-  const open = await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: main, to: git(work.folder, "rev-parse", "HEAD") });
+  // What still waits for the project's owner, where a yes counts: before main for merged work (the door), at the merge for held work.
+  const state = getSessionById(work.id)?.integrationState;
+  const held = state?.mustAskHeld;
+  const open =
+    state?.status === "merged"
+      ? (await mayGoToMain({ projectId: PROJECT, commit: git(shared(), "rev-parse", "refs/heads/rf/integration"), main }, { mode: "real" })).open
+      : await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: main, to: git(work.folder, "rev-parse", "HEAD"), ...(held ? { tree: held.tree, commit: held.commit } : {}) });
   // A changed protected file always waits for the person's own yes (decision 0066), whatever the owners say: asking means
   // something beyond that here, so that a settlement that fails is seen.
   return { id: work.id, asksOwner: heldForOwner || open.some((effect) => !isProtectedEffect(effect)), question, prompts, open };
@@ -297,22 +305,22 @@ describe("looked at, no effect (built, off until the project's owner switches it
 
 describe("settlements recorded before today's rules", () => {
   const settled = (refs: Record<string, string>, fingerprint: string) => {
-    // A completed session whose work, as reviewed before the settlement, is what they settled (spent.ts).
+    // A session whose merge of commit "c" with result "t" is being made (spent.ts).
     const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: fingerprint });
-    setSessionPlan(session.id, "Steps:\n1. Do it");
-    transitionSessionStatus(session.id, "completed");
-    patchSession(session.id, { reviewRecord: { commit: "c", from: "f", tree: "t", ownersApproved: true, ownerIds: ["a"], personAccepted: false, madeAt: "2026-01-01T00:00:00.000Z" } });
-    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "s", outcome: "o", refs: { sessionId: session.id, commit: "c", settled: `${fingerprint}-${where}`, where, fingerprints: fingerprint, ...refs } });
+    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "s", outcome: "o", refs: { sessionId: session.id, commit: "c", settled: `${fingerprint}-${where}`, where, fingerprints: fingerprint, ...(where === "Merge" ? { tree: "t", combined: "c" } : {}), ...refs } });
+    return session.id;
   };
   it("count only when every owner said stricter, at places the owners may settle today", () => {
-    settled({ verdicts: "stricter", places: ACCEPTANCE }, "f-today");
-    // Older code recorded neither; "changes no decision" while it does not count; a place no longer settled.
-    settled({}, "f-older");
-    settled({ verdicts: "mixed", places: ACCEPTANCE }, "f-same");
-    settled({ verdicts: "stricter", places: "lib/autonomy/policy.ts#presetRules" }, "f-preset");
-    settled({ verdicts: "stricter", places: `${ACCEPTANCE},lib/autonomy/policy.ts#sanitizeRules` }, "f-partly");
-    const known = answeredFingerprints(PROJECT);
-    expect(["f-today", "f-older", "f-same", "f-preset", "f-partly"].filter((fingerprint) => known.has(fingerprint))).toEqual(["f-today"]);
+    const sessions = [
+      settled({ verdicts: "stricter", places: ACCEPTANCE }, "f-today"),
+      // Older code recorded neither; "changes no decision" while it does not count; a place no longer settled.
+      settled({}, "f-older"),
+      settled({ verdicts: "mixed", places: ACCEPTANCE }, "f-same"),
+      settled({ verdicts: "stricter", places: "lib/autonomy/policy.ts#presetRules" }, "f-preset"),
+      settled({ verdicts: "stricter", places: `${ACCEPTANCE},lib/autonomy/policy.ts#sanitizeRules` }, "f-partly")
+    ];
+    const known = sessions.flatMap((sessionId) => [...mergeYeses(PROJECT, { sessionId, commit: "c", tree: "t" })]);
+    expect(known).toEqual(["f-today"]);
   });
 });
 

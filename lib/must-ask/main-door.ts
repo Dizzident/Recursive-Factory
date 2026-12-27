@@ -2,7 +2,7 @@
  * The door to `main` (B8, decision 0062). What on the owner's must-ask list a change does is read again for the whole
  * change from `main` to a commit of rf/integration: work combined into rf/integration that does such a thing waits
  * there, and neither it nor anything after it goes to `main` or is deployed until a person said yes to exactly that
- * effect. The owner is asked once a day, in one question that lists each group of merges that brought effects in. "Allow
+ * effect of exactly the merges that brought it in (spent.ts). The owner is asked once a day, in one question that lists each group of merges that brought effects in. "Allow
  * all" lets all of it go; "Undo <n> only" reverts that group's merges, and later ones that changed the same files where git
  * cannot keep them, with one commit the app makes on rf/integration, and lets the rest go; "Undo all" reverts every group.
  *
@@ -48,16 +48,16 @@ import {
 import { redactText } from "@/lib/playbooks/text";
 import { isWrittenByApp, PLAN_FILE, statusBlock } from "@/lib/records/app-written";
 import { withStatus } from "@/lib/records/plan-status";
-import type { AttentionItem, DecisionAction } from "@/lib/types";
+import type { AttentionItem, DecisionAction, MergeOwners } from "@/lib/types";
 
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
-import { allowedFingerprints, answeredFingerprints, mustAskRule, ownSecrets } from "./gate";
+import { mustAskRule, ownSecrets } from "./gate";
 import { MAIN_DOOR_LATER, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
-import { markSpent } from "./spent";
-import type { Reached } from "./spent";
+import { doorYeses, publishedYes } from "./spent";
+import type { DoorYes } from "./spent";
 import type { ReadGit } from "./read";
 
 const logger = getLogger("must-ask.main-door");
@@ -93,7 +93,7 @@ export interface MainDoorVerdict {
   allowed: boolean;
   /** Why not, one plain sentence each. Empty when allowed. */
   reasons: string[];
-  /** What the change from `main` to the commit does on the must-ask list with no yes yet. */
+  /** What the change to the commit does on the must-ask list with no yes yet, from the newest commit that may go to main. */
   open: MustAskEffect[];
   commit: string;
   /** The `main` it was compared with, when it could be read. */
@@ -148,45 +148,13 @@ export function setGitHubMainForTests(reader: MainReader | undefined): void {
   mainReader = reader ?? readGitHubMain;
 }
 
-/** GitHub's `main`, as a commit the shared checkout has; a reason when either cannot be read. Ends the yeses whose change it holds. */
+/** GitHub's `main`, as a commit the shared checkout has; a reason when either cannot be read. */
 function mainOf(projectId: string, git: Git, mode?: GitRuntimeMode): { main: string } | { reason: string } {
   const read = mainReader(projectId, mode);
   if (!read.ok) return { reason: redactText(read.errorDescription) };
   const main = objectId(git, read.value);
   if (main !== read.value) return { reason: `GitHub's main (${read.value.slice(0, 12)}) could not be found in the app's checkout.` };
-  reachedBy(projectId, git, main, "main", mode);
   return { main };
-}
-
-/**
- * Ends every yes whose change `commit` holds (spent.ts): with "main" where `commit` is main, for every check; with "door"
- * where the door let it go to main, for the merge and finished work only, which do not read GitHub. Ends, for every
- * check, the yeses whose steps are on neither main nor the line of rf/integration any more, and, where `commit` is main,
- * those of protected files that main's own tree holds as allowed or changed since the question. Where the checkout's
- * history may be rewritten (`historyRewrites`), every yes ends: what main holds cannot be told safely. Never throws: a
- * yes not ended here is ended at the next read of main.
- */
-function reachedBy(projectId: string, git: Git, commit: string, how: Reached, mode?: GitRuntimeMode): void {
-  try {
-    if (historyRewrites(projectId, { mode })) {
-      markSpent(projectId, how, () => false, { all: true });
-      return;
-    }
-    const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-    const before = (anchor: string, later: string | undefined) => Boolean(later) && OBJECT_ID.test(anchor) && (anchor === later || git.text(["merge-base", "--is-ancestor", anchor, later!]) !== undefined);
-    markSpent(projectId, how, (anchor) => before(anchor, commit), {
-      onLine: (anchor) => before(anchor, tip),
-      onMainTree: (path, base) => {
-        const now = treeEntry(git, commit, path);
-        if (now === undefined) return true;
-        // Main changed the file since the question, to the version allowed or another: what the person decided on is gone.
-        const then = base && OBJECT_ID.test(base) ? treeEntry(git, base, path) : undefined;
-        return then === undefined || JSON.stringify(then) !== JSON.stringify(now);
-      }
-    });
-  } catch (error) {
-    logger.error("could not record which yeses reached main", { projectId, how, error: serializeError(error) });
-  }
 }
 
 /** A file in a commit's own tree as [mode, object id], null where there is none, undefined where it could not be read. */
@@ -221,13 +189,45 @@ function firstParentSteps(git: Git, main: string, commit: string): string[] | un
   return !oldest || objectId(git, `${oldest}^1`) === main ? steps.reverse() : undefined;
 }
 
-/** The effects of the change between two commits that no person allowed and the owners did not settle; undefined when it could not be read. */
+/** A step's merge: the commit it combined (its second parent) and its tree; undefined when either cannot be read. */
+function mergeOf(git: Git, step: string): { commit: string; tree: string } | undefined {
+  const commit = objectId(git, `${step}^2`);
+  const tree = git.text(["rev-parse", "--verify", "--quiet", `${step}^{tree}`])?.trim();
+  return commit && tree && OBJECT_ID.test(tree) ? { commit, tree } : undefined;
+}
+
+/**
+ * Whether a yes covers an effect brought in by `culprits`, the steps since the commit judged from that changed its file
+ * (all of them for an effect without a file): every one of them is a merge the yes was given for.
+ */
+function covers(yes: DoorYes, culprits: readonly string[], merges: (step: string) => { commit: string; tree: string } | undefined): boolean {
+  if (!culprits.length) return false;
+  if (yes.steps) return culprits.every((step) => yes.steps!.includes(step));
+  return Boolean(yes.merge) && culprits.every((step) => merges(step)?.commit === yes.merge!.commit && merges(step)?.tree === yes.merge!.tree);
+}
+
+/**
+ * The effects of the change between two commits of rf/integration's first-parent line that no yes covers (`covers`): a
+ * person's yes in the day's question, or what the owners settled, each for exactly the merges it was given for. Undefined
+ * when the change could not be read.
+ */
 async function openEffects(projectId: string, git: Git, from: string, to: string): Promise<MustAskEffect[] | undefined> {
   try {
     const files = await readChangedFiles(git.read, from, to);
     if (!files) return undefined;
-    const answered = answeredFingerprints(projectId);
-    return [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())].filter(({ fingerprint }) => !answered.has(fingerprint));
+    const effects = [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())];
+    const yeses = doorYeses(projectId);
+    const matching = (effect: MustAskEffect) => yeses.filter(({ fingerprint }) => fingerprint === effect.fingerprint);
+    if (!effects.some((effect) => matching(effect).length)) return effects;
+    const steps = firstParentSteps(git, from, to);
+    const changed = steps && filesOfSteps(git, steps);
+    if (!steps || !changed) return effects;
+    const seen = new Map<string, ReturnType<typeof mergeOf>>();
+    const merges = (step: string) => (seen.has(step) ? seen.get(step) : seen.set(step, mergeOf(git, step)).get(step));
+    return effects.filter((effect) => {
+      const culprits = steps.filter((step) => (effect.path ? changed.get(step)!.includes(effect.path) : true));
+      return !matching(effect).some((yes) => covers(yes, culprits, merges));
+    });
   } catch (error) {
     logger.error("could not read the change at the door to main", { projectId, error: serializeError(error) });
     return undefined;
@@ -235,25 +235,45 @@ async function openEffects(projectId: string, git: Git, from: string, to: string
 }
 
 /**
- * Why the checkout's history cannot be trusted, or undefined when it can: a graft or shallow list changes which parents
- * git reports, and an alternate object store can lend it objects the app never wrote. The app writes none of them.
+ * What the checkout holds that the app never writes and that could change what git reports, undefined when nothing:
+ * - a graft or shallow list (`notice`): the door's reads ignore both (`NO_GRAFTS`), so neither stops main nor ends a yes;
+ *   the person is told once, in plain words;
+ * - an alternate object store, or what cannot be checked (`stops`): it could lend objects the app never wrote, so main
+ *   waits and the person is told once; every yes stays.
  * In the mock mode git is not run at all.
  */
-function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?: Git }): string | undefined {
+function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?: Git }): { stops: string } | { notice: string } | undefined {
   if (resolveGitMode(deps.mode) === "mock") return undefined;
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
   const found = findMergeOverrides({ projectId, cwd, mode: deps.mode });
-  if (!found.ok) return `The project's checkout could not be checked for rewritten history: ${found.reason}.`;
-  if (found.found.some((path) => /(?:^|\/)(?:info\/grafts|shallow)$/.test(path))) return "The project's checkout has a graft or shallow list, which changes the history git reports.";
+  if (!found.ok) return { stops: `The project's checkout could not be checked for rewritten history: ${found.reason}.` };
   const alternates = runGit({ projectId, cwd, args: ["rev-parse", "--git-path", "objects/info/alternates"], mode: deps.mode, timeoutMs: GIT_TIMEOUT_MS });
-  if (!alternates.ok) return "The project's checkout could not be checked for borrowed objects.";
+  if (!alternates.ok) return { stops: "The project's checkout could not be checked for borrowed objects." };
   try {
     const file = lstatSync(resolve(cwd, alternates.value.stdout.replace(/\n$/, "")));
-    if (!file.isFile() || file.size > 0) return "The project's checkout borrows objects from another store, which the app did not write.";
+    if (!file.isFile() || file.size > 0) return { stops: "The project's checkout borrows objects from another store, which the app did not write." };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return "The project's checkout could not be checked for borrowed objects.";
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return { stops: "The project's checkout could not be checked for borrowed objects." };
   }
+  if (found.found.some((path) => /(?:^|\/)(?:info\/grafts|shallow)$/.test(path))) return { notice: "The project's checkout has a graft or shallow list. The door's reads ignore it." };
   return undefined;
+}
+
+/** Tells the person once, while it lasts, what `historyRewrites` found; nothing for them to do. */
+function noteRewrites(projectId: string, found: { stops: string } | { notice: string }): void {
+  const stops = "stops" in found;
+  const title = stops ? "Nothing goes live until the project's copy of the code is checked" : "The project's copy of the code holds a file the app ignores";
+  logger.warn("the checkout holds what the app never writes", { projectId, stops, reason: stops ? found.stops : found.notice });
+  if (listAttentionItems({ projectIds: [projectId], status: "open" }).some((item) => item.title === title)) return;
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title,
+    detail: stops
+      ? "The app found something in the project's copy of the code that it did not put there and that could make it read stored work wrongly, or it could not check for that. Until it is gone, nothing goes live. Your answers stay as they are. There is nothing for you to do."
+      : "The app found a file in the project's copy of the code that could make older work look different. The app ignores such files, so nothing changes and nothing waits because of it. There is nothing for you to do.",
+    recommendation: stops ? "The operator removes what the app did not write from the project's checkout." : "The operator may remove the file from the project's checkout."
+  });
 }
 
 /** What a yes to a change from `main` to `tip` that could not be read is for: exactly that range. */
@@ -303,10 +323,11 @@ function samePlanBesideStatus(git: Git, step: string): boolean {
  * GitHub, as the caller read it from GitHub itself: the shared checkout's `origin/<default>` is a ref the project's agents
  * can write, and a later one there would take steps out of what is judged. All of these must hold: the commit is a full
  * id that exists, on rf/integration, with `main` on its first-parent line within MAX_STEPS (so the move is a fast-forward
- * and never forced); the checkout has no grafts, shallow list or alternate object store, which could hide or forge steps;
- * every step on that line is a merge the app made, a revert it made or the commit it wrote for its own records after a merge (`recordCommits`); and the change from `main` to it does nothing on
- * the must-ask list that no person allowed. Anything that cannot be read or judged means no. It does not look at the
- * checks or GitHub's CI: the caller does.
+ * and never forced); the checkout borrows no objects from another store (its reads ignore grafts and shallow lists,
+ * `NO_GRAFTS`); every step on that line is a merge the app made, a revert it made or the commit it wrote for its own
+ * records after a merge (`recordCommits`); and every effect on the must-ask list of the change from `main` to it has a yes
+ * for exactly the merges that brought it in (`judgeInParts`). Anything that cannot be read or judged means no. It does
+ * not look at the checks or GitHub's CI: the caller does. It changes no yes.
  */
 export async function mayGoToMain(input: { projectId: string; commit: string; main: string }, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict> {
   const { projectId, commit } = input;
@@ -317,11 +338,10 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const git = deps.git ?? gitFor(projectId, deps.mode);
     const main = objectId(git, input.main);
     if (main !== input.main) return no("The commit main is at could not be read in the project's checkout.");
-    // First: where history may be rewritten, nothing is judged, and every yes ends (`reachedBy`).
+    // First: borrowed objects stop the door, a graft or shallow list only tells; neither ends a yes.
     const rewritten = historyRewrites(projectId, deps);
-    // The caller read it from GitHub: what it holds reached main. A main given wrongly only ends yeses early, which asks more.
-    reachedBy(projectId, git, main, "main", deps.mode);
-    if (rewritten) return no(rewritten, main);
+    if (rewritten) noteRewrites(projectId, rewritten);
+    if (rewritten && "stops" in rewritten) return no(rewritten.stops, main);
     if (objectId(git, commit) !== commit) return no("The commit is not in the project's checkout.", main);
     if (commit === main) return { allowed: true, reasons: [], open: [], commit, main };
     const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
@@ -332,23 +352,41 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const records = recordCommits(projectId, git, steps.filter((step) => !made.has(step)), made);
     const strange = steps.filter((step) => !made.has(step) && !records.has(step));
     const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge, revert or records commit the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
-    const open = await openEffects(projectId, git, main, commit);
-    if (!open) {
-      // Only a person's yes to exactly this range, unread, lets it pass.
-      if (allowedFingerprints(projectId).has(unreadFingerprint(main, commit))) {
-        if (!reasons.length) reachedBy(projectId, git, commit, "door", deps.mode);
-        return { allowed: reasons.length === 0, reasons, open: [], commit, main };
-      }
-      return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
-    }
-    reasons.push(...[...new Set(open.map(({ what }) => redactText(what)))].map((what) => `Waits for the owner's yes: ${what}`));
-    // Main may now move there: the merge and finished work count those yeses as used from now on.
-    if (!reasons.length) reachedBy(projectId, git, commit, "door", deps.mode);
-    return { allowed: reasons.length === 0, reasons, open, commit, main };
+    const judged = await judgeInParts(projectId, git, main, commit, steps);
+    if (judged.allowed) return { allowed: reasons.length === 0, reasons, open: [], commit, main };
+    if (!judged.open) return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
+    reasons.push(...[...new Set(judged.open.map(({ what }) => redactText(what)))].map((what) => `Waits for the owner's yes: ${what}`));
+    return { allowed: false, reasons, open: judged.open, commit, main };
   } catch (error) {
     logger.error("the door to main could not judge a commit", { projectId, error: serializeError(error) });
     return no("The app could not judge the commit.");
   }
+}
+
+/**
+ * Whether every effect of the change from `main` to `commit` has a yes, judged in parts: from `main`, or from a commit a
+ * day's question judged from, which itself may go there. So a yes still lets main move to the last commit it covers when
+ * later work changed the same file, and that later work is asked about alone (decision 0066). `open`: what has no yes,
+ * from the newest commit that may go to main; undefined when that could not be read. A part that could not be read passes
+ * only with a person's yes to exactly that range.
+ */
+async function judgeInParts(projectId: string, git: Git, main: string, commit: string, steps: readonly string[]): Promise<{ allowed: boolean; open?: MustAskEffect[] }> {
+  const yeses = doorYeses(projectId);
+  const unreadAllowed = new Set(yeses.map(({ fingerprint }) => fingerprint));
+  const froms = [...new Set(yeses.flatMap(({ from }) => (from && from !== commit && steps.includes(from) ? [from] : [])))].sort((one, other) => steps.indexOf(one) - steps.indexOf(other));
+  const reached = [main];
+  let open: MustAskEffect[] | undefined;
+  for (const target of [...froms, commit]) {
+    for (const [index, at] of [...reached].reverse().entries()) {
+      const found = await openEffects(projectId, git, at, target);
+      if (target === commit && index === 0) open = found;
+      if (found ? !found.length : unreadAllowed.has(unreadFingerprint(at, target))) {
+        reached.push(target);
+        break;
+      }
+    }
+  }
+  return reached.at(-1) === commit ? { allowed: true } : { allowed: false, open };
 }
 
 /**
@@ -416,12 +454,21 @@ function sessionsOf(projectId: string, commits: readonly string[]): string[] {
 const dayKey = mainDoorDayKey;
 const revertsKey = mainDoorRevertsKey;
 
-/** Merges held for the owner's yes because their effect would take hold at once (holdForOwner, lib/integration.ts). */
-function heldMerges(projectId: string): Array<{ sessionId: string; tree: string; effects: MustAskEffect[]; commit?: string }> {
+/** How long a held merge no owner could look at waits for them before the person is asked anyway (decision 0066). */
+export const OWNERS_WAIT_DAYS = 2;
+
+/**
+ * Merges held for the owner's yes because their effect would take hold at once (holdForOwner, lib/integration.ts), with
+ * the commit they would combine and their result. `waiting`: no owner could look at it yet, for less than OWNERS_WAIT_DAYS;
+ * the owners try again first.
+ */
+function heldMerges(projectId: string, now: Date): Array<{ sessionId: string; tree: string; effects: MustAskEffect[]; commit?: string; waiting: boolean }> {
   return listSessionsForProject(projectId).flatMap((session) => {
     const state = session.integrationState;
     const held = state?.mustAskHeld;
-    return session.status === "completed" && state?.status === "awaiting_review" && state.heldTree && held?.tree === state.heldTree && held.effects.length ? [{ sessionId: session.id, tree: held.tree, effects: held.effects, commit: session.reviewRecord?.commit }] : [];
+    if (session.status !== "completed" || state?.status !== "awaiting_review" || !state.heldTree || held?.tree !== state.heldTree || !held.effects.length) return [];
+    const since = held.owners && !held.owners.ran ? Date.parse(held.owners.since ?? "") : Number.NaN;
+    return [{ sessionId: session.id, tree: held.tree, effects: held.effects, ...(held.commit ? { commit: held.commit } : {}), waiting: now.getTime() - since < OWNERS_WAIT_DAYS * 86_400_000 }];
   });
 }
 
@@ -484,7 +531,9 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   if (!getParentRepositoryByProjectId(projectId)) return;
   // No GitHub to read: as before, nothing runs in mock mode.
   if (resolveGitMode(deps.mode) === "mock") return;
-  const held = heldMerges(projectId);
+  const all = heldMerges(projectId, now);
+  const held = all.filter(({ waiting }) => !waiting);
+  const forOwners = all.length - held.length;
   // A person's "ask me now" (`askMainDoorNow`) is the one more question of the day.
   if (!askedNow && readMetadataValue(dayKey(projectId)) === day) {
     // One question a day: a merge held later joins the day's question while it is open, and waits for the next day's
@@ -495,7 +544,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   }
   const git = gitFor(projectId, deps.mode);
   const combined = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-  if (!combined && !held.length) return;
+  if (!combined && !all.length) return;
   const read = mainOf(projectId, git, deps.mode);
   // The day is not marked: the next run asks again.
   if ("reason" in read) return noteUnreadMain(projectId, "Today's question about work that waits before main", read.reason);
@@ -503,14 +552,16 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   // No rf/integration yet: only held merges wait.
   const tip = combined ?? main;
   writeMetadataValue(dayKey(projectId), day);
-  const steps = tip === main ? [] : firstParentSteps(git, main, tip);
+  // Only what the door does not let go to main yet is asked about (decision 0066): from the newest commit that may go there.
+  const from = tip === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
+  const steps = tip === from ? [] : firstParentSteps(git, from, tip);
   const files = steps && filesOfSteps(git, steps);
-  const open = tip === main ? [] : await openEffects(projectId, git, main, tip);
+  const open = tip === from ? [] : await openEffects(projectId, git, from, tip);
   const unread = !steps || !files || !open;
-  const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[]; held?: { sessionId: string; tree: string } }>();
+  const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[]; held?: { sessionId: string; tree: string; commit?: string } }>();
   if (unread) {
     // Which merge brought it in is not known: an undo takes out all of them.
-    groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: "unread:main", what: UNREAD_MAIN_WHAT, detail: `${INTEGRATION_BRANCH} since main, up to ${tip.slice(0, 12)}`, fingerprint: unreadFingerprint(main, tip) }] });
+    groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: "unread:main", what: UNREAD_MAIN_WHAT, detail: `${INTEGRATION_BRANCH} from ${from.slice(0, 12)} up to ${tip.slice(0, 12)}`, fingerprint: unreadFingerprint(from, tip) }] });
   } else {
     for (const effect of open) {
       const culprits = steps.filter((step) => (effect.path ? files.get(step)!.includes(effect.path) : true));
@@ -536,7 +587,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   if (shownGroups.length) {
     // All of it in one question: the merges are part of it, so the same effect brought in again, after an undo, is asked
     // about again, and the same groups after their question was withdrawn or answered make a new question, never none.
-    const base = `must-ask:main:${createHash("sha256").update(JSON.stringify(shownGroups.map(({ effects, culprits, held: one }) => [effects.map(({ fingerprint }) => fingerprint).sort(), culprits, ...(one ? [one.sessionId, one.tree] : [])]))).digest("hex").slice(0, 32)}`;
+    const base = `must-ask:main:${createHash("sha256").update(JSON.stringify(shownGroups.map(({ effects, culprits, held: one }) => [effects.map(({ fingerprint }) => fingerprint).sort(), culprits, ...(one ? [one.sessionId, one.tree, one.commit ?? ""] : [])]))).digest("hex").slice(0, 32)}`;
     const { latest, nextKey } = latestQuestion(projectId, base);
     const key = latest?.status === "open" ? latest.decision!.dedupeKey : nextKey;
     keys.add(key);
@@ -563,8 +614,9 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
         ...parts.map((part, index) => plainPart(projectId, git, part, several ? index + 1 : undefined)),
         `If you allow ${several ? "all" : "it"}, ${several ? "they" : "it"} may go ahead; a later change of the same thing asks you again. If you undo ${several ? "one, or all" : "it"}, the app takes it out by itself. When it cannot do that without also taking out later work, it gives the job to an agent. Either way there is nothing more for you to do.`,
         "\"Not now\" changes nothing: everything here keeps waiting, and you are asked again tomorrow.",
-        `You are asked once a day, with everything that waits then. What comes after you answered waits for the next day's question${leftOver ? "" : "."}${leftOver ? `. ${leftOver} more ${leftOver === 1 ? "change also waits" : "changes also wait"}, less serious than these; ${leftOver === 1 ? "it is" : "they are"} asked in the next question.` : ""}`
-      ].join("\n\n"),
+        `You are asked once a day, with everything that waits then. What comes after you answered waits for the next day's question${leftOver ? "" : "."}${leftOver ? `. ${leftOver} more ${leftOver === 1 ? "change also waits" : "changes also wait"}, less serious than these; ${leftOver === 1 ? "it is" : "they are"} asked in the next question.` : ""}`,
+        forOwners ? waitsForOwners(forOwners) : ""
+      ].filter(Boolean).join("\n\n"),
       details: parts.map((part, index) => detailsOfPart(projectId, git, part, index + 1)).join("\n\n"),
       options: [
         { id: "allow", label: several ? "Allow all" : "Allow it", description: `${several ? "All of it" : "It"} may go ahead and go live. A later change of the same thing asks you again.` },
@@ -578,6 +630,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
         type: "record_only",
         topic: "main_door",
         main,
+        from,
         tip,
         day,
         files: [...new Set(all.flatMap(({ path }) => (path ? [path] : [])))],
@@ -587,11 +640,21 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
       mustAsk: all
     });
   }
+  // Nothing else to ask: the person is told once that a change waits for the owners first.
+  if (!shownGroups.length && forOwners && !listAttentionItems({ projectIds: [projectId], status: "open" }).some(({ title }) => title === WAITS_FOR_OWNERS)) {
+    createAttentionItem({ projectId, severity: "info", title: WAITS_FOR_OWNERS, detail: waitsForOwners(forOwners) });
+  }
   for (const item of openMainDoorQuestions(projectId)) if (!keys.has(item.decision!.dedupeKey)) withdrawDecision(projectId, item.decision!.dedupeKey);
-  logger.info("asked about work that waits before main", { projectId, groups: shownGroups.length, leftOver, unread });
+  logger.info("asked about work that waits before main", { projectId, groups: shownGroups.length, leftOver, unread, forOwners });
 }
 
-type Part = { effects: MustAskEffect[]; culprits: string[]; later: string[]; held?: { sessionId: string } };
+const WAITS_FOR_OWNERS = "A change waits for the owners before you are asked";
+
+/** What the person is told about held changes no owner could look at yet. */
+const waitsForOwners = (count: number) =>
+  `${count === 1 ? "One more change waits" : `${count} more changes wait`} for the owners to look at ${count === 1 ? "it" : "them"} first: they could not today. The app asks them again tomorrow, and asks you after that. If they still cannot after ${OWNERS_WAIT_DAYS} days, you are asked anyway, and told that no owner has looked at it.`;
+
+type Part = { effects: MustAskEffect[]; culprits: string[]; later: string[]; held?: { sessionId: string; tree: string; commit?: string } };
 
 /** What could go wrong, per topic of the list, for a person who does not program. */
 const RISKS: Record<MustAskEffect["item"], string> = {
@@ -638,6 +701,7 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
   return [
     // The app's own sentence first, so that an owner's words cannot hide what kind of change it is.
     `${number === undefined ? "" : `${number}. `}What changes: ${[...new Set(effects.map(({ what }) => redactText(what)))].join(" ")}${part.held ? " It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer." : ""}`,
+    publishedBefore(projectId, git, part),
     `What it does, as an owner describes it: ${owners.described}`,
     // Every piece of work that changed the same thing since the live version is part of it, and an undo takes it out too.
     part.culprits.length > 1 ? `It came in with ${part.culprits.length} pieces of work that changed the same thing; undoing it takes all ${part.culprits.length} out.` : "",
@@ -660,7 +724,7 @@ export function ownerWords(text: string, max = OWNER_WORDS_CHARS): string {
   const words = redactText(text)
     // Control and direction characters could hide or reorder what follows; line breaks could start a line of the app's own.
     .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ")
-    .replace(/["\u201c\u201d\u201e\u00ab\u00bb]/g, "'")
+    .replace(QUOTE_MARKS, "")
     .replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b/g, "[a version number, see Details]")
     .replace(/(?:\b(?:app|components|docs|lib|scripts|screens|tests|\.github)\/[\w./-]*|(?:[\w.-]+\/)+[\w-]*\.\w+)/g, "[a file name, see Details]")
     .replace(/\b[\w-]+\.(?:[cm]?[jt]sx?|json|md|ya?ml|sh|py|lock|env)\b/g, "[a file name, see Details]")
@@ -671,10 +735,35 @@ export function ownerWords(text: string, max = OWNER_WORDS_CHARS): string {
 /** The first sentence of an owner's words. */
 const firstSentence = (text: string) => /^.*?[.!?](?=\s|$)/.exec(text)?.[0] ?? text;
 
-const quoted = (text: string) => `\u201c${text}\u201d`;
+/**
+ * Every kind of quotation mark, removed from an owner's words so that none of them can seem to end the quotation:
+ * opening and closing punctuation of any script, straight and full-width marks, and the CJK and ornamental ones.
+ */
+const QUOTE_MARKS = /[\p{Pi}\p{Pf}"'`\u00b4\u02bb-\u02bd\u2018-\u201f\u2032-\u2037\u2039\u203a\u275b-\u2760\u276e\u276f\u2e42\u300c-\u300f\u301d-\u301f\ufe41-\ufe44\uff02\uff07\uff62\uff63]/gu;
+
+/** An owner's words on a line of their own, after a fixed mark, so that nothing after them is on their line. */
+const quoted = (text: string) => `\n> ${text}`;
 
 /**
- * What the owners said about the very commits of a group, in plain words, for a person who does not program (decision
+ * What the owners said about exactly each piece of work of a group, as stored when its merge was held or made: about the
+ * commit combined and the merge's result, and nothing else (decision 0066). Undefined where nothing is stored for exactly that.
+ */
+function ownersOfPart(projectId: string, git: Git, part: Part): Array<{ sessionId?: string; step?: string; owners?: MergeOwners }> {
+  const sessions = listSessionsForProject(projectId);
+  if (part.held) {
+    const owners = sessions.find(({ id }) => id === part.held!.sessionId)?.integrationState?.mustAskHeld?.owners;
+    return [{ sessionId: part.held.sessionId, owners: part.held.commit && owners?.commit === part.held.commit && owners.tree === part.held.tree ? owners : undefined }];
+  }
+  return part.culprits.map((step) => {
+    const session = sessions.find(({ integrationState }) => integrationState?.mergedCommit === step);
+    const owners = session?.integrationState?.mergeOwners;
+    const merge = owners && mergeOf(git, step);
+    return { sessionId: session?.id, step, owners: merge && merge.commit === owners!.commit && merge.tree === owners!.tree ? owners : undefined };
+  });
+}
+
+/**
+ * What the owners said about exactly the work of a group, in plain words, for a person who does not program (decision
  * 0066): one owner's description of the change (Security's, else that of an owner who looked at its file), quoted; who
  * did not agree and why, in one sentence, or that all agreed, or that none looked at this version; and the
  * recommendation that follows from exactly that. The owners' words are quoted only: what they say changes neither the
@@ -682,37 +771,44 @@ const quoted = (text: string) => `\u201c${text}\u201d`;
  */
 function ownersSay(projectId: string, git: Git, part: Part): { described: string; think: string; recommended: string; allApproved: boolean } {
   const paths = new Set(part.effects.flatMap(({ path }) => (path ? [path] : [])));
-  const sessions = listSessionsForProject(projectId);
-  // Each piece of work with the review of exactly what was combined, if there is one.
-  const pieces = part.held
-    ? [sessions.find(({ id }) => id === part.held!.sessionId)].map((session) => ({ session, reviewed: Boolean(session?.reviewRecord && !session.reviewRecord.recheck) }))
-    : part.culprits.map((step) => {
-        const session = sessions.find(({ integrationState }) => integrationState?.mergedCommit === step);
-        const record = session?.reviewRecord;
-        return { session, reviewed: Boolean(record && !record.recheck && objectId(git, `${step}^2`) === record.commit) };
-      });
-  const views = pieces.flatMap(({ session, reviewed }) => (reviewed ? (session?.reviewRecord?.ownerViews ?? []) : []));
+  const pieces = ownersOfPart(projectId, git, part);
+  const views = pieces.flatMap(({ owners }) => owners?.views ?? []);
   const looked = views.filter(({ otherCommit, decision, summary }) => !otherCommit && decision !== "unavailable" && summary);
   const describer = looked.find(({ security }) => security) ?? looked.find(({ files }) => files?.some((file) => paths.has(file)));
-  const described = describer ? `In the words of ${ownerWords(describer.ownerName, 60)}: ${quoted(ownerWords(describer.summary))}` : "No owner has described this change yet.";
+  const described = describer ? `in the words of ${ownerWords(describer.ownerName, 60)}, not checked by the app:${quoted(ownerWords(describer.summary))}` : "No owner has described this change yet.";
   const no = (think: string, why: string) => ({ described, think, recommended: `Undo it. ${why}, and an agent can do it again in a way the owners agree to.`, allApproved: false });
-  if (!pieces.length || pieces.some(({ session, reviewed }) => !session?.reviewRecord || !reviewed)) {
+  if (!pieces.length || pieces.some(({ owners }) => !owners?.ran || !owners.views.length)) {
     return { described, think: "No owner has looked at this version.", recommended: "Undo it. No owner has looked at this version; an agent can do it again so that they do.", allApproved: false };
   }
   const refused = views.find(({ otherCommit, decision }) => !otherCommit && (decision === "request_changes" || decision === "escalate"));
   if (refused) {
     const name = ownerWords(refused.ownerName, 60);
-    return no(`${name} did not agree: ${quoted(firstSentence(ownerWords(refused.reason ?? refused.summary)))}`, `${name} did not agree`);
+    return no(`${name} did not agree. Its reason, in its own words:${quoted(firstSentence(ownerWords(refused.reason ?? refused.summary)))}`, `${name} did not agree`);
   }
   const missing = views.find(({ otherCommit, decision }) => otherCommit || decision === "unavailable");
   if (missing) return no(`${ownerWords(missing.ownerName, 60)} has not looked at this version.`, "Not every owner has looked at it");
   const partly = views.find(({ notAllShown }) => notAllShown);
   if (partly) return no(`${ownerWords(partly.ownerName, 60)} approved, but was not shown all of it.`, "Not every owner saw all of it");
-  // Records of older code name the owners that approved, without their words.
-  const records = pieces.map(({ session }) => session!.reviewRecord!);
-  if (records.some(({ ownersApproved, ownerIds }) => !ownersApproved || !ownerIds.length)) return no("The app kept no record of what each owner said about this version.", "The app cannot show that every owner agreed");
-  if (!part.held && pieces.some(({ session }) => session!.integrationState?.personMustAccept)) return no("The owners agreed with the finished work, but an owner stopped it once when it was combined.", "It was stopped once when it was combined");
-  return { described, think: "All owners agreed.", recommended: `Allow it, if the change described above is what you want.${part.held ? " The owners look at the combined result again after your yes." : ""}`, allApproved: true };
+  if (pieces.some(({ owners }) => !owners!.approved)) return no("Not every owner approved this version.", "Not every owner approved it");
+  return { described, think: "All owners agreed.", recommended: `Allow it, if the change described above is what you want.${part.held ? " If the work or its result changes before it is added, the owners look again and you are asked again." : ""}`, allApproved: true };
+}
+
+/**
+ * One sentence when a person already allowed publishing the finished work at exactly the commit a merge of the group
+ * combined: that yes was for publishing it, and what is new is that it would go live.
+ */
+function publishedBefore(projectId: string, git: Git, part: Part): string {
+  if (part.held) return "";
+  const sessions = listSessionsForProject(projectId);
+  const yeses = part.culprits.flatMap((step) => {
+    const session = sessions.find(({ integrationState }) => integrationState?.mergedCommit === step);
+    const merge = session && mergeOf(git, step);
+    const yes = merge && publishedYes(projectId, session!.id, merge.commit);
+    return yes ? [yes] : [];
+  });
+  if (!yeses.length) return "";
+  const more = part.effects.some(({ fingerprint }) => !yeses.some(({ fingerprints }) => fingerprints.has(fingerprint)));
+  return `You already allowed publishing this work on ${yeses.map(({ day }) => day).sort().at(-1)}; what is new now is that it would go live${more ? ", and it does more than you allowed then" : ""}.`;
 }
 
 /** The same group for whoever reads code: files, merges, sessions, and what an undo would touch. */
@@ -722,49 +818,35 @@ function detailsOfPart(projectId: string, git: Git, part: Part, number: number):
     const id = sessionsOf(projectId, [step])[0];
     return id ? `${id} (merge ${step.slice(0, 12)})` : `commit ${step.slice(0, 12)}`;
   });
+  const pieces = ownersOfPart(projectId, git, part);
   return [
     `${number}. ${part.effects.map(({ key }) => redactText(key)).join(", ")}`,
     files.length ? `Files: ${files.join(", ")}.` : "",
     ...[...new Set(part.effects.flatMap(({ detail }) => (detail ? [redactText(detail)] : [])))].map((detail) => `Exactly: ${detail}.`),
-    part.held ? `Not combined yet: ${part.held.sessionId}.` : brought.length ? `Brought into ${INTEGRATION_BRANCH} by ${brought.join(", ")}.` : "",
-    part.held ? "" : ownersOn(projectId, git, part.culprits),
-    ...ownersWordsInFull(projectId, part),
+    part.held ? `Not combined yet: ${part.held.sessionId}, commit ${part.held.commit?.slice(0, 12) ?? "not recorded"}, result ${part.held.tree.slice(0, 12)}.` : brought.length ? `Brought into ${INTEGRATION_BRANCH} by ${brought.join(", ")}.` : "",
+    ownersOn(part, pieces),
+    ...pieces.flatMap(({ sessionId, owners }) => (owners?.views ?? []).map(({ ownerName, decision, summary, reason, files: looked }) => `${oneLine(ownerName)} on ${sessionId ?? "an unrecorded merge"} (${decision}${looked?.length ? `, looked at ${looked.map(oneLine).join(", ")}` : ""}):${quoted(oneLine(summary))}${reason ? `\nWhy:${quoted(oneLine(reason))}` : ""}`)),
     part.later.length ? `Later work changed the same files: ${part.later.join(", ")}. An undo keeps that work: when git cannot take out only this change, an agent gets the job.` : ""
   ].filter(Boolean).join("\n");
 }
 
-/** Everything each owner said about the group's work, with its files and commits, for the details. */
-function ownersWordsInFull(projectId: string, part: Part): string[] {
-  const ids = part.held ? [part.held.sessionId] : sessionsOf(projectId, part.culprits);
-  return listSessionsForProject(projectId)
-    .filter(({ id }) => ids.includes(id))
-    .flatMap(({ id, reviewRecord }) => (reviewRecord?.ownerViews ?? []).map(({ ownerName, decision, summary, reason, files }) => `${oneLine(ownerName)} on ${id} (${decision}${files?.length ? `, looked at ${files.map(oneLine).join(", ")}` : ""}): ${quoted(oneLine(summary))}${reason ? ` Why: ${quoted(oneLine(reason))}` : ""}`));
-}
-
 /** An owner's words in the details: whole up to where they were cut when kept, but on one line and redacted. */
 function oneLine(text: string): string {
-  return redactText(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").replace(/["\u201c\u201d\u201e\u00ab\u00bb]/g, "'").trim();
+  return redactText(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").replace(QUOTE_MARKS, "").trim();
 }
 
 /**
  * What the owners' reviews were of, for whoever reads code: one case per piece of work. The plain words and the
  * recommendation are `ownersSay`'s.
  */
-function ownersOn(projectId: string, git: Git, culprits: readonly string[]): string {
-  const sessions = listSessionsForProject(projectId);
-  if (!culprits.length) return "Owners: no merge the app recorded brought this in.";
-  return culprits
-    .map((step) => {
-      const session = sessions.find(({ integrationState }) => integrationState?.mergedCommit === step);
-      if (!session) return `Owners: the app has no record of the merge ${step.slice(0, 12)}, so no review of it.`;
-      const record = session.reviewRecord;
-      if (!record) return `Owners: no review is recorded for ${session.id}.`;
-      const merged = objectId(git, `${step}^2`);
-      if (record.recheck) return `Owners: ${session.id} is being reviewed again (reviewed ${record.commit.slice(0, 12)}).`;
-      if (merged !== record.commit) return `Owners: what they reviewed is not what was merged for ${session.id} (reviewed ${record.commit.slice(0, 12)}, merged ${merged ? merged.slice(0, 12) : "an unread commit"}).`;
-      if (!record.ownersApproved || !record.ownerIds.length) return `Owners: not every owner approved ${session.id}.`;
-      if (session.integrationState?.personMustAccept) return `Owners: all of ${record.ownerIds.join(", ")} approved ${session.id}, but it was held for a person when it was combined.`;
-      return `Owners: all of ${record.ownerIds.join(", ")} approved ${session.id} at the merged commit.`;
+function ownersOn(part: Part, pieces: ReturnType<typeof ownersOfPart>): string {
+  if (!pieces.length) return "Owners: no merge the app recorded brought this in.";
+  return pieces
+    .map(({ sessionId, step, owners }) => {
+      const what = part.held ? sessionId : sessionId ? `${sessionId} (merge ${step!.slice(0, 12)})` : `the merge ${step!.slice(0, 12)}, of which the app has no record`;
+      if (!owners) return `Owners: no review of exactly the commit and result of ${what} is recorded.`;
+      if (!owners.ran) return `Owners: none could review ${what}${owners.since ? ` since ${owners.since.slice(0, 10)}` : ""}.`;
+      return `Owners: ${owners.approved ? "all approved" : "not all approved"} ${what} at commit ${owners.commit.slice(0, 12)}, result ${owners.tree.slice(0, 12)}: ${owners.views.map(({ ownerName, decision }) => `${oneLine(ownerName)} ${decision}`).join(", ") || "none was asked"}.`;
     })
     .join("\n");
 }
@@ -800,6 +882,8 @@ interface RevertRequest {
   what: string[];
   /** Of the effects it undoes. */
   fingerprints?: string[];
+  /** The commit its question judged from: what came before was allowed and is kept. Absent in requests of older code (then main). */
+  from?: string;
   tries: number;
   /** Tasks the app gave an agent to take it out, when it could not do so itself without taking out later work. */
   agentTasks?: string[];
@@ -832,8 +916,9 @@ function agentAtWork(request: RevertRequest, now: number): boolean {
 
 /**
  * Whether what an undo was for is no longer in what waits before main, as when an agent's work took it out: no effect it
- * was for is found from main to the tip, nor any other of the same check and place (the same thing done another way),
- * and every protected file it was for is exactly as on main, which is what the rejected change replaced: another version,
+ * was for is found from where its question judged from (main, or a commit the door let go there) to the tip, nor any
+ * other of the same check and place (the same thing done another way), and every protected file it was for is exactly as
+ * there, which is what the rejected change replaced: another version,
  * even one a person allowed once, is not the undo. Not for a change the app could not read, which names no effect that
  * could go away; undefined when that cannot be told.
  */
@@ -843,14 +928,17 @@ async function undoneAlready(projectId: string, git: Git, request: RevertRequest
   if (!fingerprints.length || !effects || effects.some(({ key, fingerprint }) => key.startsWith("unread:") && fingerprints.includes(fingerprint))) return undefined;
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   if (!tip) return undefined;
-  const open = tip === main ? [] : await openEffects(projectId, git, main, tip);
+  // From where its question judged: what came before was allowed.
+  const onLine = (from: string) => (from === main || git.text(["merge-base", "--is-ancestor", main, from]) !== undefined) && git.text(["merge-base", "--is-ancestor", from, tip]) !== undefined;
+  const base = request.from && onLine(request.from) ? request.from : main;
+  const open = tip === base ? [] : await openEffects(projectId, git, base, tip);
   if (!open) return undefined;
   const mine = effects.filter(({ fingerprint }) => fingerprints.includes(fingerprint));
   const keys = new Set(mine.map(({ key }) => key));
   if (open.some(({ fingerprint, key }) => fingerprints.includes(fingerprint) || keys.has(key))) return false;
   const files = [...new Set(mine.flatMap((effect) => (isProtectedEffect(effect) && effect.path ? [effect.path] : [])))];
   if (!files.length) return true;
-  const differs = git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", main, tip, "--", ...files]);
+  const differs = git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", base, tip, "--", ...files]);
   return differs === undefined ? undefined : !differs.split("\0").some(Boolean);
 }
 
@@ -897,7 +985,7 @@ export async function answerMainDoor(
     if (!culprits.length && !files.length) continue;
     if (requests.some((request) => request.decisionId === item.id && (request.group ?? 0) === index)) continue;
     const mine = new Set(fingerprints);
-    requests.push({ decisionId: item.id, group: index, files, culprits, fingerprints, what: effects.filter(({ fingerprint }) => mine.has(fingerprint)).map(({ what }) => what), tries: 0 });
+    requests.push({ decisionId: item.id, group: index, files, culprits, fingerprints, ...(action.from ? { from: action.from } : {}), what: effects.filter(({ fingerprint }) => mine.has(fingerprint)).map(({ what }) => what), tries: 0 });
   }
   writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
   schedule(item.projectId);
@@ -1053,9 +1141,12 @@ function unseenVersions(git: Git, before: string, tree: string, line: readonly s
 function revertOne(projectId: string, git: Git, request: RevertRequest, main: string, guarded: (path: string) => boolean): { ok: true; commit?: string } | { ok: false; reason: string; toAgent?: true } {
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   if (!tip) return { ok: false, reason: "The integration branch could not be read." };
-  const steps = tip === main ? [] : firstParentSteps(git, main, tip);
-  const files = steps && filesOfSteps(git, steps);
-  if (!steps || !files) return { ok: false, reason: `The steps of ${INTEGRATION_BRANCH} since main could not be read.` };
+  const line = tip === main ? [] : firstParentSteps(git, main, tip);
+  const files = line && filesOfSteps(git, line);
+  if (!line || !files) return { ok: false, reason: `The steps of ${INTEGRATION_BRANCH} since main could not be read.` };
+  // What came before the commit its question judged from was allowed: it stays, and the files go back to that commit.
+  const base = request.from && line.includes(request.from) ? request.from : main;
+  const steps = line.slice(line.indexOf(base) + 1);
   const culprits = request.culprits.filter((step) => steps.includes(step));
   const closure = revertSet(steps, files, { files: request.files, culprits });
   if (!closure.steps.length) {
@@ -1069,11 +1160,11 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   // Later work is never taken out with it (decision 0066): an agent takes out only this change instead.
   const later = (list: readonly string[]) => list.some((step) => !culprits.includes(step));
   if (later(direct)) return { ok: false, toAgent: true, reason: "Later work changed the same files." };
-  const line = [main, ...steps];
-  const inPlace = revertedInPlace(projectId, git, tip, direct, main, request.files);
+  const seen = [main, ...line];
+  const inPlace = revertedInPlace(projectId, git, tip, direct, base, request.files);
   // A protected file that takes effect at the merge only ever goes back to a version that was there: otherwise the whole
   // files are put back instead, or an agent does it.
-  const narrow = inPlace && unseenVersions(git, before, inPlace, line, guarded)?.length === 0 ? inPlace : undefined;
+  const narrow = inPlace && unseenVersions(git, before, inPlace, seen, guarded)?.length === 0 ? inPlace : undefined;
   if (!narrow && later(closure.steps)) return { ok: false, toAgent: true, reason: "Git could not take it out alone, and putting the files back would take out later work too." };
   let undo: { steps: string[] };
   let tree: string | undefined;
@@ -1102,7 +1193,7 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   if (tree === before) return { ok: true };
   // Every file the undo changes, not only the rejected ones: nothing is written that would put a protected file that
   // takes effect at the merge at a version nobody allowed.
-  const unseen = unseenVersions(git, before, tree, line, guarded);
+  const unseen = unseenVersions(git, before, tree, seen, guarded);
   if (!unseen) return { ok: false, reason: "The files the undo would change could not be read." };
   if (unseen.length) return { ok: false, toAgent: true, reason: `The undo would put ${unseen.map((file) => redactText(file)).join(", ")} at a version that was never there.` };
   const sessions = sessionsOf(projectId, undo.steps);
@@ -1116,9 +1207,9 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   ].join("\n");
   const commit = git.text([...IDENTITY, "commit-tree", "--no-gpg-sign", tree, "-p", tip, "-m", message])?.trim();
   if (!commit || !OBJECT_ID.test(commit)) return { ok: false, reason: "The undo commit could not be written." };
-  // Checked before the branch moves: the effects' files are as on main again.
-  const still = request.files.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", main, commit, "--", ...request.files]) : "";
-  if (still === undefined || still.split("\0").some(Boolean)) return { ok: false, reason: "The undo would not have put the files back as they are on main." };
+  // Checked before the branch moves: the effects' files are as they were where the question judged from again.
+  const still = request.files.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", base, commit, "--", ...request.files]) : "";
+  if (still === undefined || still.split("\0").some(Boolean)) return { ok: false, reason: "The undo would not have put the files back as they were before." };
   if (git.text(["update-ref", "--no-deref", `refs/heads/${INTEGRATION_BRANCH}`, commit, tip]) === undefined) return { ok: false, reason: `${INTEGRATION_BRANCH} moved while the undo was made.` };
   writeMetadataValue(`integration_head:${projectId}`, commit);
   recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: `Undid work the owner rejected on ${INTEGRATION_BRANCH}`, outcome: `Reverted ${undo.steps.length} merge${undo.steps.length === 1 ? "" : "s"}${sessions.length ? ` (${sessions.join(", ")})` : ""} in ${commit.slice(0, 12)}.`, refs: { commit, decisionId: request.decisionId, undone: undo.steps.join(",") } });
@@ -1152,9 +1243,9 @@ function parseEntries(listed: string): Entry[] {
 /**
  * The tree of `tip` with each of `steps` reverted as git does it, newest first, by a three-way merge of its change taken
  * back; undefined when one clashes with later work, git failed, the checkout has settings that change how files combine,
- * or the rejected files would not be as on `main` afterwards. Then the whole files are put back instead.
+ * or the rejected files would not be as at `base` (where the question judged from) afterwards. Then the whole files are put back instead.
  */
-function revertedInPlace(projectId: string, git: Git, tip: string, steps: readonly string[], main: string, rejected: readonly string[]): string | undefined {
+function revertedInPlace(projectId: string, git: Git, tip: string, steps: readonly string[], base: string, rejected: readonly string[]): string | undefined {
   if (!steps.length) return undefined;
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
   const overrides = findMergeOverrides({ projectId, cwd });
@@ -1168,7 +1259,7 @@ function revertedInPlace(projectId: string, git: Git, tip: string, steps: readon
     at = git.text([...IDENTITY, "commit-tree", "--no-gpg-sign", tree, "-p", at, "-m", "undo step"])?.trim() ?? "";
     if (!OBJECT_ID.test(at)) return undefined;
   }
-  const still = rejected.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", main, at, "--", ...rejected]) : "";
+  const still = rejected.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", base, at, "--", ...rejected]) : "";
   return still === "" ? tree : undefined;
 }
 

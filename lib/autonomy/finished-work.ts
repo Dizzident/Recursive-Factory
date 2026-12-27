@@ -1253,10 +1253,7 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   const approvedBy = isReviewable(inspection) ? decisions.filter((decision) => decision.decision === "approve" && !decision.unseen?.length && decision.judgedCommit === inspection.commit).map((decision) => decision.ownerId) : [];
   // Reviews made in an earlier way were run again before this (`evaluateDeliveryTurn`, lib/workflows/delivery.ts).
   const ownerViews = decisions.map((decision) => ownerViewOf(decision, judged!.commit));
-  // The same commit judged again keeps the time its record was first made: a yes given on it still stands (spent.ts).
-  const before = getSessionById(sessionId)?.reviewRecord;
-  const madeAt = before?.commit === judged.commit && before.madeAt ? before.madeAt : new Date().toISOString();
-  return { ...judged, method: REVIEW_METHOD, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), ...(ownerViews.length ? { ownerViews } : {}), personAccepted: false, madeAt };
+  return { ...judged, method: REVIEW_METHOD, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), ...(ownerViews.length ? { ownerViews } : {}), personAccepted: false };
 }
 
 /** How long an owner's words may be where they are kept for the day's question. */

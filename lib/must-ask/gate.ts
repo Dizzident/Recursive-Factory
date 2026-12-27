@@ -1,8 +1,9 @@
 /**
  * Finds what combined work does on the must-ask list. An effect stays open until a person said yes to exactly that effect
- * in this project (`allowedFingerprints`): an account of the operator, an owner or a delegate does not count, nor does an
- * answer to an earlier version of it, or anything a plan, a report or a change-log line says. What takes effect at the
- * merge into rf/integration stops the merge (`takesEffectAtMerge`); the rest stops `main` and deploys (main-door.ts).
+ * of exactly this work in this project (`mergeYeses`, spent.ts): an account of the operator, an owner or a delegate does
+ * not count, nor does an answer about another commit or merge result, or anything a plan, a report or a change-log line
+ * says. What takes effect at the merge into rf/integration stops the merge (`takesEffectAtMerge`); the rest stops `main`
+ * and deploys (main-door.ts).
  */
 import { createHash } from "node:crypto";
 
@@ -15,13 +16,10 @@ import type { ActorKind, AttentionItem, IntegrationState, Session } from "@/lib/
 import { allowedBy, MUST_ASK_YES } from "./answers";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
-import { PLACES } from "./places";
 import { loadProtectedList, protectedEffects } from "./protected";
 import { readChangedFiles } from "./read";
-import { endUnwaiting, personYeses, settledSource, settledYeses, spentYeses } from "./spent";
-import type { YesUse } from "./spent";
+import { mergeYeses } from "./spent";
 import type { ReadGit } from "./read";
-import { NO_EFFECT_ENTRY, NO_EFFECT_SETTLES } from "./settle";
 
 import { MAIN_DOOR_LATER } from "./when";
 export { takesEffectAtMerge, takesEffectWhenPushed } from "./when";
@@ -35,8 +33,11 @@ export function ownSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
   return Object.entries(env).flatMap(([name, value]) => (value && value.length >= 12 && /SECRET|PASSWORD|_KEY$|TOKEN/.test(name) ? [value.trim()] : []));
 }
 
-/** What this change would do that needs the owner and has no person's yes yet. A change that cannot be read is such a thing itself. */
-export async function openMustAsk(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string } | undefined, options: { /** Only a person's yes takes an effect away, not the owners' settlement. */ personOnly?: boolean } = {}): Promise<MustAskEffect[]> {
+/**
+ * What this change would do that needs the owner and has no yes for exactly it. A change that cannot be read is such a
+ * thing itself. `tree` and `commit`: a merge, of `commit` with this result; without them, the session's work at `to`.
+ */
+export async function openMustAsk(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string; commit?: string } | undefined, options: { /** Only a person's yes takes an effect away, not the owners' settlement. */ personOnly?: boolean } = {}): Promise<MustAskEffect[]> {
   let effects: MustAskEffect[] | undefined;
   try {
     const files = change && (await readChangedFiles(git, change.from, change.to));
@@ -54,55 +55,11 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
       fingerprint: createHash("sha256").update(JSON.stringify(["unread", session.id, change ? [change.from, change.tree ?? change.to] : (getSessionById(session.id)?.agentTurn?.endedAt ?? null)])).digest("hex").slice(0, 32)
     }
   ];
-  const answered = options.personOnly ? allowedFingerprints(session.projectId, "merge") : answeredFingerprints(session.projectId, "merge");
+  const at = change?.tree === undefined ? { commit: change?.to ?? "" } : { commit: change.commit ?? "", tree: change.tree };
+  const answered = mergeYeses(session.projectId, { sessionId: session.id, ...at }, options.personOnly);
   const open = effects.filter(({ fingerprint }) => !answered.has(fingerprint));
   logger.info("change checked against the must-ask list", { projectId: session.projectId, sessionId: session.id, effects: effects.map(({ key }) => key), open: open.length });
   return open;
-}
-
-/**
- * Every effect a person said yes to in this project, by fingerprint, that can be shown to wait still (spent.ts): the work
- * it was given for is still what it was given on, and its change has not reached main. A fingerprint is of the check, the
- * file, the place and what it was and becomes (`mustAskEffects`). A yes found to wait no more is stored as ended here.
- * `use`: which check asks (`spentYeses`).
- */
-export function allowedFingerprints(projectId: string, use: YesUse = "door"): Set<string> {
-  const waiting = endUnwaiting(projectId, personYeses(projectId));
-  const spent = spentYeses(projectId, use);
-  return new Set(waiting.flatMap(({ source, fingerprint }) => (spent.has(`${source}:${fingerprint}`) ? [] : [fingerprint])));
-}
-
-/** How many audit entries are read for the changes the owners settled; older ones are not found, so their effects ask again. */
-const AUDIT_DEPTH = 5000;
-
-/**
- * Every effect a person said yes to, and every one the owners settled (settle.ts, recorded with the fingerprints of what
- * they settled, lib/autonomy/skipped-questions.ts), in this project. The owners settle an effect only when they did so
- * twice for one session: on the finished work and again on its exact merge (decision 0057).
- */
-/** The places the owners may settle today, as `path#name`. */
-const SETTLE_PLACES = new Set(PLACES.filter(({ settle }) => settle).map(({ path, name }) => `${path}#${name}`));
-
-export function answeredFingerprints(projectId: string, use: YesUse = "door"): Set<string> {
-  const known = allowedFingerprints(projectId, use);
-  // Evaluated each time, not stored: the finished-work stage is settled while the session is not completed yet.
-  const settled = settledYeses(projectId, AUDIT_DEPTH);
-  const spent = spentYeses(projectId, use);
-  const stages = new Map<string, Set<string>>();
-  for (const { sessionId, fingerprint, where, verdicts, places, waits } of settled) {
-    if (where !== "Finished work" && where !== "Merge") continue;
-    // Only what meets today's rules: every owner said "stricter" (or "changes no decision" while that counts), and only at
-    // places the owners may settle today. A record of older code says neither, and then the matter is open again.
-    if (!(verdicts === "stricter" || (verdicts === "mixed" && NO_EFFECT_SETTLES))) continue;
-    if (!places || !places.split(",").every((place) => SETTLE_PLACES.has(place) || (NO_EFFECT_SETTLES && place.startsWith(NO_EFFECT_ENTRY)))) continue;
-    // Only while the session's work is still what was settled, and not after its change reached main.
-    if (!waits || spent.has(`${settledSource(sessionId)}:${fingerprint}`)) continue;
-    const seen = stages.get(`${sessionId}\0${fingerprint}`) ?? new Set<string>();
-    seen.add(where);
-    stages.set(`${sessionId}\0${fingerprint}`, seen);
-    if (seen.size === 2) known.add(fingerprint);
-  }
-  return known;
 }
 
 /** What a session keeps about its merges that were held, whatever happens to it next. */

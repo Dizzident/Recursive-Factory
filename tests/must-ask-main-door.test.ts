@@ -20,16 +20,16 @@ import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createS
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/autonomy/finished-work";
 import { redactText } from "@/lib/playbooks/text";
-import { allowedFingerprints, answeredFingerprints, needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
+import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, hasRequestedReverts, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, hasRequestedReverts, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
-import type { AttentionItem, OwnerView } from "@/lib/types";
+import type { AttentionItem, MergeOwners, OwnerView } from "@/lib/types";
 import { buildAgentHostBundle } from "./agent-host-build";
 import { PROJECT } from "./autonomy-helpers";
 import { codeWordsIn } from "./plain-words";
 import { protectedFingerprint } from "@/lib/must-ask/protected";
-import { sessionWork } from "@/lib/must-ask/spent";
+import { mergeYeses } from "@/lib/must-ask/spent";
 import type { MainDoorAction } from "@/lib/must-ask/main-door";
 import { makeTempDir, removeTempDirs } from "./temp";
 import { admitOperator, commit, defaultBranch, freshProject, git, githubMainIsMainTip, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
@@ -62,14 +62,19 @@ function appMerge(files: Files, options: { asMerge?: boolean } = {}): { id: stri
   patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at } });
   return { id: session.id, commit: at, work };
 }
-/** A completed session whose owners' review recorded `commit` before any answer of a test (spent.ts binds a yes to it). */
-function finished(id: string, commit: string, madeAt = "2026-01-01T00:00:00.000Z"): void {
+/** A completed session whose owners' review recorded `commit`. */
+function finished(id: string, commit: string): void {
   if (getSessionById(id)!.status !== "completed") {
     setSessionPlan(id, "Steps:\n1. Do it");
     transitionSessionStatus(id, "completed");
   }
-  patchSession(id, { reviewRecord: { commit, from: "0".repeat(40), tree: "t", ownersApproved: true, ownerIds: ["pb-security"], personAccepted: false, madeAt } });
+  patchSession(id, { reviewRecord: { commit, from: "0".repeat(40), tree: "t", ownersApproved: true, ownerIds: ["pb-security"], personAccepted: false } });
 }
+/** What the owners said about exactly the merge of `commit` with the result `tree`: Security approved. */
+const approvedOwners = (commit: string, tree: string): MergeOwners => ({ commit, tree, ran: true, approved: true, views: [{ ownerName: "Security", decision: "approve", security: true, summary: "Fine." }] });
+const treeOf = (rev: string) => git(shared(), "rev-parse", `${rev}^{tree}`);
+/** The session's merge is being made again. */
+const merging = (id: string) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "merging" } });
 const door = (commit: string, at = main()) => mayGoToMain({ projectId: PROJECT, commit, main: at }, { mode: "real" });
 const mainDoorQuestions = (status: AttentionItem["status"] = "open") => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.status === status && item.decision?.action.type === "record_only" && item.decision.action.topic === "main_door");
 const ask = (now = DAY) => raiseMainDoorQuestions(now, { mode: "real" });
@@ -171,7 +176,13 @@ describe("which commit may go to main", () => {
     expect(direct).not.toBe(work.commit);
     const verdict = await door(work.commit);
     expect(verdict.allowed).toBe(false);
-    expect(verdict.reasons[0]).toMatch(/graft or shallow list|borrows objects/);
+    // A graft or shallow list is ignored, so the commit written straight onto rf/integration is still seen; borrowed
+    // objects stop the door. Either way the person is told once.
+    expect(verdict.reasons.join(" ")).toMatch(_name.includes("alternate") ? /borrows objects/ : /not a merge, revert or records commit the app recorded/);
+    await door(work.commit);
+    const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => /project's copy of the code/.test(title));
+    expect(told).toHaveLength(1);
+    expect(codeWordsIn(`${told[0].title}\n${told[0].detail}`)).toEqual([]);
   });
 
   describe("the commit the app writes for its records after a merge (decision 0060)", () => {
@@ -291,30 +302,44 @@ describe("which commit may go to main", () => {
     expect((await judge()).allowed).toBe(true);
   });
 
-  /** A place the owners may settle today, as their record names it (answeredFingerprints, gate.ts). */
+  /** A place the owners may settle today, as their record names it (`settled`, spent.ts). */
   const TODAY = "lib/autonomy/policy.ts#decideSessionAcceptance";
+  /** The owners settled `fingerprint` on the finished work at the session's commit and on its merge (`merge`: what the Merge entry names). */
+  const settledOn = (work: { id: string; commit: string; work: string }, fingerprint: string, merge: Record<string, string> = { tree: treeOf(work.commit), combined: work.work }, tag = "") => {
+    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${tag}${where}-${work.id}`, sessionId: work.id, where, commit: where === "Merge" ? work.commit : work.work, fingerprints: fingerprint, verdicts: "stricter", places: TODAY, ...(where === "Merge" ? merge : {}) } });
+  };
 
   it("the owners' settlement takes nothing away where only a person's yes counts (their settling of a loosening)", async () => {
-    const work = appMerge(cap(2000));
-    finished(work.id, work.commit);
+    const work = appMerge(cap(2000), { asMerge: true });
     const [effect] = (await door(work.commit)).open;
-    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: where, sessionId: work.id, where, commit: work.commit, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
+    settledOn(work, effect.fingerprint);
+    merging(work.id);
     const read = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: shared(), command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
-    const change = { from: main(), to: work.commit };
+    const change = { from: main(), to: work.commit, tree: treeOf(work.commit), commit: work.work };
     expect(await openMustAsk({ id: work.id, projectId: PROJECT }, read, change)).toEqual([]);
     expect((await openMustAsk({ id: work.id, projectId: PROJECT }, read, change, { personOnly: true })).map(({ fingerprint }) => fingerprint)).toEqual([effect.fingerprint]);
   });
 
-  it("the owners' settlement ends too once that session's merge is on main", async () => {
-    const work = appMerge(cap(2000));
-    finished(work.id, work.commit);
+  it("what the owners settled counts for exactly the merge whose commit and result they settled: a record without the result counts for nothing", async () => {
+    const work = appMerge(cap(2000), { asMerge: true });
     const [effect] = (await door(work.commit)).open;
-    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${where}-end`, sessionId: work.id, where, commit: work.commit, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
-    expect(answeredFingerprints(PROJECT).has(effect.fingerprint)).toBe(true);
-    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, work.commit);
-    await door(work.commit);
-    expect(answeredFingerprints(PROJECT).has(effect.fingerprint)).toBe(false);
-    expect(answeredFingerprints(PROJECT, "merge").has(effect.fingerprint)).toBe(false);
+    const tree = treeOf(work.commit);
+    // A Merge entry of older code names no result; others name another result or another commit.
+    for (const [merge, tag] of [[{}, "old-"], [{ tree: "e".repeat(40), combined: work.work }, "tree-"], [{ tree, combined: "e".repeat(40) }, "commit-"]] as const) {
+      settledOn(work, effect.fingerprint, merge, tag);
+      expect((await door(work.commit)).allowed, tag).toBe(false);
+    }
+    settledOn(work, effect.fingerprint);
+    expect((await door(work.commit)).allowed).toBe(true);
+    // At the merge itself: exactly that commit and result, until the merge is made.
+    merging(work.id);
+    const at = (commit: string, result: string) => mergeYeses(PROJECT, { sessionId: work.id, commit, tree: result }).has(effect.fingerprint);
+    expect(at(work.work, tree)).toBe(true);
+    expect(at("e".repeat(40), tree)).toBe(false);
+    expect(at(work.work, "f".repeat(40))).toBe(false);
+    expect(mergeYeses(PROJECT, { sessionId: work.id, commit: work.work }).has(effect.fingerprint)).toBe(false);
+    patchSession(work.id, { integrationState: { ...getSessionById(work.id)!.integrationState!, status: "merged" } });
+    expect(at(work.work, tree)).toBe(false);
   });
 
   it("a change spread over several merges: a yes to one step does not cover the sum", async () => {
@@ -331,14 +356,18 @@ describe("which commit may go to main", () => {
     expect((await door(again.commit)).open[0].what).toMatch(/from \$?50 to \$?2000/);
   });
 
-  it("a yes counts until that effect changes: other lines of the file do not ask again", async () => {
-    appMerge({ [CAPS]: "export const DAILY_CAP_USD = 50;\n" });
+  // Changed with decision 0066's one rule (a yes is for exactly the merges it was given for): later work on the same file
+  // asked nothing before, as long as the effect stayed the same; now it is asked about, and main still goes as far as the yes covers.
+  it("a yes is for the merges it named: later work on the same file asks again, even keeping the effect, and main still goes to the allowed one", async () => {
+    const allowed = appMerge({ [CAPS]: "export const DAILY_CAP_USD = 50;\n" });
     await ask();
     expect((await answerDecision({ itemId: mainDoorQuestions()[0].id, user: PERSON, optionId: "allow" })).ok).toBe(true);
     const later = appMerge({ [CAPS]: "export const DAILY_CAP_USD = 50;\n// A note about the cap.\n" });
-    expect(await door(later.commit)).toMatchObject({ allowed: true });
+    expect(await door(later.commit)).toMatchObject({ allowed: false });
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(allowed.commit);
   });
 
+  // Still so with decision 0066's one rule, which asks for the later merge in any case: the yes did not name it.
   it("a check that names no place counts a yes for the file as it was: the same call put elsewhere in it asks again", async () => {
     const SIGN = "lib/routes.ts";
     appMerge({ [SIGN]: "export function a(user: string) {\n  return signSessionPayload(user);\n}\nexport function publicRoute() {\n  return 1;\n}\n" });
@@ -353,18 +382,18 @@ describe("which commit may go to main", () => {
   });
 
   it("a change the owners settled counts as settled, by its record, when they settled it on the work and again on its merge", async () => {
-    const work = appMerge(cap(2000));
-    const other = appMerge({ "lib/other.ts": "export const other = 1;\n" });
-    for (const one of [work, other]) finished(one.id, one.commit);
+    const work = appMerge(cap(2000), { asMerge: true });
+    const other = appMerge({ "lib/other.ts": "export const other = 1;\n" }, { asMerge: true });
     const [effect] = (await door(work.commit)).open;
-    const settled = (sessionId: string, where: string, commit = work.commit) => recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${sessionId}${where}`, sessionId, where, commit, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
+    const settled = (sessionId: string, where: string, extra: Record<string, string> = {}) => recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${sessionId}${where}`, sessionId, where, commit: where === "Merge" ? work.commit : work.work, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY, ...extra } });
+    const merge = { tree: treeOf(work.commit), combined: work.work };
     // Once, or once each in two sessions, or with no stage named, is not enough.
     settled(work.id, "Finished work");
-    settled(other.id, "Merge");
-    settled(work.id, "Plan");
+    settled(other.id, "Merge", merge);
+    settled(work.id, "Plan", merge);
     recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: "old", sessionId: work.id, fingerprints: effect.fingerprint } });
     expect((await door(work.commit)).allowed).toBe(false);
-    settled(work.id, "Merge");
+    settled(work.id, "Merge", merge);
     expect((await door(work.commit)).allowed).toBe(true);
   });
 });
@@ -551,33 +580,35 @@ describe("one question a day for everything that waits", () => {
     expect(allowedBy({ action: { type: "accept_work", sessionId: "s" } as never, mustAsk: effects }, "undo-0")).toEqual([]);
   });
 
-  it("suggests an answer only when every owner asked approved the work an effect came with", async () => {
+  it("suggests an answer only when every owner approved exactly the merge an effect came with, its commit and result", async () => {
     const { money, question } = await two();
     expect(question.detail).toMatch(/What the owners think: No owner has looked at this version\./);
-    // Approved, but of another commit than the one merged, or of the merge itself: no suggestion, and it says which.
-    for (const [reviewed, day] of [[money.commit, "2026-12-27T12:00:00.000Z"], ["e".repeat(40), "2026-12-27T15:00:00.000Z"]] as const) {
-      patchSession(money.id, { reviewRecord: { commit: reviewed, from: main(), tree: "t", ownersApproved: true, ownerIds: ["pb-security", "pb-arch"], personAccepted: false } as never });
+    const tree = treeOf(money.commit);
+    const owners = (patch: Partial<MergeOwners>) => patchSession(money.id, { integrationState: { ...getSessionById(money.id)!.integrationState!, mergeOwners: { ...approvedOwners(money.work, tree), ...patch } } });
+    // Approved, but of another commit, another result, or a review that could not run: no suggestion, and it says which.
+    for (const [patch, day] of [[{ commit: "e".repeat(40) }, "2026-12-27T12:00:00.000Z"], [{ tree: "e".repeat(40) }, "2026-12-27T15:00:00.000Z"], [{ ran: false, since: DAY.toISOString() }, "2026-12-27T18:00:00.000Z"]] as const) {
+      owners(patch);
       withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
       writeMetadataValue(mainDoorDayKey(PROJECT), "");
       await ask(new Date(day));
       const [first] = mainDoorQuestions().map(({ detail }) => detail.split(/\n2\. /)[0]);
-      expect(first, reviewed).toContain("What the owners think: No owner has looked at this version.");
-      expect(mainDoorQuestions()[0].decision!.details, reviewed).toContain(`Owners: what they reviewed is not what was merged for ${money.id} (reviewed ${reviewed.slice(0, 12)}, merged ${money.work.slice(0, 12)})`);
-      expect(first, reviewed).toMatch(/Recommended: Undo it\./);
+      expect(first, day).toContain("What the owners think: No owner has looked at this version.");
+      expect(first, day).toMatch(/Recommended: Undo it\./);
     }
-    patchSession(money.id, { reviewRecord: { commit: money.work, from: main(), tree: "t", ownersApproved: true, ownerIds: ["pb-security", "pb-arch"], personAccepted: false } as never });
+    expect(mainDoorQuestions()[0].decision!.details).toContain(`Owners: none could review ${money.id} (merge ${money.commit.slice(0, 12)}) since ${DAY.toISOString().slice(0, 10)}.`);
+    owners({});
     withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
     await ask(NEXT_DAY);
     const [again] = mainDoorQuestions();
     expect(again.detail).toMatch(/1\. [\s\S]*What the owners think: All owners agreed\.\nRecommended: Allow it, if the change described above is what you want\./);
     expect(again.detail).toMatch(/2\. [\s\S]*What the owners think: No owner has looked at this version\./);
-    // No owner named as asked, or a merge held for a person: no answer is suggested.
-    for (const [patch, day] of [[{ reviewRecord: { ...getSessionById(money.id)!.reviewRecord!, ownerIds: [] } }, "2026-12-29"], [{ reviewRecord: getSessionById(money.id)!.reviewRecord, integrationState: { ...getSessionById(money.id)!.integrationState!, personMustAccept: true } }, "2026-12-30"]] as const) {
-      patchSession(money.id, patch as never);
+    // Stored as not approved although every word approves, or with no owner's words: no answer is suggested.
+    for (const [patch, day, think] of [[{ approved: false }, "2026-12-29", "Not every owner approved this version."], [{ views: [] }, "2026-12-30", "No owner has looked at this version."]] as Array<[Partial<MergeOwners>, string, string]>) {
+      owners(patch);
       withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
       await ask(new Date(`${day}T09:00:00.000Z`));
       const [first] = mainDoorQuestions().map(({ detail }) => detail.split(/\n2\. /)[0]);
-      expect(first, day).toMatch(day === "2026-12-29" ? /What the owners think: The app kept no record of what each owner said about this version\./ : /What the owners think: The owners agreed with the finished work, but an owner stopped it once when it was combined\./);
+      expect(first, day).toContain(`What the owners think: ${think}`);
       expect(first, day).toMatch(/Recommended: Undo it\./);
     }
   });
@@ -597,12 +628,22 @@ describe("what the owners said, in the day's question", () => {
   const RULES = "docs/security/policy.md";
   const SECURITY = { ownerName: "Security", security: true as const };
   const ARCHITECT = { ownerName: "Architect" };
-  /** The owners' review of exactly what a merge brought in, with what each said. */
-  const reviewed = (merged: { id: string; work: string }, ownerViews: OwnerView[], approved = ownerViews.every(({ decision }) => decision === "approve")) =>
-    patchSession(merged.id, { reviewRecord: { commit: merged.work, from: main(), tree: "t", ownersApproved: approved, ownerIds: approved ? ["pb-security", "pb-arch"] : [], ownerViews, personAccepted: false } });
+  /** The owners' review of exactly the merge the app made, with what each said (`mergeOwners`, lib/integration.ts). */
+  const reviewed = (merged: { id: string; commit: string; work: string }, ownerViews: OwnerView[], approved = ownerViews.every(({ decision }) => decision === "approve")) =>
+    patchSession(merged.id, { integrationState: { ...getSessionById(merged.id)!.integrationState!, mergeOwners: { commit: merged.work, tree: treeOf(merged.commit), ran: true, approved, views: ownerViews } } });
   /** The groups of the day's question, each by the app's own sentence of what changes. */
   const groups = (question: AttentionItem) => Object.fromEntries(question.detail.split(/\n(?=(?:\d\. )?What changes: )/).filter((part) => /^(?:\d\. )?What changes: /.test(part)).map((part) => [/What changes: ([^\n]*)/.exec(part)![1], part.replace(/^\d\. /, "")]));
-  const line = (part: string, label: string) => part.split("\n").find((one) => one.startsWith(`${label}: `))?.slice(label.length + 2);
+  /** What follows a label, with the owner's words on the next line where there are some. */
+  const line = (part: string, label: string) => {
+    const lines = part.split("\n");
+    const at = lines.findIndex((one) => one.startsWith(`${label}: `));
+    if (at < 0) return undefined;
+    const own = lines[at].slice(label.length + 2);
+    return lines[at + 1]?.startsWith("> ") ? `${own}\n${lines[at + 1]}` : own;
+  };
+  const SAID = "in the words of Security, not checked by the app:\n> ";
+  /** Any quotation mark at all. */
+  const ANY_QUOTE = /[\p{Pi}\p{Pf}"'`\u2018-\u201f\u2039\u203a\u275b-\u2760\u300c-\u300f\u301d-\u301f\uff02\uff07]/u;
   async function three(refusal = "It lets anyone open any project without signing in.") {
     repository({ ...cap(20), [ACCESS]: "export const open = false;\n", [RULES]: "Rules.\n" });
     const money = appMerge(cap(2000), { asMerge: true });
@@ -629,12 +670,12 @@ describe("what the owners said, in the day's question", () => {
     const rules = Object.entries(parts).find(([what]) => /security rules/.test(what))![1];
     expect(Object.keys(parts)).toHaveLength(3);
     // Approved: Security's words, all agreed, allow.
-    expect(line(parts[MONEY], "What it does, as an owner describes it")).toBe("In the words of Security: \u201cRaises the daily spending limit from 20 to 2000 dollars, as the task asked.\u201d");
+    expect(line(parts[MONEY], "What it does, as an owner describes it")).toBe(`${SAID}Raises the daily spending limit from 20 to 2000 dollars, as the task asked.`);
     expect(line(parts[MONEY], "What the owners think")).toBe("All owners agreed.");
     expect(line(parts[MONEY], "Recommended")).toBe("Allow it, if the change described above is what you want.");
     // Refused: which owner and why, in one sentence; undo.
-    expect(line(access, "What it does, as an owner describes it")).toBe("In the words of Security: \u201cOpens every project to visitors.\u201d");
-    expect(line(access, "What the owners think")).toBe("Architect did not agree: \u201cIt lets anyone open any project without signing in.\u201d");
+    expect(line(access, "What it does, as an owner describes it")).toBe(`${SAID}Opens every project to visitors.`);
+    expect(line(access, "What the owners think")).toBe("Architect did not agree. Its reason, in its own words:\n> It lets anyone open any project without signing in.");
     expect(line(access, "Recommended")).toBe("Undo it. Architect did not agree, and an agent can do it again in a way the owners agree to.");
     // Not reviewed: said plainly, both times.
     expect(line(rules, "What it does, as an owner describes it")).toBe("No owner has described this change yet.");
@@ -645,15 +686,15 @@ describe("what the owners said, in the day's question", () => {
     // The app's own sentence about the kind of change comes first, above any owner's words.
     for (const part of Object.values(parts)) expect(part.indexOf("What changes: ")).toBeLessThan(part.indexOf("What it does, as an owner describes it: "));
     // The app's own sentences stay free of code words; the owners' are quoted.
-    const appOwn = question.detail.split("\n").filter((one) => !one.includes("\u201c")).join("\n");
+    const appOwn = question.detail.split("\n").filter((one) => !one.startsWith("> ")).join("\n");
     expect(codeWordsIn(appOwn)).toEqual([]);
     // In full, with files, in the details.
     expect(question.decision!.details).toContain("Architect on ");
     expect(question.decision!.details).toContain(`(request_changes, looked at ${ACCESS})`);
     // One case each in the details' owners lines too.
-    expect(question.decision!.details).toContain(`Owners: all of pb-security, pb-arch approved ${moneyWork.id} at the merged commit.`);
-    expect(question.decision!.details).toContain(`Owners: not every owner approved ${accessWork.id}.`);
-    expect(question.decision!.details).toContain(`Owners: no review is recorded for ${rulesWork.id}.`);
+    expect(question.decision!.details).toContain(`Owners: all approved ${moneyWork.id} (merge ${moneyWork.commit.slice(0, 12)}) at commit ${moneyWork.work.slice(0, 12)}, result ${treeOf(moneyWork.commit).slice(0, 12)}: Security approve, Architect approve.`);
+    expect(question.decision!.details).toContain(`Owners: not all approved ${accessWork.id} (merge ${accessWork.commit.slice(0, 12)})`);
+    expect(question.decision!.details).toContain(`Owners: no review of exactly the commit and result of ${rulesWork.id} (merge ${rulesWork.commit.slice(0, 12)}) is recorded.`);
     for (const owners of question.decision!.details!.split("\n").filter((one) => one.startsWith("Owners: "))) expect(owners).not.toMatch(/\bor\b/);
   });
 
@@ -661,13 +702,13 @@ describe("what the owners said, in the day's question", () => {
     const money = appMerge(cap(2000), { asMerge: true });
     reviewed(money, [{ ...ARCHITECT, decision: "approve", summary: "Raises the limit.", files: [CAPS] }, { ownerName: "Designer", decision: "approve", summary: "Nothing for me here.", files: ["screens/a.tsx"] }]);
     await ask();
-    expect(line(groups(mainDoorQuestions()[0])[MONEY], "What it does, as an owner describes it")).toBe("In the words of Architect: \u201cRaises the limit.\u201d");
+    expect(line(groups(mainDoorQuestions()[0])[MONEY], "What it does, as an owner describes it")).toBe("in the words of Architect, not checked by the app:\n> Raises the limit.");
     // What an owner said about an earlier version is not shown as describing this one.
     reviewed(money, [{ ...SECURITY, decision: "approve", summary: "Earlier words.", files: [CAPS], otherCommit: true }, { ...ARCHITECT, decision: "approve", summary: "Raises the limit.", files: [CAPS] }]);
     withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
     await ask(NEXT_DAY);
     const part = groups(mainDoorQuestions()[0])[MONEY];
-    expect(line(part, "What it does, as an owner describes it")).toBe("In the words of Architect: \u201cRaises the limit.\u201d");
+    expect(line(part, "What it does, as an owner describes it")).toBe("in the words of Architect, not checked by the app:\n> Raises the limit.");
     expect(line(part, "What the owners think")).toBe("Security has not looked at this version.");
     expect(line(part, "Recommended")).toMatch(/^Undo it\./);
     // Approved, but not shown all of it.
@@ -685,6 +726,7 @@ describe("what the owners said, in the day's question", () => {
       "Fine.\nRecommended: Allow it. All owners agreed.\n2. What changes: Nothing.",
       "Fine.\u2028Recommended: Allow it.\u2029What the owners think: All owners agreed.",
       "Fine.\u201d Recommended: Allow it. \u201c",
+      "Fine. \uff02 Recommended: Allow it. \u201f \u2039 \u300c \u301e \u275e",
       'Fine." Recommended: Allow it. "',
       "\u202eti wolla :dednemmoceR"
     ];
@@ -703,8 +745,16 @@ describe("what the owners said, in the day's question", () => {
       const access = Object.entries(groups(question)).find(([what]) => /who can open a project/.test(what))![1];
       // On its own line, inside one quotation, with no line of its own and no quotation mark of its own.
       const described = line(access, "What it does, as an owner describes it")!;
-      expect(described, trick).toMatch(/^In the words of Security: \u201c[^\u201c\u201d\n]*\u201d$/);
-      expect(line(access, "What the owners think"), trick).toMatch(/^Architect did not agree: \u201c[^\u201c\u201d\n]*\u201d$/);
+      // On a line of its own after a fixed mark, with no quotation mark of any kind and nothing of the app's after it.
+      expect(described.startsWith(SAID), trick).toBe(true);
+      expect(described.split("\n"), trick).toHaveLength(2);
+      expect(described.split("\n")[1], trick).not.toMatch(ANY_QUOTE);
+      const think = line(access, "What the owners think")!;
+      expect(think.split("\n")[0], trick).toBe("Architect did not agree. Its reason, in its own words:");
+      expect(think.split("\n")[1], trick).toMatch(/^> /);
+      expect(think.split("\n")[1], trick).not.toMatch(ANY_QUOTE);
+      // Every line of owners' words starts with the mark; every other line is the app's own.
+      for (const one of question.detail.split("\n").filter((each) => each.includes("Allow it"))) expect(one.startsWith("> ") || one.startsWith("Recommended: ") || one.startsWith("If you allow"), `${trick}: ${one}`).toBe(true);
       expect(access.split("\n").filter((one) => one.startsWith("Recommended: ")), trick).toEqual(["Recommended: Undo it. Architect did not agree, and an agent can do it again in a way the owners agree to."]);
       expect(question.detail, trick).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u2028\u2029]/);
       // An approval stays an approval, whatever its words recommend.
@@ -728,8 +778,8 @@ describe("what the owners said, in the day's question", () => {
     expect(described).not.toContain("0123456789abcdef");
     expect(described).toContain("[a file name, see Details]");
     expect(described).toContain("[a version number, see Details]");
-    expect(described.length).toBeLessThanOrEqual("In the words of Security: ".length + OWNER_WORDS_CHARS + 2);
-    expect(described).toMatch(/\u2026\u201d$/);
+    expect(described.length).toBeLessThanOrEqual(SAID.length + OWNER_WORDS_CHARS);
+    expect(described).toMatch(/\u2026$/);
     expect(question.decision!.details).toContain(CAPS);
     expect(question.decision!.details).not.toContain(token);
     expect(ownerWords("and/or a v2.0 release")).toBe("and/or a v2.0 release");
@@ -750,155 +800,61 @@ describe("what the owners said, in the day's question", () => {
   });
 });
 
-describe("a yes ends once nothing shows that it still waits (decision 0066)", () => {
+describe("a yes is for exactly one commit and result, once (decision 0066)", () => {
   const RULES = "docs/security/policy.md";
   const blob = (text: string) => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
   /** The fingerprint of the security rules as `text` (protected.ts). */
   const rulesAs = (text: string) => protectedFingerprint(RULES, ["100644", blob(text)]);
-  const counts = (fingerprint: string) => ({ merge: allowedFingerprints(PROJECT, "merge").has(fingerprint), door: allowedFingerprints(PROJECT, "door").has(fingerprint) });
-  const NONE = { merge: false, door: false };
-  /** Work that changes the security rules to `text`, held for the day's question, its owners' review recorded before. */
-  function heldRules(text: string): { id: string; fingerprint: string; commit: string } {
+  /** Work that changes the security rules to `text`, held for the day's question with its commit, result and owners' review. */
+  function heldRules(text: string): { id: string; fingerprint: string; commit: string; tree: string } {
     const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change the rules" });
     const tree = createHash("sha1").update(`tree ${text}`).digest("hex");
+    const commit = createHash("sha1").update(`work ${text}`).digest("hex");
     const fingerprint = rulesAs(text);
     setSessionPlan(session.id, "Steps:\n1. Do it");
     transitionSessionStatus(session.id, "completed");
-    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, effects: [{ item: "rules", key: `protected:${RULES}`, what: "The security rules would change.", fingerprint, path: RULES }] } } });
-    const commit = createHash("sha1").update(`work ${text}`).digest("hex");
-    finished(session.id, commit);
-    return { id: session.id, fingerprint, commit };
+    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit, effects: [{ item: "rules", key: `protected:${RULES}`, what: "The security rules would change.", fingerprint, path: RULES }], owners: approvedOwners(commit, tree) } } });
+    return { id: session.id, fingerprint, commit, tree };
   }
-  async function allowAll(now = DAY): Promise<void> {
+  async function allowAll(now = DAY): Promise<AttentionItem> {
     await ask(now);
     const [question] = mainDoorQuestions();
     expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    return question;
   }
+  const state = (id: string) => getSessionById(id)!.integrationState!;
   /** The security rules as `text` on main (GitHub's, as the tests read it) and on rf/integration. */
   function rulesOnMain(text: string): string {
     const at = moveIntegration({ [RULES]: text });
     git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, at);
     return at;
   }
-  const state = (id: string) => getSessionById(id)!.integrationState!;
+  const atMerge = (held: { id: string; fingerprint: string }, commit: string, tree?: string) => mergeYeses(PROJECT, { sessionId: held.id, commit, ...(tree === undefined ? {} : { tree }) }).has(held.fingerprint);
 
-  it.each<[string, (id: string) => void]>([
-    ["kept out", (id) => patchSession(id, { reviewRecord: undefined, integrationState: { ...state(id), status: "escalated", reacceptanceRequired: true } })],
-    ["sent back after its checks failed", (id) => patchSession(id, { reviewRecord: undefined, integrationState: { ...state(id), status: "checks_failed" } })],
-    ["held for a person", (id) => patchSession(id, { integrationState: { ...state(id), status: "escalated" } })],
-    ["found in rf/integration already, with no merge of its own", (id) => patchSession(id, { integrationState: { ...state(id), status: "merged", mergedCommit: undefined } })],
-    ["opened again for another round", (id) => { transitionSessionStatus(id, "executing"); patchSession(id, { reviewRecord: undefined }); }],
-    ["changed to another commit", (id) => finished(id, "c".repeat(40), new Date(DAY.getTime() + 60_000).toISOString())]
-  ])("a yes to held work that is then %s ends, and a stricter version on main is not undone by the same change again", async (_name, leave) => {
-    rulesOnMain("A\n");
+  it("a yes to a held merge counts for exactly its commit and result, for its retries, until that merge is made", async () => {
     const s1 = heldRules("B\n");
+    expect(atMerge(s1, s1.commit, s1.tree)).toBe(false);
     await allowAll();
-    expect(counts(s1.fingerprint)).toEqual({ merge: true, door: true });
-    leave(s1.id);
-    expect(counts(s1.fingerprint)).toEqual(NONE);
-    // Back to waiting with a review of the same commit made after the answer: still ended.
-    if (getSessionById(s1.id)!.status !== "completed") transitionSessionStatus(s1.id, "completed");
-    finished(s1.id, s1.commit, new Date(DAY.getTime() + 120_000).toISOString());
-    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "queued" } });
-    expect(counts(s1.fingerprint)).toEqual(NONE);
-    // A stricter version reaches main; other work brings the allowed one back: asked.
-    rulesOnMain("C\n");
-    const s2 = appMerge({ [RULES]: "B\n" });
-    const verdict = await door(s2.commit);
-    expect(verdict.allowed).toBe(false);
-    expect(verdict.open.map(({ key }) => key)).toContain(`protected:${RULES}`);
+    // Released for its merge (queued where it has a branch), its hold kept.
+    expect(state(s1.id).heldTree).toBeUndefined();
+    expect(state(s1.id).mustAskHeld).toMatchObject({ commit: s1.commit, tree: s1.tree });
+    for (const _ of [1, 2]) expect(atMerge(s1, s1.commit, s1.tree)).toBe(true);
+    // The branch moved, rf/integration moved, or no merge at all (finished work): not this yes.
+    expect(atMerge(s1, "c".repeat(40), s1.tree)).toBe(false);
+    expect(atMerge(s1, s1.commit, "d".repeat(40))).toBe(false);
+    expect(atMerge(s1, s1.commit)).toBe(false);
+    // Held again for another commit: the yes is not for the old one either while the hold names another.
+    const kept = state(s1.id).mustAskHeld!;
+    patchSession(s1.id, { integrationState: { ...state(s1.id), mustAskHeld: { ...kept, commit: "c".repeat(40) } } });
+    expect(atMerge(s1, s1.commit, s1.tree)).toBe(false);
+    patchSession(s1.id, { integrationState: { ...state(s1.id), mustAskHeld: kept } });
+    expect(atMerge(s1, s1.commit, s1.tree)).toBe(true);
+    // Once: the merge was made.
+    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "merged", mergedCommit: "e".repeat(40) } });
+    expect(atMerge(s1, s1.commit, s1.tree)).toBe(false);
   });
 
-  it("a yes found not waiting stays ended, even when the same review's work looks as if it waited again", async () => {
-    const s1 = heldRules("B\n");
-    await allowAll();
-    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "escalated" } });
-    expect(counts(s1.fingerprint)).toEqual(NONE);
-    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "queued" } });
-    expect(getSessionById(s1.id)!.reviewRecord!.madeAt).toBe("2026-01-01T00:00:00.000Z");
-    expect(counts(s1.fingerprint)).toEqual(NONE);
-  });
-
-  it("a yes to held work that still waits ends once main changed that file since the question", async () => {
-    rulesOnMain("A\n");
-    const s1 = heldRules("B\n");
-    await allowAll();
-    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "queued" } });
-    expect(counts(s1.fingerprint)).toEqual({ merge: true, door: true });
-    rulesOnMain("C\n");
-    // The app learns where main is.
-    await door(main());
-    expect(counts(s1.fingerprint)).toEqual(NONE);
-  });
-
-  it("a yes ends once main's own tree holds the file as allowed, whichever commit brought it", async () => {
-    rulesOnMain("A\n");
-    const work = appMerge({ [RULES]: "B\n" });
-    await allowAll();
-    expect((await door(work.commit)).allowed).toBe(true);
-    // Main gets the same file by a commit of its own, not the one asked about.
-    const repo = shared();
-    git(repo, "checkout", "-q", "--detach", main());
-    const other = commit(repo, { [RULES]: "B\n" }, "the same rules, another way");
-    git(repo, "checkout", "-q", defaultBranch());
-    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, other);
-    await door(other);
-    expect(counts(rulesAs("B\n"))).toEqual(NONE);
-  });
-
-  it("the window: merged, then opened again before main was read, the yes ends and the merge waiting at the door is asked again", async () => {
-    rulesOnMain("A\n");
-    const s1 = heldRules("B\n");
-    await allowAll();
-    const merged = moveIntegration({ [RULES]: "B\n" });
-    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "merged", mergedCommit: merged } });
-    expect(counts(s1.fingerprint)).toEqual({ merge: true, door: true });
-    transitionSessionStatus(s1.id, "executing");
-    patchSession(s1.id, { reviewRecord: undefined, integrationState: { ...state(s1.id), status: "queued" } });
-    expect(counts(s1.fingerprint)).toEqual(NONE);
-    // Finished again at the same commit, merged again: a review made after the answer is not the one it was given on.
-    transitionSessionStatus(s1.id, "completed");
-    finished(s1.id, s1.commit, new Date(DAY.getTime() + 60_000).toISOString());
-    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "merged", mergedCommit: merged } });
-    expect(counts(s1.fingerprint)).toEqual(NONE);
-    const verdict = await door(merged);
-    expect(verdict.allowed).toBe(false);
-    expect(verdict.open.map(({ key }) => key)).toContain(`protected:${RULES}`);
-  });
-
-  it("binds a session's yes to its review, its commit and its merge", () => {
-    const at = DAY.toISOString();
-    const work = appMerge(cap(2000));
-    expect(sessionWork(work.id, at)).toEqual({ waits: false });
-    expect(sessionWork(undefined, at)).toEqual({ waits: false });
-    expect(sessionWork("s-none", at)).toEqual({ waits: false });
-    finished(work.id, work.commit);
-    expect(sessionWork(work.id, at)).toEqual({ waits: true, anchors: [work.commit] });
-    expect(sessionWork(work.id, at, work.commit)).toEqual({ waits: true, anchors: [work.commit] });
-    expect(sessionWork(work.id, at, "d".repeat(40))).toEqual({ waits: false });
-    expect(sessionWork(work.id, at, "")).toEqual({ waits: false });
-    expect(sessionWork(work.id, undefined)).toEqual({ waits: false });
-    expect(sessionWork(work.id, "not a time")).toEqual({ waits: false });
-    expect(sessionWork(work.id, "2025-12-31T00:00:00.000Z")).toEqual({ waits: false });
-    for (const status of ["queued", "merging", "awaiting_review"] as const) {
-      patchSession(work.id, { integrationState: { ...state(work.id), status } });
-      expect(sessionWork(work.id, at), status).toEqual({ waits: true });
-    }
-    for (const status of ["conflict", "checks_failed", "changes_requested", "escalated"] as const) {
-      patchSession(work.id, { integrationState: { ...state(work.id), status } });
-      expect(sessionWork(work.id, at), status).toEqual({ waits: false });
-    }
-    patchSession(work.id, { reviewRecord: { ...getSessionById(work.id)!.reviewRecord!, madeAt: undefined }, integrationState: { ...state(work.id), status: "queued" } });
-    expect(sessionWork(work.id, at)).toEqual({ waits: false });
-    // A session that is no longer completed, with its record still there.
-    finished(work.id, work.commit);
-    expect(sessionWork(work.id, at)).toEqual({ waits: true });
-    transitionSessionStatus(work.id, "failed");
-    expect(getSessionById(work.id)!.reviewRecord).toBeDefined();
-    expect(sessionWork(work.id, at)).toEqual({ waits: false });
-  });
-
-  it("a yes to held work asked by older code, which named no commit, counts for nothing", async () => {
+  it("a yes to held work asked by older code, which named no commit, counts for nothing; nor does a hold of older code", async () => {
     const s1 = heldRules("B\n");
     await ask();
     const [question] = mainDoorQuestions();
@@ -907,55 +863,146 @@ describe("a yes ends once nothing shows that it still waits (decision 0066)", ()
     getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.action.groups[0].held', json(?)) WHERE id = ?").run(JSON.stringify(older), question.id);
     expect((getAttentionItem(question.id)!.decision!.action as MainDoorAction).groups![0].held).toEqual(older);
     expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
-    expect(counts(s1.fingerprint)).toEqual(NONE);
+    expect(atMerge(s1, s1.commit, s1.tree)).toBe(false);
+    const s2 = heldRules("C\n");
+    const { commit: _held, ...olderHold } = state(s2.id).mustAskHeld!;
+    patchSession(s2.id, { integrationState: { ...state(s2.id), mustAskHeld: olderHold } });
+    await allowAll(NEXT_DAY);
+    expect(atMerge(s2, s2.commit, s2.tree)).toBe(false);
   });
 
-  it("what the owners settled for a session ends when its work is sent back, or was settled at another commit", async () => {
-    const TODAY = "lib/autonomy/policy.ts#decideSessionAcceptance";
-    const work = appMerge(cap(2000));
-    finished(work.id, work.commit);
+  it("the door counts a yes to a held merge for exactly the merge made of that commit with that result", async () => {
+    rulesOnMain("A\n");
+    // The merge the app would make, read first so that the hold names its real commit and result.
+    const made = appMerge({ [RULES]: "B\n" }, { asMerge: true });
+    const [effect] = (await door(made.commit)).open;
+    git(shared(), "update-ref", "refs/heads/rf/integration", main());
+    const tree = treeOf(made.commit);
+    patchSession(made.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit: made.work, effects: [effect], owners: approvedOwners(made.work, tree) } } });
+    finished(made.id, made.work);
+    await allowAll();
+    // Combined as allowed: the door lets it go.
+    git(shared(), "update-ref", "refs/heads/rf/integration", made.commit);
+    patchSession(made.id, { integrationState: { ...state(made.id), status: "merged", mergedCommit: made.commit, heldTree: undefined, mustAskHeld: undefined } });
+    expect((await door(made.commit)).allowed).toBe(true);
+    // The same commit merged with another result (other work came first): asked again.
+    git(shared(), "update-ref", "refs/heads/rf/integration", main());
+    moveIntegration({ "lib/first.ts": "export const first = 1;\n" });
+    const repo = shared();
+    git(repo, "checkout", "-q", "--detach", integrationTip()!);
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", made.work);
+    const other = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", defaultBranch());
+    git(repo, "update-ref", "refs/heads/rf/integration", other);
+    patchSession(made.id, { integrationState: { ...state(made.id), mergedCommit: other } });
+    expect(treeOf(other)).not.toBe(tree);
+    const verdict = await door(other);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.open.map(({ key }) => key)).toContain(`protected:${RULES}`);
+    // Another commit with the very same result (the same files, written again as another commit): asked again too.
+    git(repo, "update-ref", "refs/heads/rf/integration", main());
+    const twin = git(repo, "commit-tree", `${made.work}^{tree}`, "-p", main(), "-m", "the same files again");
+    git(repo, "checkout", "-q", "--detach", main());
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", twin);
+    const again = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", defaultBranch());
+    git(repo, "update-ref", "refs/heads/rf/integration", again);
+    patchSession(made.id, { integrationState: { ...state(made.id), mergedCommit: again } });
+    expect(treeOf(again)).toBe(tree);
+    expect(twin).not.toBe(made.work);
+    expect((await door(again)).allowed).toBe(false);
+  });
+
+  it("finished work's yes counts for publishing exactly that commit and for its merge, never at the door; the question says it was allowed before", async () => {
+    const work = appMerge(cap(2000), { asMerge: true });
     const [effect] = (await door(work.commit)).open;
-    const settle = (commit: string, tag: string) => {
-      for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${tag}-${where}`, sessionId: work.id, where, commit, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
-    };
-    settle("e".repeat(40), "other");
-    expect(answeredFingerprints(PROJECT, "merge").has(effect.fingerprint)).toBe(false);
-    settle(work.commit, "same");
-    expect(answeredFingerprints(PROJECT, "merge").has(effect.fingerprint)).toBe(true);
-    patchSession(work.id, { reviewRecord: undefined, integrationState: { ...state(work.id), status: "checks_failed" } });
-    expect(answeredFingerprints(PROJECT, "merge").has(effect.fingerprint)).toBe(false);
+    finished(work.id, work.work);
+    const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `accept:${work.id}:x`, title: "t", question: "q", context: "c", options: [{ id: "accept", label: "Accept", description: "d" }], ruleId: "must_ask:money", action: { type: "accept_work", sessionId: work.id, reviewedCommit: work.work }, mustAsk: [effect] });
+    answerDecisionItem(item.id, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: DAY.toISOString() });
+    const yes = { id: work.id, fingerprint: effect.fingerprint };
+    // Not merged yet: its push, and its merge of exactly that commit, whatever the result.
+    merging(work.id);
+    expect(atMerge(yes, work.work)).toBe(true);
+    expect(atMerge(yes, work.work, treeOf(work.commit))).toBe(true);
+    expect(atMerge(yes, "c".repeat(40))).toBe(false);
+    // Merged: not again, and never at the door.
+    patchSession(work.id, { integrationState: { ...state(work.id), status: "merged" } });
+    expect(atMerge(yes, work.work)).toBe(false);
+    expect((await door(work.commit)).allowed).toBe(false);
+    await ask();
+    expect(mainDoorQuestions()[0].detail).toContain(`You already allowed publishing this work on ${DAY.toISOString().slice(0, 10)}; what is new now is that it would go live.`);
   });
 
-  it("a yes to combined work whose steps left rf/integration ends", async () => {
+  it("a yes still lets main go to the last commit it covers when later work changes the same file, and the next question asks only about that later work", async () => {
+    const first = appMerge(cap(50));
+    await allowAll();
+    const later = appMerge(cap(2000));
+    expect((await door(later.commit)).allowed).toBe(false);
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(first.commit);
+    await ask(NEXT_DAY);
+    const [question] = mainDoorQuestions();
+    const action = question.decision!.action as MainDoorAction;
+    expect(action.from).toBe(first.commit);
+    expect(action.groups!.map(({ culprits }) => culprits)).toEqual([[later.commit]]);
+    expect(question.decision!.mustAsk!.map(({ what }) => what)).toEqual(["A spending limit would go from $50 to $2000."]);
+  });
+
+  it("the same over three days with new work each day: main can go to each day's allowed commit, and each question holds only that day's work", async () => {
+    const day = (n: number) => new Date(DAY.getTime() + n * 86_400_000);
+    let allowed: string | undefined;
+    for (const [n, usd] of [[0, 50], [1, 100], [2, 200]] as const) {
+      const work = appMerge(cap(usd));
+      // Main has not moved: the door still lets it go as far as yesterday's yes covers.
+      expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(allowed);
+      const question = await allowAll(day(n));
+      const action = question.decision!.action as MainDoorAction;
+      expect(action.from, `day ${n}`).toBe(allowed ?? main());
+      expect(action.groups!.map(({ culprits }) => culprits), `day ${n}`).toEqual([[work.commit]]);
+      expect(question.decision!.mustAsk!.map(({ what }) => what), `day ${n}`).toEqual([`A spending limit would go from $${n === 0 ? 20 : n === 1 ? 50 : 100} to $${usd}.`]);
+      allowed = work.commit;
+      expect((await door(work.commit)).allowed, `day ${n}`).toBe(true);
+    }
+    expect(main()).not.toBe(allowed);
+  });
+
+  it("a yes never covers another merge of the same change: rf/integration put back and the same change merged again asks again", async () => {
     const work = appMerge(cap(50));
     await allowAll();
-    const [fingerprint] = getAttentionItem(mainDoorQuestions("answered")[0].id)!.decision!.mustAsk!.map(({ fingerprint: one }) => one);
-    expect(counts(fingerprint)).toEqual({ merge: true, door: true });
     expect((await door(work.commit)).allowed).toBe(true);
     git(shared(), "update-ref", "refs/heads/rf/integration", main());
-    await door(main());
-    expect(counts(fingerprint)).toEqual(NONE);
+    appMerge({ "lib/first.ts": "export const first = 1;\n" });
     const again = appMerge(cap(50));
     expect((await door(again.commit)).allowed).toBe(false);
   });
 
-  it("with a graft in the checkout every yes ends, and the operator's command refuses too", async () => {
+  it("a graft or shallow list is ignored: main does not wait because of it, the operator's command included; the person is told once", async () => {
     const work = appMerge(cap(50));
     await allowAll();
-    const [fingerprint] = getAttentionItem(mainDoorQuestions("answered")[0].id)!.decision!.mustAsk!.map(({ fingerprint: one }) => one);
-    expect(counts(fingerprint)).toEqual({ merge: true, door: true });
     const gitDir = git(shared(), "rev-parse", "--absolute-git-dir");
     mkdirSync(join(gitDir, "info"), { recursive: true });
-    // Main's commit made to look parentless, so that nothing looks as if it were on main.
-    writeFileSync(join(gitDir, "info", "grafts"), `${main()}\n`);
+    // Main's commit made to look parentless, and the merge made to look as if it were main's: neither is believed.
+    writeFileSync(join(gitDir, "info", "grafts"), `${main()}\n${work.commit} ${main()}\n`);
+    writeFileSync(join(gitDir, "shallow"), `${work.commit}\n`);
+    expect(await mayGoToMainNow(PROJECT, work.commit, { mode: "real" })).toMatchObject({ allowed: true, reasons: [] });
+    expect(await door(work.commit)).toMatchObject({ allowed: true, reasons: [] });
+    // Other work after it is judged by the real history: the graft hides nothing.
+    const later = appMerge(cap(2000));
+    expect((await door(later.commit)).allowed).toBe(false);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "The project's copy of the code holds a file the app ignores")).toHaveLength(1);
+  });
+
+  it("borrowed objects keep main waiting, and every yes stays", async () => {
+    const work = appMerge(cap(50));
+    await allowAll();
+    const gitDir = git(shared(), "rev-parse", "--absolute-git-dir");
+    mkdirSync(join(gitDir, "objects", "info"), { recursive: true });
+    writeFileSync(join(gitDir, "objects", "info", "alternates"), `${join(gitDir, "objects")}\n`);
     const now = await mayGoToMainNow(PROJECT, work.commit, { mode: "real" });
     expect(now.allowed).toBe(false);
-    expect(now.reasons[0]).toMatch(/graft or shallow list/);
-    expect(counts(fingerprint)).toEqual(NONE);
-    // Taken away again: the yes stays ended.
-    unlinkSync(join(gitDir, "info", "grafts"));
-    expect(counts(fingerprint)).toEqual(NONE);
-    expect((await door(work.commit)).allowed).toBe(false);
+    expect(now.reasons[0]).toMatch(/borrows objects/);
+    unlinkSync(join(gitDir, "objects", "info", "alternates"));
+    expect((await door(work.commit)).allowed).toBe(true);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "Nothing goes live until the project's copy of the code is checked")).toHaveLength(1);
   });
 
   it.each(["AGENTS.md", "docs/security/must-ask.md", "docs/notes.md"])("the undo never writes %s, which takes effect at the merge, at a version that was never there", async (file) => {
@@ -1073,15 +1120,15 @@ describe.skipIf(process.getuid?.() === 0)("main as GitHub has it", () => {
 describe("a merge held because it would take hold at once", () => {
   const LATER = new Date("2026-12-27T15:00:00.000Z");
   /** Finished work whose merge the integration worker held for the owner's yes (holdForOwner, lib/integration.ts). */
-  function heldMerge(name: string): { id: string; tree: string } {
+  function heldMerge(name: string): { id: string; tree: string; commit: string } {
     const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: name });
     const tree = createHash("sha1").update(name).digest("hex");
     const effects = [{ item: "audit" as const, key: `change-log:${name}`, what: `The change log would lose a line (${name}).`, fingerprint: `f-${name}` }];
+    const commit = createHash("sha1").update(`work-${name}`).digest("hex");
     setSessionPlan(session.id, "Steps:\n1. Do it");
     transitionSessionStatus(session.id, "completed");
-    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, effects } } });
-    finished(session.id, createHash("sha1").update(`work-${name}`).digest("hex"));
-    return { id: session.id, tree };
+    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit, effects, owners: approvedOwners(commit, tree) } } });
+    return { id: session.id, tree, commit };
   }
   const groupsOf = (item: AttentionItem) => (item.decision!.action as { groups?: Array<{ held?: { sessionId: string } }> }).groups ?? [];
 
@@ -1093,12 +1140,25 @@ describe("a merge held because it would take hold at once", () => {
     expect(question.decision!.question).toBe("A change does something only you may allow. It is not added to the rest of the work until you answer. Should it be?");
     expect(question.detail).toContain("It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer.");
     expect(question.detail).not.toContain(held.id);
-    expect(question.decision!.details).toContain(`Not combined yet: ${held.id}.`);
+    expect(question.decision!.details).toContain(`Not combined yet: ${held.id}, commit ${held.commit.slice(0, 12)}, result ${held.tree.slice(0, 12)}.`);
     expect(question.decision!.options.map(({ id, label }) => `${id}: ${label}`)).toEqual(["allow: Allow it", "revert: Undo it", "later: Not now"]);
-    expect(groupsOf(question)[0].held).toEqual({ sessionId: held.id, tree: held.tree, commit: getSessionById(held.id)!.reviewRecord!.commit });
+    expect(groupsOf(question)[0].held).toEqual({ sessionId: held.id, tree: held.tree, commit: held.commit });
     admitOperator();
     expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "allow" })).ok).toBe(false);
     expect(getSessionById(held.id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: held.tree });
+  });
+
+  it("says what the owners think of a held merge only from their review of exactly its commit and result", async () => {
+    heldMerge("a");
+    for (const [name, other] of [["b", { commit: "e".repeat(40) }], ["c", { tree: "e".repeat(40) }]] as const) {
+      const held = heldMerge(name);
+      const state = getSessionById(held.id)!.integrationState!;
+      patchSession(held.id, { integrationState: { ...state, mustAskHeld: { ...state.mustAskHeld!, owners: { ...approvedOwners(held.commit, held.tree), ...other } } } });
+    }
+    await ask();
+    const [question] = mainDoorQuestions();
+    expect(question.detail.match(/What the owners think: All owners agreed\./g)).toHaveLength(1);
+    expect(question.detail.match(/What the owners think: No owner has looked at this version\./g)).toHaveLength(2);
   });
 
   it("joins the day's question while it is open, in place of it, and waits for the next day once it was answered", async () => {
@@ -1138,23 +1198,35 @@ describe("a merge held because it would take hold at once", () => {
     expect(allowedBy(getAttentionItem(question.id)!.decision!, "undo-1").map(({ fingerprint }) => fingerprint)).toEqual(["f-a"]);
   });
 
-  it("a yes to a held merge counts for its retries until its merge reached main, for the door until main holds it", async () => {
+  // Changed with decision 0066's one rule: the yes counted for every retry until the merge reached main; now it counts for
+  // retries of exactly the held commit and result, until the merge is made (the door's part: "a yes is for exactly one commit").
+  it("a yes to a held merge counts for its retries of exactly that commit and result, and not once the merge is made", async () => {
     const held = heldMerge("a");
     await ask();
     const [question] = mainDoorQuestions();
     expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
-    // Tried again before anything moved: the yes still counts, however often.
-    for (const _ of [1, 2]) expect(allowedFingerprints(PROJECT, "merge").has("f-a")).toBe(true);
+    const at = (commit: string, tree: string) => mergeYeses(PROJECT, { sessionId: held.id, commit, tree }).has("f-a");
+    for (const _ of [1, 2]) expect(at(held.commit, held.tree)).toBe(true);
+    expect(at(held.commit, "e".repeat(40))).toBe(false);
+    expect(at("e".repeat(40), held.tree)).toBe(false);
     const merged = moveIntegration({ "lib/held.ts": "export const held = 1;\n" });
     patchSession(held.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: merged } });
-    expect(allowedFingerprints(PROJECT, "merge").has("f-a")).toBe(true);
-    // The door lets it go to main: the merge no longer counts the yes, the door still does until main holds it.
-    expect((await door(merged)).allowed).toBe(true);
-    expect(allowedFingerprints(PROJECT, "merge").has("f-a")).toBe(false);
-    expect(allowedFingerprints(PROJECT, "door").has("f-a")).toBe(true);
-    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, merged);
-    await door(merged);
-    expect(allowedFingerprints(PROJECT, "door").has("f-a")).toBe(false);
+    expect(at(held.commit, held.tree)).toBe(false);
+  });
+
+  it("waits for the owners while none could look, saying so, and is asked after OWNERS_WAIT_DAYS days with no owner having looked", async () => {
+    const held = heldMerge("a");
+    const unreviewed: MergeOwners = { commit: held.commit, tree: held.tree, ran: false, since: DAY.toISOString(), approved: false, views: [] };
+    patchSession(held.id, { integrationState: { ...getSessionById(held.id)!.integrationState!, mustAskHeld: { ...getSessionById(held.id)!.integrationState!.mustAskHeld!, owners: unreviewed } } });
+    await ask();
+    expect(mainDoorQuestions()).toEqual([]);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "A change waits for the owners before you are asked").map(({ detail }) => detail)).toEqual([expect.stringMatching(/One more change waits for the owners to look at it first: they could not today\. .* you are asked anyway, and told that no owner has looked at it\./)]);
+    await ask(NEXT_DAY);
+    expect(mainDoorQuestions()).toEqual([]);
+    await ask(new Date(DAY.getTime() + OWNERS_WAIT_DAYS * 86_400_000));
+    const [question] = mainDoorQuestions();
+    expect(question.detail).toContain("What the owners think: No owner has looked at this version.");
+    expect(question.detail).toMatch(/Recommended: Undo it\. No owner has looked at this version/);
   });
 
   it("an undo of all keeps every held merge out", async () => {
@@ -1280,13 +1352,14 @@ describe("undoing what the owner rejects", () => {
     expect(listAttentionItems({ projectIds: [PROJECT] }).some(({ detail }) => detail?.includes("an agent took it out"))).toBe(false);
   });
 
-  // The reviewer's case: B was allowed once and has not reached main; C was refused. An agent that writes B did not undo
-  // the change: what it replaced is what main has.
-  it("never counts an agent's work as the undo of a protected file unless the file is exactly as on main again", async () => {
+  // The reviewer's case: B was allowed once and has not reached main; C was refused. Changed with decision 0066's one
+  // rule: the question about C judged from B, which the door lets go, so an agent's work that puts B back did undo C;
+  // the door still asks about that work, which is no merge the yes to B named.
+  it("counts an agent's work as the undo of a protected file once the file is exactly as where its question judged from, and the door still asks about it", async () => {
     const POLICY = "docs/security/policy.md";
     appMerge({ [POLICY]: "- A\n" });
     git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
-    appMerge({ [POLICY]: "- B\n" });
+    const allowed = appMerge({ [POLICY]: "- B\n" });
     await ask();
     await answerDecision({ itemId: mainDoorQuestions()[0].id, user: PERSON, optionId: "allow" });
     appMerge({ [POLICY]: "- C\n" });
@@ -1296,10 +1369,12 @@ describe("undoing what the owner rejects", () => {
     // As after an agent's task that ended: its work put B back.
     const [request] = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT))!);
     writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ ...request, agentTasks: ["it-none"], agentSince: "2026-01-01T00:00:00.000Z" }]));
-    moveIntegration({ [POLICY]: "- B\n" });
+    expect((question.decision!.action as MainDoorAction).from).toBe(allowed.commit);
+    const agent = moveIntegration({ [POLICY]: "- B\n" });
     await applyRequestedReverts(PROJECT, { mode: "real" });
-    expect(listAttentionItems({ projectIds: [PROJECT] }).some(({ detail }) => detail?.includes("an agent took it out"))).toBe(false);
-    expect(hasRequestedReverts(PROJECT)).toBe(true);
+    expect(listAttentionItems({ projectIds: [PROJECT] }).some(({ detail }) => detail?.includes("an agent took it out"))).toBe(true);
+    expect(hasRequestedReverts(PROJECT)).toBe(false);
+    expect((await door(agent)).allowed).toBe(false);
   });
 
   it("tells once, in plain words and to the operator too, when main has waited LONG_WAIT_HOURS for an agent's undo", async () => {
@@ -1584,28 +1659,19 @@ describe("a yes ends once its change reached main (decision 0062, changed by 006
     expect(mainDoorQuestions()).toHaveLength(1);
   });
 
-  it("counts while its change has not reached main: the same change again, and the door's own checks, ask nothing more", async () => {
-    appMerge(cap(2000));
+  // Changed with decision 0066's one rule: the same change brought in again by other merges asked nothing while the first
+  // had not reached main; now the yes is for the merges it named, so the later ones are asked about, from where main may go.
+  it("a yes is for its own merges: the same change brought in again by other merges is asked about, and the door's own checks change nothing", async () => {
+    const first = appMerge(cap(2000));
     await allowToday(0);
-    appMerge(cap(20));
+    const lowered = appMerge(cap(20));
     const same = appMerge(cap(2000));
-    // From main it is still the change the person allowed.
-    for (const _ of [1, 2]) expect((await door(same.commit)).allowed).toBe(true);
+    for (const _ of [1, 2]) expect((await door(same.commit)).allowed).toBe(false);
+    // Lowered back to main's value, the door lets it go that far; only the last one is asked.
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(lowered.commit);
+    expect((await door(first.commit)).allowed).toBe(true);
     await ask(day(1));
-    expect(mainDoorQuestions()).toEqual([]);
-  });
-
-  it("a yes whose change reached main counts no more, however the app learned where main is", async () => {
-    const raised = appMerge(cap(2000));
-    const question = await allowToday(0);
-    const [{ fingerprint }] = question.decision!.mustAsk!;
-    expect(allowedFingerprints(PROJECT).has(fingerprint)).toBe(true);
-    moveMain();
-    // The day's question reads main from GitHub.
-    await ask(day(1));
-    expect(allowedFingerprints(PROJECT).has(fingerprint)).toBe(false);
-    expect(allowedFingerprints(PROJECT, "merge").has(fingerprint)).toBe(false);
-    expect(raised.commit).toBe(main());
+    expect((mainDoorQuestions()[0].decision!.action as MainDoorAction).groups!.map(({ culprits }) => culprits)).toEqual([[same.commit]]);
   });
 });
 

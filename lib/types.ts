@@ -271,11 +271,6 @@ export interface SessionReviewRecord extends JudgedChange {
   /** The owners that approved exactly this commit and saw all of it, also where another owner did not approve. */
   approvedBy?: string[];
   /**
-   * When this record was made (absent in records of older code). A yes a person gave counts for the session's work only
-   * while the record it was given on is still there: one made after the answer, or none, ends it (lib/must-ask/spent.ts).
-   */
-  madeAt?: string;
-  /**
    * What each owner that judged exactly this commit said, for the day's question (decision 0066): model output about an
    * agent's work, redacted and cut short when stored, shown only as a quotation. Absent in records of older code.
    */
@@ -327,6 +322,18 @@ export interface CarriedEscalation {
 /** One thing an owner said that is not an approval, as a question shows it. */
 export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kind" | "text" | "commit" | "needsPerson" | "calledOrdinary">;
 
+/** What the owners said about exactly one merge: the commit combined (its second parent) and the merge's tree (decision 0066). */
+export interface MergeOwners {
+  commit: string;
+  tree: string;
+  /** False: their review could not run (budget, login, an error). `since`: when it first could not, for this commit and tree. */
+  ran: boolean;
+  since?: string;
+  /** Every owner asked approved exactly this, and saw all of it. */
+  approved: boolean;
+  views: OwnerView[];
+}
+
 export interface IntegrationState {
   status: "queued" | "merging" | "merged" | "conflict" | "checks_failed" | "changes_requested" | "awaiting_review" | "escalated";
   /** What the owners' integration review last asked for (redacted); later reviews are shown it, until the merge. */
@@ -347,9 +354,13 @@ export interface IntegrationState {
   /**
    * `awaiting_review`: what on the owner's must-ask list would take effect at this merge, with no person's yes. Asked in the
    * day's one question about work that waits (lib/must-ask/main-door.ts, decision 0062); the merge waits for that answer.
-   * Counts only while `tree` is `heldTree`: a later hold of another kind leaves it behind.
+   * Counts only while `tree` is `heldTree`: a later hold of another kind leaves it behind. `commit`: the commit combined
+   * (the merge's second parent, absent in holds of older code); a yes counts for exactly this commit and tree, once
+   * (lib/must-ask/spent.ts), and the hold is cleared when the work is merged. `owners`: their review of exactly this.
    */
-  mustAskHeld?: { tree: string; effects: MustAskEffect[] };
+  mustAskHeld?: { tree: string; effects: MustAskEffect[]; commit?: string; owners?: MergeOwners };
+  /** `merged`: what the owners said about exactly the merge that was made, for the day's question (decision 0066). */
+  mergeOwners?: MergeOwners;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;
   /** A person retried the integration after an escalation: later hand-backs are held to the spend budget. */
@@ -1291,6 +1302,8 @@ export type DecisionAction =
       topic: "main_door";
       main: string;
       tip: string;
+      /** The commit it judged from: `main`, or the newest commit the door already lets go there; absent in questions of older code (then `main`). */
+      from?: string;
       /** The UTC day it was asked for, YYYY-MM-DD; absent in questions of older code. Once one of a day is answered, the rest waits for the next day's. */
       day?: string;
       /** Of all groups together. */
@@ -1302,7 +1315,7 @@ export type DecisionAction =
         culprits: string[];
         fingerprints: string[];
         /** A merge that waits for this answer, not combined yet: "undo-<n>" keeps it out, any other answer that allows it lets it be combined. */
-        /** `commit`: the commit of the session's work its owners' review recorded when it was asked; absent in questions of older code, whose yes then counts for nothing. */
+        /** `commit`: the commit that would be combined, as the hold stored it; absent in questions of older code, whose yes then counts for nothing. */
         held?: { sessionId: string; tree: string; commit?: string };
       }>;
     }

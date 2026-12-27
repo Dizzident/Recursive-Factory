@@ -1683,8 +1683,11 @@ describe("the review of a merge, with real git", () => {
       await expectReviewedAndHeld(main, id, ESCALATE);
     });
 
-    it.each([["with a person's acceptance of this very commit on record", false], ["when the session was resumed and a person accepted it again", true]] as const)("keeps a protected file that takes effect when combined waiting for the day's question %s", async (_name, resumed) => {
-      const { id, main } = await held({ [POLICY]: "# Policy\nNEW-POLICY\n" }, APPROVE);
+    // Changed on 2026-12-27 (decision 0066, "The owners first"): the owners are asked before the merge is held for the
+    // day's question, so Security judges the policy here, and they are not asked again for the same commit and result.
+    it.each([["with a person's acceptance of this very commit on record", false], ["when the session was resumed and a person accepted it again", true]] as const)("keeps a protected file that takes effect when combined waiting for the day's question, the owners asked once before it %s", async (_name, resumed) => {
+      const judged = { ...APPROVE, weakeningVerdicts: [{ file: POLICY, verdict: "does_not_weaken", reason: "It adds a rule.", changeLog: "none_or_not_built" }] };
+      const { id, main } = await held({ [POLICY]: "# Policy\nNEW-POLICY\n" }, judged as Verdict);
       expect(openReviews()).toEqual([]);
       if (resumed) {
         transitionSessionStatus(id, "executing");
@@ -1694,9 +1697,9 @@ describe("the review of a merge, with real git", () => {
         answered(id, git(shared(), "rev-parse", "rf/session-a"));
       }
       enqueueIntegration(id, { resetAttempts: true });
-      const fake = owners(APPROVE);
+      const fake = owners(judged as Verdict);
       expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "held" }]);
-      // Only the person's own yes in the day's question combines it; the owners look after that.
+      // Only the person's own yes in the day's question combines it; the owners looked at this commit and result already.
       expect(fake.seen).toEqual([]);
       expect(tip()).toBe(main);
       expect(state(id)).toMatchObject({ status: "awaiting_review", mustAskHeld: { effects: expect.arrayContaining([expect.objectContaining({ key: `protected:${POLICY}` })]) } });
