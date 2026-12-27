@@ -7053,3 +7053,21 @@ export function resetDatabaseForTests(): void {
   db().prepare("DELETE FROM claude_runtime_sessions").run();
   initializeStorage();
 }
+
+// --- The Dashboard's "What the app is doing now" panel (lib/dashboard/now-facts.ts) ---
+/** Sessions of one project whose accepted work is in one of these integration states, oldest first. */
+export function listSessionsInIntegration(projectId: string, statuses: readonly NonNullable<Session["integrationState"]>["status"][]): Session[] {
+  if (!statuses.length) return [];
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'session' AND ${field("projectId")} = ? AND ${field("integrationState.status")} IN (SELECT value FROM json_each(?)) ORDER BY r.created_at, r.id`)
+    .all(projectId, JSON.stringify(statuses)) as Row[];
+  return rows.map(parseJson<Session>);
+}
+
+/** Runs of one project that are queued or running, and any changed at or after `sinceIso` (the Dashboard's "now" panel). */
+export function listPlaybookRunsActiveOrSince(projectId: string, sinceIso?: string): PlaybookRun[] {
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'playbook_run' AND ${field("projectId")} = ? AND (${field("status")} IN ('queued', 'running') OR (? IS NOT NULL AND r.updated_at >= ?)) ORDER BY r.created_at, r.id`)
+    .all(projectId, sinceIso ?? null, sinceIso ?? null) as Row[];
+  return rows.map(parseJson<PlaybookRun>);
+}

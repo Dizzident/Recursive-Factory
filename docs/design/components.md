@@ -27,6 +27,7 @@ Utilities in [app/globals.css](../../app/globals.css); there is no button compon
 
 - `rf-panel`, often with `rf-clip`; inner cards are black with `border-neutral-900` (DashboardScreen).
 - Stat cards: small uppercase title and a large number (DashboardScreen, ProjectOverviewScreen). No shared component.
+- The Dashboard's "What the app is doing now" panel ([now-panel.tsx](../../components/now-panel.tsx)): one line per thing that runs or waits, with a dot in `success` (pulsing, as the running row of DashboardScreen), `warning` or `danger`. Someone's own words (a hold's reason, a task's first line) sit in a muted quoted line below, never inside the app's sentence. The sentences are in [now.ts](../../lib/dashboard/now.ts). No mockup for the panel itself.
 
 ## Tables
 

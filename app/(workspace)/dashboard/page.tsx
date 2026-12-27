@@ -1,19 +1,22 @@
 import Link from "next/link";
 
+import { AutoRefresh } from "@/components/auto-refresh";
 import { FeedbackSlot } from "@/components/feedback-slot";
 import { LiveWorkflows } from "@/app/components/workflows/live-workflows";
 import { AttentionPanel } from "@/components/attention-panel";
 import { DecisionPanel } from "@/components/decision-panel";
+import { NowPanel } from "@/components/now-panel";
 import { ListFilters, type RawParams } from "@/components/list-filters";
 import { ListPager } from "@/components/list-pager";
 import { requireSessionUser } from "@/lib/auth";
+import { describeNow, taskCardParts } from "@/lib/dashboard/now";
+import { countQueuedTasks, readNow } from "@/lib/dashboard/now-facts";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
 import { LIST_SPECS, MAX_PAGE_SIZE, parseListParams } from "@/lib/list-query";
 import type { ListFilters as Filters } from "@/lib/list-query";
 import { attentionScope, memberScope, pipelineScope } from "@/lib/list-scope";
 import {
   countAttentionItems,
-  countImprovementTasks,
   countSessions,
   listProjectsForUser,
   listRecentRunningSessionViews,
@@ -75,15 +78,22 @@ export default async function DashboardPage({
     }
     cursor = approved.nextCursor;
   } while (cursor);
-  const queuedTasks = countImprovementTasks(pipelineScope(user), { status: "queued" });
+  const inbox = attentionScope(user);
+  const now = new Date();
+  // What each of the viewer's projects is doing, and why waiting work waits (lib/dashboard/now.ts).
+  const nowFacts = readNow(projects, { userId: user.id, members: scope, inbox, pipeline: pipelineScope(user) }, now);
+  const nowPanel = describeNow(nowFacts, now);
+  const merges = nowFacts.reduce((total, facts) => total + facts.merges.length, 0);
+  // "On hold" where the task cannot be planned now; "queued" only for those that may start.
+  const queuedTasks = countQueuedTasks(pipelineScope(user), now);
   const otherWork = [
-    queuedTasks ? `${queuedTasks} ${queuedTasks === 1 ? "task" : "tasks"} queued` : "",
+    merges ? `${merges} finished ${merges === 1 ? "piece" : "pieces"} of work being added to the shared version` : "",
+    ...taskCardParts(queuedTasks.queued, queuedTasks.onHold),
     waitingToStart ? `${waitingToStart} ${waitingToStart === 1 ? "plan" : "plans"} waiting to start` : "",
     toApprove ? `${toApprove} ${toApprove === 1 ? "plan" : "plans"} to approve in Sessions` : ""
   ].filter(Boolean).join(" · ");
   const projectNames = new Map(projects.map((project) => [project.id, project.name]));
   const rawQuery: RawParams = params;
-  const inbox = attentionScope(user);
   // The questions "Needs your decision" lists for this viewer, whatever that panel is filtered or paged to.
   const pendingApprovals = countAttentionItems(inbox, { status: "open", kind: "decision" });
   const panel = (prefix: "dec_" | "att_", kind: "decision" | "info", defaultLimit: number) => {
@@ -151,8 +161,11 @@ export default async function DashboardPage({
 
       <div>
         <h1 className="text-3xl font-bold uppercase tracking-wider">WELCOME_BACK, COMMANDER.</h1>
-        <p className="text-sm text-muted">System diagnostics nominal.</p>
       </div>
+
+      {/* Holds, pauses and the time limits change no watched record, so the panel also refreshes on a timer. */}
+      <AutoRefresh intervalMs={60_000} />
+      <NowPanel panel={nowPanel} showProjectNames={projects.length > 1} />
 
       <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
         <article className="rf-panel rf-clip p-5">
@@ -229,7 +242,7 @@ export default async function DashboardPage({
                 </li>
               ))
             ) : (
-              <li className="text-muted">No active sessions.</li>
+              <li className="text-muted">No session is running right now.{nowPanel.quiet ? "" : " What else is happening is listed under “What the app is doing now” above."}</li>
             )}
           </ul>
           {runningCount > running.length ? <p className="mt-3 text-xs text-muted">{runningCount - running.length} more running sessions are not listed here; each project&apos;s Sessions page lists them.</p> : null}

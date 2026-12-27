@@ -34,6 +34,11 @@ export function releasePlanning(projectId: string): void {
   else planning.delete(projectId);
 }
 
+/** Batches of this project being planned right now, in this process (read by the Dashboard). */
+export function batchesBeingPlanned(projectId: string): number {
+  return planning.get(projectId) ?? 0;
+}
+
 export function resetReservedSlotsForTests(): void {
   reserved.clear();
   planning.clear();
