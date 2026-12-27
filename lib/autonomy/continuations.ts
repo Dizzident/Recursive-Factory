@@ -226,9 +226,9 @@ export async function runDecisionContinuation(
         const [{ answerMainDoor }, { answerIntegrationReview, scheduleIntegration }] = await Promise.all([import("@/lib/must-ask/main-door"), import("@/lib/integration")]);
         return answerMainDoor(item, option.id, scheduleIntegration, (sessionId, tree, choice, about) => answerIntegrationReview(sessionId, tree, choice, { mode: deps.gitMode }, undefined, about), { mode: deps.gitMode });
       }
-      if (action.topic === "refused_takeout") {
-        const { answerTakeOut } = await import("@/lib/must-ask/main-door");
-        return answerTakeOut(item, option.id);
+      if (action.topic === "refused_undo") {
+        const { answerRefusedUndo } = await import("@/lib/must-ask/main-door");
+        return answerRefusedUndo(item, option.id, deps.gitMode);
       }
       if (item.decision!.ruleId === "must_ask:access") return option.id === "allow" ? "Allowed; the next update may go ahead." : "Not allowed; updates stay stopped until the setting is taken back.";
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
@@ -292,7 +292,7 @@ function markAccepted(session: Session, reviewedCommit: string | undefined, by: 
     // A person's yes to the session's work ends its noes older than the yes, at that commit or one it contains (rule 3,
     // lib/must-ask/held-noes.ts).
     const ended = yesEndsNoes(session.projectId, session.id, reviewedCommit, answeredAt, mode);
-    if (ended.some((refusal) => refusal.undoneBy || refusal.passedBy)) notes.push(PART_STAYS_OUT);
+    if (ended.some((refusal) => refusal.undoneBy)) notes.push(PART_STAYS_OUT);
   }
   return true;
 }

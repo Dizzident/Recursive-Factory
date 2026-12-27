@@ -16,14 +16,18 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
+import { createImprovementTaskFromPlaybook, listImprovementTasks as listTasks } from "@/lib/mock-db";
+import { endNo, readRefused, writeNo } from "@/lib/must-ask/held-noes";
 import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, listAppLogEntries, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, integrationKeptIntentsKey, inviteUser, listAttentionItems, resolveAttentionItem, listAttentionItemsForUser, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchImprovementTask, patchSession, readMetadataValue, setSessionPlan, transitionSessionStatus, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/autonomy/finished-work";
 import { redactText } from "@/lib/playbooks/text";
 import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
-import { recordsGit } from "@/lib/integration";
+import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { recordsGit, runIntegration } from "@/lib/integration";
+import { integrationWorktreePath } from "@/lib/git-worktrees";
+import { getSystemSettings } from "@/lib/mock-db";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
 import { startRecords } from "@/lib/records/write";
 import type { AttentionItem, MergeOwners, OwnerView } from "@/lib/types";
@@ -2420,5 +2424,205 @@ describe("protected files, plain words, Not now and ask now (decision 0066)", ()
     expect(codeWordsIn(shown)).toEqual([]);
     expect(codeWordsIn(UNREAD_MAIN_WHAT)).toEqual([]);
     expect(question.decision!.details).toContain("Exactly: DAILY_CAP_USD.");
+  });
+});
+
+// The lead operator session's rule after the review of dca3858e (decision 0066, "One rule for every no"): a no whose
+// own undo clashes with later work is undone exactly, with every later step on the same files, never by an agent, and
+// a person decides where other finished work comes out with it; the person is always asked where there is no undo.
+describe("the exact undo of a no that cannot be taken out alone", () => {
+  const SHARED = "lib/shared.ts";
+  const REFUSED = "lib/refused.ts";
+  const questions = (status: AttentionItem["status"] = "open") => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.status === status && item.decision?.action.type === "record_only" && item.decision.action.topic === "refused_undo");
+  const requests = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ noOf?: object; agentTasks?: string[] }>;
+  const passing = { mode: "real" as const, check: async () => true };
+  const tip = () => integrationTip()!;
+  /** A refused merge, then a later app merge of another session on the same file, with a task of its own. */
+  function refusedThenLater() {
+    const refused = appMerge({ [SHARED]: "export const shared = 1;\n", [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+    const later = appMerge({ [SHARED]: "export const shared = 2;\n" }, { asMerge: true });
+    const task = createImprovementTaskFromPlaybook({ projectId: PROJECT, title: "Make the shared value two", detail: "Two is right.", recommendation: "Set it to two.", sourceSessionId: "app" })!;
+    patchSession(later.id, { dispatchedTaskIds: [task.id] });
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    expect(requests()).toEqual([expect.objectContaining({ noOf: { sessionId: refused.id, commit: refused.work } })]);
+    return { refused, later, task };
+  }
+
+  it("asks one question naming the other work, takes both out exactly on the person's yes, files that work anew, and lets main go on", async () => {
+    const { refused, later } = refusedThenLater();
+    const before = tip();
+    expect((await door(before)).allowed).toBe(false);
+    expect(await applyRequestedReverts(PROJECT, passing)).toBeUndefined();
+    expect(tip()).toBe(before);
+    const [question] = questions();
+    expect(question.title).toBe("A change you said no to cannot be taken out alone");
+    expect(question.detail).toContain("The change you said no to cannot be taken out alone, because later work changed the same files.");
+    expect(question.detail).toContain("1 piece of finished work would come out with it:\n- Make the shared value two");
+    expect(question.decision!.options.map(({ id }) => id)).toEqual(["take_out", "allow", "later"]);
+    expect(question.decision!.action).toMatchObject({ steps: [refused.commit, later.commit] });
+    // Never an agent: no task was given, and nothing is asked twice.
+    expect(requests()[0]!.agentTasks).toBeUndefined();
+    await applyRequestedReverts(PROJECT, passing);
+    expect(questions()).toHaveLength(1);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "take_out" })).ok).toBe(true);
+    const undone = (await applyRequestedReverts(PROJECT, passing))!;
+    expect(fileAt(undone, SHARED)).toBeUndefined();
+    expect(fileAt(undone, REFUSED)).toBeUndefined();
+    expect(requests()).toEqual([]);
+    // Once the undo stands, the other work is told and filed anew without the refused part.
+    undoRefusedOnLine(PROJECT, "real");
+    const taken = getSessionById(later.id)!.integrationState!.takenOut!;
+    expect(taken).toMatchObject({ refused: { sessionId: refused.id, commit: refused.work } });
+    expect(listTasks("all").find(({ id }) => id === taken.taskId)!.description).toContain("Make the shared value two");
+    expect(await door(undone)).toMatchObject({ allowed: true });
+  });
+
+  it("lets the change in after all on the person's answer, with nothing taken out, and main goes on", async () => {
+    refusedThenLater();
+    await applyRequestedReverts(PROJECT, passing);
+    const [question] = questions();
+    const said = await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" });
+    expect((said as { outcome?: string }).outcome).toContain("Let in after all");
+    expect(readRefused(PROJECT)).toEqual([]);
+    const at = tip();
+    expect(await applyRequestedReverts(PROJECT, passing)).toBeUndefined();
+    expect(requests()).toEqual([]);
+    expect(fileAt(tip(), REFUSED)).toBe("export const refused = 1;");
+    expect(await door(at)).toMatchObject({ allowed: true });
+  });
+
+  it("counts only a person's answer, and an answer of the operator does not use up the person's day; a person's Not now does", async () => {
+    admitOperator();
+    refusedThenLater();
+    await applyRequestedReverts(PROJECT, passing);
+    const [first] = questions();
+    const stored = answerDecisionItem(first.id, { optionId: "take_out", answeredByUserId: OPERATOR_USER_ID, answeredAt: new Date().toISOString() })!;
+    for (const optionId of ["take_out", "allow"]) {
+      expect(answerRefusedUndo({ ...stored, decision: { ...stored.decision!, answer: { ...stored.decision!.answer!, optionId } } }, optionId, "real")).toContain("Only a person's answer counts");
+    }
+    const at = tip();
+    expect(await applyRequestedReverts(PROJECT, passing)).toBeUndefined();
+    expect(tip()).toBe(at);
+    expect(readRefused(PROJECT)).toHaveLength(1);
+    // Asked again at once.
+    const [second] = questions();
+    expect(second.id).not.toBe(first.id);
+    expect((await answerDecision({ itemId: second.id, user: PERSON, optionId: "later" })).ok).toBe(true);
+    await applyRequestedReverts(PROJECT, passing);
+    expect(questions()).toEqual([]);
+  });
+
+  it("grows to every step since the refused one where the project's checks fail on the exact set, and says so", async () => {
+    const { refused } = refusedThenLater();
+    const third = appMerge({ "lib/third.ts": "export const third = 1;\n" }, { asMerge: true });
+    let checked = 0;
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async () => ((checked += 1), false) });
+    expect(checked).toBe(1);
+    const [question] = questions();
+    expect(question.detail).toContain("did not pass the project's checks, so the app would go back to the version before the change");
+    expect((question.decision!.action as { steps: string[] }).steps).toEqual(expect.arrayContaining([refused.commit, third.commit]));
+    expect(question.detail).toContain("2 pieces of finished work would come out with it");
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "take_out" });
+    const undone = (await applyRequestedReverts(PROJECT, { mode: "real", check: async () => ((checked += 1), false) }))!;
+    // The version before the refused step, which passed its checks once; not checked again.
+    expect(treeOf(undone)).toBe(treeOf(`${refused.commit}^1`));
+    expect(checked).toBe(1);
+  });
+
+  it("runs the project's checks on the undo in the integration worktree, inside the integration worker", async () => {
+    refusedThenLater();
+    const scripts: string[] = [];
+    const checks = (failing?: "test") => async (input: { command: string; args: string[] }) => {
+      if (input.command === "git") return defaultCheckoutRunner(input as never);
+      scripts.push(input.args.at(-1)!);
+      return { status: input.args.at(-1) === failing ? 1 : 0, stdout: "", stderr: "", timedOut: false };
+    };
+    await runIntegration(PROJECT, { mode: "real", runner: checks("test") as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    expect(scripts).toEqual(expect.arrayContaining(["typecheck", "test"]));
+    const [question] = questions();
+    expect(question.detail).toContain("did not pass the project's checks");
+    // The worktree is back on rf/integration.
+    expect(git(integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT), "rev-parse", "HEAD")).toBe(tip());
+  });
+
+  it("makes an undo asked for by an earlier answer the no's own, so that it goes to the person and never to an agent", async () => {
+    const refused = appMerge({ [SHARED]: "export const shared = 1;\n", [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+    appMerge({ [SHARED]: "export const shared = 2;\n" }, { asMerge: true });
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-earlier", group: 0, files: [REFUSED, SHARED], culprits: [refused.commit], fingerprints: [], what: ["A change."], tries: 0 }]));
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    expect(requests()).toEqual([expect.objectContaining({ decisionId: "d-earlier", noOf: { sessionId: refused.id, commit: refused.work } })]);
+    for (let run = 0; run < 3; run += 1) await applyRequestedReverts(PROJECT, passing);
+    expect(requests()[0]!.agentTasks).toBeUndefined();
+    expect(questions()).toHaveLength(1);
+  });
+
+  it("names the first ten pieces of work by their titles, then how many more", async () => {
+    const refused = appMerge({ [SHARED]: "export const shared = 0;\n" }, { asMerge: true });
+    for (let n = 1; n <= 12; n += 1) {
+      const later = appMerge({ [SHARED]: `export const shared = ${n};\n` }, { asMerge: true });
+      const task = createImprovementTaskFromPlaybook({ projectId: PROJECT, title: `Work number ${n}`, detail: "d", recommendation: "r", sourceSessionId: "app" })!;
+      patchSession(later.id, { dispatchedTaskIds: [task.id] });
+    }
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    await applyRequestedReverts(PROJECT, passing);
+    const [question] = questions();
+    expect(question.detail).toContain("12 pieces of finished work would come out with it:");
+    expect(question.detail).toContain("- Work number 10\n- and 2 more");
+    expect(question.detail).not.toContain("Work number 11");
+  });
+
+  it("asks again when the work that would come out changed after the question", async () => {
+    const { refused, later } = refusedThenLater();
+    await applyRequestedReverts(PROJECT, passing);
+    const [old] = questions();
+    const more = appMerge({ [SHARED]: "export const shared = 3;\n" }, { asMerge: true });
+    await answerDecision({ itemId: old.id, user: PERSON, optionId: "take_out" });
+    const at = tip();
+    expect(await applyRequestedReverts(PROJECT, passing)).toBeUndefined();
+    expect(tip()).toBe(at);
+    const [fresh] = questions();
+    expect(fresh.id).not.toBe(old.id);
+    expect(fresh.decision!.action).toMatchObject({ steps: [refused.commit, later.commit, more.commit] });
+  });
+
+  it("asks the person also where the app cannot take it out, offers only Let in and Not now, and tells the operator beside it", async () => {
+    const refused = appMerge({ [SHARED]: "export const shared = 1;\n" }, { asMerge: true });
+    moveIntegration({ [SHARED]: "export const shared = 9;\n" });
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    await applyRequestedReverts(PROJECT, passing);
+    const [question] = questions();
+    expect(question.decision!.options.map(({ id }) => id)).toEqual(["allow", "later"]);
+    expect(question.detail).toContain("cannot be taken out by the app: a change on the shared version of the project was not made by the app");
+    expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live needs the operator to take it out")).toHaveLength(1);
+    expect(refusalWorkOpen(PROJECT)).toBe(true);
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" });
+    await applyRequestedReverts(PROJECT, passing);
+    expect(requests()).toEqual([]);
+    expect(readRefused(PROJECT)).toEqual([]);
+  });
+
+  it("never makes an undo that leaves an undone step's content behind: an undo in the set brings the step it undid in too", async () => {
+    const earlier = appMerge({ "lib/g.ts": "export const g = 0;\n" }, { asMerge: true });
+    const refused = appMerge({ "lib/g.ts": "export const g = 1;\n", [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+    // The app's undo of the earlier merge, after the refused one: it puts lib/g.ts back to before that merge.
+    const undo = moveIntegration({ "lib/g.ts": null });
+    recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: undo, undone: earlier.commit } });
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    const undone = (await applyRequestedReverts(PROJECT, passing))!;
+    expect(undone).toMatch(/^[0-9a-f]{40}$/);
+    // Taken out to before the earlier merge, whose undo stays on the line: its content does not come back.
+    expect(fileAt(undone, "lib/g.ts")).toBeUndefined();
+    expect(fileAt(undone, REFUSED)).toBeUndefined();
+    expect(questions()).toEqual([]);
   });
 });

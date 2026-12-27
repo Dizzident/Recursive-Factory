@@ -4,9 +4,8 @@
  * - The refusal (`RefusedCommit`): the project's list of refused commits, apart from any session's state, with who said
  *   no and when. The merge and the door refuse whatever contains one (`waitingWork`, `heldWorkIn`, lib/must-ask/main-door.ts)
  *   until the app's undo of the step that brought it in stands on the line (`undoneOnLine`; once found, its commit is kept
- *   here as `undoneBy` and only git is asked after that), or a person says yes: to that work later (`endForYes`), or to
- *   an agent's merge that took it out (`passedBy`). Nothing else ends it: not a merged session, not agents giving up,
- *   not a dropped request.
+ *   here as `undoneBy` and only git is asked after that), or a person says yes to that work later (`endForYes`). Nothing
+ *   else ends it: not a merged session, not an agent's work, not a dropped request.
  * - The job (`HeldNo`): carrying out what the person chose. Written by every question that offers a no, always with the
  *   commit it is about, together with the refusal and, where the question stored the commit, in the same transaction as
  *   the answer itself (`answerDecision`, lib/autonomy/decisions.ts). Open until the app has carried it out: the work kept
@@ -65,17 +64,12 @@ export interface RefusedCommit {
   decisionId: string;
   /**
    * The step of rf/integration an undo was filed for once this commit was found there (`undoRefusedOnLine`,
-   * lib/must-ask/main-door.ts), and `carrier`: another session's merge it takes out whole, told once the undo stands.
+   * lib/must-ask/main-door.ts); `carrier`: another session's merge it takes out whole; `carriers`: the sessions whose
+   * later work the undo took out with it, on a person's answer (`undoRefusal`). Each is told once the undo stands.
    */
-  undoFiled?: { step: string; at: string; carrier?: string };
+  undoFiled?: { step: string; at: string; carrier?: string; carriers?: string[] };
   /** The app's undo of that step, found standing on rf/integration's line once: a commit that holds it is clear of this refusal. */
   undoneBy?: string;
-  /**
-   * A person's yes to an agent's merge that took this commit out where the app's own undo could not be made (decision
-   * 0066): a commit that holds that merge is clear of this refusal. `asked`: the question about that merge.
-   */
-  passedBy?: { merge: string; at: string; by: string; decisionId: string };
-  asked?: { merge: string; decisionId: string };
 }
 
 export function readRefused(projectId: string): RefusedCommit[] {

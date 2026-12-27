@@ -221,6 +221,48 @@ export function enqueueIntegration(sessionId: string, options: { resetAttempts?:
   return true;
 }
 
+/** The project's checks, in order, run on every merge and on an undo that takes out more than a refused step. */
+const INTEGRATION_CHECKS: ReadonlyArray<{ label: string; script: string; args: string[]; timeoutMs: number }> = [
+  { label: "type check", script: "typecheck", args: ["run", "typecheck"], timeoutMs: TYPECHECK_TIMEOUT_MS },
+  { label: "tests", script: "test", args: ["test"], timeoutMs: TEST_TIMEOUT_MS },
+  { label: "lint check", script: "lint", args: ["run", "lint"], timeoutMs: LINT_TIMEOUT_MS }
+];
+
+/**
+ * The project's checks on an undo commit that takes out more than a refused step (decision 0066, "One rule for every
+ * no"; `undoRefusal`, lib/must-ask/main-door.ts), in the integration worktree, before rf/integration moves: true where
+ * every check passed, false where one failed or ran out of time, undefined where they could not be run (tried again on
+ * the next run). The worktree goes back to rf/integration afterwards.
+ */
+async function checkUndo(projectId: string, defaultBranch: string, commit: string, deps: IntegrationDeps): Promise<boolean | undefined> {
+  // The panel's list of running checks (whileCheckRuns, lib/check-activity.ts, which comes with the dashboard) wraps this.
+  const prepared = await prepareIntegrationWorktree(projectId, defaultBranch, deps);
+  if (!prepared.ok) return undefined;
+  const mode = resolveGitMode(deps.mode);
+  const git = (args: string[]) => runGit({ projectId, cwd: prepared.path, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  const install = async () => {
+    if (existsSync(join(prepared.path, "package-lock.json"))) await runner({ projectId, cwd: prepared.path, command: "npm", args: ["ci", "--prefer-offline", "--no-audit", "--no-fund"], timeoutMs: INSTALL_TIMEOUT_MS });
+  };
+  const lockChanges = !git(["diff", "--quiet", "--ignore-submodules=none", "HEAD", commit, "--", "package-lock.json"]).ok;
+  if (!git(["checkout", "--quiet", "--force", "--detach", commit]).ok) return undefined;
+  try {
+    if (lockChanges || !existsSync(join(prepared.path, "node_modules"))) await install();
+    for (const check of INTEGRATION_CHECKS) {
+      if (!hasScript(prepared.path, check.script, deps)) continue;
+      const result = await runner({ projectId, cwd: prepared.path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
+      logger.info("checks of an undo finished", { projectId, check: check.label, exitStatus: result.status, timedOut: result.timedOut });
+      if (result.timedOut || result.status !== 0) return false;
+    }
+    // The checks ran the project's scripts, which can write a grafts or shallow file: then nothing is relied on.
+    const after = findMergeOverrides({ projectId, cwd: prepared.path, mode });
+    return after.ok && !after.found.length ? true : undefined;
+  } finally {
+    git(["checkout", "--quiet", "--force", INTEGRATION_BRANCH]);
+    if (lockChanges) await install();
+  }
+}
+
 /** Runs the integration worker in the background (never in tests: they call runIntegration directly). */
 export function scheduleIntegration(projectId: string): boolean {
   if (process.env.NODE_ENV === "test" || process.env.VITEST) {
@@ -292,7 +334,7 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
     // A refused commit found on the line, however it came in: an undo of the step that brought it in is filed once.
     if (resolveGitMode(deps.mode) !== "mock") undoRefusedOnLine(projectId, deps.mode);
     // Work the owner said should not go live is taken out first, so that what is merged next is checked on top of that.
-    const undone = resolveGitMode(deps.mode) === "mock" ? undefined : await applyRequestedReverts(projectId, { mode: deps.mode });
+    const undone = resolveGitMode(deps.mode) === "mock" ? undefined : await applyRequestedReverts(projectId, { mode: deps.mode, check: (commit) => checkUndo(projectId, parent.defaultBranch, commit, deps) });
     if (undone) {
       saveProjectIntegrationState(projectId, { ...getProjectIntegrationState(projectId), head: undone });
       // So that the undo is pushed like a merge: the push needs the worktree on the branch.
@@ -1177,11 +1219,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
   }
 
-  const checks: Array<{ label: string; script: string; args: string[]; timeoutMs: number }> = [
-    { label: "type check", script: "typecheck", args: ["run", "typecheck"], timeoutMs: TYPECHECK_TIMEOUT_MS },
-    { label: "tests", script: "test", args: ["test"], timeoutMs: TEST_TIMEOUT_MS },
-    { label: "lint check", script: "lint", args: ["run", "lint"], timeoutMs: LINT_TIMEOUT_MS }
-  ];
+  const checks = INTEGRATION_CHECKS;
   let linted = false;
   const checked: string[] = mode === "mock" ? [] : ["the owners' review of the merge passed"];
   for (const check of checks) {
@@ -1982,7 +2020,7 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
     const commit = session ? (about?.commit && isCommitId(about.commit) ? about.commit : waiting ? answeredCommit(session, tree, undefined) : undefined) : undefined;
     const ended = commit ? yesEndsNoes(session!.projectId, sessionId, commit, answeredAt, deps.mode) : [];
     // A part the app's undo took out already does not come back with the yes: git does not add a commit it holds again.
-    const staysOut = ended.some((refusal) => refusal.undoneBy || refusal.passedBy) ? ` ${PART_STAYS_OUT}` : "";
+    const staysOut = ended.some((refusal) => refusal.undoneBy) ? ` ${PART_STAYS_OUT}` : "";
     if (!waiting) return { done: false, outcome: "not_waiting", said: `The work had changed since this question, so this answer could not be carried out for the version it was about.${staysOut}` };
     // The next try looks for the stored yes itself, and the review of the merge still runs.
     setState(session!, { status: "awaiting_review", heldTree: undefined, reviewRequests: undefined });

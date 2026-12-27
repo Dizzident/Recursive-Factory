@@ -334,15 +334,15 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
         return finish(projectId, attempt, { state: "waiting", reason: "the app could not check whether the waiting work needs your answer first" }, now);
       }
     }
-    // Work a person said no to, which the app is taking out (an undo filed, agents at it, or a person asked about an
-    // agent's take-out), or work still asked about or reviewed: no change the app did not make, nothing for a person to
-    // do, and no notice (decision 0066, "One rule for every no"). Refused work nothing is under way for any more waits for
-    // the operator, and the usual notice says so.
+    // Work a person said no to, which the app is taking out (an undo filed, which the app makes or asks the person about
+    // in a question of its own), or work still asked about or reviewed: no change the app did not make, and no notice
+    // here (decision 0066, "One rule for every no"). Refused work nothing is under way for any more waits for the
+    // operator, and the usual notice says so.
     if (!tipVerdict.allowed && tipVerdict.open.length === 0 && tipVerdict.reasons.length && tipVerdict.reasons.every((reason) => reason === HOLDS_REFUSED || reason === HOLDS_WAITING)) {
       const refused = tipVerdict.reasons.includes(HOLDS_REFUSED);
       if (refused && !(door.refusalOpen?.(projectId) ?? true)) {
         logger.warn("the door to main holds work a person said no to, and nothing takes it out any more", { projectId, commit: tip });
-        return refuse(projectId, attempt, "the shared branch of finished work holds work a person said no to, and neither the app nor an agent could take it out, so the operator has to take it out before anything after it goes to the main branch", now, parent.defaultBranch);
+        return refuse(projectId, attempt, "the shared branch of finished work holds work a person said no to, and nothing is under way to take it out, so the operator has to take it out before anything after it goes to the main branch", now, parent.defaultBranch);
       }
       return finish(projectId, attempt, { state: "waiting", reason: refused ? "the newest finished work holds work a person said no to, which the app is taking out" : "the newest finished work holds work that is still asked about or reviewed" }, now);
     }

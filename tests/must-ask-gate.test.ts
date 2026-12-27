@@ -21,7 +21,7 @@ import { integrationKeptIntentsKey, listAutopilotAudit, listImprovementTasks, ma
 import { createImprovementTaskFromPlaybook, patchImprovementTask, updateImprovementTaskStatus } from "@/lib/mock-db";
 import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, mainDoorRevertsKey, patchSession, getUserById, listUsers, OPERATOR_USER_ID, readMetadataValue, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
-import { answerMainDoor, answerTakeOut, applyRequestedReverts, PART_STAYS_OUT, refusalWorkOpen, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
+import { answerMainDoor, applyRequestedReverts, PART_STAYS_OUT, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
 import { answerIntegrationReview, enqueueIntegration, MAX_INTEGRATION_RETRIES, noesOfAnswer, resumeIntegrations, runIntegration, WAITS_FOR_REFUSED_CARRIER } from "@/lib/integration";
 import type { HeldAnswer } from "@/lib/integration";
 import type { HeldAbout } from "@/lib/must-ask/main-door";
@@ -1405,58 +1405,6 @@ describe("whose yes counts, and for what", () => {
         expect(await door()).not.toContain(REFUSED);
       });
 
-      it("asks a person once an agent's merge took refused work out where the app's undo clashed with later work, tells the other work only once it is out, and lets main go on only after a person's yes (C2, C3)", async () => {
-        const { b, refused, bMerge } = await refusedInsideMerged();
-        // Later work changed a file of that merge: the app cannot take the whole merge out by itself, so an agent gets it.
-        moveIntegration({ "vitest.config.ts": "export default { test: { later: true } };\n" });
-        handOver();
-        const requests = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ agentTasks?: string[]; noOf?: object; tries?: number }>;
-        for (let run = 0; run < 4 && !requests()[0]?.agentTasks?.length; run += 1) await integrateWith(fakeOwners());
-        const [taskId] = requests()[0]!.agentTasks!;
-        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ commit: refused, undoFiled: expect.objectContaining({ step: bMerge, carrier: b.id }) })]);
-        // C3: the other work is not told it was taken out, nor done again, while it is still in.
-        expect(getSessionById(b.id)!.integrationState!.takenOut).toBeUndefined();
-        expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title.startsWith("Other work came out"))).toEqual([]);
-        expect(listImprovementTasks("all").filter(({ reviewKey }) => reviewKey?.startsWith(`redo-without:${b.id}:`))).toEqual([]);
-        // The agent's work, combined after the owners' review: it takes the refused part out. It does not count by itself.
-        const takeOut = moveIntegration({ "lib/refused-part.ts": null });
-        const agent = finishedSession({ files: { "lib/agent-note.ts": "export const note = 1;\n" } });
-        patchSession(agent.id, { integrationState: { status: "merged", mergedCommit: takeOut, attempts: 0 } as never });
-        patchImprovementTask(taskId!, { dispatchSessionId: agent.id });
-        updateImprovementTaskStatus(taskId!, "deployed");
-        handOver();
-        await integrateWith(fakeOwners());
-        expect(await door()).toContain(REFUSED);
-        expect(requests()).toHaveLength(1);
-        const asked = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => (item.decision?.action as { topic?: string } | undefined)?.topic === "refused_takeout");
-        expect(asked()).toHaveLength(1);
-        expect(refusalWorkOpen(PROJECT)).toBe(true);
-        const [question] = asked();
-        expect(question.decision!.options.map(({ id }) => id)).toEqual(["allow", LATER]);
-        expect(question.detail).toContain("because later work had changed the same files. An agent took it out instead, and the owners checked the agent's work.");
-        // Asked once: later runs ask nothing more, and neither try the undo again nor hand it to another agent.
-        const waiting = JSON.stringify(requests());
-        const items = listAttentionItems({ projectIds: [PROJECT] }).length;
-        await integrateWith(fakeOwners());
-        await integrateWith(fakeOwners());
-        expect(asked()).toHaveLength(1);
-        expect(JSON.stringify(requests())).toBe(waiting);
-        expect(listAttentionItems({ projectIds: [PROJECT] }).length).toBe(items);
-        // Not now, or the operator's yes: nothing changes.
-        const answered = (by: string, optionId: string) => ({ ...question, decision: { ...question.decision!, answer: { optionId, answeredByUserId: by, answeredByKind: "person" as const, answeredAt: new Date().toISOString() } } });
-        expect(answerTakeOut(answered(PERSON.id, LATER), LATER)).toContain("You are asked again tomorrow");
-        expect(answerTakeOut(answered(OPERATOR_USER_ID, "allow"), "allow")).toContain("Only a person's yes counts");
-        expect(readRefused(PROJECT)[0]!.passedBy).toBeUndefined();
-        expect(await door()).toContain(REFUSED);
-        // A person's yes: stored with that merge; commits that hold it pass, and main goes on.
-        expect(await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
-        expect(readRefused(PROJECT)[0]!.passedBy).toMatchObject({ merge: takeOut, by: PERSON.id, decisionId: question.id });
-        expect(requests()).toEqual([]);
-        const after = await door();
-        expect(after).not.toContain(REFUSED);
-        expect(after).not.toContain(WAITS);
-      });
-
       it("lets work go that does not contain a refused commit of unrelated history, and takes no commit for an old question from a branch its agent can point anywhere (L1)", async () => {
         const work = await held();
         await integrateWith(fakeOwners(ESCALATED));
@@ -1511,25 +1459,6 @@ describe("whose yes counts, and for what", () => {
         await runDecisionContinuation(stored, stored.decision!.options.find(({ id }) => id === "accept")!, undefined, PERSON, { gitMode: "real" });
         expect(getSessionById(work.id)!.reviewRecord).toMatchObject({ personAccepted: true });
         expect(getSessionById(work.id)!.integrationState).toMatchObject({ reacceptanceRequired: true, personNo: { keepOut: true } });
-      });
-
-      it("keeps refusing main when agents gave up on taking refused work out, and sends the one honest notice (rule 1)", async () => {
-        const { refused, bMerge } = await refusedInsideMerged();
-        // Later work changed the same file, so the app's own undo cannot be exact; agents had the job twice already.
-        moveIntegration({ "vitest.config.ts": "export default { test: { later: true } };\n" });
-        undoRefusedOnLine(PROJECT, "real");
-        const filed = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<Record<string, unknown>>;
-        expect(filed).toEqual([expect.objectContaining({ culprits: [bMerge], noOf: expect.objectContaining({ commit: refused }) })]);
-        writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(filed.map((request) => ({ ...request, tries: 2, agentTasks: ["t-gone-1", "t-gone-2"], agentSince: "2026-01-01T00:00:00.000Z" }))));
-        for (let run = 0; run < 3; run += 1) await integrateWith(fakeOwners());
-        expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]")).toEqual([]);
-        expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live needs the operator to take it out")).toHaveLength(1);
-        expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "A change you said no to is asked about again")).toEqual([]);
-        // Agents giving up ends no refusal: the door still refuses, and nothing is filed again.
-        expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ commit: refused })]);
-        expect(await door()).toContain(REFUSED);
-        // Nothing takes it out any more: main does not wait for it silently (lib/auto-update/main-move.ts).
-        expect(refusalWorkOpen(PROJECT)).toBe(false);
       });
 
       it("says Keep it out while the agent still works as: it finishes what it is doing now, nothing of it is added; and starts no new turn (rule 4)", async () => {
