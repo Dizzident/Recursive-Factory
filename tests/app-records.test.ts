@@ -50,7 +50,8 @@ import {
   writeMetadataValue
 } from "@/lib/mock-db";
 import { closeRecordedSecurityTasks, recordSecurityChanges } from "@/lib/playbooks/owner-review";
-import { APP_LOG, DECISIONS_INDEX, FROZEN_CHANGE_LOG, GAPS_INDEX, logPart, PLAN_FILE, STATUS_END, STATUS_START, appWrittenChanges, isAppWrittenPath, statusBlock } from "@/lib/records/app-written";
+import { APP_LOG, DECISIONS_INDEX, FROZEN_CHANGE_LOG, GAPS_INDEX, logPart, PLAN_FILE, STATUS_END, STATUS_START, appWrittenChanges, appWrittenHandBack, isAppWrittenPath, statusBlock } from "@/lib/records/app-written";
+import { cleanFileList } from "@/lib/integration-handback";
 import { decodeValue, encodeValue, parseLog, renderEntry } from "@/lib/records/format";
 import { decisionTitle, gapTitle, generatedIndexes, inlineText, readBlobs, renderDecisionsIndex, renderGapsIndex } from "@/lib/records/indexes";
 import { projectTasks } from "@/lib/records/plan-status";
@@ -2136,6 +2137,11 @@ describe("the check against the stored trees", () => {
     ]) {
       expect(adding(heading), heading).toEqual(forged);
     }
+    // An honest heading sent back: the agent is told plainly to rename only that heading, as the merge hands it back.
+    const refused = adding("## Session status") as { ok: false; paths: string[] };
+    const told = appWrittenHandBack(cleanFileList(refused.paths).files);
+    expect(told).toContain("Keep your other changes and only rename that heading");
+    expect(appWrittenHandBack([`${APP_LOG}`])).not.toContain("rename that heading");
   });
 
   it("keeps the app's part of a plan whose markers are already broken, so it cannot be rewritten either", () => {
