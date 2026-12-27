@@ -10,7 +10,7 @@ Amends 0005 (owner review by area) and 0016 (cheaper owner review rounds).
 **Decision.**
 
 - A change request holding the words "reverses an earlier request" goes to a person. It is not sent back, and a plan is not revised or planned again with it.
-- The words are read from what the model sent, before redaction, cuts and count limits. The check itself keeps none of that text (`lib/playbooks/owner-run.ts:287-295`).
+- The words are read from what the model sent, before redaction, cuts and count limits. The check itself keeps none of that text (`lib/playbooks/owner-run.ts:314-322`).
 - Finished work that owners reviewed is accepted on its own only when every one of them was shown the commit the checks ran on.
 - Replaced on 2026-12-26 (below): when one owner asks for changes and another escalates or is unavailable, finished work and a merge ask a person instead of sending the requests back. Before this, the second verdict reached neither a person nor the agent.
 
@@ -19,7 +19,7 @@ Amends 0005 (owner review by area) and 0016 (cheaper owner review rounds).
 - Merging identical requests of several owners into one line. It would show later reviewers, the developer and the person fewer lines. No person accepted it; each owner keeps their own line (`lib/playbooks/owner-review.ts:397-398`).
 - Carrying another owner's request for a person into the hand-back. It was not accepted then; it was built on 2026-12-26 (below).
 - Narrowing a re-review to earlier points and new changes. Reviewers would ask for less. A re-review keeps the whole change (`lib/playbooks/owner-review.ts:1231-1254`).
-- Finding contradictions that no reviewer marked. It would take a paid model call that could drop a point; the only detection is the words check (`lib/playbooks/owner-run.ts:287-295`).
+- Finding contradictions that no reviewer marked. It would take a paid model call that could drop a point; the only detection is the words check (`lib/playbooks/owner-run.ts:314-322`).
 
 **What the project owner accepted on 2026-12-26 at 13:31 UTC**, a person, in chat, of what concerns reviews and merges (their words to the operator's numbered questions: "2) yes 3) yes 4) yes"; the operator, an AI, reports it, and there is no decision id in the app): (2) whose yes counts at a merge, as `0053-account-kinds.md` says; (3) a loosening may be settled by the owners when Security says that it is not exploitable and no owner disagrees; (4) requests go back to the agent before another owner's question reaches a person, unchanged work is not reviewed twice, and owners add at most five smaller tasks a day. Nothing else in this record was named to them.
 
