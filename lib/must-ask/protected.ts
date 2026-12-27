@@ -67,6 +67,11 @@ export async function loadProtectedList(): Promise<ProtectedList> {
 
 export type ProtectedList = (files: readonly string[]) => string[];
 
+/** The fingerprint of a protected file as it becomes: its mode and object id, or null where it is removed. */
+export function protectedFingerprint(path: string, after: readonly [string, string | null] | null): string {
+  return createHash("sha256").update(JSON.stringify([`${PROTECTED_KEY}${path}`, after])).digest("hex").slice(0, 32);
+}
+
 /**
  * One effect per changed protected file. A yes counts for the file as it becomes (its object id and mode, or its removal),
  * as for every check that names no place (`mustAskEffects`), so the same change asks once at the merge and at the door,
@@ -77,7 +82,7 @@ export function protectedEffects(files: readonly ChangedFile[], diffHardStopPath
   return files.flatMap((file) => {
     if (!diffHardStopPaths([file.path]).length) return [];
     const key = `${PROTECTED_KEY}${file.path}`;
-    const after = file.after ? [file.after.mode, file.after.id ?? file.after.text ?? null] : null;
-    return [{ item: "rules" as const, key, what: protectedKind(file.path).what, fingerprint: createHash("sha256").update(JSON.stringify([key, after])).digest("hex").slice(0, 32), path: file.path }];
+    const after = file.after ? ([file.after.mode, file.after.id ?? file.after.text ?? null] as const) : null;
+    return [{ item: "rules" as const, key, what: protectedKind(file.path).what, fingerprint: protectedFingerprint(file.path, after), path: file.path }];
   });
 }

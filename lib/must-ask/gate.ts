@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 
 import { detectHardStops } from "@/lib/autonomy/policy";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { findDecisionByKey, getSessionById, listAutopilotAudit } from "@/lib/mock-db";
+import { findDecisionByKey, getSessionById } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 import type { ActorKind, AttentionItem, IntegrationState, Session } from "@/lib/types";
 
@@ -18,7 +18,7 @@ import type { MustAskEffect } from "./effects";
 import { PLACES } from "./places";
 import { loadProtectedList, protectedEffects } from "./protected";
 import { readChangedFiles } from "./read";
-import { personYeses, settledSource, spentYeses } from "./spent";
+import { endUnwaiting, personYeses, settledSource, settledYeses, spentYeses } from "./spent";
 import type { YesUse } from "./spent";
 import type { ReadGit } from "./read";
 import { NO_EFFECT_ENTRY, NO_EFFECT_SETTLES } from "./settle";
@@ -61,14 +61,15 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
 }
 
 /**
- * Every effect a person said yes to in this project, by fingerprint, whose change has not reached main yet (spent.ts). A
- * fingerprint is of the check, the file, the place and what it was and becomes (`mustAskEffects`), so a yes counts for
- * that effect, whichever work brings it, until the change it was given for is on main; then the same effect asks again.
+ * Every effect a person said yes to in this project, by fingerprint, that can be shown to wait still (spent.ts): the work
+ * it was given for is still what it was given on, and its change has not reached main. A fingerprint is of the check, the
+ * file, the place and what it was and becomes (`mustAskEffects`). A yes found to wait no more is stored as ended here.
  * `use`: which check asks (`spentYeses`).
  */
 export function allowedFingerprints(projectId: string, use: YesUse = "door"): Set<string> {
+  const waiting = endUnwaiting(projectId, personYeses(projectId));
   const spent = spentYeses(projectId, use);
-  return new Set(personYeses(projectId).flatMap(({ source, fingerprint }) => (spent.has(`${source}:${fingerprint}`) ? [] : [fingerprint])));
+  return new Set(waiting.flatMap(({ source, fingerprint }) => (spent.has(`${source}:${fingerprint}`) ? [] : [fingerprint])));
 }
 
 /** How many audit entries are read for the changes the owners settled; older ones are not found, so their effects ask again. */
@@ -84,22 +85,22 @@ const SETTLE_PLACES = new Set(PLACES.filter(({ settle }) => settle).map(({ path,
 
 export function answeredFingerprints(projectId: string, use: YesUse = "door"): Set<string> {
   const known = allowedFingerprints(projectId, use);
+  // Evaluated each time, not stored: the finished-work stage is settled while the session is not completed yet.
+  const settled = settledYeses(projectId, AUDIT_DEPTH);
   const spent = spentYeses(projectId, use);
   const stages = new Map<string, Set<string>>();
-  for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) {
-    const { where, sessionId, fingerprints, verdicts, places } = entry.refs ?? {};
-    if (entry.ruleId !== "owners_settled_rule" || !sessionId || (where !== "Finished work" && where !== "Merge")) continue;
+  for (const { sessionId, fingerprint, where, verdicts, places, waits } of settled) {
+    if (where !== "Finished work" && where !== "Merge") continue;
     // Only what meets today's rules: every owner said "stricter" (or "changes no decision" while that counts), and only at
     // places the owners may settle today. A record of older code says neither, and then the matter is open again.
     if (!(verdicts === "stricter" || (verdicts === "mixed" && NO_EFFECT_SETTLES))) continue;
     if (!places || !places.split(",").every((place) => SETTLE_PLACES.has(place) || (NO_EFFECT_SETTLES && place.startsWith(NO_EFFECT_ENTRY)))) continue;
-    for (const fingerprint of fingerprints?.split(",") ?? []) {
-      if (!fingerprint || spent.has(`${settledSource(sessionId)}:${fingerprint}`)) continue;
-      const seen = stages.get(`${sessionId}\0${fingerprint}`) ?? new Set<string>();
-      seen.add(where);
-      stages.set(`${sessionId}\0${fingerprint}`, seen);
-      if (seen.size === 2) known.add(fingerprint);
-    }
+    // Only while the session's work is still what was settled, and not after its change reached main.
+    if (!waits || spent.has(`${settledSource(sessionId)}:${fingerprint}`)) continue;
+    const seen = stages.get(`${sessionId}\0${fingerprint}`) ?? new Set<string>();
+    seen.add(where);
+    stages.set(`${sessionId}\0${fingerprint}`, seen);
+    if (seen.size === 2) known.add(fingerprint);
   }
   return known;
 }

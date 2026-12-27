@@ -53,7 +53,7 @@ import type { AttentionItem, DecisionAction } from "@/lib/types";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { allowedFingerprints, answeredFingerprints, mustAskRule, ownSecrets } from "./gate";
-import { MAIN_DOOR_LATER, PROTECTED_KEY, takesEffectAtMerge } from "./when";
+import { MAIN_DOOR_LATER, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
 import { markSpent } from "./spent";
@@ -74,6 +74,11 @@ const AUDIT_DEPTH = 5000;
 const IDENTITY = ["-c", "user.name=Recursive Factory Bot", "-c", "user.email=recursive-factory-bot@local"];
 /** As for every git command of the integration worker (lib/integration.ts): history is read from the commits themselves. */
 const TRUE_HISTORY = ["core.useReplaceRefs=false", "core.commitGraph=false", "core.multiPackIndex=false", "log.showSignature=false", "diff.orderFile=/dev/null", "maintenance.auto=false", "gc.auto=0"].flatMap((setting) => ["-c", setting]);
+/**
+ * Git reads no graft or shallow list of the checkout, which an agent can write, for the door's commands: /dev/null holds
+ * neither, and nobody can write there. Replace refs are off as well (`--no-replace-objects`, `core.useReplaceRefs`).
+ */
+const NO_GRAFTS = { GIT_GRAFT_FILE: "/dev/null", GIT_SHALLOW_FILE: "/dev/null" };
 const MAX_REVERT_TRIES = 3;
 /** Groups one daily question shows; the rest waits for the next question. */
 export const MAX_GROUPS = 10;
@@ -104,7 +109,7 @@ interface Git {
 function gitFor(projectId: string, mode?: GitRuntimeMode): Git {
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
   const text = (args: string[], input?: string) => {
-    const result = runGit({ projectId, cwd, args: [...TRUE_HISTORY, "--no-replace-objects", ...args], mode, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: MAX_READ_BYTES, ...(input === undefined ? {} : { input }) });
+    const result = runGit({ projectId, cwd, args: [...TRUE_HISTORY, "--no-replace-objects", ...args], mode, env: NO_GRAFTS, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: MAX_READ_BYTES, ...(input === undefined ? {} : { input }) });
     return result.ok ? result.value.stdout : undefined;
   };
   return {
@@ -149,21 +154,47 @@ function mainOf(projectId: string, git: Git, mode?: GitRuntimeMode): { main: str
   if (!read.ok) return { reason: redactText(read.errorDescription) };
   const main = objectId(git, read.value);
   if (main !== read.value) return { reason: `GitHub's main (${read.value.slice(0, 12)}) could not be found in the app's checkout.` };
-  reachedBy(projectId, git, main, "main");
+  reachedBy(projectId, git, main, "main", mode);
   return { main };
 }
 
 /**
  * Ends every yes whose change `commit` holds (spent.ts): with "main" where `commit` is main, for every check; with "door"
- * where the door let it go to main, for the merge and finished work only, which do not read GitHub. Never throws: a yes
- * not ended here is ended at the next read of main.
+ * where the door let it go to main, for the merge and finished work only, which do not read GitHub. Ends, for every
+ * check, the yeses whose steps are on neither main nor the line of rf/integration any more, and, where `commit` is main,
+ * those of protected files that main's own tree holds as allowed or changed since the question. Where the checkout's
+ * history may be rewritten (`historyRewrites`), every yes ends: what main holds cannot be told safely. Never throws: a
+ * yes not ended here is ended at the next read of main.
  */
-function reachedBy(projectId: string, git: Git, commit: string, how: Reached): void {
+function reachedBy(projectId: string, git: Git, commit: string, how: Reached, mode?: GitRuntimeMode): void {
   try {
-    markSpent(projectId, how, (anchor) => OBJECT_ID.test(anchor) && (anchor === commit || git.text(["merge-base", "--is-ancestor", anchor, commit]) !== undefined));
+    if (historyRewrites(projectId, { mode })) {
+      markSpent(projectId, how, () => false, { all: true });
+      return;
+    }
+    const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+    const before = (anchor: string, later: string | undefined) => Boolean(later) && OBJECT_ID.test(anchor) && (anchor === later || git.text(["merge-base", "--is-ancestor", anchor, later!]) !== undefined);
+    markSpent(projectId, how, (anchor) => before(anchor, commit), {
+      onLine: (anchor) => before(anchor, tip),
+      onMainTree: (path, base) => {
+        const now = treeEntry(git, commit, path);
+        if (now === undefined) return true;
+        // Main changed the file since the question, to the version allowed or another: what the person decided on is gone.
+        const then = base && OBJECT_ID.test(base) ? treeEntry(git, base, path) : undefined;
+        return then === undefined || JSON.stringify(then) !== JSON.stringify(now);
+      }
+    });
   } catch (error) {
     logger.error("could not record which yeses reached main", { projectId, how, error: serializeError(error) });
   }
+}
+
+/** A file in a commit's own tree as [mode, object id], null where there is none, undefined where it could not be read. */
+function treeEntry(git: Git, commit: string, path: string): [string, string] | null | undefined {
+  const listed = git.text(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", path]);
+  if (listed === undefined) return undefined;
+  const found = parseEntries(listed).find(({ name }) => name === path);
+  return found ? [found.mode, found.id] : null;
 }
 
 /** Says, once while it lasts, that GitHub's main could not be read; the caller tries again at its next run. */
@@ -209,7 +240,7 @@ async function openEffects(projectId: string, git: Git, from: string, to: string
  * In the mock mode git is not run at all.
  */
 function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?: Git }): string | undefined {
-  if (deps.git || resolveGitMode(deps.mode) === "mock") return undefined;
+  if (resolveGitMode(deps.mode) === "mock") return undefined;
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
   const found = findMergeOverrides({ projectId, cwd, mode: deps.mode });
   if (!found.ok) return `The project's checkout could not be checked for rewritten history: ${found.reason}.`;
@@ -286,9 +317,10 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const git = deps.git ?? gitFor(projectId, deps.mode);
     const main = objectId(git, input.main);
     if (main !== input.main) return no("The commit main is at could not be read in the project's checkout.");
-    // The caller read it from GitHub: what it holds reached main. A main given wrongly only ends yeses early, which asks more.
-    reachedBy(projectId, git, main, "main");
+    // First: where history may be rewritten, nothing is judged, and every yes ends (`reachedBy`).
     const rewritten = historyRewrites(projectId, deps);
+    // The caller read it from GitHub: what it holds reached main. A main given wrongly only ends yeses early, which asks more.
+    reachedBy(projectId, git, main, "main", deps.mode);
     if (rewritten) return no(rewritten, main);
     if (objectId(git, commit) !== commit) return no("The commit is not in the project's checkout.", main);
     if (commit === main) return { allowed: true, reasons: [], open: [], commit, main };
@@ -304,14 +336,14 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     if (!open) {
       // Only a person's yes to exactly this range, unread, lets it pass.
       if (allowedFingerprints(projectId).has(unreadFingerprint(main, commit))) {
-        if (!reasons.length) reachedBy(projectId, git, commit, "door");
+        if (!reasons.length) reachedBy(projectId, git, commit, "door", deps.mode);
         return { allowed: reasons.length === 0, reasons, open: [], commit, main };
       }
       return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
     }
     reasons.push(...[...new Set(open.map(({ what }) => redactText(what)))].map((what) => `Waits for the owner's yes: ${what}`));
     // Main may now move there: the merge and finished work count those yeses as used from now on.
-    if (!reasons.length) reachedBy(projectId, git, commit, "door");
+    if (!reasons.length) reachedBy(projectId, git, commit, "door", deps.mode);
     return { allowed: reasons.length === 0, reasons, open, commit, main };
   } catch (error) {
     logger.error("the door to main could not judge a commit", { projectId, error: serializeError(error) });
@@ -385,11 +417,11 @@ const dayKey = mainDoorDayKey;
 const revertsKey = mainDoorRevertsKey;
 
 /** Merges held for the owner's yes because their effect would take hold at once (holdForOwner, lib/integration.ts). */
-function heldMerges(projectId: string): Array<{ sessionId: string; tree: string; effects: MustAskEffect[] }> {
+function heldMerges(projectId: string): Array<{ sessionId: string; tree: string; effects: MustAskEffect[]; commit?: string }> {
   return listSessionsForProject(projectId).flatMap((session) => {
     const state = session.integrationState;
     const held = state?.mustAskHeld;
-    return session.status === "completed" && state?.status === "awaiting_review" && state.heldTree && held?.tree === state.heldTree && held.effects.length ? [{ sessionId: session.id, tree: held.tree, effects: held.effects }] : [];
+    return session.status === "completed" && state?.status === "awaiting_review" && state.heldTree && held?.tree === state.heldTree && held.effects.length ? [{ sessionId: session.id, tree: held.tree, effects: held.effects, commit: session.reviewRecord?.commit }] : [];
   });
 }
 
@@ -489,7 +521,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
     }
   }
   // Not combined yet: each held merge is a group of its own, after the combined work.
-  for (const { sessionId, tree, effects } of held) groups.set(`held:${sessionId}`, { effects, culprits: [], held: { sessionId, tree } });
+  for (const { sessionId, tree, effects, commit } of held) groups.set(`held:${sessionId}`, { effects, culprits: [], held: { sessionId, tree, ...(commit ? { commit } : {}) } });
   // An undo the owner asked for comes first: what it is for is not asked about again meanwhile.
   const pending = new Set(readReverts(projectId).flatMap(undoneFingerprints));
   // In the order they were combined, the oldest first.
@@ -893,9 +925,8 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
   }
   let head: string | undefined;
   const left: RevertRequest[] = [];
-  // Without the list, every file that takes effect at the merge counts as protected.
-  const list = await loadProtectedList().catch(() => undefined);
-  const guarded = (path: string) => takesEffectAtMerge({ path, key: `${PROTECTED_KEY}${path}` }) && (!list || list([path]).length > 0);
+  // Every file that takes effect at the merge, whatever is on the list for it: the same rule as the merge's hold.
+  const guarded = (path: string) => takesEffectAtMerge({ path, key: `undo:${path}` });
   for (const request of requests) {
     // An agent is at it: nothing else is tried meanwhile, and what it undoes is not asked about again.
     if (agentAtWork(request, Date.now())) {
@@ -990,20 +1021,19 @@ function handToAgent(projectId: string, request: RevertRequest, reason: string):
 }
 
 /**
- * The files of `tree` that differ from `before` and take effect at the merge as protected files (policy.md, the host
- * safety list, the mockups, .gitattributes: `guarded`), each at a version no commit from `main` to the tip had; undefined
- * when that could not be read. An undo may only put such a file back to a version that was there, which passed the
- * merge's own hold (decision 0066): a revert git combines could write a mix nobody saw.
+ * The files of `tree` that differ from `before` and take effect at the merge (`guarded`: `takesEffectAtMerge`, every
+ * file under `docs/`, AGENTS.md, package.json, .npmrc, the test helpers, the mockups, .gitattributes and the rest), each
+ * at a version no commit from `main` to the tip had; undefined when that could not be read. An undo may only put such a
+ * file back to a version that was there, which passed the merge's own hold (decisions 0062 and 0066): a revert git
+ * combines could write a mix nobody saw.
  */
 function unseenVersions(git: Git, before: string, tree: string, line: readonly string[], guarded: (path: string) => boolean): string[] | undefined {
   const listed = git.text(["diff-tree", "-r", "-z", "--no-renames", "--name-only", before, tree]);
   if (listed === undefined) return undefined;
   const changed = listed.split("\0").filter(Boolean).filter(guarded);
   const entry = (commit: string, file: string): string | undefined => {
-    const one = git.text(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", file]);
-    if (one === undefined) return undefined;
-    const found = parseEntries(one).find(({ name }) => name === file);
-    return found ? `${found.mode} ${found.id}` : "none";
+    const found = treeEntry(git, commit, file);
+    return found === undefined ? undefined : found ? found.join(" ") : "none";
   };
   const unseen: string[] = [];
   for (const file of changed) {

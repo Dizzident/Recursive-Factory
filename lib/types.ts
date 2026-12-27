@@ -271,6 +271,11 @@ export interface SessionReviewRecord extends JudgedChange {
   /** The owners that approved exactly this commit and saw all of it, also where another owner did not approve. */
   approvedBy?: string[];
   /**
+   * When this record was made (absent in records of older code). A yes a person gave counts for the session's work only
+   * while the record it was given on is still there: one made after the answer, or none, ends it (lib/must-ask/spent.ts).
+   */
+  madeAt?: string;
+  /**
    * What each owner that judged exactly this commit said, for the day's question (decision 0066): model output about an
    * agent's work, redacted and cut short when stored, shown only as a quotation. Absent in records of older code.
    */
@@ -1297,7 +1302,8 @@ export type DecisionAction =
         culprits: string[];
         fingerprints: string[];
         /** A merge that waits for this answer, not combined yet: "undo-<n>" keeps it out, any other answer that allows it lets it be combined. */
-        held?: { sessionId: string; tree: string };
+        /** `commit`: the commit of the session's work its owners' review recorded when it was asked; absent in questions of older code, whose yes then counts for nothing. */
+        held?: { sessionId: string; tree: string; commit?: string };
       }>;
     }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */

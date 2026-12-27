@@ -846,6 +846,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] An undo writes no protected file that takes effect at the merge at a version that was never there; a file named `screens` holds the merge too
 - [x] The checks' sentences name no file, name in the code or commit (`detail` holds them, shown under "Details"); one notice when `main` has waited a day for an agent's undo
 - [x] Each change in the day's question shows an owner's words about exactly that commit as a quotation (redacted, cut short, file names and commit ids in the details), who did not agree and why in one case, and a recommendation from the verdicts alone
+- [x] A yes ends once nothing shows that it still waits: bound to the session's review, commit and merge, to steps still on rf/integration, and for a protected file to main's tree as at the question; graft-proof (no graft or shallow list read, history checked first, every yes ends where it is rewritten, also in the operator's command); the undo writes no unseen version of any file that takes effect at the merge
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 

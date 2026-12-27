@@ -14,7 +14,7 @@ import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/f
 import { getDb } from "@/lib/db/connection";
 import { answerDecision } from "@/lib/autonomy/decisions";
 import { runIntegration } from "@/lib/integration";
-import { getSessionById, listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { createSession, getSessionById, listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions, setSessionPlan, transitionSessionStatus } from "@/lib/mock-db";
 import { mustAskEffects } from "@/lib/must-ask/effects";
 import { isProtectedEffect } from "@/lib/must-ask/protected";
 import { answeredFingerprints, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
@@ -297,7 +297,12 @@ describe("looked at, no effect (built, off until the project's owner switches it
 
 describe("settlements recorded before today's rules", () => {
   const settled = (refs: Record<string, string>, fingerprint: string) => {
-    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "s", outcome: "o", refs: { sessionId: `s-${fingerprint}`, commit: "c", settled: `${fingerprint}-${where}`, where, fingerprints: fingerprint, ...refs } });
+    // A completed session whose work, as reviewed before the settlement, is what they settled (spent.ts).
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: fingerprint });
+    setSessionPlan(session.id, "Steps:\n1. Do it");
+    transitionSessionStatus(session.id, "completed");
+    patchSession(session.id, { reviewRecord: { commit: "c", from: "f", tree: "t", ownersApproved: true, ownerIds: ["a"], personAccepted: false, madeAt: "2026-01-01T00:00:00.000Z" } });
+    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "s", outcome: "o", refs: { sessionId: session.id, commit: "c", settled: `${fingerprint}-${where}`, where, fingerprints: fingerprint, ...refs } });
   };
   it("count only when every owner said stricter, at places the owners may settle today", () => {
     settled({ verdicts: "stricter", places: ACCEPTANCE }, "f-today");

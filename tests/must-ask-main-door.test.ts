@@ -4,7 +4,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -28,6 +28,9 @@ import type { AttentionItem, OwnerView } from "@/lib/types";
 import { buildAgentHostBundle } from "./agent-host-build";
 import { PROJECT } from "./autonomy-helpers";
 import { codeWordsIn } from "./plain-words";
+import { protectedFingerprint } from "@/lib/must-ask/protected";
+import { sessionWork } from "@/lib/must-ask/spent";
+import type { MainDoorAction } from "@/lib/must-ask/main-door";
 import { makeTempDir, removeTempDirs } from "./temp";
 import { admitOperator, commit, defaultBranch, freshProject, git, githubMainIsMainTip, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
 import type { Files } from "./gate-conformance/repository";
@@ -58,6 +61,14 @@ function appMerge(files: Files, options: { asMerge?: boolean } = {}): { id: stri
   } else work = at = moveIntegration(files);
   patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at } });
   return { id: session.id, commit: at, work };
+}
+/** A completed session whose owners' review recorded `commit` before any answer of a test (spent.ts binds a yes to it). */
+function finished(id: string, commit: string, madeAt = "2026-01-01T00:00:00.000Z"): void {
+  if (getSessionById(id)!.status !== "completed") {
+    setSessionPlan(id, "Steps:\n1. Do it");
+    transitionSessionStatus(id, "completed");
+  }
+  patchSession(id, { reviewRecord: { commit, from: "0".repeat(40), tree: "t", ownersApproved: true, ownerIds: ["pb-security"], personAccepted: false, madeAt } });
 }
 const door = (commit: string, at = main()) => mayGoToMain({ projectId: PROJECT, commit, main: at }, { mode: "real" });
 const mainDoorQuestions = (status: AttentionItem["status"] = "open") => listAttentionItems({ projectIds: [PROJECT] }).filter((item) => item.status === status && item.decision?.action.type === "record_only" && item.decision.action.topic === "main_door");
@@ -285,8 +296,9 @@ describe("which commit may go to main", () => {
 
   it("the owners' settlement takes nothing away where only a person's yes counts (their settling of a loosening)", async () => {
     const work = appMerge(cap(2000));
+    finished(work.id, work.commit);
     const [effect] = (await door(work.commit)).open;
-    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: where, sessionId: work.id, where, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
+    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: where, sessionId: work.id, where, commit: work.commit, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
     const read = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: shared(), command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
     const change = { from: main(), to: work.commit };
     expect(await openMustAsk({ id: work.id, projectId: PROJECT }, read, change)).toEqual([]);
@@ -295,8 +307,9 @@ describe("which commit may go to main", () => {
 
   it("the owners' settlement ends too once that session's merge is on main", async () => {
     const work = appMerge(cap(2000));
+    finished(work.id, work.commit);
     const [effect] = (await door(work.commit)).open;
-    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${where}-end`, sessionId: work.id, where, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
+    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${where}-end`, sessionId: work.id, where, commit: work.commit, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
     expect(answeredFingerprints(PROJECT).has(effect.fingerprint)).toBe(true);
     git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, work.commit);
     await door(work.commit);
@@ -341,15 +354,17 @@ describe("which commit may go to main", () => {
 
   it("a change the owners settled counts as settled, by its record, when they settled it on the work and again on its merge", async () => {
     const work = appMerge(cap(2000));
+    const other = appMerge({ "lib/other.ts": "export const other = 1;\n" });
+    for (const one of [work, other]) finished(one.id, one.commit);
     const [effect] = (await door(work.commit)).open;
-    const settled = (sessionId: string, where: string) => recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${sessionId}${where}`, sessionId, where, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
+    const settled = (sessionId: string, where: string, commit = work.commit) => recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${sessionId}${where}`, sessionId, where, commit, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
     // Once, or once each in two sessions, or with no stage named, is not enough.
-    settled("s-1", "Finished work");
-    settled("s-2", "Merge");
-    settled("s-3", "Plan");
-    recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: "old", sessionId: "s-1", fingerprints: effect.fingerprint } });
+    settled(work.id, "Finished work");
+    settled(other.id, "Merge");
+    settled(work.id, "Plan");
+    recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: "old", sessionId: work.id, fingerprints: effect.fingerprint } });
     expect((await door(work.commit)).allowed).toBe(false);
-    settled("s-1", "Merge");
+    settled(work.id, "Merge");
     expect((await door(work.commit)).allowed).toBe(true);
   });
 });
@@ -735,6 +750,233 @@ describe("what the owners said, in the day's question", () => {
   });
 });
 
+describe("a yes ends once nothing shows that it still waits (decision 0066)", () => {
+  const RULES = "docs/security/policy.md";
+  const blob = (text: string) => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
+  /** The fingerprint of the security rules as `text` (protected.ts). */
+  const rulesAs = (text: string) => protectedFingerprint(RULES, ["100644", blob(text)]);
+  const counts = (fingerprint: string) => ({ merge: allowedFingerprints(PROJECT, "merge").has(fingerprint), door: allowedFingerprints(PROJECT, "door").has(fingerprint) });
+  const NONE = { merge: false, door: false };
+  /** Work that changes the security rules to `text`, held for the day's question, its owners' review recorded before. */
+  function heldRules(text: string): { id: string; fingerprint: string; commit: string } {
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change the rules" });
+    const tree = createHash("sha1").update(`tree ${text}`).digest("hex");
+    const fingerprint = rulesAs(text);
+    setSessionPlan(session.id, "Steps:\n1. Do it");
+    transitionSessionStatus(session.id, "completed");
+    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, effects: [{ item: "rules", key: `protected:${RULES}`, what: "The security rules would change.", fingerprint, path: RULES }] } } });
+    const commit = createHash("sha1").update(`work ${text}`).digest("hex");
+    finished(session.id, commit);
+    return { id: session.id, fingerprint, commit };
+  }
+  async function allowAll(now = DAY): Promise<void> {
+    await ask(now);
+    const [question] = mainDoorQuestions();
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+  }
+  /** The security rules as `text` on main (GitHub's, as the tests read it) and on rf/integration. */
+  function rulesOnMain(text: string): string {
+    const at = moveIntegration({ [RULES]: text });
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, at);
+    return at;
+  }
+  const state = (id: string) => getSessionById(id)!.integrationState!;
+
+  it.each<[string, (id: string) => void]>([
+    ["kept out", (id) => patchSession(id, { reviewRecord: undefined, integrationState: { ...state(id), status: "escalated", reacceptanceRequired: true } })],
+    ["sent back after its checks failed", (id) => patchSession(id, { reviewRecord: undefined, integrationState: { ...state(id), status: "checks_failed" } })],
+    ["held for a person", (id) => patchSession(id, { integrationState: { ...state(id), status: "escalated" } })],
+    ["found in rf/integration already, with no merge of its own", (id) => patchSession(id, { integrationState: { ...state(id), status: "merged", mergedCommit: undefined } })],
+    ["opened again for another round", (id) => { transitionSessionStatus(id, "executing"); patchSession(id, { reviewRecord: undefined }); }],
+    ["changed to another commit", (id) => finished(id, "c".repeat(40), new Date(DAY.getTime() + 60_000).toISOString())]
+  ])("a yes to held work that is then %s ends, and a stricter version on main is not undone by the same change again", async (_name, leave) => {
+    rulesOnMain("A\n");
+    const s1 = heldRules("B\n");
+    await allowAll();
+    expect(counts(s1.fingerprint)).toEqual({ merge: true, door: true });
+    leave(s1.id);
+    expect(counts(s1.fingerprint)).toEqual(NONE);
+    // Back to waiting with a review of the same commit made after the answer: still ended.
+    if (getSessionById(s1.id)!.status !== "completed") transitionSessionStatus(s1.id, "completed");
+    finished(s1.id, s1.commit, new Date(DAY.getTime() + 120_000).toISOString());
+    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "queued" } });
+    expect(counts(s1.fingerprint)).toEqual(NONE);
+    // A stricter version reaches main; other work brings the allowed one back: asked.
+    rulesOnMain("C\n");
+    const s2 = appMerge({ [RULES]: "B\n" });
+    const verdict = await door(s2.commit);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.open.map(({ key }) => key)).toContain(`protected:${RULES}`);
+  });
+
+  it("a yes found not waiting stays ended, even when the same review's work looks as if it waited again", async () => {
+    const s1 = heldRules("B\n");
+    await allowAll();
+    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "escalated" } });
+    expect(counts(s1.fingerprint)).toEqual(NONE);
+    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "queued" } });
+    expect(getSessionById(s1.id)!.reviewRecord!.madeAt).toBe("2026-01-01T00:00:00.000Z");
+    expect(counts(s1.fingerprint)).toEqual(NONE);
+  });
+
+  it("a yes to held work that still waits ends once main changed that file since the question", async () => {
+    rulesOnMain("A\n");
+    const s1 = heldRules("B\n");
+    await allowAll();
+    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "queued" } });
+    expect(counts(s1.fingerprint)).toEqual({ merge: true, door: true });
+    rulesOnMain("C\n");
+    // The app learns where main is.
+    await door(main());
+    expect(counts(s1.fingerprint)).toEqual(NONE);
+  });
+
+  it("a yes ends once main's own tree holds the file as allowed, whichever commit brought it", async () => {
+    rulesOnMain("A\n");
+    const work = appMerge({ [RULES]: "B\n" });
+    await allowAll();
+    expect((await door(work.commit)).allowed).toBe(true);
+    // Main gets the same file by a commit of its own, not the one asked about.
+    const repo = shared();
+    git(repo, "checkout", "-q", "--detach", main());
+    const other = commit(repo, { [RULES]: "B\n" }, "the same rules, another way");
+    git(repo, "checkout", "-q", defaultBranch());
+    git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, other);
+    await door(other);
+    expect(counts(rulesAs("B\n"))).toEqual(NONE);
+  });
+
+  it("the window: merged, then opened again before main was read, the yes ends and the merge waiting at the door is asked again", async () => {
+    rulesOnMain("A\n");
+    const s1 = heldRules("B\n");
+    await allowAll();
+    const merged = moveIntegration({ [RULES]: "B\n" });
+    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "merged", mergedCommit: merged } });
+    expect(counts(s1.fingerprint)).toEqual({ merge: true, door: true });
+    transitionSessionStatus(s1.id, "executing");
+    patchSession(s1.id, { reviewRecord: undefined, integrationState: { ...state(s1.id), status: "queued" } });
+    expect(counts(s1.fingerprint)).toEqual(NONE);
+    // Finished again at the same commit, merged again: a review made after the answer is not the one it was given on.
+    transitionSessionStatus(s1.id, "completed");
+    finished(s1.id, s1.commit, new Date(DAY.getTime() + 60_000).toISOString());
+    patchSession(s1.id, { integrationState: { ...state(s1.id), status: "merged", mergedCommit: merged } });
+    expect(counts(s1.fingerprint)).toEqual(NONE);
+    const verdict = await door(merged);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.open.map(({ key }) => key)).toContain(`protected:${RULES}`);
+  });
+
+  it("binds a session's yes to its review, its commit and its merge", () => {
+    const at = DAY.toISOString();
+    const work = appMerge(cap(2000));
+    expect(sessionWork(work.id, at)).toEqual({ waits: false });
+    expect(sessionWork(undefined, at)).toEqual({ waits: false });
+    expect(sessionWork("s-none", at)).toEqual({ waits: false });
+    finished(work.id, work.commit);
+    expect(sessionWork(work.id, at)).toEqual({ waits: true, anchors: [work.commit] });
+    expect(sessionWork(work.id, at, work.commit)).toEqual({ waits: true, anchors: [work.commit] });
+    expect(sessionWork(work.id, at, "d".repeat(40))).toEqual({ waits: false });
+    expect(sessionWork(work.id, at, "")).toEqual({ waits: false });
+    expect(sessionWork(work.id, undefined)).toEqual({ waits: false });
+    expect(sessionWork(work.id, "not a time")).toEqual({ waits: false });
+    expect(sessionWork(work.id, "2025-12-31T00:00:00.000Z")).toEqual({ waits: false });
+    for (const status of ["queued", "merging", "awaiting_review"] as const) {
+      patchSession(work.id, { integrationState: { ...state(work.id), status } });
+      expect(sessionWork(work.id, at), status).toEqual({ waits: true });
+    }
+    for (const status of ["conflict", "checks_failed", "changes_requested", "escalated"] as const) {
+      patchSession(work.id, { integrationState: { ...state(work.id), status } });
+      expect(sessionWork(work.id, at), status).toEqual({ waits: false });
+    }
+    patchSession(work.id, { reviewRecord: { ...getSessionById(work.id)!.reviewRecord!, madeAt: undefined }, integrationState: { ...state(work.id), status: "queued" } });
+    expect(sessionWork(work.id, at)).toEqual({ waits: false });
+    // A session that is no longer completed, with its record still there.
+    finished(work.id, work.commit);
+    expect(sessionWork(work.id, at)).toEqual({ waits: true });
+    transitionSessionStatus(work.id, "failed");
+    expect(getSessionById(work.id)!.reviewRecord).toBeDefined();
+    expect(sessionWork(work.id, at)).toEqual({ waits: false });
+  });
+
+  it("a yes to held work asked by older code, which named no commit, counts for nothing", async () => {
+    const s1 = heldRules("B\n");
+    await ask();
+    const [question] = mainDoorQuestions();
+    const action = question.decision!.action as MainDoorAction;
+    const { commit: _named, ...older } = action.groups![0].held!;
+    getDb().prepare("UPDATE records SET json = json_set(json, '$.decision.action.groups[0].held', json(?)) WHERE id = ?").run(JSON.stringify(older), question.id);
+    expect((getAttentionItem(question.id)!.decision!.action as MainDoorAction).groups![0].held).toEqual(older);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    expect(counts(s1.fingerprint)).toEqual(NONE);
+  });
+
+  it("what the owners settled for a session ends when its work is sent back, or was settled at another commit", async () => {
+    const TODAY = "lib/autonomy/policy.ts#decideSessionAcceptance";
+    const work = appMerge(cap(2000));
+    finished(work.id, work.commit);
+    const [effect] = (await door(work.commit)).open;
+    const settle = (commit: string, tag: string) => {
+      for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${tag}-${where}`, sessionId: work.id, where, commit, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
+    };
+    settle("e".repeat(40), "other");
+    expect(answeredFingerprints(PROJECT, "merge").has(effect.fingerprint)).toBe(false);
+    settle(work.commit, "same");
+    expect(answeredFingerprints(PROJECT, "merge").has(effect.fingerprint)).toBe(true);
+    patchSession(work.id, { reviewRecord: undefined, integrationState: { ...state(work.id), status: "checks_failed" } });
+    expect(answeredFingerprints(PROJECT, "merge").has(effect.fingerprint)).toBe(false);
+  });
+
+  it("a yes to combined work whose steps left rf/integration ends", async () => {
+    const work = appMerge(cap(50));
+    await allowAll();
+    const [fingerprint] = getAttentionItem(mainDoorQuestions("answered")[0].id)!.decision!.mustAsk!.map(({ fingerprint: one }) => one);
+    expect(counts(fingerprint)).toEqual({ merge: true, door: true });
+    expect((await door(work.commit)).allowed).toBe(true);
+    git(shared(), "update-ref", "refs/heads/rf/integration", main());
+    await door(main());
+    expect(counts(fingerprint)).toEqual(NONE);
+    const again = appMerge(cap(50));
+    expect((await door(again.commit)).allowed).toBe(false);
+  });
+
+  it("with a graft in the checkout every yes ends, and the operator's command refuses too", async () => {
+    const work = appMerge(cap(50));
+    await allowAll();
+    const [fingerprint] = getAttentionItem(mainDoorQuestions("answered")[0].id)!.decision!.mustAsk!.map(({ fingerprint: one }) => one);
+    expect(counts(fingerprint)).toEqual({ merge: true, door: true });
+    const gitDir = git(shared(), "rev-parse", "--absolute-git-dir");
+    mkdirSync(join(gitDir, "info"), { recursive: true });
+    // Main's commit made to look parentless, so that nothing looks as if it were on main.
+    writeFileSync(join(gitDir, "info", "grafts"), `${main()}\n`);
+    const now = await mayGoToMainNow(PROJECT, work.commit, { mode: "real" });
+    expect(now.allowed).toBe(false);
+    expect(now.reasons[0]).toMatch(/graft or shallow list/);
+    expect(counts(fingerprint)).toEqual(NONE);
+    // Taken away again: the yes stays ended.
+    unlinkSync(join(gitDir, "info", "grafts"));
+    expect(counts(fingerprint)).toEqual(NONE);
+    expect((await door(work.commit)).allowed).toBe(false);
+  });
+
+  it.each(["AGENTS.md", "docs/security/must-ask.md", "docs/notes.md"])("the undo never writes %s, which takes effect at the merge, at a version that was never there", async (file) => {
+    const lines = (first: string, last: string) => [first, ...Array.from({ length: 20 }, (_, at) => `- line ${at}`), last, ""].join("\n");
+    moveIntegration({ [file]: lines("- a", "- z") });
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
+    appMerge({ ...cap(2000), [file]: lines("- a, changed", "- z") });
+    appMerge({ [file]: lines("- a, changed", "- z, later") });
+    await ask();
+    const [question] = mainDoorQuestions();
+    const action = question.decision!.action as MainDoorAction;
+    const capGroup = action.groups!.findIndex(({ files }) => files.includes(CAPS));
+    const tip = integrationTip()!;
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: action.groups!.length > 1 ? `undo-${capGroup}` : "revert" })).ok).toBe(true);
+    await applyRequestedReverts(PROJECT, { mode: "real" });
+    const seen = [main(), ...git(shared(), "rev-list", "--first-parent", `${main()}..${tip}`).split("\n")].map((at) => fileAt(at, file));
+    expect(seen).toContain(fileAt(integrationTip()!, file));
+    expect(listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith(`main-door-undo:${question.id}:`))).toHaveLength(1);
+  });
+});
+
 describe.skipIf(process.getuid?.() === 0)("main as GitHub has it", () => {
   /** A bare repository standing in for GitHub, through the app's own read (lib/git-network.ts), with `main` at `at`. */
   function github(at: string): string {
@@ -838,6 +1080,7 @@ describe("a merge held because it would take hold at once", () => {
     setSessionPlan(session.id, "Steps:\n1. Do it");
     transitionSessionStatus(session.id, "completed");
     patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, effects } } });
+    finished(session.id, createHash("sha1").update(`work-${name}`).digest("hex"));
     return { id: session.id, tree };
   }
   const groupsOf = (item: AttentionItem) => (item.decision!.action as { groups?: Array<{ held?: { sessionId: string } }> }).groups ?? [];
@@ -852,7 +1095,7 @@ describe("a merge held because it would take hold at once", () => {
     expect(question.detail).not.toContain(held.id);
     expect(question.decision!.details).toContain(`Not combined yet: ${held.id}.`);
     expect(question.decision!.options.map(({ id, label }) => `${id}: ${label}`)).toEqual(["allow: Allow it", "revert: Undo it", "later: Not now"]);
-    expect(groupsOf(question)[0].held).toEqual({ sessionId: held.id, tree: held.tree });
+    expect(groupsOf(question)[0].held).toEqual({ sessionId: held.id, tree: held.tree, commit: getSessionById(held.id)!.reviewRecord!.commit });
     admitOperator();
     expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "allow" })).ok).toBe(false);
     expect(getSessionById(held.id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: held.tree });
