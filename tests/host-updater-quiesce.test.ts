@@ -93,16 +93,18 @@ describe("notices from the updater's files", () => {
     if (!getProjectById(TEMPLATE_PROJECT_ID)) createProject({ name: "Recursive Factory", description: "self", githubOrg: "acme", createdByUserId: "u-admin" });
     expect(getProjectById(TEMPLATE_PROJECT_ID)).toBeTruthy();
   });
-  const items = () => listAttentionItems().filter((item) => item.projectId === TEMPLATE_PROJECT_ID && /Server update|server updates/i.test(item.title));
+  const items = () => listAttentionItems().filter((item) => item.projectId === TEMPLATE_PROJECT_ID && /update of the live app|updates of the live app|new version waits/i.test(item.title));
 
   it("raises one item for a rolled-back update, saying what happened, and not again", () => {
     history(failed());
     expect(raiseHostUpdateNotices()).toBe(1);
     const [item] = items();
-    expect(item.title).toBe("Server update to bbbbbbb rolled back: the login page did not answer");
-    expect(item.detail).toContain("The app runs aaaaaaa again");
-    expect(item.detail).toContain(`failed-20261226T131000Z-${B.slice(0, 12)}.sqlite`);
-    expect(item.detail).toContain("New tasks are held in every project");
+    expect(item.title).toBe("An update of the live app did not work and was undone: the new version's sign-in page did not answer");
+    expect(item.detail).toContain("the live app runs the version before again");
+    expect(item.detail).toContain("kept in a separate copy on the server");
+    expect(item.detail).toContain("New tasks are on hold in every project");
+    // Plain words for a person who does not program: no commit, file name or command.
+    expect(`${item.title} ${item.detail} ${item.recommendation}`).not.toMatch(/[0-9a-f]{7}|\.sqlite|recursive-factory-updater|journalctl|docs\/|commit|git /i);
     expect(raiseHostUpdateNotices()).toBe(0);
     resolveAttentionItem(item.id, "dismissed", "u-admin");
     expect(raiseHostUpdateNotices()).toBe(0);
@@ -118,8 +120,8 @@ describe("notices from the updater's files", () => {
   it("is critical when going back did not finish, and says which version may run", () => {
     history(failed({ result: "rollback_failed" }));
     raiseHostUpdateNotices();
-    expect(items()[0]).toMatchObject({ severity: "critical", title: "Server update to bbbbbbb failed and going back did not finish" });
-    expect(items()[0].detail).toContain("started bbbbbbb again with new tasks held");
+    expect(items()[0]).toMatchObject({ severity: "critical", title: "An update of the live app failed, and going back did not finish" });
+    expect(items()[0].detail).toContain("started the new one again with new tasks on hold");
     expect(items()[0].detail).not.toContain("did not answer either");
   });
 
@@ -129,14 +131,15 @@ describe("notices from the updater's files", () => {
     expect(raiseHostUpdateNotices()).toBe(1);
     expect(items()).toHaveLength(1);
     expect(items()[0]).toMatchObject({ severity: "critical" });
-    expect(items()[0].detail).toContain("automatic updates stopped until a person clears them");
+    expect(items()[0].detail).toContain("automatic updates stopped until the person who looks after the server starts them again");
     expect(raiseHostUpdateNotices()).toBe(0);
   });
 
   it("raises one item for a version that waits for a person, and one when updates stopped", () => {
     status("needs_person");
     expect(raiseHostUpdateNotices()).toBe(1);
-    expect(items()[0].recommendation).toContain(`recursive-factory-updater --accept ${B}`);
+    expect(items()[0].recommendation).toContain("Tell the person who looks after the server");
+    expect(`${items()[0].title} ${items()[0].detail} ${items()[0].recommendation}`).not.toMatch(/[0-9a-f]{7}|recursive-factory-updater|docs\/|commit|git /i);
     expect(raiseHostUpdateNotices()).toBe(0);
     status("stopped_after_failures");
     expect(raiseHostUpdateNotices()).toBe(1);

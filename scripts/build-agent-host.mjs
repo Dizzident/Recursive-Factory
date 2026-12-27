@@ -25,6 +25,7 @@ const ENTRIES = {
   "hold-for-rollback.js": "scripts/hold-for-rollback.mjs",
   "record-main-commit.js": "scripts/record-main-commit.mjs",
   "main-door.js": "scripts/main-door.mjs",
+  "host-update-door.js": "scripts/host-update-door.mjs",
   // Loaded by scripts/smoke-reviewer-schemas.mjs where Rolldown is not installed.
   "isolation-smoke.js": "lib/claude/isolation-smoke.ts"
 };

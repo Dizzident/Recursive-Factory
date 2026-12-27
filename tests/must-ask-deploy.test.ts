@@ -117,11 +117,18 @@ describe("what a deploy or the updater runs", () => {
   });
 
   it("in this app includes the checks after a deploy and the control program of the agent host", () => {
-    const names = new Set(["scripts/check-agent-host-network.sh", "scripts/check-git-token-isolation.mjs", "scripts/exposure-guard.mjs", "scripts/agent-host-ctl.mjs", "scripts/host-updater-state.mjs", "lib/mock-db.ts"]);
+    const names = new Set(["scripts/check-agent-host-network.sh", "scripts/check-git-token-isolation.mjs", "scripts/exposure-guard.mjs", "scripts/agent-host-ctl.mjs", "scripts/host-updater-state.mjs", "scripts/host-update-door.mjs", "lib/mock-db.ts"]);
     const called = (path: string) => scriptsCalled(path, readFileSync(path, "utf8"), names).sort();
     expect(called(WEB)).toEqual(["scripts/agent-host-ctl.mjs", "scripts/check-agent-host-network.sh", "scripts/check-git-token-isolation.mjs", "scripts/exposure-guard.mjs"]);
     expect(called("scripts/deploy-agent-host.sh")).toEqual(["scripts/agent-host-ctl.mjs", "scripts/check-agent-host-network.sh", "scripts/exposure-guard.mjs"]);
-    expect(called("scripts/host-updater.sh")).toEqual(["scripts/host-updater-state.mjs"]);
+    // The updater runs the checks after an update itself, and asks the app's door to main before it installs anything.
+    expect(called("scripts/host-updater.sh")).toEqual([
+      "scripts/agent-host-ctl.mjs",
+      "scripts/check-agent-host-network.sh",
+      "scripts/check-git-token-isolation.mjs",
+      "scripts/host-update-door.mjs",
+      "scripts/host-updater-state.mjs"
+    ]);
   });
 
   it("in this app includes the script that makes the projects' users when a container starts, not the data upgrades", async () => {

@@ -254,6 +254,45 @@ describe("before an update", () => {
     expect(pass()).toBe("rolled_back");
   });
 
+  it("asks the app's door to main about the whole change from the running version, and installs only what it allows", () => {
+    install();
+    const sha = newer();
+    expect(pass()).toBe("up_to_date");
+    expect(docker().doorAsked).toEqual([["p-recursive-factory", deployedSha, sha]]);
+    expect(lastUpdate()).toMatchObject({ to: sha, result: "deployed" });
+  });
+
+  it("installs nothing while the door says the new version waits for a person, and starts nothing new meanwhile", () => {
+    install();
+    newer();
+    setDocker((state) => (state.door = "wait"));
+    expect(pass()).toBe("door_waiting");
+    const state = docker();
+    expect(state.backups).toEqual([]);
+    expect(state.ups ?? []).toEqual([]);
+    expect(existsSync(quiesceFile())).toBe(false);
+    expect(logText()).toContain("the door to main holds");
+    setDocker((s) => (s.door = "allow"));
+    expect(pass()).toBe("up_to_date");
+  });
+
+  it.each([
+    ["fails", "fail"],
+    ["is an older app without the door", "old"],
+    ["answers about another commit", "other"],
+    ["says allowed but ends with an error", "allowed-but-failed"],
+    ["ends with 0 but does not say allowed", "silent"]
+  ] as const)("installs nothing when the door %s, and says it could not ask", (_name, door) => {
+    install();
+    newer();
+    setDocker((state) => (state.door = door));
+    expect(pass()).toBe("door_unavailable");
+    const state = docker();
+    expect(state.backups).toEqual([]);
+    expect(state.ups ?? []).toEqual([]);
+    expect(existsSync(quiesceFile())).toBe(false);
+  });
+
   it("does not guess at a deploy by hand: a running image that is not the recorded one stops it", () => {
     install();
     newer();

@@ -365,7 +365,7 @@ export default async function AutonomyPage({
                     <option value="auto">Automatically</option>
                   </select>
                   <span className="ml-2 text-xs text-muted">
-                    Automatically: the app moves the main branch itself, at most hourly and never forced, to work of rf/integration that passed its checks and GitHub CI.
+                    Automatically: about once an hour the app puts finished work on the main branch by itself, once it passed the app&apos;s checks, its tests on GitHub and the check for questions only you decide.
                   </span>
                 </td>
               </tr>
@@ -378,8 +378,8 @@ export default async function AutonomyPage({
                   </select>
                   <span className="ml-2 text-xs text-muted">
                     {projectId === TEMPLATE_PROJECT_ID
-                      ? "Automatically: the server installs a newer main that passed CI by itself, once the host updater is installed. Ask me stops it."
-                      : "Saved only; the app deploys only its own server."}
+                      ? "Automatically: the live app is updated by itself to the newest finished and tested version, once the server's updater is set up; no running work is cut off, and a failed update is undone. Ask me stops it."
+                      : "Saved only: the app updates only its own live version, not this project's."}
                   </span>
                 </td>
               </tr>

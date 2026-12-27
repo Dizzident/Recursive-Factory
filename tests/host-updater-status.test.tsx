@@ -83,7 +83,9 @@ describe("the panel", () => {
     disk_low: "text-danger",
     check_failed: "text-danger",
     nothing_running: "text-danger",
-    hand_deploy_running: "text-muted"
+    hand_deploy_running: "text-muted",
+    door_waiting: "text-warning",
+    door_unavailable: "text-warning"
   };
   const expected = Object.fromEntries(UPDATER_OUTCOMES.map((outcome) => [outcome, [tones[outcome], UPDATER_MESSAGES[outcome].text]])) as Record<
     (typeof UPDATER_OUTCOMES)[number],
@@ -94,8 +96,10 @@ describe("the panel", () => {
     put(report({ outcome }));
     const [tone, text] = expected[outcome];
     const html = block();
-    expect(html).toContain(`<p class="mt-1 text-sm ${tone}">${text}</p>`);
-    expect(html.replaceAll("docs/HOST_UPDATER.md", "")).not.toMatch(/[a-z]+_[a-z]+|schemaChanged/);
+    expect(html).toContain(`<p class="mt-1 text-sm ${tone}">${text.replaceAll("'", "&#x27;")}</p>`);
+    expect(html).not.toMatch(/[a-z]+_[a-z]+|schemaChanged/);
+    // Plain words for a person who does not program: no file, command, commit or git term.
+    expect(text).not.toMatch(/docs\/|\.md\b|recursive-factory-updater|journalctl|commit|\bgit\b|\bmain\b|CI\b/);
   });
 
   it("has the tone each outcome is tested for, and every outcome the script can write", () => {
@@ -107,10 +111,10 @@ describe("the panel", () => {
 
   it("shows how many copies of the database failed updates left, and how large, only when there are some", () => {
     put(report());
-    expect(block()).not.toContain("Copies of the database");
+    expect(block()).not.toContain("copies of the app");
     put(report({ savedCopies: 2, savedCopiesMb: 340 }));
-    expect(block()).toContain("Copies of the database left by failed updates: 2 (340 MB)");
-    expect(block()).toContain("kept until a person deletes them");
+    expect(block()).toContain("The server keeps 2 copies of the app&#x27;s data from failed updates (340 MB)");
+    expect(block()).toContain("never deleted by themselves");
   });
 
   it.each([
@@ -122,15 +126,15 @@ describe("the panel", () => {
     expect(readUpdaterStatus()).toEqual({ state: "rejected" });
   });
 
-  it("shows the time in UTC and short commits with plain labels", () => {
+  it("shows the time in UTC and no commit ids", () => {
     put(report({ time: "2026-01-02T03:04:59Z" }));
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(new Date("2026-01-02T03:10:00Z"));
-      expect(block()).toContain("Checked 2026-01-02 03:04 UTC • Running version aaaaaaa • Waiting version bbbbbbb");
+      expect(block()).toContain("Checked 2026-01-02 03:04 UTC</p>");
+      expect(block()).not.toMatch(/aaaaaaa|bbbbbbb|(Running|Waiting) version/);
       put(report({ time: "2026-01-02T03:04:59Z", outcome: "no_record", candidate: null, deployed: null, schemaChanged: null }));
       expect(block()).toContain("Checked 2026-01-02 03:04 UTC</p>");
-      expect(block()).not.toMatch(/(Running|Waiting) version/);
     } finally {
       vi.useRealTimers();
     }
@@ -139,7 +143,7 @@ describe("the panel", () => {
   it("an old report says the updater has stopped reporting, not its old outcome", () => {
     put(report({ outcome: "up_to_date", time: time(UPDATER_STALE_MS + 60_000) }));
     const html = block();
-    expect(html).toMatch(/text-warning">The updater has not reported since \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\. Check the timer on the server, see docs\/HOST_UPDATER\.md\.<\/p>/);
+    expect(html).toMatch(/text-warning">The server has not reported on updates since \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC, so its automatic updates may have stopped\. Tell the person who looks after the server\.<\/p>/);
     expect(html).not.toContain(UPDATER_MESSAGES.up_to_date.text);
     expect(html).not.toContain("aaaaaaa");
     put(report({ outcome: "up_to_date", time: time(UPDATER_STALE_MS - 60_000) }));
@@ -170,7 +174,7 @@ describe("the panel", () => {
   ])("says the status could not be read when it is %s", (_name, value) => {
     put(value);
     expect(readUpdaterStatus()).toEqual({ state: "rejected" });
-    expect(block()).toContain('<p class="mt-1 text-sm text-muted">The updater status could not be read. Check the status file on the server, see docs/HOST_UPDATER.md.</p>');
+    expect(block()).toContain('<p class="mt-1 text-sm text-muted">The server&#x27;s update status could not be read. If this lasts, tell the person who looks after the server.</p>');
   });
 
   it.each([
@@ -183,7 +187,7 @@ describe("the panel", () => {
     make();
     try {
       expect(readUpdaterStatus()).toEqual({ state: "rejected" });
-      expect(block()).toContain("The updater status could not be read. Check the status file on the server, see docs/HOST_UPDATER.md.");
+      expect(block()).toContain("The server&#x27;s update status could not be read. If this lasts, tell the person who looks after the server.");
     } finally {
       try {
         unlinkSync(file());
@@ -248,7 +252,7 @@ describe("the list of updates", () => {
   });
   const putHistory = (value: unknown) => writeFileSync(history(), typeof value === "string" ? value : JSON.stringify(value));
 
-  it("shows when, from which commit to which, and why one failed, newest first", () => {
+  it("shows when, what happened and why one failed, newest first, without commit ids or file names", () => {
     put(report({ outcome: "rolled_back" }));
     const failed = record({
       id: `20261226T140000Z-${"c".repeat(12)}`,
@@ -263,8 +267,9 @@ describe("the list of updates", () => {
     });
     putHistory({ updates: [record(), failed] });
     const html = block();
-    const deployed = html.indexOf("2026-12-25 13:00 UTC: aaaaaaa to bbbbbbb, deployed");
-    const rolled = html.indexOf("2026-12-25 14:00 UTC: aaaaaaa to ccccccc, rolled back: the login page did not answer (agent host replaced too; database put back to the backup; later records kept in failed-20261226T141100Z-cccccccccccc.sqlite)");
+    const deployed = html.indexOf("2026-12-25 13:00 UTC: the live app was updated");
+    const rolled = html.indexOf("2026-12-25 14:00 UTC: the update did not work, and the version before came back, because the new version&#x27;s sign-in page did not answer (the part that runs the agents was updated too; the app&#x27;s data went back to the copy made when the update began; what was recorded after that is kept in a separate copy)");
+    expect(html).not.toMatch(/aaaaaaa|ccccccc|\.sqlite/);
     expect(deployed).toBeGreaterThan(-1);
     expect(rolled).toBeGreaterThan(-1);
     expect(rolled).toBeLessThan(deployed);
@@ -294,7 +299,7 @@ describe("the list of updates", () => {
     put(report());
     putHistory(value);
     expect(readUpdaterHistory()).toEqual({ state: "rejected" });
-    expect(block()).toContain("The list of updates could not be read.");
+    expect(block()).toContain("The list of past updates could not be read.");
     expect(block()).not.toContain("<li");
   });
 

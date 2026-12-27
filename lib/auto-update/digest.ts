@@ -15,9 +15,9 @@ export function autoUpdateDigestLines(projectId: string, now: Date = new Date())
   const record = readMainMoveRecord(projectId);
   const moves = (record.moves ?? []).filter((move) => Date.parse(move.at) >= since);
   if (moves.length) {
-    parts.push(`main moved ${moves.length === 1 ? "once" : `${moves.length} times`}, last to ${moves.at(-1)!.to.slice(0, 7)}`);
+    parts.push(`finished work went to the main branch ${moves.length === 1 ? "once" : `${moves.length} times`}`);
   } else if (record.phase === "refused" && record.at && Date.parse(record.at) >= since) {
-    parts.push(`main was not moved: ${record.reason ?? "it needs a person"}`);
+    parts.push(`finished work did not go to the main branch, because ${record.reason ?? "it needs a person"} (see the notice)`);
   }
   if (projectId === TEMPLATE_PROJECT_ID) {
     const history = readUpdaterHistory(now.getTime());
@@ -25,10 +25,10 @@ export function autoUpdateDigestLines(projectId: string, now: Date = new Date())
       const recent = history.updates.filter((update) => Date.parse(update.startedAt) >= since);
       const deployed = recent.filter((update) => update.result === "deployed");
       const failed = recent.filter((update) => update.result !== "deployed");
-      if (deployed.length) parts.push(`the server was updated ${deployed.length === 1 ? "once" : `${deployed.length} times`}, now ${deployed[0]!.to.slice(0, 7)}`);
+      if (deployed.length) parts.push(`the live app was updated ${deployed.length === 1 ? "once" : `${deployed.length} times`}`);
       if (failed.length) {
         const reason = failed[0]!.reason;
-        parts.push(`${failed.length} update${failed.length === 1 ? "" : "s"} went back or did not start${reason ? ` (newest: ${FAILURE_TEXT[reason]})` : ""}`);
+        parts.push(`${failed.length} update${failed.length === 1 ? "" : "s"} of the live app did not go through${reason ? ` (the newest because ${FAILURE_TEXT[reason]})` : ""}`);
       }
     }
   }

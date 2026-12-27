@@ -31,7 +31,9 @@ export const UPDATER_OUTCOMES = [
   "disk_low",
   "check_failed",
   "nothing_running",
-  "hand_deploy_running"
+  "hand_deploy_running",
+  "door_waiting",
+  "door_unavailable"
 ] as const;
 export type UpdaterOutcome = (typeof UPDATER_OUTCOMES)[number];
 
@@ -75,17 +77,17 @@ export type UpdateFailure = (typeof UPDATE_FAILURES)[number];
 /** Each failure in plain words, for the page, the notice and the digest. */
 export const FAILURE_TEXT: Record<UpdateFailure, string> = {
   build_failed: "the new version could not be built",
-  interrupted: "the update was interrupted twice, by a crash, a restart or a power cut",
+  interrupted: "the update was cut off twice, by a crash, a restart or a power cut",
   start_failed: "the new version did not start",
-  login_page: "the login page did not answer",
-  data_version: "the database did not reach the new version's data version",
-  scheduler: "the scheduler ran no job",
-  agent_host: "the app could not reach the agent host",
-  isolation_check: "the check that project users cannot reach the git key failed",
-  network_check: "the check that the agent host cannot reach the app's port failed",
+  login_page: "the new version's sign-in page did not answer",
+  data_version: "the new version could not bring the app's data up to date",
+  scheduler: "the new version's timed jobs did not run",
+  agent_host: "the new version could not reach the part of the app that runs the agents",
+  isolation_check: "a safety check failed: the agents might have been able to reach a key they must never see",
+  network_check: "a safety check failed: the agents might have been able to reach the app directly",
   crashed_after_start: "the new version stopped or restarted in its first ten minutes",
-  host_update_failed: "the agent host could not be replaced",
-  unsafe_mounts: "a folder the app mounts from the server's checkout was a link or not the updater's own"
+  host_update_failed: "the part of the app that runs the agents could not be updated",
+  unsafe_mounts: "a safety check failed: a folder the app uses on the server was not as expected"
 };
 
 export interface UpdateRecord {

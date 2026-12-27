@@ -62,6 +62,10 @@ export interface DockerState {
   fail: Record<string, boolean>;
   /** The one image whose hold-for-rollback run fails. */
   failHoldImage?: string;
+  /** What the door to main says (scripts/host-update-door.mjs): allowed by default; "old" is an app without the script. */
+  door?: "allow" | "wait" | "fail" | "old" | "other" | "allowed-but-failed" | "silent";
+  /** Every question to the door: project, recorded commit, candidate. */
+  doorAsked?: string[][];
   /** The one image whose hold-for-rollback is older than --hold-all. */
   oldHoldImage?: string;
   /** hold-for-rollback ends with 2 (a plan still being written). */
@@ -294,6 +298,18 @@ if (a[0] === "compose") {
       if (st.fail.state) fail();
       const scheduler = st.images[c.image] && st.images[c.image].breaks === "scheduler" ? null : iso(now()).replace(".123456789Z", ".000Z");
       out(JSON.stringify({ projectId: "p-recursive-factory", deploy: st.deploy, dataSchemaVersion: st.dbVersion, busy: st.busy, schedulerRanAt: scheduler }));
+    }
+    if (rest.includes("dist/host-update-door.js")) {
+      const args = rest.slice(rest.indexOf("dist/host-update-door.js") + 1);
+      st.doorAsked = [...(st.doorAsked || []), args];
+      const door = st.door || "allow";
+      if (door === "fail") fail();
+      if (door === "old") { save(); process.stderr.write("Cannot find module dist/host-update-door.js\\n"); process.exit(1); }
+      if (door === "other") out("DOOR-ALLOWED " + "e".repeat(40));
+      if (door === "silent") out("");
+      if (door === "allowed-but-failed") { save(); process.stdout.write("DOOR-ALLOWED " + args[2] + "\\n"); process.exit(3); }
+      if (door === "wait") { save(); process.stdout.write("DOOR-WAITS " + args[2] + "\\n- Waits for the owner's yes: a test effect\\n"); process.exit(2); }
+      out("DOOR-ALLOWED " + args[2]);
     }
     if (rest.includes("dist/agent-host-ctl.js")) {
       const sub = rest[rest.indexOf("dist/agent-host-ctl.js") + 1];

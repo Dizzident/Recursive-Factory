@@ -507,6 +507,14 @@ describe("going back to a version without the switch", () => {
       expect(listOperatorCommits(PROJECT)).toEqual([expect.objectContaining({ commit, note: "a hand fix" })]);
       expect(spawnSync(process.execPath, [bundle.recordMainCommit, PROJECT, "abc", "x"], { encoding: "utf8", env: process.env, timeout: 60_000 }).status).toBe(1);
       expect(spawnSync(process.execPath, [bundle.recordMainCommit, PROJECT], { encoding: "utf8", env: process.env, timeout: 60_000 }).status).toBe(64);
+      // The host updater's question to the door to main, bundled the same way: a commit it cannot read waits, and never
+      // prints the line that lets an update start; anything malformed is no answer at all.
+      const door = (...args: string[]) => spawnSync(process.execPath, [bundle.hostUpdateDoor, ...args], { encoding: "utf8", env: process.env, timeout: 60_000 });
+      const waits = door(PROJECT, "a".repeat(40), "b".repeat(40));
+      expect(waits).toMatchObject({ status: 2, stdout: expect.stringMatching(new RegExp(`^DOOR-WAITS ${"b".repeat(40)}\n- `)) });
+      expect(waits.stdout).not.toContain("DOOR-ALLOWED");
+      expect(door(PROJECT, "a".repeat(40)).status).toBe(1);
+      expect(door("not a project", "a".repeat(40), "b".repeat(40)).status).toBe(1);
     } finally {
       bundle.remove();
     }

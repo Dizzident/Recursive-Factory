@@ -50,6 +50,23 @@ let projectId: string;
 let pushes: Parameters<NonNullable<Deps["push"]>>[0][];
 let chain: string[];
 let passing: Set<string>;
+/** The commits the fake door allows, and what it was asked. */
+let doorAllows: Set<string>;
+let doorAsked: { kind: "newest" | "check"; commit?: string; main: string }[];
+
+const verdict = (commit: string, allowed: boolean) => ({ allowed, reasons: allowed ? [] : ["Waits for the owner's yes: a test effect"], open: [], commit, main: MAIN });
+/** Like the real door: the newest commit of the chain it allows, then a verdict on exactly the one asked about. */
+const fakeDoor: NonNullable<Deps["door"]> = {
+  newest: async (_projectId, main) => {
+    doorAsked.push({ kind: "newest", main });
+    const commit = [...chain].reverse().find((each) => doorAllows.has(each));
+    return commit ? verdict(commit, true) : undefined;
+  },
+  check: async ({ commit, main }) => {
+    doorAsked.push({ kind: "check", commit, main });
+    return verdict(commit, doorAllows.has(commit));
+  }
+};
 
 function merged(commit: string): string {
   const session = createSession({ projectId, userId: "u-admin", initialPrompt: "work" });
@@ -70,6 +87,7 @@ function deps(extra: Partial<Deps> = {}): Deps {
       return { ok: true, value: null };
     },
     runs: async ({ headSha }) => ({ ok: true, runs: passing.has(headSha!) ? [run(headSha!), run(headSha!, { branch: "main" })] : [] }) as Run,
+    door: fakeDoor,
     ...extra
   };
 }
@@ -82,6 +100,8 @@ beforeEach(() => {
   pushes = [];
   chain = [C1, C2, C3];
   passing = new Set([C1, C2, C3]);
+  doorAllows = new Set([C1, C2, C3]);
+  doorAsked = [];
 });
 
 describe("when the app moves the default branch", () => {
@@ -131,10 +151,12 @@ describe("when the app moves the default branch", () => {
   it("refuses when the next commit after main is neither an app merge nor one the operator recorded, and says so once", async () => {
     merged(C2);
     merged(C3);
-    expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "refused", reason: expect.stringContaining(C1.slice(0, 12)) });
+    expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "refused", reason: expect.stringContaining("not made by the app's own merging") });
     expect(pushes).toEqual([]);
     const items = listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused");
     expect(items).toHaveLength(1);
+    // Plain words for a person who does not program: no commit id, git term or command.
+    expect(`${items[0]!.title} ${items[0]!.detail} ${items[0]!.recommendation}`).not.toMatch(/[0-9a-f]{12}|commit|git |rf\/integration|terminal|docker/i);
   });
 
   it("stops before an unrecorded step, and moves only over the recorded ones before it", async () => {
@@ -194,7 +216,7 @@ describe("when the app moves the default branch", () => {
     const failing = () => {
       throw new Error("boom");
     };
-    expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS, guards: [failing] }))).toMatchObject({ state: "refused", reason: "a must-ask guard could not be run" });
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS, guards: [failing] }))).toMatchObject({ state: "refused", reason: "the app could not check the open questions that only a person decides" });
     expect(pushes).toEqual([]);
   });
 
@@ -217,7 +239,7 @@ describe("when the app moves the default branch", () => {
   it("puts one line in the daily digest", async () => {
     merged(C1);
     await moveMainIfReady(projectId, deps());
-    expect(autoUpdateDigestLines(projectId, new Date(NOW + 3600_000))).toEqual([`Automatic updates in the last day: main moved once, last to ${C1.slice(0, 7)}.`]);
+    expect(autoUpdateDigestLines(projectId, new Date(NOW + 3600_000))).toEqual(["Automatic updates in the last day: finished work went to the main branch once."]);
     expect(autoUpdateDigestLines(projectId, new Date(NOW + 2 * 86_400_000))).toEqual([]);
   });
 
@@ -240,6 +262,58 @@ describe("when the app moves the default branch", () => {
 describe("the open must-ask questions guard", () => {
   const ask = (title: string, detail: string) =>
     createAttentionItem({ projectId, severity: "warning", title, detail }).item;
+
+  it("asks the door to main with the tip read from GitHub, and moves only as far as it allows", async () => {
+    merged(C1);
+    merged(C2);
+    merged(C3);
+    // An open effect in C3: the door allows only up to C2.
+    doorAllows = new Set([C1, C2]);
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C2 });
+    expect(doorAsked).toEqual([
+      { kind: "newest", main: MAIN },
+      { kind: "check", commit: C2, main: MAIN }
+    ]);
+    expect(pushes).toEqual([expect.objectContaining({ target: C2, expectedTip: MAIN })]);
+  });
+
+  it("moves nothing while the door allows nothing, and says it waits for the owner's answer", async () => {
+    merged(C1);
+    doorAllows = new Set();
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: expect.stringContaining("needs your answer") });
+    expect(pushes).toEqual([]);
+  });
+
+  it("moves nothing when the door refuses the very commit chosen, although it allowed a later one", async () => {
+    merged(C1);
+    merged(C2);
+    passing = new Set([C1]);
+    // The door allows C2 (a later commit undid what C1 brought), but C1 alone still brings an open effect.
+    doorAllows = new Set([C2]);
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: expect.stringContaining("needs your answer") });
+    expect(doorAsked.at(-1)).toEqual({ kind: "check", commit: C1, main: MAIN });
+    expect(pushes).toEqual([]);
+  });
+
+  it("moves nothing when the door cannot answer, and tells the person in plain words", async () => {
+    merged(C1);
+    const failing = { newest: async () => { throw new Error("the checkout is gone"); }, check: fakeDoor.check };
+    expect(await moveMainIfReady(projectId, deps({ door: failing }))).toEqual({ state: "waiting", reason: expect.stringContaining("could not check") });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/door-unavailable")).toHaveLength(1);
+    const failingCheck = { newest: fakeDoor.newest, check: async () => { throw new Error("git failed"); } };
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS, door: failingCheck }))).toEqual({ state: "waiting", reason: expect.stringContaining("could not check") });
+    expect(pushes).toEqual([]);
+    const items = listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/door-unavailable");
+    expect(items).toHaveLength(1);
+    expect(`${items[0]!.title} ${items[0]!.detail} ${items[0]!.recommendation}`).not.toMatch(/commit|git|rf\/integration|terminal|docker/i);
+  });
+
+  it("moves nothing when the door's answer is about another commit", async () => {
+    merged(C1);
+    const confused = { newest: fakeDoor.newest, check: async ({ main }: { main: string }) => verdict(C2, true) && { ...verdict(C2, true), main } };
+    expect(await moveMainIfReady(projectId, deps({ door: confused }))).toMatchObject({ state: "waiting" });
+    expect(pushes).toEqual([]);
+  });
 
   it("finds an open question only a person decides about work that would reach main", () => {
     const session = merged(C1);

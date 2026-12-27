@@ -16,9 +16,13 @@ export const NOTICED_KEY = "host_updater_noticed";
 const MAX_NOTICED = 100;
 
 
-const short = (commit: string) => commit.slice(0, 7);
 const minute = (time: string) => `${time.slice(0, 16).replace("T", " ")} UTC`;
-const SERVER_LOG = "Read why on the server: journalctl --user -u recursive-factory-updater, and the updater's log (docs/HOST_UPDATER.md).";
+/**
+ * The notices are for a person who does not program: what happened, what it means for them and what to do, with no
+ * command, file or commit id. What only the server's operator can do is said as "tell the person who looks after the
+ * server", and docs/HOST_UPDATER.md tells that person how.
+ */
+const SERVER_PERSON = "Tell the person who looks after the server";
 
 function readNoticed(): string[] {
   try {
@@ -32,44 +36,44 @@ function readNoticed(): string[] {
 function failureNotice(record: UpdateRecord) {
   const reason = FAILURE_TEXT[record.reason!];
   const restored = record.dataRestored
-    ? ` The database was put back to the backup taken when the update began (${minute(record.startedAt)}): what the app recorded after that is in ${record.savedCopy} in the backups folder of the data volume, not in the running app.`
+    ? ` The app's data went back to the copy made when the update began (${minute(record.startedAt)}). What the app recorded after that is not lost: it is kept in a separate copy on the server, but the running app does not show it.`
     : "";
   if (record.result === "aborted") {
     return {
       severity: "warning" as const,
-      title: `Server update to ${short(record.to)} not started: ${reason}`,
-      detail: `The updater stopped before it started the new version, so ${short(record.from)} kept running and nothing was undone. It does not try ${short(record.to)} again by itself; a newer commit on main is tried.`,
-      recommendation: `${SERVER_LOG} Fix it in a new commit.`
+      title: `An update of the live app did not start: ${reason}`,
+      detail: `The server stopped before it installed the new version, so the live app kept running as it was and nothing was undone. It does not try that version again; the next fixed version is tried by itself.`,
+      recommendation: "Nothing to do now. If it happens again, tell the person who looks after the factory's code."
     };
   }
   if (record.result === "rollback_failed") {
     return {
       severity: "critical" as const,
-      title: `Server update to ${short(record.to)} failed and going back did not finish`,
-      detail: `The update from ${short(record.from)} began at ${minute(record.startedAt)} and failed: ${reason}. Going back to ${short(record.from)} did not finish: the app could not be stopped, the database could not be put back, ${short(record.from)} did not start, its agent host did not come back or the network check failed (the updater's log says which). When ${short(record.from)} could not run on its data, the updater started ${short(record.to)} again with new tasks held; the running version is on the factory's project page.${restored} New tasks are held in every project. Automatic updates stop until a person clears them on the server.`,
-      recommendation: `A person must look at the server now. ${SERVER_LOG}`
+      title: "An update of the live app failed, and going back did not finish",
+      detail: `The update that began at ${minute(record.startedAt)} failed: ${reason}. The server then tried to go back to the version before, and that did not finish either. If the earlier version could not run, the server started the new one again with new tasks on hold, or none at all; the Server Updates part of the factory's project page says what runs now.${restored} New tasks are on hold in every project, and automatic updates stopped.`,
+      recommendation: `${SERVER_PERSON} now: only they can look at the server and start updates again.`
     };
   }
   return {
     severity: "warning" as const,
-    title: `Server update to ${short(record.to)} rolled back: ${reason}`,
-    detail: `The update from ${short(record.from)} began at ${minute(record.startedAt)}. The app runs ${short(record.from)} again since ${minute(record.endedAt)}.${restored} New tasks are held in every project (Autonomy page, "Hold new tasks"). The updater does not try ${short(record.to)} again by itself; a newer commit on main is tried.`,
-    recommendation: `${SERVER_LOG} Fix it in a new commit, then release "Hold new tasks".`
+    title: `An update of the live app did not work and was undone: ${reason}`,
+    detail: `The update began at ${minute(record.startedAt)}. Since ${minute(record.endedAt)} the live app runs the version before again.${restored} New tasks are on hold in every project, so nothing new starts on a version that may be broken. The server does not try that version again; the next fixed version is tried by itself.`,
+    recommendation: 'Tell the person who looks after the factory\'s code, so that they fix it. Once the fix is live, release "Hold new tasks" on the Autonomy page.'
   };
 }
 
-const WAIT_NOTICES: Partial<Record<UpdaterOutcome, (candidate: string) => { severity: "warning" | "critical"; title: string; detail: string; recommendation: string }>> = {
-  needs_person: (candidate) => ({
+const WAIT_NOTICES: Partial<Record<UpdaterOutcome, () => { severity: "warning" | "critical"; title: string; detail: string; recommendation: string }>> = {
+  needs_person: () => ({
     severity: "warning",
-    title: `Server update to ${short(candidate)} waits for a person`,
-    detail: `Since the running version, main changed files that run on the server itself and are never deployed without a person: the compose file, the Dockerfile, .dockerignore, .env files, the updater, the deploy scripts, the network check, the CI workflows or anything under .data; or it added or changed a link or a submodule.`,
-    recommendation: `A person reads the changes to those files, and if they are right runs on the server: recursive-factory-updater --accept ${candidate} (docs/HOST_UPDATER.md).`
+    title: "A new version waits for a person before it goes live",
+    detail: "The new version changes how the server itself runs (its setup, its safety checks or the updater), and such a change is never installed without a person. The live app keeps its version until then.",
+    recommendation: `${SERVER_PERSON}: they check the change and let it through.`
   }),
-  stopped_after_failures: (candidate) => ({
+  stopped_after_failures: () => ({
     severity: "critical",
-    title: "Automatic server updates stopped after three failed updates in a row",
-    detail: `The last one tried ${short(candidate)}. The updater tries nothing more until a person clears the failures on the server.`,
-    recommendation: `${SERVER_LOG} After the fix is on main, run on the server: recursive-factory-updater --clear-failures.`
+    title: "Automatic updates of the live app stopped after three failed updates in a row",
+    detail: "The live app keeps running the version it has, but no new version is installed until a person starts the updates again.",
+    recommendation: `${SERVER_PERSON}: once the fault is fixed, they start the updates again.`
   })
 };
 
@@ -91,7 +95,7 @@ export function raiseHostUpdateNotices(now: number = Date.now()): number {
       // The failure that stopped the updates says so itself: one notice, not two.
       if (stopId && record.to === report!.candidate && !noticed.includes(stopId)) {
         notice.severity = "critical";
-        notice.detail += " It was the third failed update in a row: automatic updates stopped until a person clears them on the server (recursive-factory-updater --clear-failures).";
+        notice.detail += " It was the third failed update in a row, so automatic updates stopped until the person who looks after the server starts them again.";
         raised.push(stopId);
       }
       createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...notice });
@@ -102,7 +106,7 @@ export function raiseHostUpdateNotices(now: number = Date.now()): number {
       const notice = WAIT_NOTICES[report.outcome];
       const id = `${report.outcome}:${report.candidate}`;
       if (notice && !noticed.includes(id) && !raised.includes(id)) {
-        createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...notice(report.candidate) });
+        createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...notice() });
         raised.push(id);
         items++;
       }

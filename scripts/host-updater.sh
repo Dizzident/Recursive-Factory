@@ -288,7 +288,7 @@ report() { # <outcome>
   log "outcome=$1 candidate=${candidate:-none} deployed=${REC_COMMIT:-none}"
   # A wait for an idle app ends with any outcome that is not about the app or about CI: the next wait starts afresh.
   case "$1" in
-    busy | quiescing | gave_up_waiting | updating | ci_waiting | ci_failed | github_unreachable | disk_low | check_failed) ;;
+    busy | quiescing | gave_up_waiting | updating | ci_waiting | ci_failed | github_unreachable | door_unavailable | disk_low | check_failed) ;;
     *) drop waiting ;;
   esac
 }
@@ -410,6 +410,24 @@ assert isinstance(b, list) and all(isinstance(x, str) and re.fullmatch("[a-z_]{1
 assert s is None or (isinstance(s, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,3})?Z", s))
 print(d["deploy"], v, ",".join(b) or "-", s or "-")
 '
+# The door to main (lib/must-ask/main-door.ts), asked in the running app about the whole change from the recorded version
+# to <candidate> (scripts/host-update-door.mjs): "allowed" only when it ends with 0 and its first line names exactly
+# that commit; "waits" when it ends with 2 and says so; anything else, an older app without the script included,
+# "unavailable". Only "allowed" lets an update start. It prints only the verdict: its log lines go to stderr.
+door_verdict() { # <candidate>
+  local out code=0 first
+  out="$(compose_ 120 exec -T app node dist/host-update-door.js "$FACTORY_PROJECT_ID" "$REC_COMMIT" "$1" | head -c 8192)" || code=$?
+  first="${out%%$'\n'*}"
+  if ((code == 0)) && [[ "$first" == "DOOR-ALLOWED $1" ]]; then
+    printf 'allowed'
+  elif ((code == 2)) && [[ "$first" == "DOOR-WAITS $1" ]]; then
+    log "the door to main holds $1: $(printf '%s' "${out#*$'\n'}" | tr '\n' ' ' | tr -cd '[:print:]' | head -c 600)" >&2
+    printf 'waits'
+  else
+    log "the door to main could not answer about $1 (exit=$code)" >&2
+    printf 'unavailable'
+  fi
+}
 app_state() { # [all]: with "all", turns that ended during the quiet time count too
   local out state
   APP_ID="$(container_of app)" || return 1
@@ -900,7 +918,7 @@ conclude() {
 nothing_running() {
   report nothing_running
   echo "host-updater: no version of the app is running; a person must deploy by hand (docs/HOST_UPDATER.md)" >&2
-  desktop_notice "Recursive Factory is not running" "No version of the app runs, and the updater starts none by itself. A person deploys by hand: docs/HOST_UPDATER.md." || true
+  desktop_notice "Recursive Factory is not running" "The factory's app is not running after a failed update, and the server does not start it by itself. Until it runs again the factory is unavailable. Tell the person who looks after the server now." || true
   exit 3
 }
 # A notice on the desktop of this account, outside the app, for when the app cannot show one: at most one an hour.
@@ -1363,6 +1381,12 @@ if [[ "$S_DEPLOY" != auto ]]; then
   report policy_off
   exit 0
 fi
+# Nothing goes live that still waits for a person: the app's own door to main must allow the candidate, every pass.
+case "$(door_verdict "$candidate")" in
+  allowed) ;;
+  waits) release; report door_waiting; exit 0 ;;
+  *) release; report door_unavailable; exit 0 ;;
+esac
 if [[ -n "$S_BUSY" ]]; then
   log "busy=$S_BUSY"
   t="$(now)"
