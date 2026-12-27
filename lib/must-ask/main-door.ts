@@ -223,11 +223,9 @@ export interface KeptMove {
   target?: string;
   /**
    * A person's or the owner's explicit no to the session's work after the move was kept (kept out, sent back, or the
-   * session stopped), written once and kept, also after a later yes. `undosWhenAsked`: how many undos of the merge the
-   * app had made when it last asked its undo to take it out (`resumeInterruptedMerge`); it asks again only after another
-   * one was made, so an undo that could not be made is not tried again and again.
+   * session stopped), written once and kept, also after a later yes.
    */
-  no?: { at: string; why: string; undosWhenAsked?: number };
+  no?: { at: string; why: string };
 }
 
 /** Why a kept move has a no (`markKeptNo`). */
@@ -302,13 +300,17 @@ export function markKeptNo(projectId: string, sessionId: string, why: string): v
 }
 
 /**
- * Asks the app's undo (`applyRequestedReverts`, with all its checks) to take one merge out of rf/integration, unless such
- * a request is waiting already. `id` names the request where an undo of an owner's no names the decision.
+ * Asks the app's undo (`applyRequestedReverts`, with all its checks) to take exactly one merge out of rf/integration and
+ * nothing else (`only`), unless such a request is waiting already or one gave up after its tries (its `blocked` entry in
+ * the last `AUDIT_DEPTH` audit entries). `id` names the request where an undo of an owner's no names the decision. True
+ * when it asked.
  */
-export function askUndo(projectId: string, id: string, merge: string, what: string): void {
+export function askUndo(projectId: string, id: string, merge: string, what: string): boolean {
   const requests = readReverts(projectId);
-  if (requests.some((request) => request.decisionId === id)) return;
-  writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { decisionId: id, files: [], culprits: [merge], fingerprints: [], what: [what], tries: 0 }]));
+  if (requests.some((request) => request.decisionId === id)) return false;
+  if (listAutopilotAudit(projectId, AUDIT_DEPTH).some((entry) => entry.ruleId === REVERTED_RULE && entry.kind === "blocked" && entry.refs?.decisionId === id)) return false;
+  writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { decisionId: id, files: [], culprits: [merge], fingerprints: [], what: [what], tries: 0, only: true }]));
+  return true;
 }
 
 /**
@@ -711,6 +713,8 @@ interface RevertRequest {
   /** Of the effects it undoes. */
   fingerprints?: string[];
   tries: number;
+  /** Asked for by the app itself (`askUndo`): exactly the culprits are taken out, never later work with them. */
+  only?: true;
 }
 
 function readReverts(projectId: string): RevertRequest[] {
@@ -800,13 +804,23 @@ export function applyRequestedReverts(projectId: string, deps: { mode?: GitRunti
     if (request.tries + 1 < MAX_REVERT_TRIES) left.push({ ...request, tries: request.tries + 1 });
     else {
       // Never tried again by itself: a person looks at it.
-      createAttentionItem({
-        projectId,
-        severity: "warning",
-        title: "The app could not undo work you rejected",
-        detail: `You said it should not go live, and the app tried ${MAX_REVERT_TRIES} times to revert it on ${INTEGRATION_BRANCH}: ${done.reason} It still waits there, and nothing after it goes to main.\n\n${request.what.map((what) => `- ${redactText(what)}`).join("\n")}`,
-        recommendation: `Revert it on ${INTEGRATION_BRANCH} by hand, or ask the operator to.`
-      });
+      createAttentionItem(
+        request.only
+          ? {
+              projectId,
+              severity: "warning",
+              title: `The app could not take a kept merge out of ${INTEGRATION_BRANCH}`,
+              detail: `${request.what.map((what) => redactText(what)).join(" ")} The app tried ${MAX_REVERT_TRIES} times to take out exactly that merge: ${done.reason} It took out nothing else. The merge still waits there, and nothing after it goes to main.`,
+              recommendation: `Revert that merge on ${INTEGRATION_BRANCH} by hand, or ask the operator to.`
+            }
+          : {
+              projectId,
+              severity: "warning",
+              title: "The app could not undo work you rejected",
+              detail: `You said it should not go live, and the app tried ${MAX_REVERT_TRIES} times to revert it on ${INTEGRATION_BRANCH}: ${done.reason} It still waits there, and nothing after it goes to main.\n\n${request.what.map((what) => `- ${redactText(what)}`).join("\n")}`,
+              recommendation: `Revert it on ${INTEGRATION_BRANCH} by hand, or ask the operator to.`
+            }
+      );
       recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "blocked", summary: "Could not undo work the owner rejected", outcome: done.reason, refs: { decisionId: request.decisionId } });
     }
   }
@@ -831,6 +845,8 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   // First as git reverts: only the steps that brought the effect in, later work kept where it does not clash.
   const direct = steps.filter((step) => culprits.includes(step) || (files.get(step) ?? []).some((file) => request.files.includes(file)));
   const narrow = revertedInPlace(projectId, git, tip, direct, main, request.files);
+  // An undo the app asked for by itself takes out exactly its merge, or nothing.
+  if (!narrow && request.only) return { ok: false, reason: "Taking out only that merge clashes with later work on the same files, or could not be made." };
   let undo: { steps: string[] };
   let tree: string | undefined;
   if (narrow) {

@@ -1291,8 +1291,9 @@ function noteUnrecordedMerge(projectId: string, session: Session, intent: MergeI
  * with no end in time; a notice says so once, raised with the write that keeps it, when its merge is on rf/integration's
  * first-parent line. A no to the session's work after that (a person's or the owner's keep-out or send-back,
  * `markKeptNo`, or the session stopped, written here) is kept on the move; while its merge is on rf/integration with no
- * undo of the app's after it, the app asks its undo (`applyRequestedReverts`, which runs next) to take it out, again
- * whenever it is brought back after an undo, and the door refuses it until then. The list is read again and changed in one transaction.
+ * undo of the app's after it, the app asks its undo (`applyRequestedReverts`, which runs next) to take out exactly that
+ * merge, whenever that is so and no request waits, until one gave up after its tries; the door refuses it until then.
+ * The list is read again and changed in one immediate transaction.
  * It is shortened only above `MAX_KEPT_MOVES`, by the moves whose merge main on GitHub holds. History is read with
  * grafts and replacements off, and nothing is read from it while the checkout has merge overrides (`findMergeOverrides`).
  *
@@ -1394,14 +1395,14 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
   // of the app's after it, and, only to keep the list short, whether main on GitHub holds it.
   const undos = undosOf(projectId);
   const githubMain = kept.length > MAX_KEPT_MOVES ? mainOnGitHub(projectId, mode) : undefined;
-  const facts = new Map<string, { here: boolean; undone: boolean; inMain: boolean; undos: number }>();
+  const facts = new Map<string, { here: boolean; undone: boolean; inMain: boolean }>();
   for (const merge of [...kept, ...(added ? [added.move] : [])].flatMap((move) => (move.mergeCommit ? [move.mergeCommit] : []))) {
     if (facts.has(merge)) continue;
     const here = onLine(merge, tip) === true;
     // `onLine` above has looked for merge overrides: with any, nothing is read from history.
     const trusted = overrides?.ok === true && overrides.found.length === 0;
     const inMain = Boolean(githubMain) && trusted && git(["merge-base", "--is-ancestor", merge, githubMain!]).ok;
-    facts.set(merge, { here, undone: (undos.get(merge) ?? []).some((undo) => onLine(undo, tip) === true), inMain, undos: undos.get(merge)?.length ?? 0 });
+    facts.set(merge, { here, undone: (undos.get(merge) ?? []).some((undo) => onLine(undo, tip) === true), inMain });
   }
   // The list read again and changed in one transaction, so that a no or a move another process wrote meanwhile stays.
   deps.interrupt?.("before-kept-write");
@@ -1418,11 +1419,9 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
     for (const move of list) {
       move.no ??= keptNo(move) && { at: new Date().toISOString(), why: STOPPED };
       const fact = move.mergeCommit ? facts.get(move.mergeCommit) : undefined;
-      // A no whose merge is on rf/integration and not undone after it there: the app's undo takes it out. Asked again only
-      // after an undo of it was made since (it was brought back), not while one waits or after one could not be made.
-      if (move.no && fact?.here && !fact.undone && (move.no.undosWhenAsked === undefined || fact.undos > move.no.undosWhenAsked)) {
-        move.no.undosWhenAsked = fact.undos;
-        askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`);
+      // A no whose merge is on rf/integration and not undone after it there: the app's undo takes out exactly that merge.
+      // Asked whenever that is so and no request waits, until an undo of it gave up after its tries (askUndo).
+      if (move.no && fact?.here && !fact.undone && askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`)) {
         logger.info("the app asked its undo to take a kept merge out of the integration branch", { projectId, sessionId: move.sessionId, mergeCommit: move.mergeCommit, why: move.no.why });
       }
     }

@@ -904,7 +904,7 @@ describe("held work that was in rf/integration already", REAL_GIT, () => {
 
 describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
   const intent = () => readMetadataValue(integrationIntentKey(PROJECT)) ?? "";
-  const kept = () => JSON.parse(readMetadataValue(integrationKeptIntentsKey(PROJECT)) || "[]") as Array<{ sessionId: string; target: string; mergeCommit?: string; no?: { why: string; undosWhenAsked?: number } }>;
+  const kept = () => JSON.parse(readMetadataValue(integrationKeptIntentsKey(PROJECT)) || "[]") as Array<{ sessionId: string; target: string; mergeCommit?: string; no?: { why: string } }>;
   const stopAt = (point: IntegrationStop) => (at: IntegrationStop) => {
     if (at === point) throw new Error(`the app stopped (${at})`);
   };
@@ -1176,6 +1176,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     await runWithMain(repo);
   };
   const takenOut = (id: string) => `Work taken out of rf/integration: ${id}`;
+  const reverts = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]") as Array<Record<string, unknown>>;
   const heldFor = (id: string, tree: string) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "awaiting_review", heldTree: tree } });
 
   it("saves the try's own id with the move, also when the session's stored id changed during the checks, and finishes nothing then", async () => {
@@ -1268,7 +1269,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     // Undone there: not asked again while the undo stands after it.
     await runWithMain(repo);
     expect(tip(repo)).toBe(first);
-    expect(kept()[0].no).toMatchObject({ undosWhenAsked: 0 });
+    expect(reverts()).toEqual([]);
     // Brought back once more (the undo dropped): refused, and taken out again.
     git(repo, "update-ref", "refs/heads/rf/integration", saved.target);
     expect((await door(repo, saved.target)).allowed).toBe(false);
@@ -1282,22 +1283,57 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
   });
 
-  it("asks the undo once when it cannot be made, and not again at each run", async () => {
+  it("takes out exactly the kept merge or nothing: later approved work in the same file stays, main waits, and one notice says so", async () => {
     const { repo, id, saved } = await keptOnLine();
+    // Another session's approved work on top of it, in the same file.
+    branch(repo, "rf/session-b", (dir) => write(dir, "a.txt", "a\nb\n"), saved.target);
+    const other = acceptedSession("rf/session-b");
+    await aSecondLater();
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
+    const withOther = tip(repo);
+    const main = git(repo, "rev-parse", defaultBranch());
     heldFor(id, "t-1");
     await answerIntegrationReview(id, "t-1", "keep_out", deps());
-    // GitHub's main cannot be read: the undo waits, and is not asked twice.
+    // GitHub's main cannot be read: the undo waits, is not tried, and is not asked twice.
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-    expect(kept()[0].no).toMatchObject({ undosWhenAsked: 0 });
-    const asked = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]") as unknown[];
-    expect(asked).toHaveLength(1);
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-    expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]")).toHaveLength(1);
-    // Dropped after its tries, as the undo does with one it could not make (and says so): not asked again.
-    writeMetadataValue(mainDoorRevertsKey(PROJECT), "[]");
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, culprits: [saved.mergeCommit], only: true, tries: 0 })]);
+    // Taking out only that merge clashes with the later work: nothing is taken out, at each of its tries.
+    for (let run = 0; run < 3; run += 1) await runWithMain(repo);
+    expect(tip(repo)).toBe(withOther);
+    expect(git(repo, "show", `${withOther}:a.txt`)).toContain("b");
+    expect(reverts()).toEqual([]);
+    const gaveUp = "The app could not take a kept merge out of rf/integration";
+    expect(notices(gaveUp)).toHaveLength(1);
+    expect(notices(takenOut(other))).toEqual([]);
+    // Not asked again after it gave up, nor told again; main waits.
+    await runWithMain(repo);
+    expect(reverts()).toEqual([]);
+    expect(notices(gaveUp)).toHaveLength(1);
+    expect((await door(repo, withOther)).allowed).toBe(false);
+    expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
+  });
+
+  it("asks the undo again when its merge left the line before the undo ran and is brought back later", async () => {
+    const { repo, id, before, saved } = await keptOnLine();
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    // Asked at the next run, while GitHub's main cannot be read.
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-    expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]")).toEqual([]);
+    expect(reverts()).toHaveLength(1);
+    // The merge leaves the line before the undo runs: nothing to undo, and no try counted.
+    git(repo, "update-ref", "refs/heads/rf/integration", before);
+    await runWithMain(repo);
+    expect(reverts()).toEqual([]);
+    expect(tip(repo)).toBe(before);
+    // Brought back later: refused, asked again and taken out.
+    git(repo, "update-ref", "refs/heads/rf/integration", saved.target);
     expect((await door(repo, saved.target)).allowed).toBe(false);
+    await runWithMain(repo);
+    const undone = tip(repo);
+    expect(git(repo, "rev-parse", `${undone}^`)).toBe(saved.target);
+    expect(await door(repo, undone)).toMatchObject({ allowed: true, reasons: [] });
+    expect(git(repo, "ls-tree", "--name-only", undone, "a.txt")).toBe("");
   });
 
   it("keeps the old merge refused after a later yes to another try, and lets the new try's merge go", async () => {
@@ -1314,7 +1350,6 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(kept()[0].no).toBeDefined();
     // Its merge was not on rf/integration: no undo was asked.
     expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]")).toEqual([]);
-    expect(kept()[0].no!.undosWhenAsked).toBeUndefined();
     git(repo, "update-ref", "refs/heads/rf/integration", saved.target);
     expect((await door(repo, saved.target)).allowed).toBe(false);
   });
