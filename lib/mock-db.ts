@@ -597,8 +597,9 @@ export const integrationHeadKey = (projectId: string) => `integration_head:${pro
  */
 export const integrationIntentKey = (projectId: string) => `integration_intent:${projectId}`;
 
-/** The app's moves of the default branch (lib/auto-update/main-move.ts), and the commits the operator recorded for them. */
+/** The app's moves of the default branch (lib/auto-update/main-move.ts): its last attempt, its intent before the push and its last moves. */
 export const mainMoveKey = (projectId: string) => `main_move:${projectId}`;
+/** Written by earlier versions only (the operator's record of its own commits, no longer read): deleted with the project. */
 export const mainMoveRecordedKey = (projectId: string) => `main_move_recorded:${projectId}`;
 
 /** Metadata key of the carried acceptances a daily digest has listed (lib/autonomy/skipped-questions.ts). */

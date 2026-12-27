@@ -23,7 +23,6 @@ const ENTRIES = {
   "maintenance-check.js": "scripts/maintenance-check.mjs",
   "replay-owner-reviews.js": "scripts/replay-owner-reviews.mjs",
   "hold-for-rollback.js": "scripts/hold-for-rollback.mjs",
-  "record-main-commit.js": "scripts/record-main-commit.mjs",
   "main-door.js": "scripts/main-door.mjs",
   "host-update-door.js": "scripts/host-update-door.mjs",
   // Loaded by scripts/smoke-reviewer-schemas.mjs where Rolldown is not installed.

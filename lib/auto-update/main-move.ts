@@ -2,14 +2,15 @@
  * The app moves the default branch itself (docs/decisions/0061-unattended-updates.md). At most once an hour, and only
  * while the project's "Merging into main" rule is Automatically, it fast-forwards GitHub's default branch, never forced,
  * to the newest commit of rf/integration that:
- * - lies on rf/integration's first-parent line after the default branch's tip, with every step of that line up to it
- *   a merge the app recorded (`integrationState.mergedCommit`: it passed the app's checks before the branch moved) or
- *   a commit the operator recorded (`recordOperatorCommit`),
- * - passed GitHub CI on exactly that commit (every push run of the CI workflow on rf/integration, newest attempt),
- * - has no finding of a must-ask guard (`MAIN_MOVE_GUARDS`) against it,
- * - and the door to main allows (lib/must-ask/main-door.ts, decision 0062): `newestForMain` bounds the commits looked at,
- *   and `mayGoToMain` is asked again about exactly the commit that goes, from the tip read from GitHub just before. A
- *   door that refuses, fails or cannot answer moves nothing.
+ * - lies on rf/integration's first-parent line after the default branch's tip (as GitHub has both), so the move is a
+ *   fast-forward,
+ * - the door to main allows (lib/must-ask/main-door.ts, decision 0062), from the tip just read from GitHub. Whether each
+ *   step is the app's own (a merge or revert it made, or a records commit it wrote after one) is decided there and
+ *   nowhere else: `newestForMain` bounds the commits looked at, and `mayGoToMain` is asked about each one before its CI
+ *   is. A door that refuses, fails or cannot answer moves nothing.
+ * - passed GitHub CI on exactly that commit (every push run of the CI workflow on rf/integration, newest attempt): since
+ *   the app writes a records commit on top of almost every merge and pushes that tip, this is usually the records commit,
+ * - and has no finding of a must-ask guard (`MAIN_MOVE_GUARDS`) against it.
  * The push uses the GitHub access the app already pushes rf/integration with, and refuses protected-file changes
  * (lib/git-network.ts `fastForwardDefaultBranchOnGitHub`).
  */
@@ -33,7 +34,6 @@ import {
   listAttentionItems,
   listSessionsForProject,
   mainMoveKey,
-  mainMoveRecordedKey,
   readMetadataValue,
   writeMetadataValue
 } from "@/lib/mock-db";
@@ -46,7 +46,6 @@ export const CI_WORKFLOW = ".github/workflows/ci.yml";
 /** Commits of rf/integration whose CI is looked up per attempt, newest first. */
 const MAX_CI_LOOKUPS = 5;
 const MAX_MOVES_KEPT = 20;
-const MAX_RECORDED = 200;
 
 export interface MainMoveRecord {
   /** When the last attempt started; at most one an hour. */
@@ -60,19 +59,13 @@ export interface MainMoveRecord {
   moves?: { from: string; to: string; at: string }[];
 }
 
-export interface OperatorCommit {
-  commit: string;
-  at: string;
-  note: string;
-}
-
 export interface MainMoveGuardInput {
   projectId: string;
   from: string;
   to: string;
   /** The first-parent commits from `from` (exclusive) to `to`, oldest first. */
   chain: readonly string[];
-  /** Sessions whose recorded merges are in `chain`. */
+  /** Sessions whose merges are in `chain`, for the audit's words only: which commits may go is the door's to say. */
   sessionIds: readonly string[];
 }
 export interface MainMoveFinding {
@@ -148,32 +141,8 @@ function saveRecord(projectId: string, record: MainMoveRecord): void {
   writeMetadataValue(mainMoveKey(projectId), JSON.stringify(record));
 }
 
-export function listOperatorCommits(projectId: string): OperatorCommit[] {
-  try {
-    const parsed = JSON.parse(readMetadataValue(mainMoveRecordedKey(projectId)) ?? "[]") as unknown;
-    return Array.isArray(parsed) ? parsed.filter((entry): entry is OperatorCommit => Boolean(entry) && isCommitId((entry as OperatorCommit).commit)) : [];
-  } catch {
-    return [];
-  }
-}
-
-/**
- * The operator records a commit of its own on rf/integration (for example a fix it committed by hand), so that the app
- * may move the default branch over it. Run by a person on the server: scripts/record-main-commit.mjs.
- */
-export function recordOperatorCommit(projectId: string, commit: string, note: string): OperatorCommit {
-  if (!isCommitId(commit) || commit.length !== 40) {
-    throw new Error("Give the full 40-character commit id.");
-  }
-  const entry: OperatorCommit = { commit, at: new Date().toISOString(), note: note.replace(/\s+/g, " ").trim().slice(0, 200) };
-  const kept = listOperatorCommits(projectId).filter((existing) => existing.commit !== commit);
-  writeMetadataValue(mainMoveRecordedKey(projectId), JSON.stringify([...kept, entry].slice(-MAX_RECORDED)));
-  logger.info("operator recorded a commit for the default branch", { projectId, commit });
-  return entry;
-}
-
-/** Recorded merges of the project's sessions, by commit. */
-function recordedMerges(projectId: string): Map<string, string> {
+/** The project's sessions by the commit of their merge, to name them in the audit; it decides nothing. */
+function sessionsByMerge(projectId: string): Map<string, string> {
   const merges = new Map<string, string>();
   for (const session of listSessionsForProject(projectId)) {
     const commit = session.integrationState?.mergedCommit;
@@ -208,14 +177,23 @@ function finish(projectId: string, record: MainMoveRecord, result: MainMoveResul
   return result;
 }
 
-function refuse(projectId: string, record: MainMoveRecord, reason: string, now: number, defaultBranch: string): MainMoveResult {
+/** What a person can do about a refusal. */
+const ASK_CODE_PERSON = "Tell the person who looks after the factory's code about this notice; until it is sorted out, finished work stays where it is.";
+const ANSWER_QUESTION = "Answer the open question on the Dashboard; the app tries again within the hour after that.";
+
+/**
+ * Only for what a person can do something about or should know: a change the app did not make, an open question only a
+ * person answers, GitHub refusing the push. Waiting for tests on GitHub, or for GitHub to answer, is said on the
+ * Autonomy page only.
+ */
+function refuse(projectId: string, record: MainMoveRecord, reason: string, now: number, defaultBranch: string, todo: string = ASK_CODE_PERSON): MainMoveResult {
   logger.warn("default branch not moved", { projectId, reason });
   createAttentionItem({
     projectId,
     severity: "warning",
-    title: "Finished work did not go to the main branch: it needs a person",
-    detail: `The app puts finished, tested work on the main branch (${defaultBranch}) by itself, about once an hour, and the live app is updated from there. This time it stopped: ${reason}. The live app keeps the version it has; no work is lost.`,
-    recommendation: `This needs the person who looks after the factory's code: tell them about this notice. The app tries again within the hour. To stop it from doing this by itself, set "Merging into main" to "Ask me" on the Autonomy page.`,
+    title: "Finished work did not go to the main branch",
+    detail: `The app puts finished work on the main branch (${defaultBranch}) by itself, about once an hour, once it passed its checks and the tests on GitHub; the live app is updated from there. This time it stopped, because ${reason}. The live app keeps the version it has, and no work is lost.`,
+    recommendation: `${todo} To stop the app from doing this by itself, set "Merging into main" to "Ask me" on the Autonomy page.`,
     link: `/projects/${projectId}/autonomy`,
     key: "main-move/refused"
   });
@@ -259,34 +237,39 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     return finish(projectId, attempt, { state: "waiting", reason: `${INTEGRATION_BRANCH} holds nothing new` }, now);
   }
 
-  const merges = recordedMerges(projectId);
-  const operator = new Set(listOperatorCommits(projectId).map((entry) => entry.commit));
-  const unrecorded = chain.findIndex((commit) => !merges.has(commit) && !operator.has(commit));
-  const recorded = unrecorded === -1 ? chain : chain.slice(0, unrecorded);
-  if (!recorded.length) {
-    logger.warn("the next commit is not recorded", { projectId, commit: chain[0] });
-    return refuse(projectId, attempt, "the next change waiting was not made by the app's own merging, so the app does not know that it was checked", now, parent.defaultBranch);
-  }
-
-  // The door to main: nothing after the newest commit it allows is looked at. A refusal, a failure or no answer moves
-  // nothing; the owner is asked about what waits by the door's own daily question (raiseMainDoorQuestions).
+  // The door to main: nothing after the newest commit it allows is looked at, and each commit is asked about again
+  // before its CI is looked up, since what it allows for a later commit need not hold for an earlier one. A refusal,
+  // a failure or no answer moves nothing; the owner is asked about what waits by the door's own daily question.
   const door = deps.door ?? realDoor(deps.mode);
-  let allowedUpTo: MainDoorVerdict | undefined;
+  let newest: MainDoorVerdict | undefined;
   try {
-    allowedUpTo = await door.newest(projectId, defaultTip);
+    newest = await door.newest(projectId, defaultTip);
   } catch (error) {
     logger.error("the door to main failed", { projectId, error: serializeError(error) });
     noteDoorUnavailable(projectId, "newestForMain threw");
     return finish(projectId, attempt, { state: "waiting", reason: "the app could not check whether the waiting work needs your answer first" }, now);
   }
-  const doorIndex = allowedUpTo ? chain.indexOf(allowedUpTo.commit) : -1;
-  if (!allowedUpTo || doorIndex === -1) {
-    return finish(projectId, attempt, { state: "waiting", reason: "the waiting work needs your answer to the daily question about it first, or could not be checked yet" }, now);
-  }
-  const allowed = recorded.slice(0, doorIndex + 1);
-
+  // The project's checkout can be ahead of GitHub: then every commit GitHub has is a candidate, each asked about below.
+  const bound = newest ? chain.indexOf(newest.commit) : -1;
+  const candidates = newest && bound !== -1 ? chain.slice(0, bound + 1) : newest ? chain : [];
   let target: string | undefined;
-  for (const commit of [...allowed].reverse().slice(0, MAX_CI_LOOKUPS)) {
+  let held: MainDoorVerdict | undefined;
+  let lookups = 0;
+  for (const commit of [...candidates].reverse()) {
+    if (lookups >= MAX_CI_LOOKUPS) break;
+    let verdict: MainDoorVerdict;
+    try {
+      verdict = await door.check({ projectId, commit, main: defaultTip });
+    } catch (error) {
+      logger.error("the door to main failed", { projectId, error: serializeError(error) });
+      noteDoorUnavailable(projectId, "mayGoToMain threw");
+      return finish(projectId, attempt, { state: "waiting", reason: "the app could not check whether the waiting work needs your answer first" }, now);
+    }
+    if (!verdict.allowed || verdict.commit !== commit) {
+      held ??= verdict;
+      continue;
+    }
+    lookups += 1;
     const runs = await (deps.runs ?? fetchGithubWorkflowRuns)({ accessToken: authorization.accessToken, owner: parent.githubOrg, name: parent.githubRepoName, headSha: commit, event: "push", limit: 100 });
     if (!runs.ok) {
       return finish(projectId, attempt, { state: "waiting", reason: "GitHub's CI results could not be read" }, now);
@@ -297,10 +280,32 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     }
   }
   if (!target) {
-    return finish(projectId, attempt, { state: "waiting", reason: "no recorded commit of rf/integration has passed GitHub CI yet" }, now);
+    // What holds the newest work. The owner's answer to the door's daily question can clear a must-ask matter; anything
+    // else the door holds (a step the app did not make, a history it cannot read) no answer in the app clears, and nothing
+    // after it ever goes, so a person should know. Waiting for the tests on GitHub is no news for anyone.
+    const tip = chain.at(-1)!;
+    let tipVerdict = [newest, held].find((verdict) => verdict?.commit === tip);
+    if (!tipVerdict) {
+      try {
+        tipVerdict = await door.check({ projectId, commit: tip, main: defaultTip });
+      } catch (error) {
+        logger.error("the door to main failed", { projectId, error: serializeError(error) });
+        noteDoorUnavailable(projectId, "mayGoToMain threw");
+        return finish(projectId, attempt, { state: "waiting", reason: "the app could not check whether the waiting work needs your answer first" }, now);
+      }
+    }
+    if (!tipVerdict.allowed && tipVerdict.open.length === 0) {
+      logger.warn("the door to main holds work that no answer clears", { projectId, commit: tip, reasons: tipVerdict.reasons });
+      return refuse(projectId, attempt, "the shared branch of finished work holds a change that the app did not make itself, or that it could not read, so nothing after that change goes to the main branch", now, parent.defaultBranch);
+    }
+    if (!tipVerdict.allowed || !newest) {
+      return finish(projectId, attempt, { state: "waiting", reason: "the waiting work needs your answer to the daily question about it first" }, now);
+    }
+    return finish(projectId, attempt, { state: "waiting", reason: "the tests on GitHub have not passed yet for the newest work" }, now);
   }
 
   const moving = chain.slice(0, chain.indexOf(target) + 1);
+  const merges = sessionsByMerge(projectId);
   const sessionIds = [...new Set(moving.map((commit) => merges.get(commit)).filter((id): id is string => Boolean(id)))];
   let findings: MainMoveFinding[];
   try {
@@ -310,29 +315,14 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     findings = [{ guard: "guard_failed", reason: "the app could not check the open questions that only a person decides" }];
   }
   if (findings.length) {
-    return refuse(projectId, attempt, findings.map((finding) => finding.reason).join("; "), now, parent.defaultBranch);
-  }
-
-  // Asked again about exactly the commit that goes, from the tip it was read at: what the door allowed for a later commit
-  // need not hold for this one.
-  let verdict: MainDoorVerdict;
-  try {
-    verdict = await door.check({ projectId, commit: target, main: defaultTip });
-  } catch (error) {
-    logger.error("the door to main failed", { projectId, error: serializeError(error) });
-    noteDoorUnavailable(projectId, "mayGoToMain threw");
-    return finish(projectId, attempt, { state: "waiting", reason: "the app could not check whether the waiting work needs your answer first" }, now);
-  }
-  if (!verdict.allowed || verdict.commit !== target) {
-    logger.info("the door to main holds the commit", { projectId, commit: target, reasons: verdict.reasons });
-    return finish(projectId, attempt, { state: "waiting", reason: "the waiting work needs your answer to the daily question about it first" }, now);
+    return refuse(projectId, attempt, findings.map((finding) => finding.reason).join("; "), now, parent.defaultBranch, findings.every((finding) => finding.guard === "open_must_ask_question") ? ANSWER_QUESTION : ASK_CODE_PERSON);
   }
 
   saveRecord(projectId, { ...attempt, phase: "pushing", from: defaultTip, to: target, at: new Date(now).toISOString() });
   const pushed = (deps.push ?? fastForwardMain)({ ...git, source: INTEGRATION_BRANCH, target, expectedTip: defaultTip });
   if (!pushed.ok) {
     logger.warn("the push of the default branch was refused", { projectId, error: pushed.errorDescription ?? pushed.error });
-    return refuse(projectId, { ...attempt }, `GitHub did not accept the change (it said: ${pushed.errorDescription ?? pushed.error})`, now, parent.defaultBranch);
+    return refuse(projectId, { ...attempt }, `GitHub did not accept the change`, now, parent.defaultBranch);
   }
   logger.info("default branch moved", { projectId, from: defaultTip, to: target, sessions: sessionIds.length });
   recordAutopilotEvent({

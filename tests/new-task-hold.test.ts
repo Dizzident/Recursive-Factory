@@ -26,7 +26,6 @@ import {
   splitOversizedPlan,
   waitForPlanningForTests
 } from "@/lib/autonomy/dispatcher";
-import { listOperatorCommits } from "@/lib/auto-update/main-move";
 import { listRuns } from "@/lib/workflows/store";
 import { failureCount } from "@/lib/autonomy/guards";
 import { resetBackgroundJobsForTests, setBackgroundJobCapsProvider } from "@/lib/claude/background-jobs";
@@ -500,13 +499,6 @@ describe("going back to a version without the switch", () => {
       expect(holdAll.stdout).toMatch(/^HOLD-ALL-OK [1-9][0-9]*$/m);
       expect(run().stdout).not.toContain("HOLD-ALL-OK");
       expect(holdOf(free.id).until).toBe(ROLLBACK_HOLD_UNTIL);
-      // The operator's record of a commit the app may move main over (lib/auto-update/main-move.ts), bundled the same way.
-      const commit = "c".repeat(40);
-      const recorded = spawnSync(process.execPath, [bundle.recordMainCommit, PROJECT, commit, "a", "hand", "fix"], { encoding: "utf8", env: process.env, timeout: 60_000 });
-      expect(recorded).toMatchObject({ status: 0, stdout: expect.stringContaining(`${PROJECT}: recorded ${commit}`) });
-      expect(listOperatorCommits(PROJECT)).toEqual([expect.objectContaining({ commit, note: "a hand fix" })]);
-      expect(spawnSync(process.execPath, [bundle.recordMainCommit, PROJECT, "abc", "x"], { encoding: "utf8", env: process.env, timeout: 60_000 }).status).toBe(1);
-      expect(spawnSync(process.execPath, [bundle.recordMainCommit, PROJECT], { encoding: "utf8", env: process.env, timeout: 60_000 }).status).toBe(64);
       // The host updater's question to the door to main, bundled the same way: a commit it cannot read waits, and never
       // prints the line that lets an update start; anything malformed is no answer at all.
       const door = (...args: string[]) => spawnSync(process.execPath, [bundle.hostUpdateDoor, ...args], { encoding: "utf8", env: process.env, timeout: 60_000 });

@@ -1,0 +1,259 @@
+/**
+ * The app's move of main (lib/auto-update/main-move.ts) with the real parts it depends on: sessions merged through the
+ * app's real merge path, with the real records commit the app writes on top of each merge (lib/records/write.ts), the
+ * real door to main (lib/must-ask/main-door.ts) and the real git side of the move (`inspectMainMove`,
+ * `fastForwardMain`) against a local bare repository that stands in for GitHub. Stand-ins: the GitHub connection
+ * (a token for the mirror, no network), GitHub's CI results, and the push of rf/integration, which is a plain git push
+ * to that repository. Then the host updater's door (`dist/host-update-door.js`) over the same range.
+ */
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
+vi.mock("@/lib/mock-db", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/mock-db")>();
+  return {
+    ...actual,
+    autopilotActorUserId: () => "u-admin",
+    getGithubAuthorization: (_userId: string, githubOrg: string) => ({ userId: "u-admin", githubOrg, accessToken: "tok-main-move-real-4711", scopes: [] })
+  };
+});
+
+import { applyPolicyChange } from "@/lib/autonomy/policy-store";
+import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
+import { MAIN_MOVE_INTERVAL_MS, moveMainIfReady } from "@/lib/auto-update/main-move";
+import type { MainMoveDeps } from "@/lib/auto-update/main-move";
+import { setGitRemoteUrlForTests } from "@/lib/git-network";
+import { enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration } from "@/lib/integration";
+import {
+  createSession,
+  getParentRepositoryByProjectId,
+  getSessionById,
+  getSystemSettings,
+  listAppLogEntries,
+  listAttentionItems,
+  patchSession,
+  setProjectMaxParallelSessions,
+  setSessionPlan,
+  transitionSessionStatus
+} from "@/lib/mock-db";
+import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
+import { APP_LOG, FROZEN_CHANGE_LOG } from "@/lib/records/app-written";
+import { LOG_PRELUDE, startRecords } from "@/lib/records/write";
+import { buildAgentHostBundle } from "./agent-host-build";
+import { PROJECT, clearBusyProject } from "./autonomy-helpers";
+import { makePassableTempDir } from "./temp";
+
+const NOW = Date.parse("2026-12-28T10:00:00Z");
+const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
+const defaultBranch = () => getParentRepositoryByProjectId(PROJECT)!.defaultBranch;
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+
+let root: string;
+const github = () => join(root, "github.git");
+const githubMain = () => git(github(), "rev-parse", `refs/heads/${defaultBranch()}`);
+const integrationTip = () => git(shared(), "rev-parse", "refs/heads/rf/integration");
+/** Commits GitHub's CI passed on (push runs on rf/integration); nothing else passed. */
+let ciPassed: Set<string>;
+let bundle: ReturnType<typeof buildAgentHostBundle>;
+
+/** A shared checkout whose default branch is on GitHub; "records": the project keeps the app's log, "none": no log at all. */
+function setupRepo(layout: "records" | "none") {
+  const repo = shared();
+  mkdirSync(repo, { recursive: true });
+  writeDefaultGitIdentity(ensureProjectUnixIdentity(PROJECT));
+  git(repo, "init", "-q", "-b", defaultBranch(), repo);
+  const files: Record<string, string> = { "shared.txt": "line 1\n", "package.json": JSON.stringify({ scripts: { typecheck: "x", test: "y" } }) };
+  if (layout === "records") {
+    files[FROZEN_CHANGE_LOG] = "# Security change log\n\n- 2026-12-01, s-1: an older line; kept.\n";
+    files[APP_LOG] = LOG_PRELUDE;
+  }
+  for (const [file, content] of Object.entries(files)) {
+    mkdirSync(dirname(join(repo, file)), { recursive: true });
+    writeFileSync(join(repo, file), content);
+  }
+  git(repo, "add", "-A");
+  git(repo, "commit", "-q", "-m", "base");
+  git(repo, "update-ref", `refs/remotes/origin/${defaultBranch()}`, "HEAD");
+  git(root, "init", "--bare", "-q", "-b", defaultBranch(), github());
+  git(repo, "push", "-q", github(), `HEAD:refs/heads/${defaultBranch()}`);
+  return repo;
+}
+
+/** A session branch from rf/integration (or the default branch) with one commit, accepted and queued for the merge. */
+function acceptedWork(name: string, file: string) {
+  const repo = shared();
+  const start = git(repo, "branch", "--list", "rf/integration") ? "rf/integration" : defaultBranch();
+  const dir = makePassableTempDir("rf-main-move-wt-");
+  rmSync(dir, { recursive: true, force: true });
+  git(repo, "worktree", "add", "-q", "-b", name, dir, start);
+  writeFileSync(join(dir, file), `${name}\n`);
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", `work on ${name}`);
+  git(repo, "worktree", "remove", "--force", dir);
+  const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Work on ${name}` });
+  setSessionPlan(session.id, "Steps:\n1. Do it");
+  patchSession(session.id, { branchName: name });
+  transitionSessionStatus(session.id, "completed");
+  enqueueIntegration(session.id);
+  return session.id;
+}
+
+const runner: CheckoutRunner = async () => ({ status: 0, stdout: "", stderr: "", timedOut: false });
+/** The app's push of rf/integration, as a plain push of exactly the checked commit to the stand-in for GitHub. */
+const push = ((input: { expectedCommit?: string }) => {
+  git(shared(), "push", "-q", "-f", github(), `${input.expectedCommit}:refs/heads/rf/integration`);
+  return { ok: true as const, value: { pushed: true as const, branch: "rf/integration", commits: 1 } };
+}) as never;
+const merge = async () => runIntegration(PROJECT, { mode: "real", hasScript: () => true, runner, push, startAgent: (async () => ({ ok: true, runtimeSessionId: "rs", alreadyRunning: false })) as never });
+const publish = () => git(shared(), "push", "-q", "-f", github(), "refs/heads/rf/integration:refs/heads/rf/integration");
+
+function ciRun(commit: string) {
+  const parent = getParentRepositoryByProjectId(PROJECT)!;
+  return { id: 1, workflowId: 1, name: "CI", status: "completed", conclusion: "success", branch: "rf/integration", headSha: commit, headRepository: `${parent.githubOrg}/${parent.githubRepoName}`, event: "push", createdAt: "", url: "", attempt: 1, path: ".github/workflows/ci.yml" };
+}
+const deps = (hours = 0): MainMoveDeps => ({
+  now: () => NOW + hours * MAIN_MOVE_INTERVAL_MS,
+  mode: "real",
+  runs: (async ({ headSha }: { headSha?: string }) => ({ ok: true, runs: headSha && ciPassed.has(headSha) ? [ciRun(headSha)] : [] })) as never
+});
+
+/** The host updater's question, with the real bundled script outside test mode, as in the container. */
+function updaterDoor(deployed: string, candidate: string) {
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) if (value !== undefined && (key.startsWith("RF_") || ["PATH", "HOME", "TMPDIR", "TZ"].includes(key))) env[key] = value;
+  env.RF_DB_PATH = process.env.RF_TEST_DB_PATH!;
+  return spawnSync(process.execPath, [bundle.hostUpdateDoor, PROJECT, deployed, candidate], { encoding: "utf8", env: env as unknown as NodeJS.ProcessEnv, timeout: 90_000 });
+}
+
+/** The commit the app wrote for its own records on top of `merged`, and that it is one. */
+function recordsCommitOn(merged: string): string {
+  const tip = integrationTip();
+  expect(git(shared(), "rev-parse", `${tip}^`)).toBe(merged);
+  expect(git(shared(), "diff", "--name-only", merged, tip)).toBe(APP_LOG);
+  expect(listAppLogEntries(PROJECT).some((entry) => entry.recordCommit === tip && entry.status === "written")).toBe(true);
+  return tip;
+}
+
+// As root (CI) the app runs git as the project's user and the mirror as the git user; this file's own git runs as the
+// test's user, so it runs only as an ordinary user, as the git side of tests/main-move.test.ts does.
+describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real merge path, records, door and git", () => {
+  beforeAll(() => {
+    bundle = buildAgentHostBundle();
+  }, 180_000);
+  afterAll(() => bundle?.remove());
+
+  beforeEach(() => {
+    root = makePassableTempDir("rf-main-move-real-");
+    vi.stubEnv("RF_SOURCE_CODE_ROOT", join(root, "code"));
+    vi.stubEnv("RF_GIT_MIRROR_ROOT", join(root, "mirrors"));
+    vi.stubEnv("RF_STRICT_PROJECT_USERS", "0");
+    expect(getSystemSettings().sourceCodeRoot).toBe(join(root, "code"));
+    setGitRemoteUrlForTests(() => github());
+    clearBusyProject();
+    setProjectMaxParallelSessions(PROJECT, 2);
+    applyPolicyChange(PROJECT, { preset: "autonomous", overrides: {} }, "u-admin");
+    ciPassed = new Set();
+  });
+  afterEach(() => {
+    setGitRemoteUrlForTests(undefined);
+    vi.unstubAllEnvs();
+  });
+
+  it("moves main to each merge's records commit, where CI ran, the second time from main at the first records commit", async () => {
+    const base = (setupRepo("records"), githubMain());
+    const a = acceptedWork("rf/session-a", "a.txt");
+    expect(await merge()).toEqual([{ sessionId: a, result: "merged" }]);
+    const first = recordsCommitOn(getSessionById(a)!.integrationState!.mergedCommit!);
+    expect(git(github(), "rev-parse", "refs/heads/rf/integration")).toBe(first);
+    // GitHub's CI runs on the tip the app pushed: the records commit, not the merge below it.
+    ciPassed.add(first);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: first });
+    expect(githubMain()).toBe(first);
+
+    const b = acceptedWork("rf/session-b", "b.txt");
+    expect(await merge()).toEqual([{ sessionId: b, result: "merged" }]);
+    const second = recordsCommitOn(getSessionById(b)!.integrationState!.mergedCommit!);
+    ciPassed.add(second);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: first, to: second });
+    expect(githubMain()).toBe(second);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
+
+    // The host updater's door over the whole range from what would run before to the new main: the app's own steps.
+    const answer = updaterDoor(base, second);
+    expect(answer).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${second}\n` });
+  }, 240_000);
+
+  it("moves main over held work that was in rf/integration already: its records commit sits on main's own tip", async () => {
+    setupRepo("records");
+    const a = acceptedWork("rf/session-a", "a.txt");
+    await merge();
+    const mergedA = getSessionById(a)!.integrationState!.mergedCommit!;
+    const first = recordsCommitOn(mergedA);
+    ciPassed.add(first);
+    expect(await moveMainIfReady(PROJECT, deps())).toMatchObject({ state: "moved", to: first });
+
+    // Held work that A's merge had brought in: the app combines nothing and writes only its entry, on top of rf/integration.
+    const held = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Held work" });
+    const started = startRecords({
+      projectId: PROJECT,
+      git: recordsGit(PROJECT, shared(), "real"),
+      before: first,
+      mergeCommit: first,
+      session: getSessionById(held.id)!,
+      facts: { kind: "app", before: first, checks: ["tests passed"], alreadyIn: { broughtInBy: mergedA, acceptedCommit: git(shared(), "rev-parse", "rf/session-a") } }
+    });
+    git(shared(), "update-ref", "refs/heads/rf/integration", started.target, first);
+    started.settle(true);
+    const heldRecords = integrationTip();
+    expect(git(shared(), "rev-parse", `${heldRecords}^`)).toBe(first);
+    publish();
+    ciPassed.add(heldRecords);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: first, to: heldRecords });
+    expect(updaterDoor(first, heldRecords)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${heldRecords}\n` });
+  }, 240_000);
+
+  it("moves main to the merge itself in a project that keeps no log, where no records commit is made", async () => {
+    const base = (setupRepo("none"), githubMain());
+    const a = acceptedWork("rf/session-a", "a.txt");
+    await merge();
+    const merged = getSessionById(a)!.integrationState!.mergedCommit!;
+    expect(integrationTip()).toBe(merged);
+    ciPassed.add(merged);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: merged });
+    expect(updaterDoor(base, merged)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${merged}\n` });
+  }, 240_000);
+
+  it("moves nothing past an agent's commit on top, tells a person once, and the updater's door holds it too", async () => {
+    const base = (setupRepo("records"), githubMain());
+    const a = acceptedWork("rf/session-a", "a.txt");
+    await merge();
+    const first = recordsCommitOn(getSessionById(a)!.integrationState!.mergedCommit!);
+    // An agent commits on rf/integration itself, and CI passes on that commit only.
+    const worktree = integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
+    expect(existsSync(worktree)).toBe(true);
+    git(worktree, "checkout", "-q", "--detach", first);
+    writeFileSync(join(worktree, "agent.txt"), "not merged by the app\n");
+    git(worktree, "add", "-A");
+    git(worktree, "commit", "-q", "-m", "an agent's commit");
+    const agent = git(worktree, "rev-parse", "HEAD");
+    git(shared(), "update-ref", "refs/heads/rf/integration", agent, first);
+    publish();
+    ciPassed.add(agent);
+    expect(await moveMainIfReady(PROJECT, deps())).toMatchObject({ state: "refused", reason: expect.stringContaining("did not make itself") });
+    expect(githubMain()).toBe(base);
+    const notices = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.key === "main-move/refused");
+    expect(notices).toHaveLength(1);
+    expect(`${notices[0]!.title} ${notices[0]!.detail} ${notices[0]!.recommendation}`).not.toMatch(/[0-9a-f]{12}|commit|git |rf\/integration|CI\b/i);
+    // With CI on the records commit below it too, main goes that far and no further.
+    ciPassed.add(first);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: base, to: first });
+    const answer = updaterDoor(base, agent);
+    expect(answer.status).toBe(2);
+    expect(answer.stdout.split("\n")[0]).toBe(`DOOR-WAITS ${agent}`);
+    expect(answer.stdout).toContain("A step since main is not a merge, revert or records commit the app recorded");
+  }, 240_000);
+});
