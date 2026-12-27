@@ -241,6 +241,28 @@ function refuse(projectId: string, record: MainMoveRecord, reason: string, now: 
   return finish(projectId, record, { state: "refused", reason }, now);
 }
 
+/**
+ * Why a push of the default branch did not happen, in true words: the app's own last checks before the push
+ * (`fastForwardDefault`, lib/git-network.ts, whose refusals start with "Refusing to move"), GitHub out of reach, or GitHub
+ * itself refusing. A branch that moved meanwhile, or GitHub out of reach, is a wait, tried again within the hour without
+ * a notice; anything else is a refusal the person is told about.
+ */
+export function pushFailure(description: string): { state: "waiting" | "refused"; reason: string } {
+  if (/^Refusing to move [^:]*: it moved on GitHub since it was checked\./.test(description)) {
+    return { state: "waiting", reason: "the main branch changed on GitHub while the app was checking it; the app looks again within the hour" };
+  }
+  if (/^Refusing to move [^:]*: it would change files under \.github or CODEOWNERS/.test(description)) {
+    return { state: "refused", reason: "the newest finished work changes the project's settings on GitHub (the files that decide its checks and reviewers), which the app never puts on the main branch by itself" };
+  }
+  if (/^Refusing to move /.test(description)) {
+    return { state: "refused", reason: "the app's own last check before sending the change found that it was not a plain step forward from the main branch, so it sent nothing" };
+  }
+  if (/could not resolve host|unable to access|failed to connect|connection (?:refused|reset|timed out)|operation timed out|temporary failure in name resolution|network is unreachable|early eof/i.test(description)) {
+    return { state: "waiting", reason: "GitHub could not be reached; the app tries again within the hour" };
+  }
+  return { state: "refused", reason: "GitHub did not accept the change" };
+}
+
 export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}): Promise<MainMoveResult> {
   const now = (deps.now ?? Date.now)();
   if (loadPolicy(projectId).rules.mergeToDefaultBranch !== "auto") {
@@ -374,7 +396,9 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
   const pushed = (deps.push ?? fastForwardMain)({ ...git, source: INTEGRATION_BRANCH, target, expectedTip: defaultTip });
   if (!pushed.ok) {
     logger.warn("the push of the default branch was refused", { projectId, error: pushed.errorDescription ?? pushed.error });
-    return refuse(projectId, { ...attempt }, `GitHub did not accept the change`, now, parent.defaultBranch);
+    const why = pushFailure(pushed.errorDescription ?? "");
+    if (why.state === "waiting") return finish(projectId, { ...attempt }, why, now);
+    return refuse(projectId, { ...attempt }, why.reason, now, parent.defaultBranch);
   }
   logger.info("default branch moved", { projectId, from: defaultTip, to: target, sessions: sessionIds.length });
   recordAutopilotEvent({

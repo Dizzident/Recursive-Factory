@@ -29,7 +29,7 @@ const { HOLDS_REFUSED } = await import("@/lib/must-ask/main-door");
 
 const { applyPolicyChange } = await import("@/lib/autonomy/policy-store");
 const { autoUpdateDigestLines } = await import("@/lib/auto-update/digest");
-const { ciStateOf, MAIN_MOVE_INTERVAL_MS, moveMainIfReady, openMustAskQuestions, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
+const { ciStateOf, MAIN_MOVE_INTERVAL_MS, moveMainIfReady, openMustAskQuestions, pushFailure, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
 const { GATE_CODE_FILES } = await import("@/lib/autonomy/policy");
 const { diffHardStopPaths } = await import("@/lib/playbooks/owner-review");
 const { createAttentionItem, createProject, createSession, deleteProjectWithOptions, listAttentionItems, listAutopilotAudit, mainMoveKey, mainMoveRecordedKey, patchSession, readMetadataValue, writeMetadataValue } = await import("@/lib/mock-db");
@@ -272,11 +272,31 @@ describe("when the app moves the default branch", () => {
 
   it("refuses when GitHub refuses the push, and leaves no move recorded", async () => {
     merged(C1);
-    expect(await moveMainIfReady(projectId, deps({ push: () => ({ ok: false, error: "git_failure", errorDescription: "Refusing to move main: it moved on GitHub since it was checked." }) }))).toMatchObject({
+    expect(await moveMainIfReady(projectId, deps({ push: () => ({ ok: false, error: "git_failure", errorDescription: "To https://github.com/o/r.git\n ! [remote rejected] refs/rf-push/main -> main (protected branch hook declined)" }) }))).toMatchObject({
       state: "refused",
       reason: "GitHub did not accept the change"
     });
     expect(readMainMoveRecord(projectId).moves ?? []).toEqual([]);
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toHaveLength(1);
+  });
+
+  it("says truly why a push did not happen: the app's own refusal, a branch that moved, GitHub out of reach", async () => {
+    const said = (errorDescription: string) => pushFailure(errorDescription);
+    // The app's own checks before the push: never "GitHub did not accept".
+    expect(said("Refusing to move main: it would change files under .github or CODEOWNERS, which a person must apply.")).toEqual({ state: "refused", reason: expect.stringContaining("settings on GitHub") });
+    expect(said("Refusing to move main: 0123456789ab does not contain its tip.")).toEqual({ state: "refused", reason: expect.stringContaining("the app's own last check") });
+    expect(said("Refusing to move main: the mirror does not hold 0123456789ab.")).toMatchObject({ state: "refused" });
+    // Waits, tried again without a notice.
+    expect(said("Refusing to move main: it moved on GitHub since it was checked.")).toMatchObject({ state: "waiting" });
+    expect(said("fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com")).toEqual({ state: "waiting", reason: expect.stringContaining("could not be reached") });
+    // Anything else stays a refusal by GitHub.
+    expect(said("")).toEqual({ state: "refused", reason: "GitHub did not accept the change" });
+    expect(said("x Refusing to move main: it moved on GitHub since it was checked.")).toEqual({ state: "refused", reason: "GitHub did not accept the change" });
+
+    merged(C1);
+    expect(await moveMainIfReady(projectId, deps({ push: () => ({ ok: false, error: "git_failure", errorDescription: "Refusing to move main: it moved on GitHub since it was checked." }) }))).toMatchObject({ state: "waiting" });
+    expect(readMainMoveRecord(projectId)).toMatchObject({ phase: "waiting" });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toEqual([]);
   });
 
   it("writes its intent before the push", async () => {
