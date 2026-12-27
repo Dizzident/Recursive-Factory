@@ -38,11 +38,14 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import * as decisions from "@/lib/autonomy/decisions";
 import { requestDecision } from "@/lib/autonomy/decisions";
 import * as mainDoor from "@/lib/must-ask/main-door";
+import { resumeIntegrations, reviewWaitsAgain } from "@/lib/integration";
 import { replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
 import {
   CURRENT_DATA_SCHEMA_VERSION,
   createImprovementTaskFromPlaybook,
   createSession,
+  answerDecisionItem,
+  getAttentionItem,
   getImprovementTask,
   patchImprovementTask,
   getDataSchemaVersionForTests,
@@ -51,6 +54,7 @@ import {
   patchSession,
   recordSessionEnd,
   runDataUpgrades,
+  setDecisionOutcome,
   setSessionPlan,
   transitionSessionStatus,
   updateSessionReflectionStatus,
@@ -464,7 +468,7 @@ describe("the reply to a Stop", () => {
   });
 });
 
-describe("the reply to an answer about held work that could not be saved", () => {
+describe("the reply to an answer about held work that could not be carried out", () => {
   function heldQuestion() {
     const id = executingSession().id;
     transitionSessionStatus(id, "completed");
@@ -486,27 +490,60 @@ describe("the reply to an answer about held work that could not be saved", () =>
     throw new Error("database is locked");
   };
 
-  it("says that it was not saved, never that it was recorded, and asks the same question again", async () => {
+  const NOT_FINISHED = "Your answer is saved, but the app could not finish carrying it out.";
+  const alert = (html: string, text: string) => new RegExp(`<p role="alert" class="([^"]*)">${text.replace(/\./g, "\\.")}</p>`).exec(html)?.[1];
+
+  it("says that it is saved but not carried out, and asks the same question again", async () => {
     const { id, item } = heldQuestion();
     const spy = vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked);
-    expect(await answer(item.id, "keep_out")).toBe("/dashboard?decision=not_saved");
+    expect(await answer(item.id, "keep_out")).toBe("/dashboard?decision=not_finished");
     spy.mockRestore();
     expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: "t-1" });
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toHaveLength(1);
-    const html = await shown("not_saved");
-    expect(/<p role="alert" class="([^"]*)">Your answer was not saved: the app could not write it\. The work it was about still waits, and you are asked again\.<\/p>/.exec(html)?.[1]).toContain("border-danger");
+    const html = await shown("not_finished");
+    expect(alert(html, `${NOT_FINISHED} It will ask you again.`)).toContain("border-danger");
     expect(html).not.toContain("Your answer was recorded");
   });
 
-  it("says that continuing failed when the question cannot be asked again either", async () => {
+  it("asks again at the next scan when the question could not be asked again at once, and only once", async () => {
     const { id, item } = heldQuestion();
     const spies = [vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked), vi.spyOn(decisions, "reopenQuestion").mockImplementation(locked)];
-    expect(await answer(item.id, "keep_out")).toBe("/dashboard?decision=continue_failed");
+    expect(await answer(item.id, "keep_out")).toBe("/dashboard?decision=not_finished");
     for (const spy of spies) spy.mockRestore();
     expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: "t-1" });
+    const reopened = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id);
+    expect(reopened()).toEqual([]);
+    resumeIntegrations();
+    expect(reopened()).toHaveLength(1);
+    resumeIntegrations();
+    expect(reopened()).toHaveLength(1);
+    const html = await shown("not_finished");
+    expect(html).not.toContain("See the logs");
+  });
+
+  it("does not ask again about an answer that was carried out in another way, nor about an open question", () => {
+    const { item } = heldQuestion();
+    resumeIntegrations();
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+    answerDecisionItem(item.id, { optionId: "keep_out", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    setDecisionOutcome(item.id, "The work could not be sent back; see the project's attention list.");
+    resumeIntegrations();
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+  });
+
+  it("does not ask again once the work no longer waits for that answer, and then promises nothing", async () => {
+    const { id, item } = heldQuestion();
+    const spies = [vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked), vi.spyOn(decisions, "reopenQuestion").mockImplementation(locked)];
+    await answer(item.id, "keep_out");
+    for (const spy of spies) spy.mockRestore();
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "escalated", heldTree: undefined } });
+    expect(reviewWaitsAgain(getAttentionItem(item.id)!)).toBe(false);
+    resumeIntegrations();
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
     const html = await shown("continue_failed");
-    expect(/<p role="alert" class="([^"]*)">The answer was recorded, but continuing failed\. See the logs\.<\/p>/.exec(html)?.[1]).toContain("border-danger");
-    expect(html).not.toContain("the work continues");
+    expect(alert(html, NOT_FINISHED)).toContain("border-danger");
+    expect(html).not.toContain("It will ask you again");
+    expect(html).not.toContain("See the logs");
   });
 });
 

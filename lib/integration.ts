@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { carryEscalations, linesForAgent, linesForReviews } from "@/lib/autonomy/carried-escalations";
+import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { answererKind, MERGED_BY_HAND } from "@/lib/autonomy/who-accepted";
 import { checkRetrySpend } from "@/lib/autonomy/guards";
@@ -43,7 +44,7 @@ import { hasPackageScript } from "@/lib/package-scripts";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { ownersToSettle } from "@/lib/playbooks/owner-review";
 import { redactText } from "@/lib/playbooks/text";
-import { NOT_SAVED_START } from "@/lib/session-status";
+import { CONTINUE_FAILED_OUTCOME, NOT_FINISHED_START } from "@/lib/session-status";
 import {
   createAttentionItem,
   getGithubAuthorization,
@@ -1579,7 +1580,7 @@ function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[]):
 /** It is accepted again as finished work before it is combined (`mayReaccept`: by whom), and no automatic acceptance stands in for that. */
 const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
 
-export const ANSWER_NOT_SAVED = `${NOT_SAVED_START}: the app could not write it. Nothing was changed, and the same question is asked again.`;
+export const ANSWER_NOT_CARRIED_OUT = `${NOT_FINISHED_START}: it could not write it. Nothing of it was carried out, and the same question is asked again.`;
 
 /** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
 export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}, item?: AttentionItem): Promise<string> {
@@ -1605,7 +1606,7 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
     // question cannot be asked again either, that error goes to the caller (answerDecision: continuing failed).
     if (!item) throw error;
     reopenQuestion(item, `integration_review:${session.id}:${tree}`);
-    return ANSWER_NOT_SAVED;
+    return ANSWER_NOT_CARRIED_OUT;
   }
   if (optionId !== "send_back") {
     patchSession(session.id, { reviewRecord: undefined });
@@ -1897,10 +1898,37 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
   });
 }
 
+/**
+ * Whether a person's answer about held work was saved and not carried out (continuing failed, answerDecision) while the
+ * work still waits for that very answer: then the autopilot scan asks the question again (`reaskUnfinishedReviews`).
+ */
+export function reviewWaitsAgain(item: AttentionItem): boolean {
+  const action = item.decision?.action;
+  if (action?.type !== "integration_review" || item.status !== "answered" || item.decision?.answer?.outcome !== CONTINUE_FAILED_OUTCOME) return false;
+  const session = getSessionById(action.sessionId);
+  return session?.projectId === item.projectId && session.status === "completed" && session.integrationState?.status === "awaiting_review" && session.integrationState.heldTree === action.tree;
+}
+
+/** Asks again each question about held work whose latest answer `reviewWaitsAgain`; the new question is the latest after that. */
+function reaskUnfinishedReviews(projectId: string): void {
+  for (const session of listSessionsForProject(projectId)) {
+    const tree = session.integrationState?.heldTree;
+    if (!tree) continue;
+    const base = `integration_review:${session.id}:${tree}`;
+    const { latest } = latestQuestion(projectId, base);
+    if (latest && reviewWaitsAgain(latest)) reopenQuestion(latest, base);
+  }
+}
+
 /** Autopilot scan: picks up queued work after a restart (a run interrupted mid-merge is simply started again). */
 export function resumeIntegrations(): string[] {
   const resumed: string[] = [];
   for (const project of listAllProjects()) {
+    try {
+      reaskUnfinishedReviews(project.id);
+    } catch (error) {
+      logger.error("could not ask again about held work whose answer was not carried out", { projectId: project.id, error: serializeError(error) });
+    }
     if ((queuedSessions(project.id).length || hasRequestedReverts(project.id)) && scheduleIntegration(project.id)) {
       resumed.push(project.id);
     }

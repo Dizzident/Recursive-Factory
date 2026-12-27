@@ -9,7 +9,7 @@ vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: v
 
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { getDb } from "@/lib/db/connection";
-import { ANSWER_NOT_SAVED, answerIntegrationReview, enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration as appRunIntegration } from "@/lib/integration";
+import { ANSWER_NOT_CARRIED_OUT, answerIntegrationReview, enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration as appRunIntegration } from "@/lib/integration";
 import type { IntegrationStop } from "@/lib/integration";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
@@ -1449,7 +1449,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
       const spy = vi.spyOn(mainDoor, "markKeptNo").mockImplementation(() => {
         throw new Error("database is locked");
       });
-      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps(), item)).toBe(ANSWER_NOT_SAVED);
+      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps(), item)).toBe(ANSWER_NOT_CARRIED_OUT);
       spy.mockRestore();
       expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === question.id)).toEqual([expect.objectContaining({ title: "Held work" })]);
     });

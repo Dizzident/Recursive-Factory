@@ -17,7 +17,7 @@ import { resolve } from "node:path";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
-import { NOT_SAVED_START } from "@/lib/session-status";
+import { NOT_FINISHED_START } from "@/lib/session-status";
 import { findMergeOverrides, readRemoteBranchTip, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
@@ -756,7 +756,7 @@ export async function answerMainDoor(
     } catch (error) {
       // Nothing more of the answer is carried out: what still waits is in the next day's question again.
       logger.error("an answer about work that waits before main could not be carried out", { projectId: item.projectId, decisionId: item.id, sessionId: held.sessionId, error: serializeError(error) });
-      return `${NOT_SAVED_START} for the work of ${held.sessionId}: the app could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.${said()}`;
+      return `${NOT_FINISHED_START} for the work of ${held.sessionId}: it could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.${said()}`;
     }
   }
   if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said()}`;

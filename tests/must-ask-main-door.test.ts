@@ -987,7 +987,7 @@ describe("a merge held because it would take hold at once", () => {
     expect(allowedBy(getAttentionItem(question.id)!.decision!, "undo-1").map(({ fingerprint }) => fingerprint)).toEqual(["f-a"]);
   });
 
-  it("says so when a keep-out of held work could not be saved, carries out nothing more of the answer, and asks again the next day", async () => {
+  it("says so when a keep-out of held work could not be carried out, carries out nothing more of the answer, and asks again the next day", async () => {
     const first = heldMerge("a");
     await ask();
     const [question] = mainDoorQuestions();
@@ -995,7 +995,7 @@ describe("a merge held because it would take hold at once", () => {
     const said = await answerMainDoor(getAttentionItem(question.id)!, "revert", () => undefined, () => {
       throw new Error("database is locked");
     });
-    expect(said).toBe(`Your answer was not saved for the work of ${first.id}: the app could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.`);
+    expect(said).toBe(`Your answer is saved, but the app could not finish carrying it out for the work of ${first.id}: it could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.`);
     expect(getSessionById(first.id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: first.tree });
     expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "").toBe("");
     await ask(NEXT_DAY);

@@ -75,7 +75,7 @@ export const CLOSED_SENTENCES: Record<NonNullable<Session["closedReason"]>, stri
   split: "This plan touched too many parts of the code, so its tasks were sent back to be planned separately."
 };
 
-/** How every reply to an answer the app could not save starts (answerIntegrationReview, answerMainDoor). */
-export const NOT_SAVED_START = "Your answer was not saved";
+/** How every reply starts to a saved answer that the app could not carry out in full (answerIntegrationReview, answerMainDoor). */
+export const NOT_FINISHED_START = "Your answer is saved, but the app could not finish carrying it out";
 /** The reply when the answer was saved and what it asks for then failed (answerDecision). */
 export const CONTINUE_FAILED_OUTCOME = "The answer was recorded, but continuing failed. See the logs.";
