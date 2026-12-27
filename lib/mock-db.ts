@@ -624,6 +624,8 @@ export const integrationOwnerAnswersKey = (sessionId: string) => `integration:ow
 export const heldNoesKey = (projectId: string) => `must-ask:held-noes:${projectId}`;
 /** The project's refused commits (lib/must-ask/held-noes.ts, `RefusedCommit`): kept apart from any session's state. */
 export const refusedCommitsKey = (projectId: string) => `must-ask:refused:${projectId}`;
+/** Refusals a person's later yes ended, with the time of that yes, so that an older no carried out later stays ended (lib/must-ask/held-noes.ts). */
+export const endedNoesKey = (projectId: string) => `must-ask:ended-noes:${projectId}`;
 /** The yeses to something on the must-ask list whose change reached main, so that they count no more (lib/must-ask/spent.ts). */
 export const mustAskSpentKey = (projectId: string) => `must-ask:spent:${projectId}`;
 
@@ -5243,6 +5245,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(mainDoorUnfinishedKey(projectId));
   deleteMetadata(heldNoesKey(projectId));
   deleteMetadata(refusedCommitsKey(projectId));
+  deleteMetadata(endedNoesKey(projectId));
   deleteMetadata(mustAskSpentKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);

@@ -17,6 +17,7 @@ import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/projec
 import {
   answerDecisionItem,
   createDecisionItem,
+  getAttentionItem,
   createImprovementTaskFromPlaybook,
   createPlaybookRun,
   createDocumentationTask,
@@ -53,7 +54,7 @@ import { projectTasks } from "@/lib/records/plan-status";
 import { sessionFields } from "@/lib/records/entry";
 import * as mainDoor from "@/lib/must-ask/main-door";
 import { keptMoveCounts, markKeptNo, mayGoToMain, setGitHubMainForTests } from "@/lib/must-ask/main-door";
-import { endForYes } from "@/lib/must-ask/held-noes";
+import { endForYes, endNo, readRefused, writeNo } from "@/lib/must-ask/held-noes";
 import { LOG_PRELUDE, noteForLog, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
 import { PROJECT, clearBusyProject, legacyDocumentationTask } from "./autonomy-helpers";
@@ -1195,6 +1196,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
   /** The app's notice of its undo, which names whose work it was. */
   const undoneNotice = (id: string) => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.title === "A change you said no to was taken out" && item.detail.includes(`session ${id}`));
   const reverts = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]") as Array<Record<string, unknown>>;
+  const refusedQuestions = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.decision?.action.type === "record_only" && item.decision.action.topic === "refused_undo");
   const heldFor = (id: string, tree: string) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "awaiting_review", heldTree: tree } });
 
   it("saves the try's own id with the move, also when the session's stored id changed during the checks, and finishes nothing then", async () => {
@@ -1266,6 +1268,56 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(await door(repo, saved.target)).toMatchObject({ allowed: true, reasons: [] });
   });
 
+  it("checks the undo of a kept merge a person said no to before it lands, and asks the person where it fails (E1)", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    const failing: CheckoutRunner = async ({ command, args }) => ({ status: `${command} ${args.join(" ")}` === "npm test" ? 1 : 0, stdout: "", stderr: "", timedOut: false });
+    await runWithMain(repo, { runner: failing });
+    await runWithMain(repo, { runner: failing });
+    expect(tip(repo)).toBe(saved.target);
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, noUndo: expect.stringContaining("does not pass the project's checks") })]);
+    expect(refusedQuestions()).toHaveLength(1);
+    // The failed result counts only until the wait after it is over; then the undo is checked again, and where it passes
+    // it lands and the question goes (G1 of the review of fddc1633).
+    await runWithMain(repo);
+    expect(tip(repo)).toBe(saved.target);
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(reverts().map((entry) => ({ ...entry, checkTries: { count: 1, at: new Date(Date.now() - 2 * 3_600_000).toISOString() } }))));
+    await runWithMain(repo);
+    const undone = tip(repo);
+    expect(git(repo, "rev-list", "--first-parent", `${saved.target}..${undone}`).split("\n")).toContain(listAutopilotAudit(PROJECT, 100).find((entry) => entry.summary.startsWith("Undid work the owner rejected"))!.refs!.commit);
+    expect(git(repo, "ls-tree", "--name-only", undone, "a.txt")).toBe("");
+    expect(reverts()).toEqual([]);
+    expect(refusedQuestions()).toEqual([]);
+    // The operator's one-time notice that it needs taking out closes with it (the review of aedbc2cc).
+    expect(notices("Work that must not go live needs the operator to take it out")).toEqual([]);
+  });
+
+  it("keeps a kept merge's undo the no's, with its question, where its retry after the wait fails another way (the review of aedbc2cc)", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    const failing: CheckoutRunner = async ({ command, args }) => ({ status: `${command} ${args.join(" ")}` === "npm test" ? 1 : 0, stdout: "", stderr: "", timedOut: false });
+    await runWithMain(repo, { runner: failing });
+    await runWithMain(repo, { runner: failing });
+    expect(reverts()).toEqual([expect.objectContaining({ noOf: expect.anything(), noUndo: expect.stringContaining("does not pass the project's checks") })]);
+    expect(notices("Work that must not go live needs the operator to take it out")).toHaveLength(1);
+    // Later work changed the same file: the retry clashes.
+    const checkout = shared();
+    git(checkout, "checkout", "-q", "--detach", "rf/integration");
+    writeFileSync(join(checkout, "a.txt"), "later\n");
+    git(checkout, "commit", "-q", "-am", "later work on the same file");
+    git(checkout, "update-ref", "refs/heads/rf/integration", "HEAD");
+    git(checkout, "checkout", "-q", defaultBranch());
+    const at = tip(repo);
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(reverts().map((entry) => ({ ...entry, checkTries: { count: 1, at: new Date(Date.now() - 2 * 3_600_000).toISOString() } }))));
+    await runWithMain(repo);
+    expect(tip(repo)).toBe(at);
+    expect(reverts()).toEqual([expect.objectContaining({ noOf: expect.anything(), noUndo: expect.stringContaining("does not pass the project's checks"), checkTries: expect.objectContaining({ count: 2 }) })]);
+    expect(refusedQuestions()).toHaveLength(1);
+    expect(notices("Work that must not go live needs the operator to take it out")).toHaveLength(1);
+  });
+
   it.each(["keep_out", "send_back"])("after a %s, takes the old merge out again each time it is brought back, and main goes on without any of that work", async (answer) => {
     const { repo, id, before, saved } = await keptOnLine();
     const main = git(repo, "rev-parse", defaultBranch());
@@ -1322,27 +1374,48 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     for (let run = 0; run < 3; run += 1) await runWithMain(repo);
     expect(tip(repo)).toBe(withOther);
     expect(git(repo, "show", `${withOther}:a.txt`)).toContain("b");
-    expect(reverts()).toEqual([]);
-    const gaveUp = "Work that must not go live could not be taken out yet";
-    expect(notices(gaveUp)).toHaveLength(1);
+    // A person's no to that work: never given to an agent; the person is asked whether to let it in, and the operator is
+    // told beside it (the lead operator session's (b) on 6be78073). The request stays while the question is open.
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, noOf: expect.objectContaining({ sessionId: id }), noUndo: expect.any(String) })]);
+    expect(refusedQuestions()).toEqual([expect.objectContaining({ decision: expect.objectContaining({ options: [expect.objectContaining({ id: "allow" }), expect.objectContaining({ id: "later" })] }) })]);
+    expect(notices("Work that must not go live needs the operator to take it out")).toHaveLength(1);
+    expect(notices("Work that must not go live could not be taken out yet")).toHaveLength(1);
     expect(undoneNotice(other)).toEqual([]);
-    // Not asked again after it gave up, nor told again; main waits.
+    // Asked once, told once; main waits.
     await runWithMain(repo);
-    expect(reverts()).toEqual([]);
-    expect(notices(gaveUp)).toHaveLength(1);
+    expect(refusedQuestions()).toHaveLength(1);
+    expect(notices("Work that must not go live needs the operator to take it out")).toHaveLength(1);
     expect((await door(repo, withOther)).allowed).toBe(false);
     expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
   });
 
-  it("gives up after three clashes in all, said once; on a tip moved since, by anyone, it tries once more without a new notice", async () => {
+  it("never lifts a stopped session's no on a kept merge by \"Let in\" (L2 of the review of fddc1633)", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    markKeptNo(PROJECT, id, mainDoor.STOPPED);
+    const work = git(repo, "rev-parse", `${saved.mergeCommit}^2`);
+    writeNo(PROJECT, { sessionId: id, commit: work, choice: "keep_out", decisionId: "d-work", at: new Date(Date.now() - 60_000).toISOString(), by: "u-admin" });
+    endNo(PROJECT, id, work);
+    const item = { id: "d-let-in", projectId: PROJECT, kind: "decision", decision: { action: { type: "record_only", topic: "refused_undo", sessionId: id, commit: work, steps: [] }, answer: { optionId: "allow", answeredByUserId: "u-admin", answeredByKind: "person", answeredAt: new Date().toISOString() } } } as unknown as Parameters<typeof mainDoor.answerRefusedUndo>[0];
+    expect(mainDoor.answerRefusedUndo(item, "allow", "real")).toContain("That change is no longer refused.");
+    expect(readRefused(PROJECT)).toEqual([]);
+    // The stopped session's no stands: the kept merge still does not pass.
+    expect(kept()[0]).toMatchObject({ no: { why: mainDoor.STOPPED } });
+    expect((kept()[0] as { letIn?: unknown }).letIn).toBeUndefined();
+    expect((await door(repo, saved.target)).allowed).toBe(false);
+    // Even a "Let in" written on that move later does not lift a stopped session's no.
+    writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify(kept().map((entry) => ({ ...entry, letIn: { at: new Date(Date.now() + 60_000).toISOString() } }))));
+    expect(mainDoor.keptNo(kept()[0] as never)).toMatchObject({ why: mainDoor.STOPPED });
+    expect((await door(repo, saved.target)).allowed).toBe(false);
+  });
+
+  it("gives up after three clashes in all where no person said no (a stopped session), said once; on a tip moved since, by anyone, it tries once more without a new notice", async () => {
     const { repo, id, saved } = await keptOnLine();
     branch(repo, "rf/session-b", (dir) => write(dir, "a.txt", "a\nb\n"), saved.target);
     const other = acceptedSession("rf/session-b");
     await aSecondLater();
     expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
     const withOther = tip(repo);
-    heldFor(id, "t-1");
-    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    markKeptNo(PROJECT, id, "it was stopped");
     for (let run = 0; run < 4; run += 1) await runWithMain(repo);
     expect(reverts()).toEqual([]);
     const gaveUp = "Work that must not go live could not be taken out yet";
@@ -1359,6 +1432,31 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     // Not asked again on that tip.
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
     expect(reverts()).toEqual([]);
+  });
+
+  it("asks the person after three clashes of the undo of a kept merge a person said no to, never an agent, and lets it in on their answer", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    branch(repo, "rf/session-b", (dir) => write(dir, "a.txt", "a\nb\n"), saved.target);
+    const other = acceptedSession("rf/session-b");
+    await aSecondLater();
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
+    const withOther = tip(repo);
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    for (let run = 0; run < 4; run += 1) await runWithMain(repo);
+    // A person's no: after three clashes the person is asked, never an agent (b), and nothing is tried again meanwhile.
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, noUndo: expect.any(String) })]);
+    expect(notices("Work that must not go live could not be taken out yet")).toHaveLength(1);
+    const [question] = refusedQuestions();
+    expect(listAutopilotAudit(PROJECT, 100).filter((entry) => entry.ruleId === "must_ask_reverted" && entry.summary.startsWith("Gave an agent"))).toEqual([]);
+    // "Let the change in after all" opens the door for that work (E3): the kept merge's no counts no more, and no undo of
+    // it is asked for again.
+    answerDecisionItem(question.id, { optionId: "allow", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    expect(mainDoor.answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real")).toContain("That change is no longer refused. It goes live with the rest once nothing else holds it.");
+    await runWithMain(repo);
+    await runWithMain(repo);
+    expect(reverts()).toEqual([]);
+    expect((await door(repo, tip(repo))).reasons).not.toContain(mainDoor.HOLDS_REFUSED);
   });
 
   it("counts a kept merge that changed nothing as cleared by its no: there is nothing to undo", async () => {
@@ -1442,6 +1540,14 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
       }
     } finally {
       rmSync(planted);
+    }
+    if (!waits) {
+      // The checks ran with the planted file and gave nothing to rely on: could not be run, so the next check waits
+      // (G1 of the review of fddc1633), and nothing is tried meanwhile.
+      expect(reverts()).toEqual([expect.objectContaining({ checkTries: { count: 1, at: expect.any(String) } })]);
+      await runWithMain(repo);
+      expect(tip(repo)).toBe(saved.target);
+      writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(reverts().map((entry) => ({ ...entry, checkTries: { count: 1, at: new Date(Date.now() - 2 * 3_600_000).toISOString() } }))));
     }
     await runWithMain(repo);
     const undone = tip(repo);

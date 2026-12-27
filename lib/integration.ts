@@ -41,7 +41,7 @@ import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesE
 import { answeredByNoYes, boundReasons, carriesRefused, holdReason, holdReasonKind, isHoldReason, isUnchecked, ownerMissing, notCombined, refusedCarried, refusedCarryDetail, shownAlready, UNCHECKED_ASK_AFTER } from "@/lib/must-ask/hold-reasons";
 import { carriedYes, mergeYeses } from "@/lib/must-ask/spent";
 import type { CarryCheck } from "@/lib/must-ask/spent";
-import { applyRequestedReverts, askUndo, carryOutAnswers, clearingUndos, endedWorkIn, hasRequestedReverts, hasUnfinishedAnswers, heldNoFor, heldWorkIn, joinedByAllowedIn, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, PART_STAYS_OUT, sentBackNotDone, STOPPED, openNoIn, REDO_SAID, redoWithout, undoForNo, undoRefusedOnLine, yesEndsNoes } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, askUndo, refusedUndoWaits, carryOutAnswers, clearingUndos, endedWorkIn, hasRequestedReverts, hasUnfinishedAnswers, heldNoFor, heldWorkIn, joinedByAllowedIn, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, PART_STAYS_OUT, sentBackNotDone, STOPPED, openNoIn, REDO_SAID, redoWithout, surelyContains, undoForNo, undoRefusedOnLine, yesEndsNoes } from "@/lib/must-ask/main-door";
 import type { HeldAbout } from "@/lib/must-ask/main-door";
 import { claimNo, endNo, newerNo, readHeldNoes, readRefused, updateNo, writeNo } from "@/lib/must-ask/held-noes";
 import type { HeldNo } from "@/lib/must-ask/held-noes";
@@ -222,6 +222,54 @@ export function enqueueIntegration(sessionId: string, options: { resetAttempts?:
   return true;
 }
 
+/** The project's checks, in order, run on every merge and on an undo that takes out more than a refused step. */
+const INTEGRATION_CHECKS: ReadonlyArray<{ label: string; script: string; args: string[]; timeoutMs: number }> = [
+  { label: "type check", script: "typecheck", args: ["run", "typecheck"], timeoutMs: TYPECHECK_TIMEOUT_MS },
+  { label: "tests", script: "test", args: ["test"], timeoutMs: TEST_TIMEOUT_MS },
+  { label: "lint check", script: "lint", args: ["run", "lint"], timeoutMs: LINT_TIMEOUT_MS }
+];
+
+/**
+ * The project's checks on an undo commit that takes out more than a refused step (decision 0066, "One rule for every
+ * no"; `undoRefusal`, lib/must-ask/main-door.ts), in the integration worktree, before rf/integration moves: true where
+ * every check passed, false where one reported failures, undefined where they could not be run (the install failed, a
+ * check ran out of time or was killed; tried again after a wait, `checkTries`). The worktree goes back to rf/integration
+ * afterwards.
+ */
+async function checkUndo(projectId: string, defaultBranch: string, commit: string, deps: IntegrationDeps): Promise<boolean | undefined> {
+  // The panel's list of running checks (whileCheckRuns, lib/check-activity.ts, which comes with the dashboard) wraps this.
+  const prepared = await prepareIntegrationWorktree(projectId, defaultBranch, deps);
+  if (!prepared.ok) return undefined;
+  const mode = resolveGitMode(deps.mode);
+  const git = (args: string[]) => runGit({ projectId, cwd: prepared.path, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
+  const runner = deps.runner ?? defaultCheckoutRunner;
+  // Whether the install ran through; one that failed or ran out of time means the checks could not be run (G1 of the review of fddc1633).
+  const install = async (): Promise<boolean> => {
+    if (!existsSync(join(prepared.path, "package-lock.json"))) return true;
+    const result = await runner({ projectId, cwd: prepared.path, command: "npm", args: ["ci", "--prefer-offline", "--no-audit", "--no-fund"], timeoutMs: INSTALL_TIMEOUT_MS });
+    return !result.timedOut && result.status === 0;
+  };
+  const lockChanges = !git(["diff", "--quiet", "--ignore-submodules=none", "HEAD", commit, "--", "package-lock.json"]).ok;
+  if (!git(["checkout", "--quiet", "--force", "--detach", commit]).ok) return undefined;
+  try {
+    if ((lockChanges || !existsSync(join(prepared.path, "node_modules"))) && !(await install())) return undefined;
+    for (const check of INTEGRATION_CHECKS) {
+      if (!hasScript(prepared.path, check.script, deps)) continue;
+      const result = await runner({ projectId, cwd: prepared.path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
+      logger.info("checks of an undo finished", { projectId, check: check.label, exitStatus: result.status, timedOut: result.timedOut });
+      // A timeout, a killed process or cut output gave no result: could not be run, never "failed".
+      if (result.timedOut || result.status === null || result.overflowed) return undefined;
+      if (result.status !== 0) return false;
+    }
+    // The checks ran the project's scripts, which can write a grafts or shallow file: then nothing is relied on.
+    const after = findMergeOverrides({ projectId, cwd: prepared.path, mode });
+    return after.ok && !after.found.length ? true : undefined;
+  } finally {
+    git(["checkout", "--quiet", "--force", INTEGRATION_BRANCH]);
+    if (lockChanges) await install();
+  }
+}
+
 /** Runs the integration worker in the background (never in tests: they call runIntegration directly). */
 export function scheduleIntegration(projectId: string): boolean {
   if (process.env.NODE_ENV === "test" || process.env.VITEST) {
@@ -293,11 +341,21 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
     // A refused commit found on the line, however it came in: an undo of the step that brought it in is filed once.
     if (resolveGitMode(deps.mode) !== "mock") undoRefusedOnLine(projectId, deps.mode);
     // Work the owner said should not go live is taken out first, so that what is merged next is checked on top of that.
-    const undone = resolveGitMode(deps.mode) === "mock" ? undefined : await applyRequestedReverts(projectId, { mode: deps.mode });
+    const undone = resolveGitMode(deps.mode) === "mock" ? undefined : await applyRequestedReverts(projectId, { mode: deps.mode, check: (commit) => checkUndo(projectId, parent.defaultBranch, commit, deps) });
     if (undone) {
       saveProjectIntegrationState(projectId, { ...getProjectIntegrationState(projectId), head: undone });
       // So that the undo is pushed like a merge: the push needs the worktree on the branch.
       await prepareIntegrationWorktree(projectId, parent.defaultBranch, deps);
+    }
+    // A refused change still on rf/integration whose undo has not landed: nothing is combined and no records commit is
+    // written meanwhile, so that what the person is asked about stays the same until they answer (`refusedUndoWaits`).
+    if (resolveGitMode(deps.mode) !== "mock" && refusedUndoWaits(projectId)) {
+      for (const session of queuedSessions(projectId)) if (session.integrationState?.message !== WAITS_FOR_REFUSED_OUT) setState(session, { status: "queued", message: WAITS_FOR_REFUSED_OUT });
+      logger.info("integration combines nothing while a refused change waits to be taken out", { projectId });
+      // An undo that landed in this run is pushed all the same (G3 of the review of fddc1633), so that GitHub's copy, which
+      // the move of main judges, does not hold refused work longer than the app's own branch does.
+      await finishRun(projectId, parent, deps, { evenWhileQueued: Boolean(undone) });
+      return outcomes;
     }
     // Held work that contained other waiting work goes on once that no longer waits; each at most once a run.
     const released = new Set<string>();
@@ -891,6 +949,8 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   // whose it is; a yes to that work counts for that work only (`releaseWaiting`). Where a person said no to it, this is
   // held for the person with "Send it back" and "Not now" only (`holdRefusedCarry`).
   const carrier = pinned && mode !== "mock" ? heldWorkIn(projectId, session.id, pinned, mode) : undefined;
+  // Only where git shows it: where it could not tell, the person is not told that the work contains a refused part (L-c).
+  if (carrier?.no && !surelyContains(projectId, pinned!, carrier.held, mode)) return couldNotCheckNoes(session, context);
   if (carrier?.no) return holdRefusedCarry(session, carrier, pinned!);
   if (carrier) {
     waitForCarried(session, carrier, pinned!);
@@ -1178,11 +1238,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     }
   }
 
-  const checks: Array<{ label: string; script: string; args: string[]; timeoutMs: number }> = [
-    { label: "type check", script: "typecheck", args: ["run", "typecheck"], timeoutMs: TYPECHECK_TIMEOUT_MS },
-    { label: "tests", script: "test", args: ["test"], timeoutMs: TEST_TIMEOUT_MS },
-    { label: "lint check", script: "lint", args: ["run", "lint"], timeoutMs: LINT_TIMEOUT_MS }
-  ];
+  const checks = INTEGRATION_CHECKS;
   let linted = false;
   const checked: string[] = mode === "mock" ? [] : ["the owners' review of the merge passed"];
   for (const check of checks) {
@@ -1261,12 +1317,24 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     // A person's no given meanwhile (decision 0066, "One rule for every no"): looked at once more, in the same write as
     // the intent below, so that no merge that holds an open no, or other work a person said no to, goes in. A no given
     // after this write finds the session merging and is carried out by an undo once the merge is recorded (`carryOutNo`).
+    // Every look at git is made before that write, never inside it (L-c of the review of dca3858e): in the write, a no
+    // written since that look only makes the merge wait for its next try.
+    const open = openNoIn(projectId, newHead!, before, mode);
+    const looked = open ? { sessionId: open.sessionId, held: open.commit } : heldWorkIn(projectId, session.id, newHead!, mode, true);
+    const sure = !looked || surelyContains(projectId, newHead!, looked.held, mode);
+    const seen = new Set(noKeys(projectId));
     const refused = inWriteTransaction(() => {
-      const open = openNoIn(projectId, newHead!, before, mode);
-      const found = open ? { sessionId: open.sessionId, held: open.commit } : heldWorkIn(projectId, session.id, newHead!, mode, true);
+      const found = looked ?? (noKeys(projectId).some((key) => !seen.has(key)) ? { sessionId: "", held: "" } : undefined);
       if (!found) writeMetadataValue(integrationIntentKey(projectId), JSON.stringify(intent));
       return found;
     });
+    // Where git could not tell (a timeout, history it could not read), or a no came meanwhile, nobody is told that the work
+    // contains work a person said no to: it stays queued, said so, and is tried again, less often after three such tries.
+    if (refused && (!sure || !refused.sessionId)) {
+      restore();
+      records?.settle(false);
+      return couldNotCheckNoes(session, context, sure);
+    }
     if (refused) {
       restore();
       records?.settle(false);
@@ -1574,8 +1642,9 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
       const fact = move.mergeCommit ? facts.get(move.mergeCommit) : undefined;
       // A no whose merge is on rf/integration and not undone after it there: the app's undo takes out exactly that merge.
       // Asked whenever that is so and no request waits, until an undo of it gave up after its tries (askUndo).
-      if (move.no && fact?.here && !fact.undone && askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`, tip!)) {
-        logger.info("the app asked its undo to take a kept merge out of the integration branch", { projectId, sessionId: move.sessionId, mergeCommit: move.mergeCommit, why: move.no.why });
+      const no = keptNo(move);
+      if (no && fact?.here && !fact.undone && askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${no.why}.`, tip!)) {
+        logger.info("the app asked its undo to take a kept merge out of the integration branch", { projectId, sessionId: move.sessionId, mergeCommit: move.mergeCommit, why: no.why });
       }
     }
     const next = list.length ? JSON.stringify(list) : "";
@@ -1983,7 +2052,7 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
     const commit = session ? (about?.commit && isCommitId(about.commit) ? about.commit : waiting ? answeredCommit(session, tree, undefined) : undefined) : undefined;
     const ended = commit ? yesEndsNoes(session!.projectId, sessionId, commit, answeredAt, deps.mode) : [];
     // A part the app's undo took out already does not come back with the yes: git does not add a commit it holds again.
-    const staysOut = ended.some((refusal) => refusal.undoneBy || refusal.passedBy) ? ` ${PART_STAYS_OUT}` : "";
+    const staysOut = ended.some((refusal) => refusal.undoneBy) ? ` ${PART_STAYS_OUT}` : "";
     if (!waiting) return { done: false, outcome: "not_waiting", said: `The work had changed since this question, so this answer could not be carried out for the version it was about.${staysOut}` };
     // The next try looks for the stored yes itself, and the review of the merge still runs.
     setState(session!, { status: "awaiting_review", heldTree: undefined, reviewRequests: undefined });
@@ -2165,6 +2234,31 @@ async function carryOutClaimedNo(no: HeldNo, deps: IntegrationDeps, tree?: strin
   if (no.choice === "keep_out" && session.status === "executing") return finish({ done: true, outcome: "kept_out", said: KEPT_OUT_AT_WORK });
   return finish({ done: true, outcome: no.choice === "send_back" && session.status === "executing" ? "sent_back" : "kept_out", said: no.choice === "send_back" ? (session.status === "executing" ? "Its agent is at work on it already. What it hands back is added only once a person accepts it." : `Kept out: the session ended, so nothing of it is combined into ${INTEGRATION_BRANCH} before it is accepted again.`) : tree ? `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.` : KEPT_OUT_OTHER(no) });
 }
+
+/** What finished work in the queue says while a refused change waits to be taken out (`refusedUndoWaits`). */
+export const WAITS_FOR_REFUSED_OUT = "Waits while a refused change is taken out of the shared version of the project. Nothing of this work is lost; it waits until the change is out or the question about it is answered.";
+
+/** Said where the app could not tell whether a merge holds work a person said no to (L-c of the review of dca3858e). */
+export const COULD_NOT_CHECK_NOES = "The app could not check whether this work holds work a person said no to. Nothing of it was added; the app tries again by itself.";
+
+/** Said where a no came in while the merge looked (the review of fddc1633): the app could check, but a new no needs another look. */
+export const NO_CAME_MEANWHILE = "A no about some work came in while this was being combined. Nothing of it was added; the app looks again and tries again by itself.";
+
+/**
+ * Work whose merge the app did not make because it could not tell whether it holds work a person said no to, or a no came
+ * while it looked (`fresh`): queued with that said, and tried again; only a failure to tell counts towards the notice and
+ * the longer waits of `countUnchecked`.
+ */
+function couldNotCheckNoes(session: Session, context: Record<string, unknown>, fresh = false): IntegrationOutcome {
+  const previous = getSessionById(session.id)?.integrationState?.unchecked;
+  const said = fresh ? NO_CAME_MEANWHILE : COULD_NOT_CHECK_NOES;
+  setState(session, { status: "queued", message: said, ...(fresh ? {} : { unchecked: countUnchecked(session, previous, true) }) });
+  logger.warn(fresh ? "integration did not combine the work: a no came in while it looked" : "integration did not combine the work: whether it holds work a person said no to could not be told", context);
+  return { sessionId: session.id, result: "failed", detail: said };
+}
+
+/** The open noes and refused commits of the project, as keys, to tell one written since a look. */
+const noKeys = (projectId: string) => [...readHeldNoes(projectId), ...readRefused(projectId)].map(({ sessionId, commit }) => `${sessionId}\0${commit}`);
 
 /** What a person reads where a newer answer about the same work stands (decision 0066: the newest answer wins). */
 const NEWER_NO_SAID = "A newer answer about this work was given, and it stands; this one is not carried out over it.";
@@ -2377,9 +2471,9 @@ function refusePush(projectId: string, reason: string): void {
 }
 
 /** After the queue is empty: record the state, publish the integration branch for review and surface that it is ready. */
-async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeof getParentRepositoryByProjectId>>, deps: IntegrationDeps): Promise<void> {
+async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeof getParentRepositoryByProjectId>>, deps: IntegrationDeps, options: { evenWhileQueued?: boolean } = {}): Promise<void> {
   const state = getProjectIntegrationState(projectId);
-  if (queuedSessions(projectId).length || !state.mergedSessionIds.length) {
+  if ((queuedSessions(projectId).length && !options.evenWhileQueued) || !state.mergedSessionIds.length) {
     refreshBranchState(projectId);
     return;
   }
