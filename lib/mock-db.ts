@@ -593,9 +593,16 @@ export const ownerFindingsLeftKey = (projectId: string) => `owner_findings_left:
 export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
 /**
  * Metadata key of the move of rf/integration the app is about to make (lib/integration.ts, `MergeIntent`): written before
- * the move, emptied once the session is recorded as merged or the move failed; deleted with the project.
+ * the move, emptied once the session is recorded as merged or the move failed, or once its move is kept
+ * (`integrationKeptIntentsKey`) or dropped at the next run; deleted with the project.
  */
 export const integrationIntentKey = (projectId: string) => `integration_intent:${projectId}`;
+/**
+ * Metadata key of the moves the app saved and found not on rf/integration when it looked (lib/integration.ts,
+ * `resumeInterruptedMerge`): a JSON list, kept so that the merge is recorded if its commit comes back on the branch;
+ * an entry goes once it is recorded or its session is gone; deleted with the project.
+ */
+export const integrationKeptIntentsKey = (projectId: string) => `integration_intents_kept:${projectId}`;
 
 /** The app's moves of the default branch (lib/auto-update/main-move.ts): its last attempt, its intent before the push and its last moves. */
 export const mainMoveKey = (projectId: string) => `main_move:${projectId}`;
@@ -5217,6 +5224,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(mainMoveKey(projectId));
   deleteMetadata(mainMoveRecordedKey(projectId));
   deleteMetadata(integrationIntentKey(projectId));
+  deleteMetadata(integrationKeptIntentsKey(projectId));
   deleteMetadata(mainDoorDayKey(projectId));
   deleteMetadata(mainDoorRevertsKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
@@ -5561,6 +5569,15 @@ export const ROLLUP_KEY_PREFIX = "agent-notices/";
 /** All of the changes, or none when one throws. */
 export function inTransaction<T>(work: () => T): T {
   return db().transaction(work)();
+}
+
+/**
+ * All of the changes, or none, with the write lock taken at the start (an immediate transaction): for work that reads
+ * and then writes, so that another process waits for it (the connection's busy timeout) instead of one of them failing
+ * when its read turns into a write. Inside another transaction it is a savepoint of that one.
+ */
+export function inWriteTransaction<T>(work: () => T): T {
+  return db().transaction(work).immediate();
 }
 
 const MAX_EARLIER_VERSIONS = 10;

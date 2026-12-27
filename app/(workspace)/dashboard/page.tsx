@@ -25,7 +25,7 @@ import {
 import { isRollup, rolledUpNotices } from "@/lib/notices/rollup";
 import { noticeHints, reportedBy, userActionOf } from "@/lib/notices/user-list";
 import { isSlotReserved, planWaitsForPerson } from "@/lib/parallel/capacity";
-import { sessionStatusLabel, STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
+import { CONTINUE_FAILED_OUTCOME, sessionStatusLabel, STOP_ALREADY_FAILED_OUTCOME, STOP_CLOSED_OUTCOME, STOP_COMPLETED_OUTCOME, STOPPED_OUTCOME } from "@/lib/session-status";
 import { tokensForRuns } from "@/lib/workflows/view/model";
 import { workflowSnapshot } from "@/lib/workflows/view/snapshot";
 
@@ -137,6 +137,10 @@ export default async function DashboardPage({
       ) : params.decision === "stop_completed" ? (
         <p role="status" className="border border-warning bg-warning/10 px-3 py-2 text-sm text-warning">
           {STOP_COMPLETED_OUTCOME}
+        </p>
+      ) : params.decision === "not_saved" || params.decision === "continue_failed" ? (
+        <p role="alert" className="border border-danger bg-danger/10 px-3 py-2 text-sm text-danger">
+          {params.decision === "not_saved" ? "Your answer was not saved: the app could not write it. The work it was about still waits, and you are asked again." : CONTINUE_FAILED_OUTCOME}
         </p>
       ) : params.decision === "stopped" ? (
         <p role="status" className="border border-success bg-success/10 px-3 py-2 text-sm text-success">

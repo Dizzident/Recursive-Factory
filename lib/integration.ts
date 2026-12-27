@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -23,7 +24,7 @@ import { raiseHeldFilesDecision } from "@/lib/held-files-decision";
 import type { GitRuntimeMode, MergeOverrides } from "@/lib/git-runtime";
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
 import { integrationHoldPath, projectCheckoutPaths } from "@/lib/git-worktrees";
-import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, isCommitId, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
+import { buildHandBackMessage, conflictFileLines, getProjectIntegrationState, isCommitId, isSavedMove, INTEGRATION_BRANCH, integrationWorktreePath, saveProjectIntegrationState } from "@/lib/integration-state";
 import type { HandBackKind } from "@/lib/integration-state";
 export { buildHandBackMessage, integrationWorktreePath } from "@/lib/integration-state";
 import { additionsOnlyFile, isMergeableText, resolveAdditionsOnly } from "@/lib/integration-additions";
@@ -34,7 +35,8 @@ import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { applyRequestedReverts, hasRequestedReverts } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, askUndo, hasRequestedReverts, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, STOPPED, undosOf } from "@/lib/must-ask/main-door";
+import type { KeptMove } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -42,6 +44,7 @@ import { hasPackageScript } from "@/lib/package-scripts";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { ownersToSettle } from "@/lib/playbooks/owner-review";
 import { redactText } from "@/lib/playbooks/text";
+import { NOT_SAVED_START } from "@/lib/session-status";
 import {
   createAttentionItem,
   getGithubAuthorization,
@@ -49,6 +52,8 @@ import {
   getProjectMaxParallelSessions,
   getSessionById,
   getSystemSettings,
+  inTransaction,
+  inWriteTransaction,
   listAllProjects,
   listAttentionItems,
   listSessionsForProject,
@@ -56,6 +61,7 @@ import {
   transitionSessionStatus,
   integrationHeadKey,
   integrationIntentKey,
+  integrationKeptIntentsKey,
   readMetadataValue,
   writeMetadataValue
 } from "@/lib/mock-db";
@@ -137,6 +143,17 @@ export function integrationEnabled(projectId: string): boolean {
   return getProjectMaxParallelSessions(projectId) > 1;
 }
 
+/**
+ * `earlierMerges` of the next state: the earlier ones, and the merge the app made that is recorded now (`mergeMadeByApp`)
+ * when the next state leaves it (another status, or another merge). Never shortened.
+ */
+function earlierMerges(previous: IntegrationState | undefined, next: Partial<IntegrationState> & Pick<IntegrationState, "status">): Pick<IntegrationState, "earlierMerges"> {
+  const recorded = previous?.status === "merged" && previous.mergeMadeByApp === true && previous.mergedCommit ? previous.mergedCommit : undefined;
+  const left = recorded && (next.status !== "merged" || ("mergedCommit" in next && next.mergedCommit !== recorded)) ? [recorded] : [];
+  const list = [...new Set([...(previous?.earlierMerges ?? []), ...left])];
+  return list.length ? { earlierMerges: list } : {};
+}
+
 function setState(session: Session, patch: Partial<IntegrationState> & Pick<IntegrationState, "status">): Session | undefined {
   const previous = getSessionById(session.id)?.integrationState;
   const now = new Date().toISOString();
@@ -147,6 +164,7 @@ function setState(session: Session, patch: Partial<IntegrationState> & Pick<Inte
       queuedAt: previous?.queuedAt ?? now,
       ...previous,
       ...patch,
+      ...earlierMerges(previous, patch),
       updatedAt: now
     }
   });
@@ -166,17 +184,22 @@ export function canRetryIntegration(session: Session): boolean {
  * An accepted session's branch joins the integration queue (in acceptance order). The retry count survives a hand-back,
  * so a branch that keeps failing is escalated instead of looping. `resetAttempts` is a person's retry: the count starts
  * again in the same write that queues the session, and its later hand-backs are held to the spend budget (`handBack`).
+ * `mode` is for tests, as `IntegrationDeps.mode`.
  */
-export function enqueueIntegration(sessionId: string, options: { resetAttempts?: boolean } = {}): boolean {
-  const session = getSessionById(sessionId);
-  if (!session || !canBeQueued(session)) {
+export function enqueueIntegration(sessionId: string, options: { resetAttempts?: boolean; mode?: GitRuntimeMode } = {}): boolean {
+  const found = getSessionById(sessionId);
+  if (!found || !canBeQueued(found)) {
     return false;
   }
+  // A move the app made before it stopped is settled first: once queued again, its try is over and it can no longer be
+  // recorded as the session's. Never while a run of this process is under way, whose try it may be.
+  if (!running.has(found.projectId)) resumeInterruptedMerge(found.projectId, { mode: options.mode });
+  const session = getSessionById(sessionId) ?? found;
   const now = new Date().toISOString();
   const attempts = options.resetAttempts ? 0 : (session.integrationState?.attempts ?? 0);
   const retried = options.resetAttempts || session.integrationState?.retried;
   const { reviewRequests, personMustAccept, reacceptanceRequired } = session.integrationState ?? {};
-  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}), ...keptHolds(session.integrationState) } });
+  patchSession(sessionId, { integrationState: { status: "queued", attempts, queuedAt: now, updatedAt: now, ...(retried ? { retried: true } : {}), ...(reviewRequests ? { reviewRequests } : {}), ...(personMustAccept ? { personMustAccept } : {}), ...(reacceptanceRequired ? { reacceptanceRequired } : {}), ...keptHolds(session.integrationState), ...earlierMerges(session.integrationState, { status: "queued" }) } });
   refreshBranchState(session.projectId);
   logger.info("session queued for integration", { projectId: session.projectId, sessionId, attempts });
   scheduleIntegration(session.projectId);
@@ -786,7 +809,10 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   const branch = handBackBranch(session);
   const context = { projectId, sessionId: session.id, branch };
   const previousNote = getProjectIntegrationState(projectId).note;
-  setState(session, { status: "merging" });
+  // Each try has its own id, saved with the move it leads to: a stop is finished only for the very try that made it. Kept
+  // here and handed down, not read back from the session, which another process may have given a try of its own since.
+  const attemptId = randomUUID();
+  setState(session, { status: "merging", attemptId });
   refreshBranchState(projectId, { status: "merging" });
 
   if (!git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}^{commit}`]).ok && mode !== "mock") {
@@ -868,14 +894,14 @@ async function integrateOne(projectId: string, session: Session, path: string, d
         return { sessionId: session.id, result: "failed", detail: "the integration worktree could not be detached" };
       }
     }
-    return await mergeReviewAndCheck(session, path, before, branch, deps, restore);
+    return await mergeReviewAndCheck(session, path, before, branch, deps, restore, attemptId);
   } finally {
     restore();
   }
 }
 
 /** `integrateOne` from the merge on, with the worktree detached at `before`. */
-async function mergeReviewAndCheck(session: Session, path: string, before: string, branch: string, deps: IntegrationDeps, restore: () => void): Promise<IntegrationOutcome> {
+async function mergeReviewAndCheck(session: Session, path: string, before: string, branch: string, deps: IntegrationDeps, restore: () => void, attemptId: string): Promise<IntegrationOutcome> {
   const projectId = session.projectId;
   const mode = resolveGitMode(deps.mode);
   const runner = deps.runner ?? defaultCheckoutRunner;
@@ -1095,6 +1121,8 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   const newHead = records?.target ?? mergedCommit;
   const intent: MergeIntent = {
     sessionId: session.id,
+    attemptId,
+    savedAt: new Date().toISOString(),
     before,
     ...(newHead ? { target: newHead } : {}),
     combined,
@@ -1141,6 +1169,10 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
  */
 interface MergeIntent {
   sessionId: string;
+  /** The try of the session that saved it (`IntegrationState.attemptId`). */
+  attemptId?: string;
+  /** When it was saved; a kept move ends 30 days later. */
+  savedAt?: string;
   before: string;
   /** Where rf/integration moves: the app's records commit, or its merge, or `before` when nothing was combined. */
   target?: string;
@@ -1152,22 +1184,29 @@ interface MergeIntent {
   summary: string;
   outcome: string;
   waits?: { ruleId: string; outcome: string; commit?: string };
+  /** While rf/integration cannot be read after this move: since when, and when the notice was last raised. */
+  unreadableSince?: string;
+  unreadableToldAt?: string;
 }
 
 /** Where a test stands in for the app stopping, between saving what it is about to do and recording the session as merged. */
-export type IntegrationStop = "before-move" | "after-move" | "after-records" | "after-state";
+export type IntegrationStop = "before-move" | "after-move" | "after-records" | "after-state" | "before-kept-write" | "after-kept";
 
-/** Records the session as merged once rf/integration holds the intent's target, and then forgets the intent. */
-function finishMerge(session: Session, intent: MergeIntent, mode: GitRuntimeMode, deps: IntegrationDeps, resumed = false): void {
+/**
+ * Records the session as merged once rf/integration holds the intent's target, and then forgets the intent. `resumed`:
+ * at a later run (`resumeInterruptedMerge`), when the session's holds and requests are left as they are.
+ */
+function finishMerge(session: Session, intent: MergeIntent, mode: GitRuntimeMode, deps: Pick<IntegrationDeps, "interrupt">, again = "", resumed = false): void {
   const projectId = session.projectId;
   // What a later carried acceptance may compare against: rf/integration only where a merge of the app left it (with the
   // app's record commit on top).
   if (mode !== "mock" && intent.combined && intent.target) writeMetadataValue(integrationHeadKey(projectId), intent.target);
-  setState(session, { status: "merged", mergedCommit: intent.broughtInBy ?? intent.mergeCommit, acceptedCommit: intent.acceptedCommit, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
+  const recorded = { status: "merged" as const, mergedCommit: intent.broughtInBy ?? intent.mergeCommit, mergeMadeByApp: !intent.broughtInBy && Boolean(intent.mergeCommit), acceptedCommit: intent.acceptedCommit };
+  // Resumed, it clears no hold and no request: what a person asked for stays, whatever the try it records had passed.
+  setState(session, resumed ? recorded : { ...recorded, message: undefined, reviewRequests: undefined, heldTree: undefined, personMustAccept: undefined, reacceptanceRequired: undefined });
   if (mode !== "mock") deps.interrupt?.("after-state");
   // Where nothing was combined, the commit the push goes by stays the last one the app itself merged and checked.
   countAsMerged(session, intent.combined ? intent.target : getProjectIntegrationState(projectId).head);
-  const again = resumed ? ` Recorded at the app's next run: it had stopped after moving ${INTEGRATION_BRANCH} to ${intent.target?.slice(0, 12)} and before recording this.` : "";
   recordAutopilotEvent({ projectId, ruleId: "session_acceptance", kind: "automatic", summary: intent.summary, outcome: `${intent.outcome}${again}`, refs: { sessionId: session.id } });
   if (intent.waits) {
     // Not asked now: the door to main asks once a day about everything that waits there.
@@ -1176,53 +1215,231 @@ function finishMerge(session: Session, intent: MergeIntent, mode: GitRuntimeMode
   if (mode !== "mock") writeMetadataValue(integrationIntentKey(projectId), "");
 }
 
+function toIntent(value: Partial<MergeIntent> | undefined): MergeIntent | undefined {
+  return isSavedMove(value) ? (value as MergeIntent) : undefined;
+}
+
 function parseIntent(raw: string): MergeIntent | undefined {
   try {
-    const value = JSON.parse(raw) as Partial<MergeIntent>;
-    const commit = (field: unknown) => field === undefined || (typeof field === "string" && isCommitId(field));
-    if (typeof value?.sessionId !== "string" || typeof value.before !== "string" || !isCommitId(value.before) || typeof value.target !== "string" || !isCommitId(value.target)) return undefined;
-    if (typeof value.combined !== "boolean" || typeof value.summary !== "string" || typeof value.outcome !== "string") return undefined;
-    if (!commit(value.mergeCommit) || !commit(value.broughtInBy) || !commit(value.acceptedCommit)) return undefined;
-    return value as MergeIntent;
+    return toIntent(JSON.parse(raw) as Partial<MergeIntent>);
   } catch {
     return undefined;
   }
 }
 
+/** A kept move as stored: the move, and a person's or the owner's no to its session's work once written. */
+type KeptIntent = MergeIntent & Pick<KeptMove, "no">;
+
+/** The kept moves (`integrationKeptIntentsKey`); an entry that cannot be read is left out, and said so in the log. */
+function readKeptIntents(projectId: string): KeptIntent[] {
+  const raw = readMetadataValue(integrationKeptIntentsKey(projectId));
+  if (!raw) return [];
+  let list: unknown;
+  try {
+    list = JSON.parse(raw);
+  } catch {
+    list = undefined;
+  }
+  const entries = Array.isArray(list) ? list : [];
+  const kept = entries.flatMap((entry) => {
+    const intent = toIntent(entry as Partial<MergeIntent>);
+    return intent ? [intent as KeptIntent] : [];
+  });
+  if (!Array.isArray(list) || kept.length !== entries.length) logger.warn("kept moves of the integration branch could not all be read", { projectId, read: kept.length });
+  return kept;
+}
+
+const DAY_MS = 24 * 60 * 60_000;
+
 /**
- * At the start of each run, before anything else moves rf/integration: an intent left by a run that stopped (the app
- * restarted, or the run threw) is finished when rf/integration is exactly at its target and its session still waits as
- * merging, which means the move landed and only the record of it is missing; otherwise it is dropped, and the session,
- * still queued, is combined again as usual. False when rf/integration could not be read: the intent is kept for the next run.
+ * Says that combining stopped because rf/integration cannot be read after a move the app made. One notice for each such
+ * move, with the move in its title; while the branch stays unreadable it is raised again at most once a day (`due`,
+ * `resumeInterruptedMerge`), also after a person closed it, and it says since when it lasts.
  */
-function resumeInterruptedMerge(projectId: string, deps: IntegrationDeps): boolean {
+function noteUnreadableAfterMove(projectId: string, intent: MergeIntent, since: string): void {
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title: `Combining accepted work is paused: ${INTEGRATION_BRANCH} cannot be read (move to ${intent.target?.slice(0, 12)})`,
+    detail: `The app was moving ${INTEGRATION_BRANCH} to ${intent.target?.slice(0, 12)} to combine ${intent.sessionId}, and it stopped before it recorded that. Since ${since} it cannot read ${INTEGRATION_BRANCH} in the project's checkout, so it cannot tell whether the move landed, and it could not create the branch again at that commit. Nothing is lost: what it was about to record is kept, and it looks again at each run. Until then it combines nothing more, and nothing from ${INTEGRATION_BRANCH} goes to main. While this lasts, this notice comes back at most once a day.`,
+    recommendation: `Someone with access to the server checks that ${INTEGRATION_BRANCH} in the project's shared checkout exists and points to a commit. Once it can be read, the app finishes the record by itself if the branch is still at that commit and the session still at that try; otherwise it keeps the move and changes nothing about the session.`,
+    link: `/projects/${projectId}`
+  });
+}
+
+/** First-parent steps read to tell whether a commit is on a line. */
+const MAX_LINE_STEPS = 5000;
+/** Kept moves above this many: those whose merge main on GitHub holds are left out, only to keep the list short. */
+const MAX_KEPT_MOVES = 50;
+
+/**
+ * Says that a merge the app made is on rf/integration and was not recorded as its session's. Raised only together with
+ * the write that keeps the move, in one transaction, and never again for it, so a notice a person closed stays closed.
+ */
+function noteUnrecordedMerge(projectId: string, session: Session, intent: MergeIntent): void {
+  createAttentionItem({
+    projectId,
+    severity: "info",
+    title: `The app's merge of ${session.id} (${intent.mergeCommit?.slice(0, 12)}) was not recorded as the session's`,
+    detail: `The app combined ${session.id} into ${INTEGRATION_BRANCH} (${intent.mergeCommit?.slice(0, 12)}) and stopped before it recorded that. When it looked again, ${INTEGRATION_BRANCH} or the session had changed since, so it changed nothing about ${session.id}, which is ${session.integrationState?.status ?? "not queued"}. The door to main counts that merge as the app's own, as it counts a recorded one. If a person later keeps that work out or sends it back, or the session is stopped, the app takes the merge out of ${INTEGRATION_BRANCH} with an undo of its own, and nothing after it goes to main before that. A session that still waits to be combined is combined again as usual.`,
+    link: `/projects/${projectId}/sessions/${session.id}`
+  });
+}
+
+/**
+ * Settles the moves of rf/integration the app saved and did not record: the one a run left when it stopped (the app
+ * restarted, or the run threw), and the kept ones (`integrationKeptIntentsKey`). Runs at the start of each run, before
+ * anything else moves the branch, and before a session is queued again outside a run (`enqueueIntegration`).
+ *
+ * A saved move is finished only for the very try that made it (`attemptId`, the session still merging, or set as merged
+ * by that move and not yet counted) and only when rf/integration is exactly at its target; finishing clears no hold.
+ * Anything else changes nothing about the session: the move is kept (`integrationKeptIntentsKey`). It is a merge the app
+ * built, reviewed and checked, so the door to main counts it as the app's (`keptMoveCounts`, lib/must-ask/main-door.ts),
+ * with no end in time; a notice says so once, raised with the write that keeps it, when its merge is on rf/integration's
+ * first-parent line. A no to the session's work after that (a person's or the owner's keep-out or send-back,
+ * `markKeptNo`, or the session stopped, written here) is kept on the move; while its merge is on rf/integration with no
+ * undo of the app's after it, the app asks its undo (`applyRequestedReverts`, which runs next) to take it out, again
+ * whenever it is brought back after an undo, and the door refuses it until then. The list is read again and changed in one transaction.
+ * It is shortened only above `MAX_KEPT_MOVES`, by the moves whose merge main on GitHub holds. History is read with
+ * grafts and replacements off, and nothing is read from it while the checkout has merge overrides (`findMergeOverrides`).
+ *
+ * When rf/integration cannot be read and a run left a move, the app creates the branch at that move's target if no
+ * branch of that name exists (the commit it reviewed and checked) and says so; otherwise a notice says that combining is
+ * paused (`noteUnreadableAfterMove`), and false: the move is kept for the next run, and the run stops.
+ */
+function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "mode" | "interrupt">): boolean {
   const mode = resolveGitMode(deps.mode);
   const key = integrationIntentKey(projectId);
+  const keptKey = integrationKeptIntentsKey(projectId);
   const raw = readMetadataValue(key);
-  if (!raw || mode === "mock") return true;
-  const intent = parseIntent(raw);
-  const session = intent ? getSessionById(intent.sessionId) : undefined;
-  const drop = (why: string) => {
-    logger.warn("an interrupted move of the integration branch was not finished", { projectId, sessionId: intent?.sessionId, why });
-    writeMetadataValue(key, "");
-    return true;
+  const keptRaw = readMetadataValue(keptKey);
+  if ((!raw && !keptRaw) || mode === "mock") return true;
+  const ofThisProject = (intent: MergeIntent) => {
+    const session = getSessionById(intent.sessionId);
+    return session?.projectId === projectId ? session : undefined;
   };
-  if (!intent) return drop("the saved intent could not be read");
-  if (!session || session.projectId !== projectId) return drop("its session is not this project's");
-  const state = session.integrationState;
-  // Stopped after the session was set as merged by this very move, before it was counted: the rest is still done.
-  const setByThisMove = state?.status === "merged" && state.mergedCommit === (intent.broughtInBy ?? intent.mergeCommit) && !getProjectIntegrationState(projectId).mergedSessionIds.includes(session.id);
-  if (state?.status !== "merging" && !setByThisMove) return drop(`its session is ${state?.status ?? "not queued"} now, not waiting for this move to be recorded`);
+  let pending = raw ? parseIntent(raw) : undefined;
+  if (raw && !pending) logger.warn("an interrupted move of the integration branch was not finished", { projectId, why: "the saved intent could not be read" });
+  if (pending && !ofThisProject(pending)) {
+    logger.warn("an interrupted move of the integration branch was not finished", { projectId, sessionId: pending.sessionId, why: "its session is not this project's" });
+    pending = undefined;
+  }
+  if (raw && !pending) writeMetadataValue(key, "");
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
-  const read = runGit({ projectId, cwd, args: [...TRUE_HISTORY_CONFIG, "rev-parse", "--verify", "--quiet", `refs/heads/${INTEGRATION_BRANCH}^{commit}`], mode, timeoutMs: GIT_TIMEOUT_MS });
-  if (!read.ok) {
-    logger.warn("an interrupted move of the integration branch waits: the branch could not be read", { projectId, sessionId: session.id });
+  const git = (args: string[]) => runGit({ projectId, cwd, args: [...TRUE_HISTORY_CONFIG, "--no-replace-objects", ...args], mode, timeoutMs: GIT_TIMEOUT_MS, env: { GIT_GRAFT_FILE: "/dev/null" } });
+  const ref = `refs/heads/${INTEGRATION_BRANCH}`;
+  const readCommit = (rev: string) => {
+    const read = git(["rev-parse", "--verify", "--quiet", `${rev}^{commit}`]);
+    const id = read.ok ? read.value.stdout.trim() : "";
+    return isCommitId(id) ? id : undefined;
+  };
+  let tip = readCommit(ref);
+  let putBack = false;
+  if (!tip && pending) {
+    // Only where no branch of that name exists (an empty old value), and only at the commit the app reviewed and checked.
+    putBack = git(["update-ref", "--no-deref", ref, pending.target!, ""]).ok;
+    if (putBack) {
+      tip = readCommit(ref);
+      logger.warn("the integration branch was missing; the app created it again at the commit it had moved it to", { projectId, sessionId: pending.sessionId, target: pending.target });
+      createAttentionItem({
+        projectId,
+        severity: "info",
+        title: `The app created ${INTEGRATION_BRANCH} again`,
+        detail: `${INTEGRATION_BRANCH} was missing from the project's checkout. The app had moved it to ${pending.target!.slice(0, 12)} to combine ${pending.sessionId}, a commit it had reviewed and checked, and stopped before it recorded that. It created the branch again at that commit.`,
+        link: `/projects/${projectId}`
+      });
+    }
+  }
+  if (!tip) {
+    if (!pending) return true;
+    logger.warn("an interrupted move of the integration branch waits: the branch could not be read", { projectId, sessionId: pending.sessionId });
+    // Once for this move, and again at most once a day while it lasts; noted on the saved move with the notice, in one write.
+    const now = new Date().toISOString();
+    const since = pending.unreadableSince ?? now;
+    const due = !pending.unreadableToldAt || !(Date.now() - Date.parse(pending.unreadableToldAt) < DAY_MS);
+    const waiting = pending;
+    inTransaction(() => {
+      writeMetadataValue(key, JSON.stringify({ ...waiting, unreadableSince: since, ...(due ? { unreadableToldAt: now } : {}) }));
+      if (due) noteUnreadableAfterMove(projectId, waiting, since);
+    });
     return false;
   }
-  if (read.value.stdout.trim() !== intent.target) return drop("rf/integration is not at the commit the app was moving it to");
-  finishMerge(session, intent, mode, deps, true);
-  logger.info("finished recording a move of the integration branch the app made before it stopped", { projectId, sessionId: session.id, target: intent.target });
-  emitDispatchEvent(projectId, "integrated");
+  // Whether `commit` is on the first-parent line of `of`; undefined when that cannot be told, or the checkout has merge overrides.
+  let overrides: MergeOverrides | undefined;
+  const onLine = (commit: string, of: string | undefined): boolean | undefined => {
+    if (!of) return undefined;
+    overrides ??= findMergeOverrides({ projectId, cwd, mode });
+    if (!overrides.ok || overrides.found.length) return undefined;
+    if (commit === of) return true;
+    const listed = git(["rev-list", "--first-parent", `--max-count=${MAX_LINE_STEPS + 1}`, `${commit}..${of}`]);
+    const steps = listed.ok ? listed.value.stdout.split("\n").filter(Boolean) : undefined;
+    if (!steps || steps.length > MAX_LINE_STEPS) return undefined;
+    return steps.length > 0 && readCommit(`${steps.at(-1)}^1`) === commit;
+  };
+  const recordedAs = (intent: MergeIntent, session: Session) => {
+    const state = session.integrationState;
+    return state?.status === "merged" && state.mergedCommit === (intent.broughtInBy ?? intent.mergeCommit) && getProjectIntegrationState(projectId).mergedSessionIds.includes(session.id);
+  };
+  const kept = readKeptIntents(projectId);
+  let added: { move: MergeIntent; session: Session; onLine: boolean } | undefined;
+  if (pending) {
+    const session = ofThisProject(pending)!;
+    const state = session.integrationState;
+    const sameTry = Boolean(pending.attemptId) && state !== undefined && state.attemptId === pending.attemptId && (state.status === "merging" || (state.status === "merged" && state.mergedCommit === (pending.broughtInBy ?? pending.mergeCommit)));
+    if (sameTry && tip === pending.target && !recordedAs(pending, session)) {
+      const again = ` Recorded at the app's next run: it had stopped after moving ${INTEGRATION_BRANCH} to ${pending.target?.slice(0, 12)} and before recording this.${putBack ? " The branch was missing then, and the app created it again at that commit." : ""}`;
+      finishMerge(session, pending, mode, deps, again, true);
+      logger.info("finished recording a move of the integration branch the app made before it stopped", { projectId, sessionId: session.id, target: pending.target });
+      emitDispatchEvent(projectId, "integrated");
+    } else if (!recordedAs(pending, session)) {
+      const { unreadableSince: _since, unreadableToldAt: _told, ...move } = pending;
+      added = { move, session, onLine: Boolean(move.mergeCommit) && onLine(move.mergeCommit!, tip) === true };
+      logger.info("an interrupted move of the integration branch is kept; its session is left as it is", { projectId, sessionId: session.id, target: move.target, sameTry, atTarget: tip === move.target });
+    }
+  }
+  // What git says, read before the write below: whether each merge is on rf/integration's first-parent line, with an undo
+  // of the app's after it, and, only to keep the list short, whether main on GitHub holds it.
+  const undos = undosOf(projectId);
+  const githubMain = kept.length > MAX_KEPT_MOVES ? mainOnGitHub(projectId, mode) : undefined;
+  const facts = new Map<string, { here: boolean; undone: boolean; inMain: boolean; undos: number }>();
+  for (const merge of [...kept, ...(added ? [added.move] : [])].flatMap((move) => (move.mergeCommit ? [move.mergeCommit] : []))) {
+    if (facts.has(merge)) continue;
+    const here = onLine(merge, tip) === true;
+    // `onLine` above has looked for merge overrides: with any, nothing is read from history.
+    const trusted = overrides?.ok === true && overrides.found.length === 0;
+    const inMain = Boolean(githubMain) && trusted && git(["merge-base", "--is-ancestor", merge, githubMain!]).ok;
+    facts.set(merge, { here, undone: (undos.get(merge) ?? []).some((undo) => onLine(undo, tip) === true), inMain, undos: undos.get(merge)?.length ?? 0 });
+  }
+  // The list read again and changed in one transaction, so that a no or a move another process wrote meanwhile stays.
+  deps.interrupt?.("before-kept-write");
+  inWriteTransaction(() => {
+    const before = readMetadataValue(keptKey) ?? "";
+    const list = readKeptIntents(projectId).filter((move) => !(move.mergeCommit && facts.get(move.mergeCommit)?.inMain));
+    let note: (() => void) | undefined;
+    if (added && !list.some((entry) => entry.sessionId === added.move.sessionId && entry.target === added.move.target)) {
+      const { move, session } = added;
+      list.push({ ...move, savedAt: move.savedAt ?? new Date().toISOString() });
+      // Once, with the write that keeps the move.
+      if (added.onLine) note = () => noteUnrecordedMerge(projectId, session, move);
+    }
+    for (const move of list) {
+      move.no ??= keptNo(move) && { at: new Date().toISOString(), why: STOPPED };
+      const fact = move.mergeCommit ? facts.get(move.mergeCommit) : undefined;
+      // A no whose merge is on rf/integration and not undone after it there: the app's undo takes it out. Asked again only
+      // after an undo of it was made since (it was brought back), not while one waits or after one could not be made.
+      if (move.no && fact?.here && !fact.undone && (move.no.undosWhenAsked === undefined || fact.undos > move.no.undosWhenAsked)) {
+        move.no.undosWhenAsked = fact.undos;
+        askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`);
+        logger.info("the app asked its undo to take a kept merge out of the integration branch", { projectId, sessionId: move.sessionId, mergeCommit: move.mergeCommit, why: move.no.why });
+      }
+    }
+    const next = list.length ? JSON.stringify(list) : "";
+    if (next === before) return;
+    writeMetadataValue(keptKey, next);
+    note?.();
+  });
+  deps.interrupt?.("after-kept");
+  if (pending) writeMetadataValue(key, "");
   return true;
 }
 
@@ -1370,6 +1587,8 @@ function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[]):
 /** It is accepted again as finished work before it is combined (`mayReaccept`: by whom), and no automatic acceptance stands in for that. */
 const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
 
+export const ANSWER_NOT_SAVED = `${NOT_SAVED_START}: the app could not write it. Nothing was changed, and the same question is asked again.`;
+
 /** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
 export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}, item?: AttentionItem): Promise<string> {
   const session = getSessionById(sessionId);
@@ -1384,6 +1603,18 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
   }
   if (optionId === MERGED_BY_HAND) return recordMergedByHand(session, item, deps);
   // Either answer is remembered: a retry must not combine the work on a new owner answer alone.
+  // A no: a merge of this session the app kept after a stop is taken out again and does not count at the door. Written
+  // first, so that when it cannot be written nothing of the answer is, and the person is told and asked again.
+  try {
+    markKeptNo(session.projectId, session.id, KEPT_OUT);
+  } catch (error) {
+    logger.error("a person's answer about held work could not be saved", { projectId: session.projectId, sessionId: session.id, decisionId: item?.id, error: serializeError(error) });
+    // Without the question (the owner's answer at the door to main), the caller tells of it (answerMainDoor). When the
+    // question cannot be asked again either, that error goes to the caller (answerDecision: continuing failed).
+    if (!item) throw error;
+    reopenQuestion(item, `integration_review:${session.id}:${tree}`);
+    return ANSWER_NOT_SAVED;
+  }
   if (optionId !== "send_back") {
     patchSession(session.id, { reviewRecord: undefined });
     setState(session, { status: "escalated", message: `Kept out of ${INTEGRATION_BRANCH} by a person's decision.`, heldTree: undefined, ...MUST_BE_REACCEPTED });

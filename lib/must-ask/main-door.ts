@@ -17,10 +17,11 @@ import { resolve } from "node:path";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { NOT_SAVED_START } from "@/lib/session-status";
 import { findMergeOverrides, readRemoteBranchTip, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
-import { INTEGRATION_BRANCH } from "@/lib/integration-state";
+import { getProjectIntegrationState, INTEGRATION_BRANCH, isSavedMove } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
   autopilotActorUserId,
@@ -28,7 +29,10 @@ import {
   getAttentionItem,
   getGithubAuthorization,
   getParentRepositoryByProjectId,
+  getSessionById,
   getSystemSettings,
+  inWriteTransaction,
+  integrationKeptIntentsKey,
   listAllProjects,
   listAttentionItems,
   listAppLogEntries,
@@ -138,6 +142,12 @@ function mainOf(projectId: string, git: Git, mode?: GitRuntimeMode): { main: str
   return main === read.value ? { main } : { reason: `GitHub's main (${read.value.slice(0, 12)}) could not be found in the app's checkout.` };
 }
 
+/** GitHub's main, as a commit the shared checkout has (`mainOf`); undefined when either cannot be read. */
+export function mainOnGitHub(projectId: string, mode?: GitRuntimeMode): string | undefined {
+  const read = mainOf(projectId, gitFor(projectId, mode), mode);
+  return "main" in read ? read.main : undefined;
+}
+
 /** Says, once while it lasts, that GitHub's main could not be read; the caller tries again at its next run. */
 function noteUnreadMain(projectId: string, what: string, reason: string): void {
   const title = "The app could not read main on GitHub";
@@ -200,10 +210,132 @@ function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?:
 /** What a yes to a change from `main` to `tip` that could not be read is for: exactly that range. */
 export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
 
-/** Merge commits the app made into rf/integration, and the reverts it made there. */
-function madeByApp(projectId: string): Set<string> {
-  const made = new Set(listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.status === "merged" && session.integrationState.mergedCommit ? [session.integrationState.mergedCommit] : [])));
+/**
+ * A move of rf/integration the app saved and kept unrecorded after a stop (`integrationKeptIntentsKey`, written by
+ * `resumeInterruptedMerge`, lib/integration.ts): a merge the app built, reviewed and checked and was about to put in
+ * place, which the door counts as the app's as it counts a recorded merge.
+ */
+export interface KeptMove {
+  sessionId: string;
+  /** The merge the app made; absent when nothing was combined. */
+  mergeCommit?: string;
+  /** Where the move was to go: the app's records commit, or its merge. */
+  target?: string;
+  /**
+   * A person's or the owner's explicit no to the session's work after the move was kept (kept out, sent back, or the
+   * session stopped), written once and kept, also after a later yes. `undosWhenAsked`: how many undos of the merge the
+   * app had made when it last asked its undo to take it out (`resumeInterruptedMerge`); it asks again only after another
+   * one was made, so an undo that could not be made is not tried again and again.
+   */
+  no?: { at: string; why: string; undosWhenAsked?: number };
+}
+
+/** Why a kept move has a no (`markKeptNo`). */
+export const KEPT_OUT = "a person kept its session out or sent it back";
+export const STOPPED = "its session was stopped";
+
+/** The undo commits the app made of each merge it took out of rf/integration (`applyRequestedReverts`), from its audit. */
+export function undosOf(projectId: string): Map<string, string[]> {
+  const undos = new Map<string, string[]>();
+  for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) {
+    if (entry.ruleId !== REVERTED_RULE || entry.kind !== "automatic" || typeof entry.refs?.undone !== "string" || typeof entry.refs.commit !== "string") continue;
+    for (const merge of entry.refs.undone.split(",")) undos.set(merge, [...(undos.get(merge) ?? []), entry.refs.commit]);
+  }
+  return undos;
+}
+
+/** The no a kept move carries: the one written on it, or its session stopped and not yet written (`resumeInterruptedMerge` writes it). */
+export function keptNo(move: KeptMove): KeptMove["no"] {
+  if (move.no) return move.no;
+  const session = getSessionById(move.sessionId);
+  return session?.status === "failed" && session.endReason === "stopped" ? { at: "", why: STOPPED } : undefined;
+}
+
+/**
+ * Whether the door counts a kept move as the app's on `steps` (the first-parent line it judges, oldest first). Two
+ * questions. Who made it: the app, so it counts, with no end in time. Whether somebody said no to it since (`keptNo`):
+ * then it counts only where an undo the app made of its merge stands after it on `steps`, and the door refuses it
+ * otherwise. A hold of its session that only waits for an answer (`awaiting_review` with a held merge) makes the door
+ * wait while it lasts, and writes nothing.
+ */
+export function keptMoveCounts(projectId: string, move: KeptMove, steps: readonly string[], undos = undosOf(projectId)): boolean {
+  if (typeof move.mergeCommit !== "string" || !OBJECT_ID.test(move.mergeCommit)) return false;
+  if (keptNo(move)) {
+    const at = steps.indexOf(move.mergeCommit);
+    return at >= 0 && (undos.get(move.mergeCommit) ?? []).some((undo) => steps.indexOf(undo) > at);
+  }
+  const state = getSessionById(move.sessionId)?.integrationState;
+  return !(state?.status === "awaiting_review" && state.heldTree);
+}
+
+/** The kept moves as stored; a list that cannot be read gives none, and an entry that cannot be read (`isSavedMove`) is left out. */
+function readKeptMoves(projectId: string): KeptMove[] {
+  try {
+    const list: unknown = JSON.parse(readMetadataValue(integrationKeptIntentsKey(projectId)) || "[]");
+    return Array.isArray(list) ? list.filter((entry): entry is KeptMove => isSavedMove(entry)) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Writes a no on the kept moves of one session that have none, when a person or the owner keeps its work out or sends
+ * it back. In one immediate transaction that reads the list again first, so another process writing it waits or this
+ * one waits, and nothing is lost; a write that still fails throws, so the answer is not taken as saved. Changes nothing
+ * when the list cannot be read.
+ */
+export function markKeptNo(projectId: string, sessionId: string, why: string): void {
+  const key = integrationKeptIntentsKey(projectId);
+  inWriteTransaction(() => {
+    let list: unknown;
+    try {
+      list = JSON.parse(readMetadataValue(key) || "[]");
+    } catch {
+      return;
+    }
+    if (!Array.isArray(list)) return;
+    const at = new Date().toISOString();
+    const marked = (list as Array<KeptMove | null>).filter((entry) => typeof entry === "object" && entry !== null && entry.sessionId === sessionId && !entry.no);
+    for (const entry of marked) entry!.no = { at, why };
+    if (marked.length) writeMetadataValue(key, JSON.stringify(list));
+  });
+}
+
+/**
+ * Asks the app's undo (`applyRequestedReverts`, with all its checks) to take one merge out of rf/integration, unless such
+ * a request is waiting already. `id` names the request where an undo of an owner's no names the decision.
+ */
+export function askUndo(projectId: string, id: string, merge: string, what: string): void {
+  const requests = readReverts(projectId);
+  if (requests.some((request) => request.decisionId === id)) return;
+  writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { decisionId: id, files: [], culprits: [merge], fingerprints: [], what: [what], tries: 0 }]));
+}
+
+/**
+ * The moves of rf/integration the app kept unrecorded after a stop that count on `steps` (`keptMoveCounts`), each with
+ * the merge it made (`mergeCommit`; never a commit it found had brought work in) and where the move was to go (`target`,
+ * its records commit).
+ */
+function keptMoves(projectId: string, steps: readonly string[]): Array<{ mergeCommit: string; target?: string }> {
+  const undos = undosOf(projectId);
+  return readKeptMoves(projectId).flatMap((move) => (keptMoveCounts(projectId, move, steps, undos) ? [{ mergeCommit: move.mergeCommit!, ...(typeof move.target === "string" ? { target: move.target } : {}) }] : []));
+}
+
+/**
+ * Merge commits the app made into rf/integration, and the reverts it made there: each merged session's merge where the
+ * app made it itself (`mergeMadeByApp`; never a commit it found had brought held work in, `broughtInBy`, nor one of a
+ * record that does not say), and the ones it made for a session before it was queued or combined again
+ * (`earlierMerges`), whatever its state now, and the merges of moves it kept (`keptMoves`).
+ */
+function madeByApp(projectId: string, steps: readonly string[]): Set<string> {
+  const made = new Set(
+    listSessionsForProject(projectId).flatMap((session) => {
+      const state = session.integrationState;
+      return [...(state?.earlierMerges ?? []), ...(state?.status === "merged" && state.mergeMadeByApp === true && state.mergedCommit ? [state.mergedCommit] : [])];
+    })
+  );
   for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) if (entry.ruleId === REVERTED_RULE && entry.refs?.commit) made.add(entry.refs.commit);
+  for (const { mergeCommit } of keptMoves(projectId, steps)) made.add(mergeCommit);
   return made;
 }
 
@@ -216,7 +348,8 @@ const ORDINARY_FILE = "100644";
  * The commits on `steps` (the first-parent line from `main`, oldest first) that the app wrote for its own records
  * (decision 0060, lib/records/write.ts): saved as one it built itself on one of its entries that landed or may have
  * (`recordCommit`, the commit that holds the entry, or `appCommit`, stored when the app built it, which is the records
- * commit where the project keeps no log file; never `head`, which can be a tip the project's agents moved), with one
+ * commit where the project keeps no log file; never `head`, which can be a tip the project's agents moved), or as the
+ * target of a move it kept (`keptMoves`), with one
  * parent, and changing nothing but what the app writes there, as ordinary files (the records folder, the generated
  * indexes, and the plan's status part, the rest of the plan unchanged). The parent is a merge or revert the app made, a
  * records commit found so on this same line before it, or exactly `main`: held work that was in rf/integration already
@@ -225,6 +358,8 @@ const ORDINARY_FILE = "100644";
  */
 function recordCommits(projectId: string, git: Git, main: string, steps: readonly string[], made: ReadonlySet<string>): Set<string> {
   const saved = new Set(listAppLogEntries(projectId).flatMap((entry) => (LANDED.has(entry.status) ? [entry.recordCommit, entry.appCommit].filter((commit): commit is string => typeof commit === "string") : [])));
+  // The records commit of a move the app kept after a stop, whose entry the session's next try may have replaced.
+  for (const { target } of keptMoves(projectId, steps)) if (target) saved.add(target);
   const found = new Set<string>();
   for (const step of steps) {
     if (made.has(step) || !saved.has(step)) continue;
@@ -288,7 +423,7 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     if (!tip || (tip !== commit && git.text(["merge-base", "--is-ancestor", commit, tip]) === undefined)) return no(`The commit is not on ${INTEGRATION_BRANCH}.`, main);
     const steps = firstParentSteps(git, main, commit);
     if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
-    const made = madeByApp(projectId);
+    const made = madeByApp(projectId, steps);
     const records = recordCommits(projectId, git, main, steps, made);
     const strange = steps.filter((step) => !made.has(step) && !records.has(step));
     const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge, revert or records commit the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
@@ -365,7 +500,10 @@ export function revertSet(steps: readonly string[], files: ReadonlyMap<string, r
 
 /** The sessions whose merge is one of these commits. */
 function sessionsOf(projectId: string, commits: readonly string[]): string[] {
-  return listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.mergedCommit && commits.includes(session.integrationState.mergedCommit) ? [session.id] : []));
+  const recorded = listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.mergedCommit && commits.includes(session.integrationState.mergedCommit) ? [session.id] : []));
+  // Also the sessions of merges the app kept after a stop (`readKeptMoves`).
+  const kept = readKeptMoves(projectId).flatMap((move) => (move.mergeCommit && commits.includes(move.mergeCommit) ? [move.sessionId] : []));
+  return [...new Set([...recorded, ...kept])];
 }
 
 const dayKey = mainDoorDayKey;
@@ -606,9 +744,18 @@ export async function answerMainDoor(
   // Merges that waited for this answer: kept out when undone, and otherwise free to be combined, where the integration
   // worker still finds the person's yes itself before it combines anything.
   const notes: string[] = [];
-  for (const [index, { held }] of groups.entries()) if (held) notes.push(await decideHeld(held.sessionId, held.tree, chosen.includes(index) ? "keep_out" : "allow"));
-  const said = notes.filter(Boolean).map((note) => ` ${note}`).join("");
-  if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said}`;
+  const said = () => notes.filter(Boolean).map((note) => ` ${note}`).join("");
+  for (const [index, { held }] of groups.entries()) {
+    if (!held) continue;
+    try {
+      notes.push(await decideHeld(held.sessionId, held.tree, chosen.includes(index) ? "keep_out" : "allow"));
+    } catch (error) {
+      // Nothing more of the answer is carried out: what still waits is in the next day's question again.
+      logger.error("an answer about work that waits before main could not be carried out", { projectId: item.projectId, decisionId: item.id, sessionId: held.sessionId, error: serializeError(error) });
+      return `${NOT_SAVED_START} for the work of ${held.sessionId}: the app could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.${said()}`;
+    }
+  }
+  if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said()}`;
   const requests = readReverts(item.projectId);
   for (const index of chosen) {
     const { files, culprits, fingerprints } = groups[index];
@@ -620,10 +767,10 @@ export async function answerMainDoor(
   }
   writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
   schedule(item.projectId);
-  if (chosen.every((index) => groups[index].held)) return `${one ? `Kept ${Number(one[1]) + 1} out; the rest may go ahead.` : "Kept out."}${said}`;
+  if (chosen.every((index) => groups[index].held)) return `${one ? `Kept ${Number(one[1]) + 1} out; the rest may go ahead.` : "Kept out."}${said()}`;
   return one
-    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said}`
-    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said}`;
+    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said()}`
+    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said()}`;
 }
 
 /**
