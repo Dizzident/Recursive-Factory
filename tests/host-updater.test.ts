@@ -281,7 +281,8 @@ describe("before an update", () => {
     ["is an older app without the door", "old"],
     ["answers about another commit", "other"],
     ["says allowed but ends with an error", "allowed-but-failed"],
-    ["ends with 0 but does not say allowed", "silent"]
+    ["ends with 0 but does not say allowed", "silent"],
+    ["says allowed but prints more than 8 KB", "big"]
   ] as const)("installs nothing when the door %s, and says it could not ask", (_name, door) => {
     install();
     newer();
@@ -291,6 +292,29 @@ describe("before an update", () => {
     expect(state.backups).toEqual([]);
     expect(state.ups ?? []).toEqual([]);
     expect(existsSync(quiesceFile())).toBe(false);
+    expect(deployedRecord().split(" ")[0]).toBe(deployedSha);
+  });
+
+  it("installs nothing when the door does not answer in time (DOOR_TIMEOUT_SECONDS, 120 by default)", () => {
+    writeConfig({ DOOR_TIMEOUT_SECONDS: "2" });
+    install();
+    newer();
+    setDocker((state) => (state.door = "hang"));
+    const started = Date.now();
+    expect(pass()).toBe("door_unavailable");
+    expect(Date.now() - started).toBeLessThan(30_000);
+    expect(docker().ups ?? []).toEqual([]);
+    expect(deployedRecord().split(" ")[0]).toBe(deployedSha);
+    expect(logText()).toMatch(/the door to main could not answer about [0-9a-f]{40} \(exit=124\)/);
+  });
+
+  it("refuses a door time limit of 0 or above 600 seconds", () => {
+    for (const value of ["0", "601"]) {
+      writeConfig({ DOOR_TIMEOUT_SECONDS: value });
+      const result = run();
+      expect(result.status).not.toBe(0);
+      expect(result.err + result.out).toContain("DOOR_TIMEOUT_SECONDS must be from 1 to 600");
+    }
   });
 
   it("does not guess at a deploy by hand: a running image that is not the recorded one stops it", () => {
@@ -531,7 +555,7 @@ describe("an update", () => {
     const previous = readFileSync(join(stateDir, "previous"), "utf8").trim().split(" ");
     expect(docker().tags[`recursive-factory:id-${previous[1]!.slice(7, 19)}`]).toBe(previous[1]);
     expect(docker().pruneKeep.at(-1)).toBe(docker().backups.at(-1)!.name);
-  });
+  }, 60_000);
 
   it("changes nothing when the backup cannot be made or does not check out, and holds off for an hour", () => {
     install();

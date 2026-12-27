@@ -104,6 +104,7 @@ COOLDOWN_MINUTES=180
 WATCH_MINUTES=10
 BUILD_TIMEOUT_MINUTES=45
 SCHEDULER_WAIT_SECONDS=420
+DOOR_TIMEOUT_SECONDS=120
 MAX_FAILURES=3
 [[ -f "$config" ]] && private_to_us "$config" || die "the config file must exist, belong to this user and not be writable by others: $config"
 while IFS= read -r line || [[ -n "$line" ]]; do
@@ -122,7 +123,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     API_URL) [[ "$value" =~ ^https://[A-Za-z0-9.-]+$ ]] || die "API_URL must be an https address" ;;
     IMAGE_REPO) [[ "$value" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || die "IMAGE_REPO is not an image name" ;;
     CI_WORKFLOW) [[ "$value" =~ ^\.github/workflows/[A-Za-z0-9._-]+\.ya?ml$ ]] || die "CI_WORKFLOW must be a workflow file" ;;
-    MIN_FREE_GB | QUIESCE_AFTER_MINUTES | QUIESCE_LIMIT_MINUTES | COOLDOWN_MINUTES | WATCH_MINUTES | BUILD_TIMEOUT_MINUTES | SCHEDULER_WAIT_SECONDS | MAX_FAILURES)
+    MIN_FREE_GB | QUIESCE_AFTER_MINUTES | QUIESCE_LIMIT_MINUTES | COOLDOWN_MINUTES | WATCH_MINUTES | BUILD_TIMEOUT_MINUTES | SCHEDULER_WAIT_SECONDS | DOOR_TIMEOUT_SECONDS | MAX_FAILURES)
       [[ "$value" =~ ^[0-9]{1,6}$ ]] || die "$key must be a number"
       ;;
     *) die "the config file has an unknown key: $key" ;;
@@ -136,6 +137,7 @@ done <"$config"
 # is made longer at each step of an update, up to three hours from its start.
 ((QUIESCE_LIMIT_MINUTES <= 180 && BUILD_TIMEOUT_MINUTES + WATCH_MINUTES + SCHEDULER_WAIT_SECONDS / 60 + 60 <= 180)) ||
   die "QUIESCE_LIMIT_MINUTES, or BUILD_TIMEOUT_MINUTES, WATCH_MINUTES and SCHEDULER_WAIT_SECONDS, are more than the app accepts"
+((DOOR_TIMEOUT_SECONDS >= 1 && DOOR_TIMEOUT_SECONDS <= 600)) || die "DOOR_TIMEOUT_SECONDS must be from 1 to 600"
 
 # --- State folder, log and locks ---
 mkdir -p -m 700 -- "$STATE_DIR"
@@ -415,8 +417,11 @@ print(d["deploy"], v, ",".join(b) or "-", s or "-")
 # that commit; "waits" when it ends with 2 and says so; anything else, an older app without the script included,
 # "unavailable". Only "allowed" lets an update start. It prints only the verdict: its log lines go to stderr.
 door_verdict() { # <candidate>
-  local out code=0 first
-  out="$(compose_ 120 exec -T app node dist/host-update-door.js "$FACTORY_PROJECT_ID" "$REC_COMMIT" "$1" | head -c 8192)" || code=$?
+  local out code=0 first LC_ALL=C
+  # At most DOOR_TIMEOUT_SECONDS, and at most 8 KB: one byte more is read only to see that the answer was longer, which
+  # counts as no answer (the script prints far less, lib/host-updater/door-answer.ts).
+  out="$(compose_ "$DOOR_TIMEOUT_SECONDS" exec -T app node dist/host-update-door.js "$FACTORY_PROJECT_ID" "$REC_COMMIT" "$1" | head -c 8193)" || code=$?
+  if ((code == 0 && ${#out} > 8192)); then code=125; fi
   first="${out%%$'\n'*}"
   if ((code == 0)) && [[ "$first" == "DOOR-ALLOWED $1" ]]; then
     printf 'allowed'

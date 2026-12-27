@@ -668,9 +668,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] it-703 (asking the plan to drop or narrow covered parts): not built; not accepted
 ## it-892: reuse of the finished-work review at a merge (s-1510, 2026-12-25)
 
-- [x] it-892 (shadow mode): a merge review logs whether the finished-work review could have been reused; nothing is skipped (`lib/integration-review.ts:137-139`, `tests/integration-review-shadow.test.ts`, `docs/decisions/0048-finished-review-reuse-shadow-mode.md`)
-- [ ] it-892 (reusing the review on a moved base): not built; not accepted (`lib/integration-review.ts:137-139`)
-- [ ] it-892 (an earlier acceptance covering protected files): not built; not accepted (`lib/integration-review.ts:134`, `:158`)
+- [x] it-892 (shadow mode): a merge review logs whether the finished-work review could have been reused; nothing is skipped (`lib/integration-review.ts:237-239`, `tests/integration-review-shadow.test.ts`, `docs/decisions/0048-finished-review-reuse-shadow-mode.md`)
+- [ ] it-892 (reusing the review on a moved base): not built; not accepted (`lib/integration-review.ts:237-239`)
+- [ ] it-892 (an earlier acceptance covering protected files): not built; not accepted (`lib/integration-review.ts:235`, `:261`)
 ## it-947: Security's verdict can clear a change-log word line (s-1561, 2026-12-25)
 
 - [x] it-947: at finished work and merge review, a change-log line saying weaken or loosen is cleared when Security approves and says it loosens nothing, names an unbuilt loosening or cites a person's accepted decision the app lists; plans still ask (`tests/change-log-clearance.test.ts`, `tests/integration-review.test.ts`; decision 0056)
@@ -855,6 +855,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] Join: merged the join base 061501e2; the first install deploys the commit `main` is at on GitHub, as the guards' deploy commit check requires (`docs/HOST_UPDATER.md`)
 - [x] Join with the guards (4e70ecfc, which holds batch 1, the records work B7 and the guards): the updater's Known gap is `docs/security/known-gaps/120.md` (the alerts keep 100, the guards 101 to 119); its change-log line sits below B7's two lines in the frozen `docs/security/change-log.md`
 - [x] The door to main in both moves: the app's move of main bounds what it looks at with `newestForMain` and asks `mayGoToMain` again about exactly the commit it chose; the host updater asks the running app's door (`dist/host-update-door.js`) about the change from the recorded version to the candidate and installs nothing unless the answer ends with 0 and names that commit; an error, a stopped app or an older app waits and says so (`door_waiting`, `door_unavailable`, notice `main-move/door-unavailable`). Every text of this part that a person sees now says in plain words what happened, what it means and what to do, without commit ids, commands or file names (the operator's table in `docs/HOST_UPDATER.md` keeps its commands). Citations moved by the join retaken, and gap 82's `owner-run.ts` numbers.
+- [x] The real door end to end: the bundled `dist/host-update-door.js` against a test database and checkout, read by the updater (allowed, a must-ask matter, a step the app did not make; `tests/host-updater-door-real.test.ts`), which found that the app's log line came first on stdout (now on stderr); what it prints moved to `lib/host-updater/door-answer.ts` (an answer about another commit is no answer, at most ten reasons; in `GATE_CODE_FILES`); the updater treats more than 8 KB or no answer within `DOOR_TIMEOUT_SECONDS` (120) as no answer.
 - [ ] Person: decide when to delete the saved copies of failed versions (`failed-*.sqlite`); the updater keeps them and the page shows their size
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)

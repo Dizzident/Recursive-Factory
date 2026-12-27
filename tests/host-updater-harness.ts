@@ -63,7 +63,9 @@ export interface DockerState {
   /** The one image whose hold-for-rollback run fails. */
   failHoldImage?: string;
   /** What the door to main says (scripts/host-update-door.mjs): allowed by default; "old" is an app without the script. */
-  door?: "allow" | "wait" | "fail" | "old" | "other" | "allowed-but-failed" | "silent";
+  door?: "allow" | "wait" | "fail" | "old" | "other" | "allowed-but-failed" | "silent" | "big" | "hang";
+  /** The real door instead: the bundled script, run with these settings (a test database and a test repository). */
+  doorReal?: { script: string; env: Record<string, string> };
   /** Every question to the door: project, recorded commit, candidate. */
   doorAsked?: string[][];
   /** The one image whose hold-for-rollback is older than --hold-all. */
@@ -297,12 +299,23 @@ if (a[0] === "compose") {
     if (rest.includes("scripts/host-updater-state.mjs")) {
       if (st.fail.state) fail();
       const scheduler = st.images[c.image] && st.images[c.image].breaks === "scheduler" ? null : iso(now()).replace(".123456789Z", ".000Z");
-      out(JSON.stringify({ projectId: "p-recursive-factory", deploy: st.deploy, dataSchemaVersion: st.dbVersion, busy: st.busy, schedulerRanAt: scheduler }));
+      out(JSON.stringify({ projectId: rest[rest.indexOf("--project") + 1], deploy: st.deploy, dataSchemaVersion: st.dbVersion, busy: st.busy, schedulerRanAt: scheduler }));
     }
     if (rest.includes("dist/host-update-door.js")) {
       const args = rest.slice(rest.indexOf("dist/host-update-door.js") + 1);
       st.doorAsked = [...(st.doorAsked || []), args];
+      if (st.doorReal) {
+        // What the real script prints and how it ends is what the updater reads.
+        const real = require("child_process").spawnSync(process.execPath, [st.doorReal.script, ...args], { encoding: "utf8", env: st.doorReal.env, timeout: 90000 });
+        save();
+        fs.appendFileSync(${JSON.stringify(at("door-real.log"))}, JSON.stringify({ status: real.status, stdout: real.stdout, stderr: real.stderr }) + "\\n");
+        process.stdout.write(real.stdout || "");
+        process.exit(real.status === null ? 1 : real.status);
+      }
       const door = st.door || "allow";
+      if (door === "big") { save(); process.stdout.write("DOOR-ALLOWED " + args[2] + "\\n" + "- x\\n".repeat(3000)); process.exit(0); }
+      // Longer than the updater waits for the door (DOOR_TIMEOUT_SECONDS): really waits, the fake sleep only moves the clock.
+      if (door === "hang") { save(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60000); out("DOOR-ALLOWED " + args[2]); }
       if (door === "fail") fail();
       if (door === "old") { save(); process.stderr.write("Cannot find module dist/host-update-door.js\\n"); process.exit(1); }
       if (door === "other") out("DOOR-ALLOWED " + "e".repeat(40));
@@ -420,7 +433,7 @@ fail();
 }
 
 /** A fresh server: origin with one commit, the checkout at it, the old app and agent host running, the fakes. */
-export function setupUpdater(): void {
+export function setupUpdater(extra: Record<string, string> = {}): void {
   dir = makePassableTempDir("rf-updater-");
   origin = at("origin");
   checkout = at("checkout");
@@ -436,7 +449,8 @@ export function setupUpdater(): void {
     "lib/mock-db.ts": schema(35),
     // Fails as many times as fail-network says.
     "scripts/check-agent-host-network.sh": `#!/bin/bash\nf=${at("fail-network")}\nif [ -s "$f" ] && [ "$(cat "$f")" -gt 0 ]; then echo $(($(cat "$f") - 1)) > "$f"; exit 1; fi\necho network ok\n`,
-    "lib/feature.ts": "export const x = 1;\n"
+    "lib/feature.ts": "export const x = 1;\n",
+    ...extra
   });
   const cloned = spawnSync("git", ["clone", "-q", origin, checkout], { encoding: "utf8", env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } as unknown as NodeJS.ProcessEnv });
   expect(cloned.status, cloned.stderr).toBe(0);

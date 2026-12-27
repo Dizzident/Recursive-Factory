@@ -14,22 +14,19 @@
 // reasons, one per line. Exit 1, or any other output, means the door could not answer: the updater installs nothing.
 // An older app that does not have this file cannot print the line, so it can never count as allowed.
 // Bundled by scripts/build-agent-host.mjs. Agents never run it.
+// The answer alone goes to stdout, and its first line is the one the updater reads: the app's log lines, which its
+// logger writes to the console, go to stderr instead (set before any app module loads; the updater drops stderr).
+const answer = process.stdout.write.bind(process.stdout);
+process.stdout.write = process.stderr.write.bind(process.stderr);
 const { mayGoToMain } = await import("@/lib/must-ask/main-door");
-
-const ID = /^[0-9a-f]{40}$/;
-const print = (line) => process.stdout.write(`${line}\n`);
+const { doorAnswer } = await import("@/lib/host-updater/door-answer");
 
 async function main() {
-  const [projectId, deployed, candidate] = process.argv.slice(2);
-  if (!/^p-[a-z0-9_-]+$/.test(projectId ?? "") || !ID.test(deployed ?? "") || !ID.test(candidate ?? "")) {
-    process.stderr.write("usage: host-update-door.js <projectId> <deployed commit> <candidate commit>\n");
-    return 1;
-  }
-  const verdict = await mayGoToMain({ projectId, commit: candidate, main: deployed });
-  if (verdict.commit !== candidate) return 1;
-  print(`${verdict.allowed ? "DOOR-ALLOWED" : "DOOR-WAITS"} ${candidate}`);
-  for (const reason of verdict.reasons) print(`- ${reason.replace(/\s+/g, " ").slice(0, 300)}`);
-  return verdict.allowed ? 0 : 2;
+  // What it prints, and the check that the answer is about the commit asked about: lib/host-updater/door-answer.ts.
+  const { code, lines } = await doorAnswer(process.argv.slice(2), mayGoToMain);
+  if (code === 1 && !lines.length) process.stderr.write("usage: host-update-door.js <projectId> <deployed commit> <candidate commit>, or the door answered about another commit\n");
+  for (const line of lines) answer(`${line}\n`);
+  return code;
 }
 
 try {
