@@ -81,7 +81,11 @@ const logger = getLogger("must-ask.main-door");
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_TIMEOUT_MS = 60_000;
-/** First-parent steps looked at between `main` and a commit; more cannot be judged, which means no. */
+/**
+ * First-parent steps judged at once between `main` and a commit: a commit further from main is refused with that reason,
+ * and main goes there in parts, the oldest MAX_STEPS steps first (`newestForMain`, and the day's question asks about the
+ * next MAX_STEPS only).
+ */
 export const MAX_STEPS = 200;
 /** A task to take out a change a person said no to after it went live comes before ordinary work (as CI fixes do). */
 const LIVE_UNDO_PRIORITY = 95;
@@ -213,10 +217,19 @@ function noteUnreadMain(projectId: string, what: string, reason: string): void {
 
 /** The first-parent line from `commit` back to `main`, oldest first; undefined when `main` is not on it within MAX_STEPS. */
 function firstParentSteps(git: Git, main: string, commit: string): string[] | undefined {
-  const listed = git.text(["rev-list", "--first-parent", `--max-count=${MAX_STEPS + 1}`, `${main}..${commit}`]);
+  const steps = wholeLine(git, main, commit);
+  return steps && steps.length <= MAX_STEPS ? steps : undefined;
+}
+
+/**
+ * The whole first-parent line from `commit` back to `main`, oldest first, however long; undefined when `main` is not on
+ * it or it cannot be read. Main catches up along it in parts of MAX_STEPS (`newestForMain`).
+ */
+function wholeLine(git: Git, main: string, commit: string): string[] | undefined {
+  const listed = git.text(["rev-list", "--first-parent", `${main}..${commit}`]);
   if (listed === undefined) return undefined;
   const steps = listed.split("\n").filter(Boolean);
-  if (steps.length > MAX_STEPS || !steps.every((step) => OBJECT_ID.test(step))) return undefined;
+  if (!steps.every((step) => OBJECT_ID.test(step))) return undefined;
   const oldest = steps.at(-1);
   return !oldest || objectId(git, `${oldest}^1`) === main ? steps.reverse() : undefined;
 }
@@ -746,8 +759,10 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     // that main has already: holding main back cannot take it out, and an agent has the task to (`undoRefusedOnLine`).
     const holding = waiting.filter((work) => !(work.refused && work.commit && containsSurely(git, main, work.commit)) && holdsWork(projectId, git, commit, work));
     if (holding.length) return no(holding.some((work) => !work.no) ? HOLDS_WAITING : HOLDS_REFUSED, main);
-    const steps = firstParentSteps(git, main, commit);
-    if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
+    const line = wholeLine(git, main, commit);
+    if (!line) return no("Main is not on the first-parent line of the commit, so moving it would not be a plain fast-forward of combined work.", main);
+    if (line.length > MAX_STEPS) return no(`The commit is ${line.length} steps after main, more than the ${MAX_STEPS} the app judges at once: main goes there in parts, the oldest ${MAX_STEPS} steps first.`, main);
+    const steps = line;
     const made = madeByApp(projectId, git, steps);
     const records = recordCommits(projectId, git, main, steps, made);
     const strange = steps.filter((step) => !made.has(step) && !records.has(step));
@@ -809,7 +824,8 @@ export async function mayGoToMainNow(projectId: string, commit?: string, deps: {
 export async function newestForMain(projectId: string, main: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
   const git = deps.git ?? gitFor(projectId, deps.mode);
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-  const steps = main && tip ? firstParentSteps(git, main, tip) : undefined;
+  // Past MAX_STEPS, only the oldest MAX_STEPS steps since main are judged: main catches up in parts.
+  const steps = main && tip ? wholeLine(git, main, tip)?.slice(0, MAX_STEPS) : undefined;
   for (const step of [...(steps ?? [])].reverse()) {
     const verdict = await mayGoToMain({ projectId, commit: step, main }, { ...deps, git });
     if (verdict.allowed) return verdict;
@@ -964,10 +980,13 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   if ("reason" in read) return noteUnreadMain(projectId, "Today's question about work that waits before main", read.reason);
   const { main } = read;
   // No rf/integration yet: only held merges wait.
-  const tip = combined ?? main;
+  const whole = combined ?? main;
   writeMetadataValue(dayKey(projectId), day);
   // Only what the door does not let go to main yet is asked about (decision 0066): from the newest commit that may go there.
-  const from = tip === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
+  const from = whole === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
+  // Up to MAX_STEPS steps from there; later ones are asked about once main caught up (`newestForMain`).
+  const ahead = whole === from ? [] : wholeLine(git, from, whole);
+  const tip = ahead && ahead.length > MAX_STEPS ? ahead[MAX_STEPS - 1]! : whole;
   const steps = tip === from ? [] : firstParentSteps(git, from, tip);
   const files = steps && filesOfSteps(git, steps);
   const open = tip === from ? [] : await openEffects(projectId, git, from, tip);
@@ -2641,7 +2660,8 @@ function noteUndoWaits(projectId: string, reason: string): void {
 function revertOne(projectId: string, git: Git, request: RevertRequest, main: string, guarded: (path: string) => boolean): { ok: true; commit?: string } | (RevertFailure & { toAgent?: true }) {
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   if (!tip) return { ok: false, reason: "The integration branch could not be read." };
-  const line = tip === main ? [] : firstParentSteps(git, main, tip);
+  // The whole line since main, also past MAX_STEPS: what an undo takes out can be anywhere on it.
+  const line = tip === main ? [] : wholeLine(git, main, tip);
   const files = line && filesOfSteps(git, line);
   if (!line || !files) return { ok: false, reason: `The steps of ${INTEGRATION_BRANCH} since main could not be read.` };
   // What came before the commit its question judged from was allowed: it stays, and the files go back to that commit.

@@ -123,7 +123,8 @@ function securityFacts(items: readonly AttentionItem[]): Field[] {
 }
 
 export interface MergeFacts {
-  kind: "app" | "outside";
+  /** `earlier`: a merge the session's own record names, made by an earlier version of the app that wrote no entry. */
+  kind: "app" | "outside" | "earlier";
   mergeCommit?: string;
   before?: string;
   branchTip?: string;
@@ -157,7 +158,10 @@ export function sessionFields(session: Session, facts: MergeFacts, notes: readon
           ? "ended as merged by the app with nothing combined: its work was in rf/integration already"
           : facts.kind === "app"
             ? "merged by the app into rf/integration"
-            : "combined into rf/integration outside the app's merge: the app did not review or check this merge"
+            : facts.kind === "earlier"
+              ? "merged by an earlier version of the app, which wrote no entry for it: this entry was written later, from the app's records of the session"
+              : // Also true after the app's data was put back to an earlier copy, which forgets merges the app made later.
+                "combined into rf/integration outside the app's merges as its data records them: the app has no review or check of this merge on record"
       }
     },
     { label: "Session", value: value(session.id) },
@@ -172,14 +176,14 @@ export function sessionFields(session: Session, facts: MergeFacts, notes: readon
       : [{ label: "Merge commit", value: sha(facts.mergeCommit) }]),
     { label: "rf/integration before", value: sha(facts.before) },
     { label: "Session branch at", value: sha(facts.branchTip) },
-    { label: "Checks", value: facts.checks ? { list: facts.checks.map((check) => ({ value: value(check) })) } : { plain: "not run by the app on this merge" } },
+    { label: "Checks", value: facts.checks ? { list: facts.checks.map((check) => ({ value: value(check) })) } : { plain: facts.kind === "earlier" ? "not recorded by the version of the app that made this merge" : "not run by the app on this merge" } },
     {
       label: facts.changed ? `Files changed (${facts.changed.length})` : "Files changed",
       value: facts.changed
         ? facts.changed.length
           ? { list: [...facts.changed.slice(0, MAX_CHANGED).map((line) => ({ value: text(line, 400) })), ...(facts.changed.length > MAX_CHANGED ? [{ value: { plain: `and ${facts.changed.length - MAX_CHANGED} more` } }] : [])] }
           : { plain: "none" }
-        : { plain: facts.kind === "app" ? "could not be read" : "not listed for a merge outside the app" }
+        : { plain: facts.kind === "app" ? "could not be read" : facts.kind === "earlier" ? "not listed for a merge an earlier version of the app made" : "not listed for a merge the app's data does not record" }
     },
     ...(facts.keptBoth?.length ? [{ label: "Kept both sides' additions in", value: list(facts.keptBoth, "none", 300) }] : []),
     ...(facts.mergeReview ? [{ label: "Review of the merge", value: value(facts.mergeReview) }] : []),

@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isHostDraining, mayAttemptHostWork, resetHostBackoffForTests } from "@/lib/agent-host/backoff";
-import { getDispatchPause, isDispatchPaused } from "@/lib/dispatch/pause";
+import { getDispatchPause, holdNewTasks, isDispatchPaused, releaseNewTasks } from "@/lib/dispatch/pause";
 import { NOTICED_KEY, raiseHostUpdateNotices } from "@/lib/host-updater/notices";
 import { MAX_QUIESCE_MS, isUpdateQuiesced, readQuiesceRequest } from "@/lib/host-updater/quiesce";
 import { createProject, getProjectById, listAttentionItems, readMetadataValue, resolveAttentionItem } from "@/lib/mock-db";
@@ -145,6 +145,75 @@ describe("notices from the updater's files", () => {
     expect(raiseHostUpdateNotices()).toBe(1);
     status("busy");
     expect(raiseHostUpdateNotices()).toBe(0);
+  });
+
+  it("closes a failure notice by itself once a later update went live, no project holds new tasks and updates run", () => {
+    history(failed());
+    status("up_to_date");
+    holdNewTasks(TEMPLATE_PROJECT_ID, "The host updater went back to the earlier version after a failed update.");
+    expect(raiseHostUpdateNotices()).toBe(1);
+    const [item] = items();
+    expect(item.key).toMatch(/^host-update\/failure\//);
+    const later = failed({ id: `20261226T150000Z-${A.slice(0, 12)}`, from: A, to: A, startedAt: time(20 * 60_000), endedAt: time(10 * 60_000), result: "deployed", reason: null, dataRestored: false, savedCopy: null });
+    history(later, failed());
+    // Still held: the notice asks for that, so it stays open.
+    raiseHostUpdateNotices();
+    expect(items()[0].status).toBe("open");
+    releaseNewTasks(TEMPLATE_PROJECT_ID);
+    // Updates stopped: not settled either.
+    status("stopped_after_failures", null);
+    raiseHostUpdateNotices();
+    expect(items()[0].status).toBe("open");
+    status("up_to_date");
+    expect(raiseHostUpdateNotices()).toBe(0);
+    expect(items()[0]).toMatchObject({ status: "cleared", closed: { by: "app", reason: expect.stringContaining("A later update went live") } });
+    // Never raised again.
+    expect(raiseHostUpdateNotices()).toBe(0);
+    expect(items()).toHaveLength(1);
+  });
+
+  it("keeps a failure notice open without a later update, or when the history cannot be read", () => {
+    history(failed());
+    status("up_to_date");
+    raiseHostUpdateNotices();
+    raiseHostUpdateNotices(Date.now() + 10 * 60_000);
+    expect(items()[0].status).toBe("open");
+    writeFileSync(join(dir, "history.json"), "{");
+    raiseHostUpdateNotices(Date.now() + 20 * 60_000);
+    expect(items()[0].status).toBe("open");
+  });
+
+  it("closes a wait for a person once two tests eight minutes apart show it over, and raises it again when it comes back", () => {
+    status("needs_person");
+    expect(raiseHostUpdateNotices()).toBe(1);
+    status("busy");
+    raiseHostUpdateNotices();
+    expect(items()[0].status).toBe("open");
+    // A pass that shows the wait again starts the closing over.
+    status("needs_person");
+    raiseHostUpdateNotices(Date.now() + 5 * 60_000);
+    status("busy");
+    raiseHostUpdateNotices(Date.now() + 6 * 60_000);
+    raiseHostUpdateNotices(Date.now() + 10 * 60_000);
+    expect(items()[0].status).toBe("open");
+    raiseHostUpdateNotices(Date.now() + 15 * 60_000);
+    expect(items()[0]).toMatchObject({ status: "cleared", closed: { reason: expect.stringContaining("no longer waits for a person") } });
+    status("needs_person");
+    expect(raiseHostUpdateNotices(Date.now() + 20 * 60_000)).toBe(1);
+    expect(items()).toHaveLength(1);
+    expect(items()[0].status).toBe("open");
+  });
+
+  it("closes a wait at once when its version went live, and closes nothing on a stale report", () => {
+    status("needs_person");
+    raiseHostUpdateNotices();
+    writeFileSync(join(dir, "status.json"), JSON.stringify({ time: time(2 * 60 * 60_000), outcome: "up_to_date", candidate: B, deployed: A, schemaChanged: false, savedCopies: 0, savedCopiesMb: 0 }));
+    raiseHostUpdateNotices(Date.now() + 10 * 60_000);
+    raiseHostUpdateNotices(Date.now() + 20 * 60_000);
+    expect(items()[0].status).toBe("open");
+    history(failed({ result: "deployed", reason: null, dataRestored: false, savedCopy: null }));
+    raiseHostUpdateNotices();
+    expect(items()[0].status).toBe("cleared");
   });
 
   it("raises nothing from files it cannot read", () => {

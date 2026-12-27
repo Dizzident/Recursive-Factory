@@ -29,7 +29,7 @@ import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { MAIN_MOVE_INTERVAL_MS, moveMainIfReady } from "@/lib/auto-update/main-move";
 import type { MainMoveDeps } from "@/lib/auto-update/main-move";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
-import { mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { MAX_STEPS, mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
 import { enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration } from "@/lib/integration";
 import {
   createSession,
@@ -189,6 +189,29 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     // The host updater's door over the whole range from what would run before to the new main: the app's own steps.
     const answer = updaterDoor(base, second);
     expect(answer).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${second}\n` });
+  }, 240_000);
+
+  it("catches main up in parts, the oldest steps first, when more wait than the door judges at once or the move lists", async () => {
+    const base = (setupRepo("records"), githubMain());
+    const repo = shared();
+    const tree = git(repo, "rev-parse", `${base}^{tree}`);
+    const line: string[] = [];
+    let at = base;
+    // More than 500 steps, the most the move lists at once, each one the app made (recorded as a session's merge).
+    for (let index = 0; index < 2 * MAX_STEPS + 105; index += 1) {
+      at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+      line.push(at);
+      ciPassed.add(at);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Step ${index}` });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+    }
+    git(repo, "update-ref", "refs/heads/rf/integration", at);
+    publish();
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: line[MAX_STEPS - 1] });
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: line[MAX_STEPS - 1], to: line[2 * MAX_STEPS - 1] });
+    expect(await moveMainIfReady(PROJECT, deps(2))).toEqual({ state: "moved", from: line[2 * MAX_STEPS - 1], to: at });
+    expect(githubMain()).toBe(at);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
   }, 240_000);
 
   it("moves main over held work that was in rf/integration already: its records commit sits on main's own tip", async () => {

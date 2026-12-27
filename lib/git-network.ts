@@ -32,6 +32,8 @@ const SAFE_BRANCH = /^(?!-)(?!.*\.\.)(?!.*\/\/)[A-Za-z0-9._/-]{1,200}(?<![./])$/
 const SAFE_OWNER = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
 const SAFE_REPOSITORY = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 const SAFE_SUBMODULE_PATH = /^(?![-/])(?!.*(^|\/)\.{1,2}(\/|$))(?!.*(^|\/)\.git(\/|$))(?!.*\/\/)[A-Za-z0-9._/-]{1,200}(?<!\/)$/i;
+/** First-parent steps from the default branch towards the source that a move looks at, oldest first. */
+const MAX_MOVE_CHAIN = 500;
 const OBJECT_ID = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 const MAX_HAVES = 200;
 const MAX_SUBMODULE_DEPTH = 10;
@@ -517,9 +519,12 @@ function session(context: GitNetworkContext) {
     if (!defaultTip || !sourceTip) {
       throw new GitStepError(`GitHub has no ${defaultTip ? source : defaultBranch} branch to compare.`);
     }
-    const chain = mirror(path, ["-c", "core.useReplaceRefs=false", "rev-list", "--first-parent", "--reverse", "--max-count=500", `${defaultTip}..${sourceTip}`])
+    // The oldest steps first, at most MAX_MOVE_CHAIN of them: git applies --max-count before --reverse, which would give
+    // the newest ones, whose first parent is not the default branch once more than that many wait.
+    const chain = mirror(path, ["-c", "core.useReplaceRefs=false", "rev-list", "--first-parent", "--reverse", `${defaultTip}..${sourceTip}`])
       .split("\n")
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, MAX_MOVE_CHAIN);
     if (!chain.every((id) => OBJECT_ID.test(id))) {
       throw new GitStepError("The commits between the branches could not be read.");
     }

@@ -87,17 +87,49 @@ const SHA = /^[0-9a-f]{40,64}$/;
 function filesIn(git: RecordGit, commit: string, folder: string, pattern: RegExp): IndexedFile[] | undefined {
   const listed = git(["--no-replace-objects", "ls-tree", "-z", `${commit}:${folder}`]);
   if (listed === undefined) return undefined;
-  const files: IndexedFile[] = [];
+  const wanted: Array<{ name: string; blob: string }> = [];
   for (const entry of listed.split("\0").filter(Boolean)) {
     const tab = entry.indexOf("\t");
     const [mode, type, blob] = entry.slice(0, tab).split(" ");
     const name = entry.slice(tab + 1);
     if (mode !== "100644" || type !== "blob" || !SHA.test(blob ?? "") || !pattern.test(name)) continue;
-    const content = git(["--no-replace-objects", "cat-file", "blob", blob]);
+    wanted.push({ name, blob: blob! });
+  }
+  if (!wanted.length) return [];
+  // All in one git process: one each (about 400 for 200 decisions and 200 gaps) took over 20 seconds per merge.
+  const together = readBlobs(git, wanted.map(({ blob }) => blob));
+  const files: IndexedFile[] = [];
+  for (const [index, { name, blob }] of wanted.entries()) {
+    const content = together ? together[index] : git(["--no-replace-objects", "cat-file", "blob", blob]);
     if (content === undefined) return undefined;
     files.push({ name, content });
   }
   return files;
+}
+
+/**
+ * The blobs, in order, read by one `git cat-file --batch`; undefined when that cannot be read exactly (git failed, an
+ * object is missing or not a blob, or a size does not match the text as read, as for a file that is not UTF-8), and the
+ * caller then reads each on its own as before.
+ */
+export function readBlobs(git: RecordGit, blobs: readonly string[]): string[] | undefined {
+  const out = git(["--no-replace-objects", "cat-file", "--batch"], `${blobs.join("\n")}\n`);
+  if (out === undefined) return undefined;
+  const bytes = Buffer.from(out, "utf8");
+  const contents: string[] = [];
+  let at = 0;
+  for (const blob of blobs) {
+    const end = bytes.indexOf(0x0a, at);
+    if (end < 0) return undefined;
+    const header = /^([0-9a-f]{40,64}) blob (\d+)$/.exec(bytes.subarray(at, end).toString("latin1"));
+    if (!header || header[1] !== blob) return undefined;
+    const size = Number(header[2]);
+    const start = end + 1;
+    if (start + size >= bytes.length || bytes[start + size] !== 0x0a) return undefined;
+    contents.push(bytes.subarray(start, start + size).toString("utf8"));
+    at = start + size + 1;
+  }
+  return at === bytes.length ? contents : undefined;
 }
 
 const existsAt = (git: RecordGit, commit: string, path: string) => Boolean(git(["--no-replace-objects", "ls-tree", "-z", commit, "--", path])?.trim());

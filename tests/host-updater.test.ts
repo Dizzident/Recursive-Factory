@@ -494,6 +494,8 @@ describe("an update", () => {
     expect(deployedRecord()).toBe(`${sha} ${newApp.image} ${OLD_HOST}`);
     expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(sha);
     expect(lastUpdate()).toMatchObject({ from: deployedSha, to: sha, result: "deployed", reason: null, hostUpdated: false, dataRestored: false });
+    // The way forward states the step of every switch where the operator reads it.
+    expect(logText()).toContain(`went forward from ${deployedSha.slice(0, 12)} to ${sha.slice(0, 12)}: step of every switch: main must equal rf/integration in every project`);
     vi.stubEnv("RF_UPDATER_STATUS_DIR", join(checkout, ".data", "updater-status"));
     expect(readUpdaterHistory()).toMatchObject({ state: "history", updates: [{ to: sha, result: "deployed" }] });
     expect(state.holds).toEqual([]);
@@ -609,6 +611,8 @@ describe("going back after a failed check", () => {
     expect(state.containers.app!.image).toBe(OLD_APP);
     expect(state.containers.app!.running).toBe(true);
     expect(lastUpdate()).toMatchObject({ from: deployedSha, to: sha, result: "rolled_back", reason });
+    // So does the way back, once.
+    expect(logText().split(`going back from ${sha.slice(0, 12)} to ${deployedSha.slice(0, 12)}: step of every switch: main must equal rf/integration in every project`)).toHaveLength(2);
     expect(deployedRecord()).toBe(`${deployedSha} ${OLD_APP} ${OLD_HOST}`);
     expect(gitIn(checkout, "rev-parse", "HEAD")).toBe(deployedSha);
     expect(state.holds.at(-1)).toMatchObject({ image: OLD_APP });

@@ -325,6 +325,9 @@ the web app, while the newer version still runs:
    about starting work. The earlier version asks "Work keeps failing" about each task of the first list although it is held, and
    about any other queued task that reaches the limit there.
 5. Roll back at once. A task queued after step 2, on either version, carries no such hold.
+6. Before the rollback and again before going forward: `main` equals `rf/integration` in every project, a step of every switch of
+   versions (`HOST_UPDATER.md`, "Every switch of versions: main equals rf/integration"). Where they differ, wait until `main` has
+   caught up before switching.
 
 On the earlier version no button releases these tasks. Approving a question about starting one of them does, one that the earlier
 version opened itself included: that ends its hold and starts it, there as here. **During a rollback the operator account answers

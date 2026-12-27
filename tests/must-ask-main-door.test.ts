@@ -22,7 +22,7 @@ import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/auto
 import { redactText } from "@/lib/playbooks/text";
 import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, MAX_STEPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
 import { recordsGit } from "@/lib/integration";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
 import { startRecords } from "@/lib/records/write";
@@ -665,6 +665,59 @@ describe("which commit may go to main", () => {
     settled(work.id, "Merge", merge);
     expect((await door(work.commit)).allowed).toBe(true);
   });
+
+  it("lets main catch up in parts when more than MAX_STEPS steps wait: the oldest ones first, with a true reason for the rest", async () => {
+    // MAX_STEPS + 5 steps the app made, each recorded as a session's merge, built cheaply on one tree.
+    const repo = shared();
+    let at = main();
+    const tree = treeOf(at);
+    const line: string[] = [];
+    for (let index = 0; index < MAX_STEPS + 5; index += 1) {
+      at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+      line.push(at);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+    }
+    git(repo, "update-ref", "refs/heads/rf/integration", at);
+    const oldestPart = line[MAX_STEPS - 1]!;
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(oldestPart);
+    expect(await door(oldestPart)).toMatchObject({ allowed: true, reasons: [] });
+    const tip = await door(at);
+    expect(tip.allowed).toBe(false);
+    expect(tip.reasons.join(" ")).toContain(`${MAX_STEPS + 5} steps after main`);
+    expect(tip.reasons.join(" ")).not.toContain("not on the first-parent line");
+    // Main on another line is still told as such.
+    const elsewhere = git(repo, "commit-tree", tree, "-m", "unrelated");
+    git(repo, "update-ref", "refs/heads/rf/integration", git(repo, "commit-tree", tree, "-p", elsewhere, "-m", "on top"));
+    expect((await door(integrationTip()!)).reasons.join(" ")).toContain("not on the first-parent line");
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toBeUndefined();
+  }, 120_000);
+
+  it("asks the day's question about the next MAX_STEPS steps only, with what waits there and nothing it could not read", async () => {
+    const repo = shared();
+    const chain = (count: number) => {
+      let at = integrationTip() ?? main();
+      const tree = treeOf(at);
+      for (let index = 0; index < count; index += 1) {
+        at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+        const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+        patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+      }
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      return at;
+    };
+    const oldestPart = chain(MAX_STEPS);
+    const raised = appMerge(cap(2000));
+    chain(MAX_STEPS + 5);
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(oldestPart);
+    await ask();
+    const [question] = mainDoorQuestions();
+    const action = question.decision!.action as MainDoorAction;
+    expect(action.from).toBe(oldestPart);
+    expect(action.groups!.map(({ culprits }) => culprits)).toEqual([[raised.commit]]);
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+    expect(JSON.stringify(question.decision)).not.toContain(UNREAD_MAIN_WHAT);
+  }, 120_000);
 });
 
 describe("whose yes counts", () => {

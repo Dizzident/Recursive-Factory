@@ -148,7 +148,7 @@ The page, the notices and the desktop notice are written for a person who does n
 
 | Message on the page (outcome) | What the operator does |
 |---|---|
-| The last update did not work, so the server went back … (`rolled_back`) | Read the notice. New tasks are held in every project: release the hold on the Autonomy page once you have looked. If the database was put back, records written by the newer version are only in the saved copy. A newer commit on `main` is tried by itself. |
+| The last update did not work, so the server went back … (`rolled_back`) | Read the notice. Check the step of every switch (below: `main` equals `rf/integration` in every project). New tasks are held in every project: release the hold on the Autonomy page once you have looked. If the database was put back, records written by the newer version are only in the saved copy. A newer commit on `main` is tried by itself. |
 | Three updates in a row did not work … (`stopped_after_failures`) | Find out why, then `recursive-factory-updater --clear-failures`. While it is stopped this outcome is shown whatever runs, also after a deploy by hand. After a failed rollback, first check that the app runs and which version (`docker compose ps`), deploy by hand if needed, then `--record-deployed`. |
 | … no version of the app was running … (`nothing_running`; also a desktop notice "Recursive Factory is not running", at most hourly) | Deploy by hand (above), then `--record-deployed`. The updater starts nothing by itself. |
 | … changes how the server itself runs … (`needs_person`) | Read the change: `git -C ~/rf-deploy diff <recorded>..<commit> -- 'docker-compose*.yml' 'compose*.yml' 'Dockerfile*' .dockerignore '.env*' '*/.env*' scripts .github .data`, and `git -C ~/rf-deploy diff --raw <recorded>..<commit> \| grep -E ' (120000\|160000) '` for links and submodules. A link or anything tracked under `.data` should be refused. If you accept it: `recursive-factory-updater --accept <commit>`. Even then nothing starts while a mounted folder is a link or others can write it (`unsafe_mounts`). |
@@ -163,6 +163,14 @@ The page, the notices and the desktop notice are written for a person who does n
 | The server could not check the app or itself … (`check_failed`) | Read the log. Every pass that stops on an error says so there ("the pass stopped early"). |
 | The server keeps N copies of the app's data from failed updates (M MB) … | They can hold records no other copy has. Keep them until you have looked; delete them in the data volume's `backups` folder when you decide to. |
 | The server has not reported on updates since … | `systemctl --user status recursive-factory-updater.timer`, then the log. |
+
+## Every switch of versions: main equals rf/integration
+
+Every switch of the live app from one version to another, back or forward, by the updater or by hand, has one more step: in every project, `main` equals `rf/integration` (the operator's decision of 2026-12-27). An earlier version records its merges for the door to main in a way a later one only partly reads: a later version's change log names such a merge, where the session's own record names it, as "merged by an earlier version of the app, which wrote no entry" (`lib/records/entry.ts`), but the door to main (`mayGoToMain`, `lib/must-ask/main-door.ts`) judges every step since `main` by the records of the running version. With `main` equal to `rf/integration` at the switch, no step that one version combined waits before `main` to be judged by the other.
+
+- **Before going forward by hand, and before switching the updater on:** check that `main` on GitHub and `rf/integration` of each project name the same commit. Where they differ, wait until the app's own move of `main` (or the owner's answer to the day's question about work before main) has caught `main` up, and switch only then.
+- **On the updater's way back and forward:** the updater cannot read the projects' branches, so it checks nothing. It writes the step in its log at the switch ("going back from … to …: step of every switch: …" when it starts going back, and "went forward from … to …: step of every switch: …" when an update is recorded as deployed). The operator reads it there and checks the step by hand. While they differ, the door judges the steps the other version combined by the running version's records, and a step it cannot match to them keeps `main` where it is.
+- **A person who does not program** does nothing here; the notices tell them to tell the person who looks after the server.
 
 ## How to stop it
 

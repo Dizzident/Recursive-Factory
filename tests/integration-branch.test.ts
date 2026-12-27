@@ -1128,12 +1128,17 @@ describe("additions to the shared logs, with real git", REAL_GIT, () => {
     expect(startAgent).not.toHaveBeenCalled();
   });
 
-  it("sends back a log so large that git's output is cut off, instead of committing part of it", async () => {
-    // Each version fits git's 1 MiB output buffer but the merge of the two does not. Blank lines, so that wherever the
-    // output is cut it still ends on a newline and looks complete.
+  it("combines a log past Node's default 1 MiB of git output whole, with every addition of both sides", async () => {
+    // Each version fits 1 MiB, but the merge of the two does not: read with that limit, the output was cut, and the
+    // work was sent back. Every read of the merge may now print up to MAX_READ_BYTES (lib/must-ask/read.ts).
     const big = `head\n${"\n".repeat(900_000)}LAST-ENTRY\n`;
     const added = (name: string) => write(PLAN, `${big}${Array.from({ length: 8000 }, (_, index) => `- ${name} entry ${index}\n`).join("")}`);
-    await expectHandBack([added("a")], [added("b")], [write(PLAN, big)]);
+    const { results, read } = await integrateBoth([added("a")], [added("b")], [write(PLAN, big)]);
+    expect(results).toEqual(["merged", "merged"]);
+    const merged = read(PLAN);
+    expect(Buffer.byteLength(merged)).toBeGreaterThan(1024 * 1024);
+    expect(merged.startsWith(big)).toBe(true);
+    for (const name of ["a", "b"]) for (const index of [0, 7999]) expect(merged).toContain(`- ${name} entry ${index}\n`);
   });
 });
 

@@ -27,6 +27,7 @@ import {
   getPlaybook,
   getSessionById,
   improvementTaskProjectId,
+  inWriteTransaction,
   getPlaybookProposal,
   listAttentionItems,
   listImprovementTasks,
@@ -1858,6 +1859,12 @@ function withdrawQuestionsAbout(projectId: string, taskId: string): void {
  * person is told. Returns nothing held: nothing waits.
  */
 export function closeRecordedSecurityTasks(projectId: string, _gitMode?: GitRuntimeMode, approvedTaskIds?: readonly string[]): { held: string[]; decisionIds: string[] } {
+  // In one write transaction: a stop or a failure part way closes none of them, and a run beside it (another process)
+  // finds them closed, so no task is closed, noted or told of twice.
+  return inWriteTransaction(() => closeRecordTasksNow(projectId, approvedTaskIds));
+}
+
+function closeRecordTasksNow(projectId: string, approvedTaskIds?: readonly string[]): { held: string[]; decisionIds: string[] } {
   const touched: string[] = [];
   for (const { task, sessionId } of queuedRecordTasks(projectId, approvedTaskIds)) {
     const personMay = Boolean(approvedTaskIds) || mayBeTouchedByPerson(projectId, task);

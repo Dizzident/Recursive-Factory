@@ -43,14 +43,15 @@ function unreadableSecrets(states: readonly StoredSecretState[]): Condition[] {
   const base = { projectId: TEMPLATE_PROJECT_ID, severity: "warning" as const, link: "/projects" };
   const settings = states.filter((state) => state.kind === "setting" && !state.readable).map((state) => state.name);
   const app = settings.filter((name) => GITHUB_APP_SETTINGS.includes(name));
-  const cause = "It was stored with another APP_ENCRYPTION_KEY, so the app treats this credential as not set. The app log says: stored secret unreadable with the current APP_ENCRYPTION_KEY.";
+  // Plain words for a person who does not program; the server log has the technical line (APP_ENCRYPTION_KEY).
+  const cause = "The app locks saved passwords and sign-ins with a key of its own, and this one was saved under another key than the app has now, so the app cannot read it and treats it as not set.";
   const conditions: Condition[] = [];
   if (app.length) {
     conditions.push({
       ...base,
       key: `${SECRET_KEY_PREFIX}github-app-settings`,
-      title: "A stored secret cannot be decrypted with the current APP_ENCRYPTION_KEY (GitHub app settings)",
-      detail: `Unreadable stored secret settings (${app.join(", ")}). ${cause}`,
+      title: "The app cannot read its saved GitHub app settings",
+      detail: `The saved settings the app uses to let people sign in with GitHub (${app.join(", ")}) cannot be read. ${cause}`,
       recommendation: "Enter the GitHub app settings again on the Projects page."
     });
   }
@@ -58,8 +59,8 @@ function unreadableSecrets(states: readonly StoredSecretState[]): Condition[] {
     conditions.push({
       ...base,
       key: `${SECRET_KEY_PREFIX}setting-${shortId(name)}`,
-      title: `A stored secret cannot be decrypted with the current APP_ENCRYPTION_KEY (setting ${name})`,
-      detail: `Unreadable stored secret setting (${name}). ${cause}`,
+      title: `The app cannot read a saved setting (${name})`,
+      detail: `The saved setting ${name} cannot be read. ${cause}`,
       recommendation: "Enter this setting again."
     });
   }
@@ -68,8 +69,8 @@ function unreadableSecrets(states: readonly StoredSecretState[]): Condition[] {
     conditions.push({
       ...base,
       key: `${SECRET_KEY_PREFIX}github-${shortId(`${state.userId}|${state.name}`)}`,
-      title: `A stored secret cannot be decrypted with the current APP_ENCRYPTION_KEY (GitHub connection of ${user} to ${state.name})`,
-      detail: `Unreadable stored GitHub token (account ${user}, organisation ${state.name}). ${cause}`,
+      title: `The app cannot read the GitHub connection of ${user} to ${state.name}`,
+      detail: `The saved GitHub connection of the account ${user} to ${state.name} cannot be read. ${cause}`,
       recommendation: `Sign in as ${user} and connect GitHub again on the Projects page.`
     });
   }
@@ -129,7 +130,7 @@ export async function checkAgentHost(deps: NoticeCheckDeps, now: Date): Promise<
       severity: "critical",
       title: mismatch ? "The app and the agent host speak different versions" : "The agent host cannot be reached",
       detail: mismatch ? "The app cannot use the agent host until the older of the two is updated (agent host unreachable for new work)." : "The app gets no answer from the agent host (unreachable). No agent session starts, and running conversations are not followed.",
-      recommendation: "On the server, check that the agent host container runs and has the app's version (docs/AGENT_HOST.md). The app keeps trying."
+      recommendation: "Tell the person who looks after the server: they check that the agent host runs and has the same version as the app (their guide says how). The app keeps trying."
     },
     now
   );
