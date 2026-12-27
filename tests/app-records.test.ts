@@ -1332,6 +1332,47 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
   });
 
+  it("gives up on a clash only for that tip: on a tip moved since, by anyone, it asks and tries again", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    branch(repo, "rf/session-b", (dir) => write(dir, "a.txt", "a\nb\n"), saved.target);
+    const other = acceptedSession("rf/session-b");
+    await aSecondLater();
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
+    const withOther = tip(repo);
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    for (let run = 0; run < 4; run += 1) await runWithMain(repo);
+    expect(reverts()).toEqual([]);
+    const gaveUp = "The app could not take a kept merge out of rf/integration";
+    expect(notices(gaveUp)).toHaveLength(1);
+    // A commit on top, as an agent could put there: a new tip, so the undo is asked again, and its tries start again.
+    const onTop = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${withOther}^{tree}`, "-p", withOther, "-m", "on top");
+    git(repo, "update-ref", "refs/heads/rf/integration", onTop);
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, tries: 0 })]);
+    await runWithMain(repo);
+    expect(reverts()).toEqual([expect.objectContaining({ tries: 1, clashTip: onTop })]);
+    expect(tip(repo)).toBe(onTop);
+    // Moved again while the request waits: its count starts again on the new tip.
+    const again = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${withOther}^{tree}`, "-p", onTop, "-m", "on top again");
+    git(repo, "update-ref", "refs/heads/rf/integration", again);
+    await runWithMain(repo);
+    expect(reverts()).toEqual([expect.objectContaining({ tries: 1, clashTip: again })]);
+  });
+
+  it("counts a kept merge that changed nothing as cleared by its no: there is nothing to undo", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    // A second kept move whose merge changed nothing against its first parent, with a no on it.
+    const empty = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${saved.target}^{tree}`, "-p", saved.target, "-m", "Merge nothing");
+    git(repo, "update-ref", "refs/heads/rf/integration", empty);
+    const first = kept()[0] as Record<string, unknown>;
+    writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify([first, { ...first, sessionId: `${id}-empty`, before: saved.target, target: empty, mergeCommit: empty, no: { at: new Date().toISOString(), why: "a person kept its session out or sent it back" } }]));
+    expect(await door(repo, empty)).toMatchObject({ allowed: true, reasons: [] });
+    // Nor is an undo asked for it.
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(reverts()).toEqual([]);
+  });
+
   it("asks the undo again when its merge left the line before the undo ran and is brought back later", async () => {
     const { repo, id, before, saved } = await keptOnLine();
     heldFor(id, "t-1");

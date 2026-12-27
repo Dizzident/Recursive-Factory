@@ -21,7 +21,7 @@ import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { answerMainDoor, applyRequestedReverts, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { answerMainDoor, applyRequestedReverts, askUndo, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, unreadFingerprint } from "@/lib/must-ask/main-door";
 import { recordsGit } from "@/lib/integration";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
 import { startRecords } from "@/lib/records/write";
@@ -995,7 +995,7 @@ describe("a merge held because it would take hold at once", () => {
     const said = await answerMainDoor(getAttentionItem(question.id)!, "revert", () => undefined, () => {
       throw new Error("database is locked");
     });
-    expect(said).toBe(`Your answer is saved, but the app could not finish carrying it out for the work of ${first.id}: it could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.`);
+    expect(said).toBe(`Your answer is saved, but the app could not finish carrying it out for the work of ${first.id}. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.`);
     expect(getSessionById(first.id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: first.tree });
     expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "").toBe("");
     await ask(NEXT_DAY);
@@ -1068,6 +1068,53 @@ describe("undoing what the owner rejects", () => {
     expect(git(shared(), "log", "-1", "--format=%B", undone)).toContain(`Undone: ${raised.commit.slice(0, 12)}, ${later.commit.slice(0, 12)} (${raised.id}, ${later.id})`);
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).find(({ title }) => title.startsWith("Work taken out of rf/integration"))?.detail).toContain("together with later work that changed the same files");
     expect(await door(undone)).toMatchObject({ allowed: true });
+  });
+
+  describe("of a merge that changed what kind of entry a path is", () => {
+    /** One step on rf/integration made by `change` in the checkout, recorded as a session's merge the app made. */
+    function appStep(change: (repo: string) => void): string {
+      const repo = shared();
+      git(repo, "checkout", "-q", "--detach", integrationTip() ?? git(repo, "rev-parse", defaultBranch()));
+      change(repo);
+      const at = commit(repo, {}, "a step");
+      git(repo, "checkout", "-q", defaultBranch());
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+      return at;
+    }
+    const file = (repo: string, path: string, content: string) => {
+      mkdirSync(join(repo, path, ".."), { recursive: true });
+      writeFileSync(join(repo, path), content);
+    };
+    const CASES: Array<[string, (repo: string) => void, (repo: string) => void]> = [
+      ["a file that became a folder", (repo) => file(repo, "k", "k\n"), (repo) => {
+        rmSync(join(repo, "k"));
+        file(repo, "k/b", "b\n");
+      }],
+      ["a folder that became a file", (repo) => file(repo, "k/b", "b\n"), (repo) => {
+        rmSync(join(repo, "k"), { recursive: true });
+        file(repo, "k", "k\n");
+      }],
+      ["a file that became a link", (repo) => file(repo, "k", "k\n"), (repo) => {
+        rmSync(join(repo, "k"));
+        symlinkSync("lib/a.ts", join(repo, "k"));
+      }],
+      ["a file that became executable", (repo) => file(repo, "k", "k\n"), (repo) => chmodSync(join(repo, "k"), 0o755)]
+    ];
+
+    it.each(CASES.flatMap(([name, setUp, change]) => [true, false].map((only) => [`${name}, ${only ? "the app's own undo" : "a person's undo"}`, setUp, change, only] as const)))("%s puts it back exactly", (_name, setUp, change, only) => {
+      const base = appStep(setUp);
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, base);
+      const step = appStep(change);
+      expect(git(shared(), "rev-parse", `${step}^{tree}`)).not.toBe(git(shared(), "rev-parse", `${base}^{tree}`));
+      if (only) expect(askUndo(PROJECT, `kept-move:s:${step}`, step, "Kept out.", step)).toBe(true);
+      else writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-kind", files: [], culprits: [step], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
+      const undone = applyRequestedReverts(PROJECT, { mode: "real" })!;
+      expect(undone).toMatch(/^[0-9a-f]{40}$/);
+      expect(git(shared(), "rev-parse", `${undone}^{tree}`)).toBe(git(shared(), "rev-parse", `${base}^{tree}`));
+      expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]").toBe("[]");
+    });
   });
 
   it("is open to the operator, which may send work back", async () => {

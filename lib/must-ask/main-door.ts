@@ -287,15 +287,23 @@ function undoClears(git: Git, merge: string, undo: string): boolean {
   return Boolean(changes?.length && now && changes.every(({ path, before }) => sameEntry(now.get(path), before)));
 }
 
+/** Stands for the undo of a merge that changed nothing (`clearingUndos`): it clears the merge wherever the merge is. */
+export const NOTHING_TO_UNDO = "nothing-to-undo";
+
 /**
- * The undos the app recorded of each of `merges` (`undosOf`) that put back what the merge changed (`undoClears`). The
- * door and the integration worker count only these.
+ * The undos the app recorded of each of `merges` (`undosOf`) that put back what the merge changed (`undoClears`), or
+ * `NOTHING_TO_UNDO` for a merge that changed nothing. The door and the integration worker count only these.
  */
 export function clearingUndos(projectId: string, merges: readonly string[], mode?: GitRuntimeMode, git: Git = gitFor(projectId, mode)): Map<string, string[]> {
   const recorded = undosOf(projectId);
   const clearing = new Map<string, string[]>();
   for (const merge of new Set(merges)) {
     if (!OBJECT_ID.test(merge)) continue;
+    // A merge that changed nothing against its first parent has nothing to undo: a no on it clears by itself.
+    if (changesOf(git, merge)?.length === 0) {
+      clearing.set(merge, [NOTHING_TO_UNDO]);
+      continue;
+    }
     const undos = (recorded.get(merge) ?? []).filter((undo) => OBJECT_ID.test(undo) && undoClears(git, merge, undo));
     if (undos.length) clearing.set(merge, undos);
   }
@@ -320,7 +328,7 @@ export function keptMoveCounts(projectId: string, move: KeptMove, steps: readonl
   if (typeof move.mergeCommit !== "string" || !OBJECT_ID.test(move.mergeCommit)) return false;
   if (keptNo(move)) {
     const at = steps.indexOf(move.mergeCommit);
-    return at >= 0 && (undos.get(move.mergeCommit) ?? []).some((undo) => steps.indexOf(undo) > at);
+    return at >= 0 && (undos.get(move.mergeCommit) ?? []).some((undo) => undo === NOTHING_TO_UNDO || steps.indexOf(undo) > at);
   }
   const state = getSessionById(move.sessionId)?.integrationState;
   return !(state?.status === "awaiting_review" && state.heldTree);
@@ -361,14 +369,14 @@ export function markKeptNo(projectId: string, sessionId: string, why: string): v
 
 /**
  * Asks the app's undo (`applyRequestedReverts`, with all its checks) to take exactly one merge out of rf/integration and
- * nothing else (`only`), unless such a request is waiting already or one gave up after its tries (its `blocked` entry in
- * the last `AUDIT_DEPTH` audit entries). `id` names the request where an undo of an owner's no names the decision. True
+ * nothing else (`only`), unless such a request is waiting already or one gave up after its tries on this same `tip` of
+ * rf/integration (its `blocked` entry in the last `AUDIT_DEPTH` audit entries); on a tip that moved since it asks again. `id` names the request where an undo of an owner's no names the decision. True
  * when it asked.
  */
-export function askUndo(projectId: string, id: string, merge: string, what: string): boolean {
+export function askUndo(projectId: string, id: string, merge: string, what: string, tip: string): boolean {
   const requests = readReverts(projectId);
   if (requests.some((request) => request.decisionId === id)) return false;
-  if (listAutopilotAudit(projectId, AUDIT_DEPTH).some((entry) => entry.ruleId === REVERTED_RULE && entry.kind === "blocked" && entry.refs?.decisionId === id)) return false;
+  if (listAutopilotAudit(projectId, AUDIT_DEPTH).some((entry) => entry.ruleId === REVERTED_RULE && entry.kind === "blocked" && entry.refs?.decisionId === id && entry.refs.tip === tip)) return false;
   writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { decisionId: id, files: [], culprits: [merge], fingerprints: [], what: [what], tries: 0, only: true }]));
   return true;
 }
@@ -774,6 +782,8 @@ interface RevertRequest {
   /** Of the effects it undoes. */
   fingerprints?: string[];
   tries: number;
+  /** The tip of rf/integration its last clash was on (`tries` counts the clashes on that tip). */
+  clashTip?: string;
   /** Asked for by the app itself (`askUndo`): exactly the culprits are taken out, never later work with them. */
   only?: true;
 }
@@ -817,7 +827,7 @@ export async function answerMainDoor(
     } catch (error) {
       // Nothing more of the answer is carried out: what still waits is in the next day's question again.
       logger.error("an answer about work that waits before main could not be carried out", { projectId: item.projectId, decisionId: item.id, sessionId: held.sessionId, error: serializeError(error) });
-      return `${NOT_FINISHED_START} for the work of ${held.sessionId}: it could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.${said()}`;
+      return `${NOT_FINISHED_START} for the work of ${held.sessionId}. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.${said()}`;
     }
   }
   if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said()}`;
@@ -874,7 +884,9 @@ export function applyRequestedReverts(projectId: string, deps: { mode?: GitRunti
       left.push(request);
       continue;
     }
-    if (request.tries + 1 < MAX_REVERT_TRIES) left.push({ ...request, tries: request.tries + 1 });
+    // Counted per tip of rf/integration: on a tip that moved since, the tries start again.
+    const tries = done.tip && request.clashTip !== done.tip ? 1 : request.tries + 1;
+    if (tries < MAX_REVERT_TRIES) left.push({ ...request, tries, ...(done.tip ? { clashTip: done.tip } : {}) });
     else {
       // Never tried again by itself: a person looks at it.
       createAttentionItem(
@@ -894,7 +906,7 @@ export function applyRequestedReverts(projectId: string, deps: { mode?: GitRunti
               recommendation: `Revert it on ${INTEGRATION_BRANCH} by hand, or ask the operator to.`
             }
       );
-      recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "blocked", summary: "Could not undo work the owner rejected", outcome: done.reason, refs: { decisionId: request.decisionId } });
+      recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "blocked", summary: "Could not undo work the owner rejected", outcome: done.reason, refs: { decisionId: request.decisionId, ...(done.tip ? { tip: done.tip } : {}) } });
     }
   }
   writeMetadataValue(revertsKey(projectId), JSON.stringify(left));
@@ -902,7 +914,7 @@ export function applyRequestedReverts(projectId: string, deps: { mode?: GitRunti
 }
 
 /** An undo that was not made: a clash when what is on rf/integration does not let it be made, else something in the way. */
-type RevertFailure = { ok: false; reason: string; clash?: true };
+type RevertFailure = { ok: false; reason: string; clash?: true; tip?: string };
 
 /**
  * What exactly undoing `merge` on `tip` changes, without any merge: each path the merge changed goes back to its entry
@@ -914,7 +926,7 @@ function exactUndo(git: Git, tip: string, merge: string): { changes: Map<string,
   const now = changes && entriesAt(git, tip, changes.map(({ path }) => path));
   if (!changes || !now) return { ok: false, reason: "What the merge changed could not be read." };
   const moved = changes.filter(({ path, after }) => !sameEntry(now.get(path), after));
-  if (moved.length) return { ok: false, clash: true, reason: `Later work on ${INTEGRATION_BRANCH} changed ${moved.length === 1 ? "a file" : `${moved.length} files`} the merge changed (${moved.slice(0, 3).map(({ path }) => redactText(path)).join(", ")}${moved.length > 3 ? ", …" : ""}), so taking out only that merge is not possible.` };
+  if (moved.length) return { ok: false, clash: true, tip, reason: `Later work on ${INTEGRATION_BRANCH} changed ${moved.length === 1 ? "a file" : `${moved.length} files`} the merge changed (${moved.slice(0, 3).map(({ path }) => redactText(path)).join(", ")}${moved.length > 3 ? ", …" : ""}), so taking out only that merge is not possible.` };
   return { changes: new Map(changes.map(({ path, before }) => [path, before])) };
 }
 
@@ -970,7 +982,7 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
       changes.set(file, entry ?? null);
     }
   }
-  const tree = rebuild(git, before, "", changes);
+  const tree = putBack(git, before, changes);
   if (!tree) return { ok: false, reason: "The undone tree could not be written." };
   // Every file put back is as it was before the first undone step that changed it, nothing lost on the way.
   const written = entriesAt(git, tree, [...changes.keys()]);
@@ -993,7 +1005,7 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   if (request.only && !exactlyPutBack(git, tip, commit, changes)) return { ok: false, reason: "The undo commit would have changed more or less than the merge's files." };
   // The effects' files are as on main again.
   const still = request.files.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", main, commit, "--", ...request.files]) : "";
-  if (still === undefined || still.split("\0").some(Boolean)) return { ok: false, clash: true, reason: "The undo would not have put the files back as they are on main." };
+  if (still === undefined || still.split("\0").some(Boolean)) return { ok: false, clash: true, tip, reason: "The undo would not have put the files back as they are on main." };
   if (git.text(["update-ref", "--no-deref", `refs/heads/${INTEGRATION_BRANCH}`, commit, tip]) === undefined) return { ok: false, reason: `${INTEGRATION_BRANCH} moved while the undo was made.` };
   writeMetadataValue(`integration_head:${projectId}`, commit);
   recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: `Undid work the owner rejected on ${INTEGRATION_BRANCH}`, outcome: `Reverted ${undo.steps.length} merge${undo.steps.length === 1 ? "" : "s"}${sessions.length ? ` (${sessions.join(", ")})` : ""} in ${commit.slice(0, 12)}.`, refs: { commit, decisionId: request.decisionId, undone: undo.steps.join(",") } });
@@ -1041,6 +1053,15 @@ function parseEntries(listed: string): Entry[] {
       const match = /^([0-7]{6}) (blob|tree|commit) ([0-9a-f]{40,64})\t(.+)$/s.exec(line);
       return match ? [{ mode: match[1], type: match[2], id: match[3], name: match[4] }] : [];
     });
+}
+
+/**
+ * `tree` with every path of `changes` taken out first and then the entries put back, so that a file that became a
+ * folder, or the other way round, comes back whatever order the paths are in. Undefined when git failed.
+ */
+function putBack(git: Git, tree: string, changes: ReadonlyMap<string, Entry | null>): string | undefined {
+  const cleared = rebuild(git, tree, "", new Map([...changes.keys()].map((path) => [path, null])));
+  return cleared === undefined ? undefined : rebuild(git, cleared, "", new Map([...changes].filter(([, entry]) => entry)));
 }
 
 /** `tree` with the files in `changes` (paths below `prefix`) set to an entry or removed. Undefined when git failed. */

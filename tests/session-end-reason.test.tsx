@@ -53,6 +53,7 @@ import {
   listAttentionItems,
   patchSession,
   recordSessionEnd,
+  resolveAttentionItem,
   runDataUpgrades,
   setDecisionOutcome,
   setSessionPlan,
@@ -529,6 +530,24 @@ describe("the reply to an answer about held work that could not be carried out",
     setDecisionOutcome(item.id, "The work could not be sent back; see the project's attention list.");
     resumeIntegrations();
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+  });
+
+  it("does not ask again about a send-back whose no is in force but whose hand-back failed: the work stays out, said once", () => {
+    const { id, item } = heldQuestion();
+    answerDecisionItem(item.id, { optionId: "send_back", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    setDecisionOutcome(item.id, "The answer was recorded, but continuing failed. See the logs.");
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, personMustAccept: true, reacceptanceRequired: true } });
+    expect(reviewWaitsAgain(getAttentionItem(item.id)!)).toBe(false);
+    const title = `The work of ${id} stays kept out: it could not be sent back`;
+    const told = () => listAttentionItems({ projectIds: [PROJECT] }).filter((notice) => notice.title === title);
+    resumeIntegrations();
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+    expect(told()).toHaveLength(1);
+    // Once, also after a person closed it.
+    resolveAttentionItem(told()[0].id, "dismissed", "u-admin");
+    resumeIntegrations();
+    expect(told()).toHaveLength(1);
+    expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", reacceptanceRequired: true });
   });
 
   it("does not ask again once the work no longer waits for that answer, and then promises nothing", async () => {

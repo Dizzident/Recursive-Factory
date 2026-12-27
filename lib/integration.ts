@@ -35,7 +35,7 @@ import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { applyRequestedReverts, askUndo, clearingUndos, hasRequestedReverts, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, STOPPED } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, askUndo, clearingUndos, hasRequestedReverts, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, STOPPED } from "@/lib/must-ask/main-door";
 import type { KeptMove } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
@@ -1404,7 +1404,7 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
   const undos = trusted ? clearingUndos(projectId, merges, mode) : new Map<string, string[]>();
   for (const merge of merges) {
     const inMain = Boolean(githubMain) && trusted && git(["merge-base", "--is-ancestor", merge, githubMain!]).ok;
-    facts.set(merge, { here: here.get(merge)!, undone: (undos.get(merge) ?? []).some((undo) => onLine(undo, tip) === true), inMain });
+    facts.set(merge, { here: here.get(merge)!, undone: (undos.get(merge) ?? []).some((undo) => undo === NOTHING_TO_UNDO || onLine(undo, tip) === true), inMain });
   }
   // The list read again and changed in one transaction, so that a no or a move another process wrote meanwhile stays.
   deps.interrupt?.("before-kept-write");
@@ -1423,7 +1423,7 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
       const fact = move.mergeCommit ? facts.get(move.mergeCommit) : undefined;
       // A no whose merge is on rf/integration and not undone after it there: the app's undo takes out exactly that merge.
       // Asked whenever that is so and no request waits, until an undo of it gave up after its tries (askUndo).
-      if (move.no && fact?.here && !fact.undone && askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`)) {
+      if (move.no && fact?.here && !fact.undone && askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`, tip!)) {
         logger.info("the app asked its undo to take a kept merge out of the integration branch", { projectId, sessionId: move.sessionId, mergeCommit: move.mergeCommit, why: move.no.why });
       }
     }
@@ -1581,7 +1581,7 @@ function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[]):
 /** It is accepted again as finished work before it is combined (`mayReaccept`: by whom), and no automatic acceptance stands in for that. */
 const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
 
-export const ANSWER_NOT_CARRIED_OUT = `${NOT_FINISHED_START}: it could not write it. Nothing of it was carried out, and the same question is asked again.`;
+export const ANSWER_NOT_CARRIED_OUT = `${NOT_FINISHED_START}. Nothing of it was carried out, and the same question is asked again.`;
 
 /** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
 export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}, item?: AttentionItem): Promise<string> {
@@ -1899,25 +1899,53 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
   });
 }
 
-/**
- * Whether a person's answer about held work was saved and not carried out (continuing failed, answerDecision) while the
- * work still waits for that very answer: then the autopilot scan asks the question again (`reaskUnfinishedReviews`).
- */
-export function reviewWaitsAgain(item: AttentionItem): boolean {
+/** The session a saved answer about held work was not carried out for (continuing failed), while it still waits for that very answer. */
+function unfinishedReview(item: AttentionItem): Session | undefined {
   const action = item.decision?.action;
-  if (action?.type !== "integration_review" || item.status !== "answered" || item.decision?.answer?.outcome !== CONTINUE_FAILED_OUTCOME) return false;
+  if (action?.type !== "integration_review" || item.status !== "answered" || item.decision?.answer?.outcome !== CONTINUE_FAILED_OUTCOME) return undefined;
   const session = getSessionById(action.sessionId);
-  return session?.projectId === item.projectId && session.status === "completed" && session.integrationState?.status === "awaiting_review" && session.integrationState.heldTree === action.tree;
+  const state = session?.integrationState;
+  return session?.projectId === item.projectId && session.status === "completed" && state?.status === "awaiting_review" && state.heldTree === action.tree ? session : undefined;
 }
 
-/** Asks again each question about held work whose latest answer `reviewWaitsAgain`; the new question is the latest after that. */
-function reaskUnfinishedReviews(projectId: string): void {
+/**
+ * Whether a person's answer about held work was saved and nothing of it carried out (continuing failed, answerDecision)
+ * while the work still waits for that very answer: then the autopilot scan asks the question again
+ * (`settleUnfinishedReviews`). Not where the no is in force already (`reacceptanceRequired`, a send-back whose hand-back
+ * to the agent failed): asked again, no answer could combine the work.
+ */
+export function reviewWaitsAgain(item: AttentionItem): boolean {
+  const session = unfinishedReview(item);
+  return Boolean(session && !session.integrationState?.reacceptanceRequired);
+}
+
+/**
+ * Asks again each question about held work whose latest answer `reviewWaitsAgain`; the new question is the latest after
+ * that. A send-back whose no is in force but whose hand-back to the agent failed is not asked again: the work stays kept
+ * out, and one notice says so (raised once, also after a person closed it).
+ */
+function settleUnfinishedReviews(projectId: string): void {
   for (const session of listSessionsForProject(projectId)) {
     const tree = session.integrationState?.heldTree;
     if (!tree) continue;
     const base = `integration_review:${session.id}:${tree}`;
     const { latest } = latestQuestion(projectId, base);
-    if (latest && reviewWaitsAgain(latest)) reopenQuestion(latest, base);
+    if (!latest) continue;
+    if (reviewWaitsAgain(latest)) {
+      reopenQuestion(latest, base);
+      continue;
+    }
+    if (!unfinishedReview(latest)?.integrationState?.reacceptanceRequired) continue;
+    const title = `The work of ${session.id} stays kept out: it could not be sent back`;
+    if (listAttentionItems({ projectIds: [projectId] }).some((item) => item.title === title)) continue;
+    createAttentionItem({
+      projectId,
+      severity: "warning",
+      title,
+      detail: `A person's answer to send it back was saved and is in force: the work is not combined into ${INTEGRATION_BRANCH} before it is accepted again. The app could not hand it back to the agent, so nothing is changing it.`,
+      recommendation: "Ask the operator to send it back to the agent.",
+      link: `/projects/${projectId}/sessions/${session.id}`
+    });
   }
 }
 
@@ -1926,7 +1954,7 @@ export function resumeIntegrations(): string[] {
   const resumed: string[] = [];
   for (const project of listAllProjects()) {
     try {
-      reaskUnfinishedReviews(project.id);
+      settleUnfinishedReviews(project.id);
     } catch (error) {
       logger.error("could not ask again about held work whose answer was not carried out", { projectId: project.id, error: serializeError(error) });
     }
