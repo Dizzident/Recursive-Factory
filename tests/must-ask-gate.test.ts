@@ -21,8 +21,8 @@ import { integrationKeptIntentsKey, listAutopilotAudit, listImprovementTasks, ma
 import { createImprovementTaskFromPlaybook, patchImprovementTask, updateImprovementTaskStatus } from "@/lib/mock-db";
 import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, mainDoorRevertsKey, patchSession, getUserById, listUsers, OPERATOR_USER_ID, readMetadataValue, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
-import { answerMainDoor, applyRequestedReverts, PART_STAYS_OUT, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
-import { answerIntegrationReview, enqueueIntegration, MAX_INTEGRATION_RETRIES, noesOfAnswer, resumeIntegrations, runIntegration, WAITS_FOR_REFUSED_CARRIER } from "@/lib/integration";
+import { answerMainDoor, applyRequestedReverts, PART_STAYS_OUT, yesEndsNoes, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
+import { answerIntegrationReview, COULD_NOT_CHECK_NOES, enqueueIntegration, MAX_INTEGRATION_RETRIES, noesOfAnswer, resumeIntegrations, runIntegration, WAITS_FOR_REFUSED_CARRIER } from "@/lib/integration";
 import type { HeldAnswer } from "@/lib/integration";
 import type { HeldAbout } from "@/lib/must-ask/main-door";
 import type { AttentionItem } from "@/lib/types";
@@ -801,6 +801,39 @@ describe("whose yes counts, and for what", () => {
         await ask(2, "allow");
         expect(sentBackNotDone(PROJECT, order[1], commitOf)).toBeUndefined();
         expect(status(order[1])).toBe("queued");
+      });
+
+      it("does not tell the person that work contains a refused part where git cannot tell, and tries it again (L-c)", async () => {
+        repository({ ...cap(20), "vitest.config.ts": VITEST });
+        const a = finishedSession({ files: { "lib/refused-part.ts": "export const refused = 1;\n" } });
+        // A refused "commit" git cannot judge (a tree): whether the work holds it cannot be told.
+        writeNo(PROJECT, { sessionId: a.id, commit: git(a.folder, "rev-parse", "HEAD^{tree}"), choice: "keep_out", decisionId: "d-a", at: new Date().toISOString(), by: PERSON.id });
+        endNo(PROJECT, a.id, git(a.folder, "rev-parse", "HEAD^{tree}"));
+        const b = finishedSession({ files: { "lib/other-work.ts": "export const other = 1;\n" } });
+        await evaluate(b.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === b.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        handOver();
+        await integrateWith(fakeOwners());
+        const state = getSessionById(b.id)!.integrationState!;
+        expect(state).toMatchObject({ status: "queued", message: COULD_NOT_CHECK_NOES });
+        expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ detail }) => /said no to|kept out before/.test(detail ?? "") && detail!.includes("contains"))).toEqual([]);
+      });
+
+      it("lets a person's later yes to the work end a send-back that kept failing, but not an older one (L-a)", async () => {
+        let always = failing("", 0);
+        const { order } = await answered("undo-1", (shown) => (always = failing(shown[1], Number.POSITIVE_INFINITY)));
+        for (let run = 1; run < MAX_ANSWER_TRIES; run += 1) await carryOutAnswers(PROJECT, always);
+        const commitOf = hold(order[1]).commit!;
+        expect(sentBackNotDone(PROJECT, order[1], commitOf)).toBe(hold(order[1]).tree);
+        // The no the answer writes beside it where the question stored its commit (`noesOfAnswer`), as in the app.
+        writeNo(PROJECT, { sessionId: order[1], commit: commitOf, choice: "send_back", decisionId: "d-send-back", at: new Date(Date.now() - 1000).toISOString(), by: PERSON.id });
+        // A yes given before the send-back ends nothing of it.
+        yesEndsNoes(PROJECT, order[1], commitOf, "2000-01-01T00:00:00.000Z", "real");
+        expect(sentBackNotDone(PROJECT, order[1], commitOf)).toBe(hold(order[1]).tree);
+        yesEndsNoes(PROJECT, order[1], commitOf, new Date(Date.now() + 1000).toISOString(), "real");
+        expect(sentBackNotDone(PROJECT, order[1], commitOf)).toBeUndefined();
+        // Still held for its own question, no longer as sent back.
+        expect(heldWorkIn(PROJECT, "someone-else", commitOf, "real")?.what).not.toContain("A person sent this work back, and the app has not sent it back to an agent yet.");
       });
 
       it("keeps the second out at the merge and at the door while its undo is not done, and sends it back on the next run", async () => {

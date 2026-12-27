@@ -15,7 +15,7 @@
  * A yes ends only refusals and jobs older than itself, by the time the person answered, also when that answer is carried
  * out later (`endForYes`).
  */
-import { heldNoesKey, inWriteTransaction, readMetadataValue, refusedCommitsKey, writeMetadataValue } from "@/lib/mock-db";
+import { endedNoesKey, heldNoesKey, inWriteTransaction, readMetadataValue, refusedCommitsKey, writeMetadataValue } from "@/lib/mock-db";
 
 export interface HeldNo {
   sessionId: string;
@@ -87,9 +87,35 @@ function writeRefused(projectId: string, entries: readonly RefusedCommit[]): voi
 
 const later = (one: string, other: string) => (Date.parse(one) > Date.parse(other) ? one : other);
 
-/** A no about the same session and commit answered after `no`, by its answer time (`writeNo`). */
-export function newerNo(projectId: string, no: Pick<HeldNo, "sessionId" | "commit" | "at" | "decisionId">): RefusedCommit | undefined {
-  return readRefused(projectId).find((entry) => same(entry, no) && entry.decisionId !== no.decisionId && Date.parse(entry.at) > Date.parse(no.at));
+/** A refusal a person's later yes ended (`endForYes`): its session and commit, and when that person answered. */
+interface EndedNo {
+  sessionId: string;
+  commit: string;
+  yesAt: string;
+}
+
+function readEnded(projectId: string): EndedNo[] {
+  try {
+    const value = JSON.parse(readMetadataValue(endedNoesKey(projectId)) ?? "[]") as unknown;
+    return Array.isArray(value) ? (value as EndedNo[]).filter((entry) => typeof entry?.sessionId === "string" && typeof entry.commit === "string" && typeof entry.yesAt === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Whether a person's yes given after `at` ended a refusal or job of this session at this commit (`endForYes`). */
+export function endedSince(projectId: string, sessionId: string, commit: string, at: string): boolean {
+  return readEnded(projectId).some((entry) => same(entry, { sessionId, commit }) && Date.parse(entry.yesAt) > Date.parse(at));
+}
+
+/**
+ * Whether an answer about the same session and commit was given after `no`, by its answer time: another no (`writeNo`),
+ * or a person's yes that ended an earlier refusal of it (`endForYes`), so that an older no carried out later cannot bring
+ * that refusal back.
+ */
+export function newerNo(projectId: string, no: Pick<HeldNo, "sessionId" | "commit" | "at" | "decisionId">): boolean {
+  const at = Date.parse(no.at);
+  return readRefused(projectId).some((entry) => same(entry, no) && entry.decisionId !== no.decisionId && Date.parse(entry.at) > at) || readEnded(projectId).some((entry) => same(entry, no) && Date.parse(entry.yesAt) > at);
 }
 
 /**
@@ -103,6 +129,7 @@ export function writeNo(projectId: string, no: HeldNo): boolean {
     const refused = readRefused(projectId);
     const before = refused.find((entry) => same(entry, no));
     if (before && before.decisionId !== no.decisionId && Date.parse(before.at) > Date.parse(no.at)) return false;
+    if (readEnded(projectId).some((entry) => same(entry, no) && Date.parse(entry.yesAt) > Date.parse(no.at))) return false;
     writeHeldNoes(projectId, [...readHeldNoes(projectId).filter((entry) => !same(entry, no)), no]);
     const { by: _by, ...kept } = before ?? ({} as Partial<RefusedCommit>);
     const entry: RefusedCommit = { ...kept, sessionId: no.sessionId, commit: no.commit, at: before ? later(before.at, no.at) : no.at, decisionId: no.decisionId, ...(no.by ? { by: no.by } : {}) };
@@ -134,6 +161,14 @@ export function endForYes(projectId: string, sessionId: string, answeredAt: stri
     const refused = readRefused(projectId);
     const ended = refused.filter(ends);
     if (ended.length) writeRefused(projectId, refused.filter((entry) => !ends(entry)));
+    // Kept with the time of the yes: an older no about the same commit, carried out later, is not written again (`writeNo`).
+    const marks = [...noes.filter(ends), ...ended];
+    if (marks.length) {
+      const before = readEnded(projectId);
+      const at = new Date(yes).toISOString();
+      const added = new Map(marks.map(({ sessionId, commit }) => [`${sessionId}\0${commit}`, { sessionId, commit, yesAt: later(before.find((entry) => same(entry, { sessionId, commit }))?.yesAt ?? at, at) }]));
+      writeMetadataValue(endedNoesKey(projectId), JSON.stringify([...before.filter((entry) => !added.has(`${entry.sessionId}\0${entry.commit}`)), ...added.values()]));
+    }
     return ended;
   });
 }

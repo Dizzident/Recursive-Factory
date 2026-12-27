@@ -145,12 +145,12 @@ export interface MainMoveDeps {
 export interface MainMoveDoor {
   newest: (projectId: string, main: string) => Promise<MainDoorVerdict | undefined>;
   check: (input: { projectId: string; commit: string; main: string }) => Promise<MainDoorVerdict>;
-  /** Whether taking out work a person said no to is still under way (`refusalWorkOpen`); absent: taken as under way. */
-  refusalOpen?: (projectId: string) => boolean;
+  /** Whether taking out the work a person said no to that `commit` holds is still under way (`refusalWorkOpen`); absent: taken as under way. */
+  refusalOpen?: (projectId: string, commit: string) => boolean;
 }
 
 function realDoor(mode?: GitRuntimeMode): MainMoveDoor {
-  return { newest: (projectId, main) => newestForMain(projectId, main, { mode }), check: (input) => mayGoToMain(input, { mode }), refusalOpen: refusalWorkOpen };
+  return { newest: (projectId, main) => newestForMain(projectId, main, { mode }), check: (input) => mayGoToMain(input, { mode }), refusalOpen: (projectId, commit) => refusalWorkOpen(projectId, commit, mode) };
 }
 
 /** Said once while it lasts: the door could not answer, so nothing went live. */
@@ -340,7 +340,7 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     // operator, and the usual notice says so.
     if (!tipVerdict.allowed && tipVerdict.open.length === 0 && tipVerdict.reasons.length && tipVerdict.reasons.every((reason) => reason === HOLDS_REFUSED || reason === HOLDS_WAITING)) {
       const refused = tipVerdict.reasons.includes(HOLDS_REFUSED);
-      if (refused && !(door.refusalOpen?.(projectId) ?? true)) {
+      if (refused && !(door.refusalOpen?.(projectId, tip) ?? true)) {
         logger.warn("the door to main holds work a person said no to, and nothing takes it out any more", { projectId, commit: tip });
         return refuse(projectId, attempt, "the shared branch of finished work holds work a person said no to, and nothing is under way to take it out, so the operator has to take it out before anything after it goes to the main branch", now, parent.defaultBranch);
       }

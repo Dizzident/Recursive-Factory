@@ -71,7 +71,7 @@ import { MAIN_DOOR_LATER, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
 import { allowedBy, personAnswered } from "./answers";
-import { endForYes, readHeldNoes, readRefused, updateRefused, writeHeldNoes } from "./held-noes";
+import { endedSince, endForYes, readHeldNoes, readRefused, updateRefused, writeHeldNoes } from "./held-noes";
 import type { HeldNo, RefusedCommit } from "./held-noes";
 import { doorYeses, mergeYeses, publishedYes } from "./spent";
 import type { DoorYes } from "./spent";
@@ -1552,7 +1552,8 @@ function chosenGroups(optionId: string, count: number): number[] | undefined {
 
 /**
  * Whether an unfinished part still stands: its question's stored answer says exactly this for exactly this merge, no later
- * answered question shows that work, and the work is still that commit, held or queued, not combined.
+ * answered question shows that work, no later yes of a person ended a no of it at that commit, and the work is still that
+ * commit, held or queued, not combined.
  */
 function stillStands(projectId: string, entry: UnfinishedAnswer): boolean {
   const item = getAttentionItem(entry.decisionId);
@@ -1568,6 +1569,9 @@ function stillStands(projectId: string, entry: UnfinishedAnswer): boolean {
     return id !== item.id && other?.type === "record_only" && other.topic === "main_door" && (decision!.answer?.answeredAt ?? "") > answer.answeredAt && chosenGroups(decision!.answer!.optionId, other.groups?.length ?? 0) !== undefined && (other.groups ?? []).some(({ held: one }) => one?.sessionId === entry.sessionId);
   });
   if (later) return false;
+  // A person's yes to that work given after this answer, by Allow of its own question or by accepting it (`endForYes`),
+  // ends a send-back too (L-a of the review of dca3858e); a part of older code without its commit is not matched.
+  if (entry.commit && endedSince(projectId, entry.sessionId, entry.commit, answer.answeredAt)) return false;
   const session = getSessionById(entry.sessionId);
   const state = session?.integrationState;
   if (session?.status !== "completed" || !state || (entry.commit && state.mustAskHeld?.commit !== entry.commit)) return false;
@@ -1773,7 +1777,8 @@ const sameSteps = (one: readonly string[] | undefined, other: readonly string[])
 const NO_UNDO_WHY = {
   notMade: "a change on the shared version of the project was not made by the app, so the app cannot tell what taking it out would take with it",
   live: "taking it out exactly would bring back work that was taken out before and is live already",
-  unseen: "taking it out would put a file that takes effect at once at a version that was never there"
+  unseen: "taking it out would put a file that takes effect at once at a version that was never there",
+  nothing: "its files are already as they were before it, for instance because later work put them back or brought the same content in, so there is nothing left for the app to take out"
 } as const;
 
 /**
@@ -1876,12 +1881,17 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
     noteUndoWaits(projectId, found.reason);
     return { left: request };
   }
-  if (found.kind === "nothing") return {};
+  // Nothing to change: the app's own undo of that step stands already (the next look records it), or the files are as
+  // before it by other work, which never ends a refusal; then the person is asked like where there is no undo.
+  if (found.kind === "nothing") {
+    if (undoOnLine(projectId, git, tip, refusal.commit)) return {};
+    found = { kind: "none", why: NO_UNDO_WHY.nothing };
+  }
   if (found.kind === "none") {
     const why = found.why;
     noteOnce(projectId, `refused-no-undo/${refusal.sessionId}/${refusal.commit}`, {
       title: "Work that must not go live needs the operator to take it out",
-      detail: `${refusedByPerson(refusal) ? "A change a person said no to" : "A change that was kept out"} is still in the shared version of the project, and the app cannot take it out by itself: ${why}. Until it is out, nothing finished since then goes live; no work is lost. The person is asked whether to let it in after all.\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}`,
+      detail: `${refusedByPerson(refusal) ? "A change a person said no to" : "A change that was kept out"} is still in the history of the shared version of the project, and the app cannot take it out by itself: ${why}. Until it is out, nothing finished since then goes live; no work is lost. The person is asked whether to let it in after all.\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}`,
       recommendation: "Ask the operator to take it out."
     });
     const asked = askRefusedUndo(projectId, refusal, request, { why });
@@ -1984,14 +1994,18 @@ export function answerRefusedUndo(item: AttentionItem, optionId: string, mode?: 
 }
 
 /**
- * Whether taking out refused work is still under way (`MainMoveDoor.refusalOpen`, lib/auto-update/main-move.ts): a no
- * not carried out yet, or an undo filed for one, which the app makes or asks the person about. Otherwise a door shut by
- * refused work waits for the operator, and main's move says so.
+ * Whether taking out the refused work that `commit` holds is still under way (`MainMoveDoor.refusalOpen`,
+ * lib/auto-update/main-move.ts; L-b of the review of dca3858e): for every refusal it holds (`holdsRefused`), a no not
+ * carried out yet, or an undo filed for it, which the app makes or asks the person about. Work under way for other
+ * refusals does not count. Otherwise, also where it holds none that the app can name, a door shut by refused work waits
+ * for the operator, and main's move says so.
  */
-export function refusalWorkOpen(projectId: string): boolean {
-  if (readHeldNoes(projectId).length) return true;
+export function refusalWorkOpen(projectId: string, commit: string, mode?: GitRuntimeMode): boolean {
+  const git = gitFor(projectId, mode);
+  const jobs = readHeldNoes(projectId);
   const requests = readReverts(projectId);
-  return readRefused(projectId).some((refusal) => !refusal.undoneBy && requests.some((entry) => entry.noOf?.sessionId === refusal.sessionId && entry.noOf.commit === refusal.commit));
+  const held = readRefused(projectId).filter((refusal) => holdsRefused(projectId, git, commit, { sessionId: refusal.sessionId, commit: refusal.commit, what: [], no: true, refused: true, ...(refusal.undoneBy ? { undoneBy: refusal.undoneBy } : {}) }, refusal.commit));
+  return held.length > 0 && held.every((refusal) => jobs.some((job) => job.sessionId === refusal.sessionId && job.commit === refusal.commit) || requests.some((entry) => entry.noOf?.sessionId === refusal.sessionId && entry.noOf.commit === refusal.commit));
 }
 
 /**
@@ -2158,8 +2172,18 @@ function containsOrUnknown(git: Git, commit: string, held: string): boolean {
   if (!OBJECT_ID.test(held)) return true;
   const status = git.status?.(["merge-base", "--is-ancestor", held, commit]) ?? (git.text(["merge-base", "--is-ancestor", held, commit]) === undefined ? undefined : 0);
   if (status === 0) return true;
-  if (status === 1) return git.text(["rev-list", "--quiet", commit]) === undefined;
+  if (status === 1) return !wholeHistory(git, commit);
   return !goneFromWholeHistory(git, commit, held);
+}
+
+/** Per look (one `Git`), whether every ancestor of a commit can be read: walked once per commit, not once per refusal. */
+const readable = new WeakMap<Git, Map<string, boolean>>();
+
+function wholeHistory(git: Git, commit: string): boolean {
+  const seen = readable.get(git) ?? new Map<string, boolean>();
+  readable.set(git, seen);
+  if (!seen.has(commit)) seen.set(commit, git.text(["rev-list", "--quiet", commit]) !== undefined);
+  return seen.get(commit)!;
 }
 
 /**
@@ -2169,7 +2193,7 @@ function containsOrUnknown(git: Git, commit: string, held: string): boolean {
  */
 function goneFromWholeHistory(git: Git, commit: string, held: string): boolean {
   if (git.text(["cat-file", "--batch-check"], `${held}\n`)?.trim() !== `${held} missing`) return false;
-  return git.text(["rev-list", "--quiet", commit]) !== undefined;
+  return wholeHistory(git, commit);
 }
 
 /**
@@ -2344,6 +2368,11 @@ export function endedWorkIn(projectId: string, sessionId: string, commit: string
     // What the app or an owner could not check about that merge is checked again on this one, which holds its content.
     return held.effects.filter((effect) => isHoldReason(effect) && !answeredByNoYes(effect) && holdReasonKind(effect) !== "not_reviewed" && !answered.has(effect.fingerprint));
   });
+}
+
+/** Whether git shows that `commit` contains `held` (one ancestry check, no walk of the whole history). */
+export function surelyContains(projectId: string, commit: string, held: string, mode?: GitRuntimeMode): boolean {
+  return containsSurely(gitFor(projectId, mode), commit, held);
 }
 
 /** Whether `commit` contains `held`, as git can tell for sure. */

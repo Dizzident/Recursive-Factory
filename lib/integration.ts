@@ -40,7 +40,7 @@ import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesE
 import { answeredByNoYes, boundReasons, carriesRefused, holdReason, holdReasonKind, isHoldReason, isUnchecked, ownerMissing, notCombined, refusedCarried, refusedCarryDetail, shownAlready, UNCHECKED_ASK_AFTER } from "@/lib/must-ask/hold-reasons";
 import { carriedYes, mergeYeses } from "@/lib/must-ask/spent";
 import type { CarryCheck } from "@/lib/must-ask/spent";
-import { applyRequestedReverts, askUndo, carryOutAnswers, clearingUndos, endedWorkIn, hasRequestedReverts, hasUnfinishedAnswers, heldNoFor, heldWorkIn, joinedByAllowedIn, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, PART_STAYS_OUT, sentBackNotDone, STOPPED, openNoIn, REDO_SAID, redoWithout, undoForNo, undoRefusedOnLine, yesEndsNoes } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, askUndo, carryOutAnswers, clearingUndos, endedWorkIn, hasRequestedReverts, hasUnfinishedAnswers, heldNoFor, heldWorkIn, joinedByAllowedIn, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, PART_STAYS_OUT, sentBackNotDone, STOPPED, openNoIn, REDO_SAID, redoWithout, surelyContains, undoForNo, undoRefusedOnLine, yesEndsNoes } from "@/lib/must-ask/main-door";
 import type { HeldAbout } from "@/lib/must-ask/main-door";
 import { claimNo, endNo, newerNo, readHeldNoes, readRefused, updateNo, writeNo } from "@/lib/must-ask/held-noes";
 import type { HeldNo } from "@/lib/must-ask/held-noes";
@@ -932,6 +932,8 @@ async function integrateOne(projectId: string, session: Session, path: string, d
   // whose it is; a yes to that work counts for that work only (`releaseWaiting`). Where a person said no to it, this is
   // held for the person with "Send it back" and "Not now" only (`holdRefusedCarry`).
   const carrier = pinned && mode !== "mock" ? heldWorkIn(projectId, session.id, pinned, mode) : undefined;
+  // Only where git shows it: where it could not tell, the person is not told that the work contains a refused part (L-c).
+  if (carrier?.no && !surelyContains(projectId, pinned!, carrier.held, mode)) return couldNotCheckNoes(session, context);
   if (carrier?.no) return holdRefusedCarry(session, carrier, pinned!);
   if (carrier) {
     waitForCarried(session, carrier, pinned!);
@@ -1298,12 +1300,24 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     // A person's no given meanwhile (decision 0066, "One rule for every no"): looked at once more, in the same write as
     // the intent below, so that no merge that holds an open no, or other work a person said no to, goes in. A no given
     // after this write finds the session merging and is carried out by an undo once the merge is recorded (`carryOutNo`).
+    // Every look at git is made before that write, never inside it (L-c of the review of dca3858e): in the write, a no
+    // written since that look only makes the merge wait for its next try.
+    const open = openNoIn(projectId, newHead!, before, mode);
+    const looked = open ? { sessionId: open.sessionId, held: open.commit } : heldWorkIn(projectId, session.id, newHead!, mode, true);
+    const sure = !looked || surelyContains(projectId, newHead!, looked.held, mode);
+    const seen = new Set(noKeys(projectId));
     const refused = inWriteTransaction(() => {
-      const open = openNoIn(projectId, newHead!, before, mode);
-      const found = open ? { sessionId: open.sessionId, held: open.commit } : heldWorkIn(projectId, session.id, newHead!, mode, true);
+      const found = looked ?? (noKeys(projectId).some((key) => !seen.has(key)) ? { sessionId: "", held: "" } : undefined);
       if (!found) writeMetadataValue(integrationIntentKey(projectId), JSON.stringify(intent));
       return found;
     });
+    // Where git could not tell (a timeout, history it could not read), or a no came meanwhile, nobody is told that the work
+    // contains work a person said no to: it stays queued, said so, and is tried again, less often after three such tries.
+    if (refused && (!sure || !refused.sessionId)) {
+      restore();
+      records?.settle(false);
+      return couldNotCheckNoes(session, context, sure);
+    }
     if (refused) {
       restore();
       records?.settle(false);
@@ -2202,6 +2216,24 @@ async function carryOutClaimedNo(no: HeldNo, deps: IntegrationDeps, tree?: strin
   if (no.choice === "keep_out" && session.status === "executing") return finish({ done: true, outcome: "kept_out", said: KEPT_OUT_AT_WORK });
   return finish({ done: true, outcome: no.choice === "send_back" && session.status === "executing" ? "sent_back" : "kept_out", said: no.choice === "send_back" ? (session.status === "executing" ? "Its agent is at work on it already. What it hands back is added only once a person accepts it." : `Kept out: the session ended, so nothing of it is combined into ${INTEGRATION_BRANCH} before it is accepted again.`) : tree ? `Kept out: nothing was combined into ${INTEGRATION_BRANCH}.` : KEPT_OUT_OTHER(no) });
 }
+
+/** Said where the app could not tell whether a merge holds work a person said no to (L-c of the review of dca3858e). */
+export const COULD_NOT_CHECK_NOES = "The app could not check whether this work holds work a person said no to. Nothing of it was added; the app tries again by itself.";
+
+/**
+ * Work whose merge the app did not make because it could not tell whether it holds work a person said no to, or a no came
+ * while it looked (`fresh`): queued with that said, and tried again; only a failure to tell counts towards the notice and
+ * the longer waits of `countUnchecked`.
+ */
+function couldNotCheckNoes(session: Session, context: Record<string, unknown>, fresh = false): IntegrationOutcome {
+  const previous = getSessionById(session.id)?.integrationState?.unchecked;
+  setState(session, { status: "queued", message: COULD_NOT_CHECK_NOES, ...(fresh ? {} : { unchecked: countUnchecked(session, previous, true) }) });
+  logger.warn("integration did not combine the work: whether it holds work a person said no to could not be told", context);
+  return { sessionId: session.id, result: "failed", detail: COULD_NOT_CHECK_NOES };
+}
+
+/** The open noes and refused commits of the project, as keys, to tell one written since a look. */
+const noKeys = (projectId: string) => [...readHeldNoes(projectId), ...readRefused(projectId)].map(({ sessionId, commit }) => `${sessionId}\0${commit}`);
 
 /** What a person reads where a newer answer about the same work stands (decision 0066: the newest answer wins). */
 const NEWER_NO_SAID = "A newer answer about this work was given, and it stands; this one is not carried out over it.";
