@@ -57,8 +57,21 @@ export function holdReason(kind: HoldReasonKind, options: { about?: string; deta
     what: about && WHAT_OF[kind] ? WHAT_OF[kind]!(about) : WHAT[kind],
     // Redacted when stored: it is shown to a person and kept with the hold.
     ...(options.detail ? { detail: redactText(options.detail).slice(0, HOLD_DETAIL_CHARS) } : {}),
-    fingerprint: createHash("sha256").update(JSON.stringify([key, ...[...(options.salt ?? [])].sort()])).digest("hex").slice(0, 32)
+    fingerprint: createHash("sha256").update(JSON.stringify([key, ...[...(options.salt ?? [])].sort()])).digest("hex").slice(0, 32),
+    // Redacted when stored, as the detail is; compared only with what was stored the same way.
+    salt: [...new Set((options.salt ?? []).map((part) => redactText(part)))].sort()
   };
+}
+
+/**
+ * Whether a person who was shown `shown` was shown everything `reason` says: the same reason of the same kind and owner
+ * (its key), naming nothing that one did not (its salt, such as the files and kinds of an owner's escalation, the same or
+ * fewer). A record without its salt counts only with the very same fingerprint. Never for what no yes answers, and never
+ * for "could not look": the owners must have looked at the result a yes is carried into.
+ */
+export function shownAlready(reason: MustAskEffect, shown: readonly MustAskEffect[]): boolean {
+  if (answeredByNoYes(reason) || holdReasonKind(reason) === "not_reviewed") return false;
+  return shown.some((one) => one.fingerprint === reason.fingerprint || (one.key === reason.key && Array.isArray(one.salt) && Array.isArray(reason.salt) && reason.salt.every((part) => one.salt!.includes(part))));
 }
 
 /** At most this many characters of an owner's name in a reason. */

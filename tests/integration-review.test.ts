@@ -847,7 +847,9 @@ describe("whose acceptance counts at the merge", () => {
         expect(verdict.reasons[0]).toContain(made.slice(0, 12));
       });
 
-      it("lets the app's own merge of another session that brought it in go through the door", async () => {
+      // Joined with the daily question (6e16c717): held work stays out of main also inside other work, the app's own merge
+      // of it included (decision 0066, "Held work carried in by other work"); the stricter meaning is kept.
+      it("lets the app's own merge of another session that brought it in be combined, and the door refuses it while the held work waits", async () => {
         const { id } = await accepted("u-admin", { "lib/held.ts": "export const held = 1;\n" }, {}, HELD);
         const base = git(shared(), "rev-parse", defaultBranch());
         // Another session's branch holds the held work and more; the app combines it first.
@@ -862,7 +864,7 @@ describe("whose acceptance counts at the merge", () => {
         ]);
         expect(state(b)).toMatchObject({ status: "merged", mergeMadeByApp: true });
         expect(state(id).message).toContain(`is the one of ${b}`);
-        expect(await mayGoToMain({ projectId: PROJECT, commit: tip(), main: base }, { mode: "real" })).toMatchObject({ allowed: true, reasons: [] });
+        expect(await mayGoToMain({ projectId: PROJECT, commit: tip(), main: base }, { mode: "real" })).toMatchObject({ allowed: false, reasons: ["It holds work that still waits for the person's answer."] });
       });
 
       it("records nothing as the app's own when no records commit is made, in a project that keeps no log, and the door refuses an agent's commit of records files on top", async () => {

@@ -65,7 +65,8 @@ export { OWNER_WORDS_CHARS, ownerWords } from "./owner-words";
 import { MAIN_DOOR_LATER, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
-import { doorYeses, publishedYes } from "./spent";
+import { allowedBy } from "./answers";
+import { doorYeses, mergeYeses, publishedYes } from "./spent";
 import type { DoorYes } from "./spent";
 import type { ReadGit } from "./read";
 
@@ -215,10 +216,129 @@ function mergeOf(git: Git, step: string): { commit: string; tree: string } | und
  * Whether a yes covers an effect brought in by `culprits`, the steps since the commit judged from that changed its file
  * (all of them for an effect without a file): every one of them is a merge the yes was given for.
  */
-function covers(yes: DoorYes, culprits: readonly string[], merges: (step: string) => { commit: string; tree: string } | undefined): boolean {
+function covers(yes: DoorYes, culprits: readonly string[], merges: (step: string) => { commit: string; tree: string } | undefined, carried: (yes: DoorYes, step: string) => boolean): boolean {
   if (!culprits.length) return false;
   if (yes.steps) return culprits.every((step) => yes.steps!.includes(step));
-  return Boolean(yes.merge) && culprits.every((step) => merges(step)?.commit === yes.merge!.commit && merges(step)?.tree === yes.merge!.tree);
+  return Boolean(yes.merge) && culprits.every((step) => merges(step)?.commit === yes.merge!.commit && (merges(step)?.tree === yes.merge!.tree || carried(yes, step)));
+}
+
+/**
+ * The steps a held merge's yes carries into at the door (decision 0066, "A yes for one commit"), each worked out here and
+ * never taken from what the integration worker stored: a merge the app made itself of the very commit the yes was for,
+ * the only one of that commit on the line judged, made within the yes's CARRY_DAYS, and whose effects at the merge (from
+ * its first parent to it) are those the person was shown: the same ones, each with the same fingerprint, or, for a rule
+ * document, joined only by other merges allowed in the same answer (`joinedByAllowed`). Keyed `step:yes index`.
+ */
+async function carriedSteps(projectId: string, git: Git, steps: readonly string[], yeses: readonly DoorYes[], merges: (step: string) => { commit: string; tree: string } | undefined): Promise<Set<string>> {
+  const found = new Set<string>();
+  const candidates = yeses.flatMap((yes, index) => (yes.carry && yes.merge ? steps.filter((step) => merges(step)?.commit === yes.merge!.commit && merges(step)?.tree !== yes.merge!.tree).map((step) => ({ yes, index, step })) : []));
+  if (!candidates.length) return found;
+  const made = recordedAppMerges(projectId);
+  const atMerge = new Map<string, MustAskEffect[] | undefined>();
+  for (const { yes, index, step } of candidates) {
+    if (!made.has(step) || steps.filter((one) => merges(one)?.commit === yes.merge!.commit).length !== 1) continue;
+    const time = Number(git.text(["show", "-s", "--format=%ct", step])?.trim()) * 1000;
+    if (!Number.isFinite(time) || time > yes.carry!.until) continue;
+    if (!atMerge.has(step)) {
+      const parent = objectId(git, `${step}^1`);
+      const files = parent ? await readChangedFiles(git.read, parent, step) : undefined;
+      atMerge.set(step, files ? [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())].filter((effect) => takesEffectAtMerge(effect)) : undefined);
+    }
+    const effects = atMerge.get(step);
+    if (!effects) continue;
+    const shown = yes.carry!.shown;
+    const sameKeys = (one: readonly { key: string }[], other: readonly { key: string }[]) => one.every(({ key }) => other.some((entry) => entry.key === key));
+    if (!sameKeys(effects, shown) || !sameKeys(shown, effects)) continue;
+    const same = effects.every((effect) => shown.some(({ fingerprint }) => fingerprint === effect.fingerprint) || (effect.path !== undefined && joinedByAllowed(projectId, git, { item: yes.carry!.item, merged: step, commit: yes.merge!.commit, path: effect.path })));
+    if (same) found.add(`${step}:${index}`);
+  }
+  return found;
+}
+
+/**
+ * The rule documents whose whole-file fingerprint may differ from the one a person was shown, where other merges allowed
+ * in the same answer changed them too ("Allow all", decision 0066): Markdown under docs/ and the agents' instruction files
+ * at the top. Everything else stays exact: package and lock files, `.npmrc`, git's own files anywhere (`.gitattributes`),
+ * Dockerfiles, test setup, scripts, settings under `.claude/`, the mockups.
+ */
+export function mayJoinAllowed(path: string): boolean {
+  const name = path.split("/").pop() ?? "";
+  return !name.startsWith(".") && name.endsWith(".md") && !path.split("/").some((part) => part.startsWith(".")) && (path.startsWith("docs/") || path === "AGENTS.md" || path === "CLAUDE.md");
+}
+
+/** A regular file's blob in a commit, "" where there is none, undefined where it could not be read or is a link. */
+function blobAt(git: Git, commit: string, path: string): string | undefined {
+  const entry = treeEntry(git, commit, path);
+  if (entry === undefined) return undefined;
+  if (entry === null) return "";
+  return entry[0] === "100644" || entry[0] === "100755" ? entry[1] : undefined;
+}
+
+/**
+ * Whether `merged`, a merge of two parents, holds `path` exactly as git combines it from both sides without a conflict.
+ * Worked out with `git merge-file`, which reads no attributes, drivers or merge settings, so nothing an agent can write
+ * in the checkout changes the answer; the diff algorithm is the one the app merges with (`PINNED_MERGE_CONFIG`).
+ */
+function cleanlyCombined(git: Git, merged: string, path: string): boolean {
+  const ours = objectId(git, `${merged}^1`);
+  const theirs = objectId(git, `${merged}^2`);
+  if (!ours || !theirs || objectId(git, `${merged}^3`)) return false;
+  const bases = git.text(["merge-base", "--all", ours, theirs])?.split("\n").filter(Boolean);
+  if (!bases || bases.length !== 1) return false;
+  const [base, one, other, now] = [bases[0], ours, theirs, merged].map((commit) => blobAt(git, commit, path));
+  if (!base || !one || !other || !now) return false;
+  const combined = git.text(["merge-file", "-p", "--diff-algorithm=histogram", "--object-id", one, base, other]);
+  return combined !== undefined && git.text(["cat-file", "blob", now]) === combined;
+}
+
+/**
+ * Whether a rule document of `merged`, the app's merge of a held `commit` that a person allowed in `item` (a day's
+ * question), may differ from what the person was shown for that merge ("Allow all", decision 0066): every change to it on
+ * rf/integration's first-parent line since the commit the hold was combined with (`held.base`) is a merge the app made of
+ * another commit allowed in the same answer, whose part of the question showed a change to this very file, and each of
+ * those and `merged` itself holds the file as git combines both sides without a conflict (`cleanlyCombined`). So the
+ * person saw each change, git put them together, and the owners review the result. Anything that cannot be read means no.
+ */
+export function joinedByAllowed(projectId: string, git: Git, at: { item: AttentionItem; merged: string; commit: string; path: string }): boolean {
+  if (!mayJoinAllowed(at.path)) return false;
+  const decision = at.item.decision;
+  const action = decision?.action;
+  if (!decision?.answer || action?.type !== "record_only" || action.topic !== "main_door" || !action.groups) return false;
+  const allowed = new Set(allowedBy(decision, decision.answer.optionId).map(({ fingerprint }) => fingerprint));
+  const base = action.groups.find(({ held }) => held?.commit === at.commit)?.held?.base;
+  if (!base || !OBJECT_ID.test(base)) return false;
+  const together = new Set(
+    action.groups.flatMap(({ held, fingerprints }) => {
+      if (!held?.commit || held.commit === at.commit || !fingerprints.length || !fingerprints.every((one) => allowed.has(one))) return [];
+      return (decision.mustAsk ?? []).some((effect) => fingerprints.includes(effect.fingerprint) && effect.path === at.path) ? [held.commit] : [];
+    })
+  );
+  if (mergeOf(git, at.merged)?.commit !== at.commit) return false;
+  const parent = objectId(git, `${at.merged}^1`);
+  if (!parent) return false;
+  const listed = git.text(["rev-list", "--first-parent", `--max-count=${MAX_STEPS + 1}`, `${base}..${parent}`]);
+  if (listed === undefined) return false;
+  const steps = listed.split("\n").filter(Boolean);
+  if (steps.length > MAX_STEPS || (steps.length ? objectId(git, `${steps[steps.length - 1]}^1`) : parent) !== base) return false;
+  const made = recordedAppMerges(projectId);
+  for (const step of steps) {
+    const was = blobAt(git, `${step}^1`, at.path);
+    const now = blobAt(git, step, at.path);
+    if (was === undefined || now === undefined) return false;
+    if (was === now) continue;
+    if (!made.has(step) || !together.has(mergeOf(git, step)?.commit ?? "") || !cleanlyCombined(git, step, at.path)) return false;
+  }
+  return cleanlyCombined(git, at.merged, at.path);
+}
+
+/** `joinedByAllowed` in the project's shared checkout, for the integration worker. */
+export function joinedByAllowedIn(projectId: string, mode: GitRuntimeMode | undefined, at: { item: AttentionItem; merged: string; commit: string; path: string }): boolean {
+  try {
+    return joinedByAllowed(projectId, gitFor(projectId, mode), at);
+  } catch (error) {
+    logger.error("could not tell whether a rule document was joined only by allowed work", { projectId, error: serializeError(error) });
+    return false;
+  }
 }
 
 /**
@@ -233,15 +353,24 @@ async function openEffects(projectId: string, git: Git, from: string, to: string
     const effects = [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())];
     const yeses = doorYeses(projectId);
     const matching = (effect: MustAskEffect) => yeses.filter(({ fingerprint }) => fingerprint === effect.fingerprint);
-    if (!effects.some((effect) => matching(effect).length)) return effects;
+    // A held merge's yes also answers its effect's key where the step it covers is the merge it was given for, exactly
+    // or carried (below), so that several merges allowed together, each covered by its own yes, may change one file.
+    const byKey = (effect: MustAskEffect) => yeses.filter((yes) => yes.carry?.shown.some(({ key }) => key === effect.key));
+    if (!effects.some((effect) => matching(effect).length || byKey(effect).length)) return effects;
     const steps = firstParentSteps(git, from, to);
     const changed = steps && filesOfSteps(git, steps);
     if (!steps || !changed) return effects;
     const seen = new Map<string, ReturnType<typeof mergeOf>>();
     const merges = (step: string) => (seen.has(step) ? seen.get(step) : seen.set(step, mergeOf(git, step)).get(step));
+    const carriedInto = await carriedSteps(projectId, git, steps, yeses, merges);
+    const carried = (yes: DoorYes, step: string) => carriedInto.has(`${step}:${yeses.indexOf(yes)}`);
     return effects.filter((effect) => {
       const culprits = steps.filter((step) => (effect.path ? changed.get(step)!.includes(effect.path) : true));
-      return !matching(effect).some((yes) => covers(yes, culprits, merges));
+      if (matching(effect).some((yes) => covers(yes, culprits, merges, carried))) return false;
+      // Each step that changed the file is a held merge with its own yes, exactly or carried: after each, the file is as
+      // a person allowed it, or joined only by other merges allowed in the same answer (`carriedSteps`).
+      const keyed = byKey(effect);
+      return !(culprits.length && culprits.every((step) => keyed.some((yes) => covers(yes, [step], merges, carried))));
     });
   } catch (error) {
     logger.error("could not read the change at the door to main", { projectId, error: serializeError(error) });
@@ -488,6 +617,14 @@ function keptMoves(projectId: string, git: Git, steps: readonly string[]): Array
  * record that does not say), and the ones it made for a session before it was queued or combined again
  * (`earlierMerges`), whatever its state now, and the merges of moves it kept (`keptMoves`).
  */
+/**
+ * Only the merges recorded as ones the app made itself (`mergeMadeByApp`): what a person's yes carries into, and what may
+ * have joined a rule document ("Allow all"). Never an undo, a kept move or an earlier merge of a session queued again.
+ */
+function recordedAppMerges(projectId: string): Set<string> {
+  return new Set(listSessionsForProject(projectId).flatMap(({ integrationState: state }) => (state?.status === "merged" && state.mergeMadeByApp === true && state.mergedCommit ? [state.mergedCommit] : [])));
+}
+
 function madeByApp(projectId: string, git: Git, steps: readonly string[]): Set<string> {
   const made = new Set(
     listSessionsForProject(projectId).flatMap((session) => {
@@ -585,9 +722,12 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     if (commit === main) return { allowed: true, reasons: [], open: [], commit, main };
     const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
     if (!tip || (tip !== commit && git.text(["merge-base", "--is-ancestor", commit, tip]) === undefined)) return no(`The commit is not on ${INTEGRATION_BRANCH}.`, main);
-    // Work a person sent back, which the app has not sent back yet, goes nowhere meanwhile.
-    const sentBack = readUnfinished(projectId).filter((entry) => entry.choice === "send_back" && entry.commit && stillStands(projectId, entry));
-    if (sentBack.some((entry) => git.text(["merge-base", "--is-ancestor", entry.commit!, commit]) !== undefined)) return no("It holds work a person sent back, which the app has not sent back to an agent yet.", main);
+    // Work that still waits for a person goes nowhere meanwhile, also inside other work that contains it (decision 0066,
+    // "Held work carried in by other work"): held without a yes, kept out, sent back. A hold whose commit is not known, or
+    // what cannot be told, counts as contained.
+    const waiting = waitingWork(projectId);
+    // Not where an undo of the app took that work out again, which `commit` holds too (`holdsWork`).
+    if (waiting.some((work) => holdsWork(projectId, git, commit, work))) return no("It holds work that still waits for the person's answer.", main);
     const steps = firstParentSteps(git, main, commit);
     if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
     const made = madeByApp(projectId, git, steps);
@@ -707,7 +847,7 @@ export const OWNERS_WAIT_DAYS = 2;
  * the commit they would combine and their result. `waiting`: an owner could not look at it yet (`ownerMissing`), for less
  * than OWNERS_WAIT_DAYS; that owner tries again first.
  */
-function heldMerges(projectId: string, now: Date): Array<{ sessionId: string; tree: string; effects: MustAskEffect[]; commit?: string; waiting: boolean }> {
+function heldMerges(projectId: string, now: Date): Array<{ sessionId: string; tree: string; effects: MustAskEffect[]; commit?: string; base?: string; waiting: boolean }> {
   return listSessionsForProject(projectId).flatMap((session) => {
     const state = session.integrationState;
     const held = state?.mustAskHeld;
@@ -717,7 +857,7 @@ function heldMerges(projectId: string, now: Date): Array<{ sessionId: string; tr
     // From the first hold of this commit, whatever the merge result did since: a moving rf/integration does not restart it.
     const first = state.heldSince;
     const since = ownerMissing(held) && first && first.commit === held.commit ? Date.parse(first.since) : Number.NaN;
-    return [{ sessionId: session.id, tree: held.tree, effects: held.effects, ...(held.commit ? { commit: held.commit } : {}), waiting: now.getTime() - since < OWNERS_WAIT_DAYS * 86_400_000 }];
+    return [{ sessionId: session.id, tree: held.tree, effects: held.effects, ...(held.commit ? { commit: held.commit } : {}), ...(held.base ? { base: held.base } : {}), waiting: now.getTime() - since < OWNERS_WAIT_DAYS * 86_400_000 }];
   });
 }
 
@@ -823,7 +963,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
     }
   }
   // Not combined yet: each held merge is a group of its own, after the combined work.
-  for (const { sessionId, tree, effects, commit } of held) groups.set(`held:${sessionId}`, { effects, culprits: [], held: { sessionId, tree, ...(commit ? { commit } : {}) } });
+  for (const { sessionId, tree, effects, commit, base } of held) groups.set(`held:${sessionId}`, { effects, culprits: [], held: { sessionId, tree, ...(commit ? { commit } : {}), ...(base ? { base } : {}) } });
   // An undo the owner asked for comes first: what it is for is not asked about again meanwhile.
   const pending = new Set(readReverts(projectId).flatMap(undoneFingerprints));
   // In the order they were combined, the oldest first.
@@ -979,6 +1119,7 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
     // The app's own sentence first, so that an owner's words cannot hide what kind of change it is.
     `${number === undefined ? "" : `${number}. `}What changes: ${[...new Set(effects.map(({ what }) => redactText(what)))].join(" ")}${!part.held ? "" : effects.every(isHoldReason) ? " It is not added to the rest of the work yet: it waits for your answer." : " It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer."}`,
     waitedSince(projectId, part),
+    allowedBefore(projectId, part),
     publishedBefore(projectId, git, part),
     `What it does, as an owner describes it: ${owners.described}`,
     // Every piece of work that changed the same thing since the live version is part of it, and an undo takes it out too.
@@ -1011,6 +1152,18 @@ function waitedSince(projectId: string, part: Part): string {
   const days = heldDays(projectId, part);
   if (!days) return "";
   return `It has waited for you since ${days.first}${days.since !== days.first ? `; this version of it since ${days.since}` : ""}.`;
+}
+
+/**
+ * For a held merge a person allowed in an earlier version, whose yes did not carry into this one (`carriedYes`,
+ * lib/must-ask/spent.ts): when, and what is different now, in the app's own words.
+ */
+function allowedBefore(projectId: string, part: Part): string {
+  if (!part.held) return "";
+  const held = listSessionsForProject(projectId).find(({ id }) => id === part.held!.sessionId)?.integrationState?.mustAskHeld;
+  const earlier = held?.tree === part.held.tree && held.commit === part.held.commit ? held.earlier : undefined;
+  if (!earlier?.different.length) return "";
+  return `You allowed an earlier version of this work on ${earlier.day}. What is different now: ${earlier.different.map((line) => redactText(line)).join(" ")}`;
 }
 
 /** The first sentence of an owner's words. */
@@ -1317,6 +1470,128 @@ function stillStands(projectId: string, entry: UnfinishedAnswer): boolean {
   const state = session?.integrationState;
   if (session?.status !== "completed" || !state || (entry.commit && state.mustAskHeld?.commit !== entry.commit)) return false;
   return state.status === "queued" || state.status === "merging" || (state.status === "awaiting_review" && state.heldTree === entry.tree);
+}
+
+/** Work of a session that waits for a person and has no yes (`waitingWork`). */
+export interface WaitingWork {
+  sessionId: string;
+  /** The commit that waits; absent for a hold of older code that did not store it. */
+  commit?: string;
+  /** Why, in the app's own plain words. */
+  what: string[];
+}
+
+const KEPT_OUT_WHAT = "A person kept this work out, or it could not be given back to an agent.";
+const SENT_BACK_WHAT = "A person sent this work back, and the app has not sent it back to an agent yet.";
+const OLD_HOLD_WHAT = "It waits for a person's answer.";
+
+/**
+ * Every session's work that waits for a person, whatever the reason, and has no valid yes (decision 0066, "Held work
+ * carried in by other work"): a held merge whose effects and reasons are not all answered for exactly its commit and
+ * result (`mergeYeses`), work a person kept out or sent back until it is combined, and a "send it back" the app has not
+ * carried out. Merged work never waits.
+ */
+export function waitingWork(projectId: string): WaitingWork[] {
+  const found = new Map<string, WaitingWork>();
+  for (const session of listSessionsForProject(projectId)) {
+    const state = session.integrationState;
+    if (!state || state.status === "merged") continue;
+    const held = state.mustAskHeld;
+    const commit = held?.commit ?? state.heldSince?.commit;
+    if (state.reacceptanceRequired) {
+      found.set(session.id, { sessionId: session.id, ...(commit ? { commit } : {}), what: [KEPT_OUT_WHAT] });
+      continue;
+    }
+    if (!held) {
+      // A hold of older code, before the hold stored what it was for.
+      if (state.status === "awaiting_review" && state.heldTree) found.set(session.id, { sessionId: session.id, ...(commit ? { commit } : {}), what: [OLD_HOLD_WHAT] });
+      continue;
+    }
+    const answered = held.commit ? mergeYeses(projectId, { sessionId: session.id, commit: held.commit, tree: held.tree }) : new Set<string>();
+    const open = held.effects.filter((effect) => answeredByNoYes(effect) || !answered.has(effect.fingerprint));
+    if (held.effects.length && !open.length) continue;
+    found.set(session.id, { sessionId: session.id, ...(held.commit ? { commit: held.commit } : {}), what: [...new Set(open.map(({ what }) => redactText(what)))].slice(0, 6) });
+  }
+  for (const entry of readUnfinished(projectId)) {
+    if (entry.choice !== "send_back" || !stillStands(projectId, entry)) continue;
+    const commit = entry.commit ?? found.get(entry.sessionId)?.commit;
+    found.set(entry.sessionId, { sessionId: entry.sessionId, ...(commit ? { commit } : {}), what: [SENT_BACK_WHAT] });
+  }
+  return [...found.values()];
+}
+
+/** Whether `commit` contains `held`; also yes when that cannot be told (git failed, no common history). */
+function containsOrUnknown(git: Git, commit: string, held: string): boolean {
+  if (!OBJECT_ID.test(held)) return true;
+  const base = git.text(["merge-base", held, commit])?.trim();
+  return base === undefined || base === held;
+}
+
+/**
+ * Whether waiting work at `held`, which `commit` contains, was taken out again by an undo of the app that `commit` holds
+ * too, with the same rule the door uses for a kept move (`clearingUndos`): the step of rf/integration's first-parent line
+ * that brought `held` in (the oldest one that contains it) has an undo after it on that line that put back every path it
+ * changed, and `commit` contains both. Git never merges a commit it holds already, so `held` cannot come back by another
+ * merge of itself. Anything that cannot be read means no.
+ */
+function undoneOnLine(projectId: string, git: Git, commit: string, held: string): boolean {
+  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  if (!tip || !OBJECT_ID.test(held)) return false;
+  const listed = git.text(["rev-list", "--first-parent", "--ancestry-path", `${held}..${tip}`]);
+  const line = listed?.split("\n").filter(Boolean);
+  const merge = line?.at(-1);
+  if (!line || !merge || objectId(git, `${merge}^2`) === undefined) return false;
+  const ancestor = (one: string, other: string) => git.text(["merge-base", "--is-ancestor", one, other]) !== undefined;
+  // The merge brought it in: its first parent does not hold it, and the commit holds the merge.
+  if (ancestor(held, `${merge}^1`) || !ancestor(merge, commit)) return false;
+  const undos = clearingUndos(projectId, [merge], undefined, git).get(merge) ?? [];
+  return undos.some((undo) => undo === NOTHING_TO_UNDO || (undo !== merge && line.includes(undo) && ancestor(undo, commit)));
+}
+
+/**
+ * Whether `commit` holds waiting work at `held`: it contains it, or that cannot be told, and no undo of the app it holds
+ * took it out again (`undoneOnLine`).
+ */
+function holdsWaiting(projectId: string, git: Git, commit: string, held: string): boolean {
+  return containsOrUnknown(git, commit, held) && !undoneOnLine(projectId, git, commit, held);
+}
+
+/**
+ * The commits of waiting work: its own, else, for work kept out whose hold of older code stored none, the session's work
+ * each of the app's kept moves of it merged (the second parent of its merge, from the app's own list). Undefined where
+ * none is known or one cannot be read, also any entry of that list: such work counts as contained in everything.
+ */
+function waitingCommits(projectId: string, git: Git, work: WaitingWork): string[] | undefined {
+  if (work.commit) return [work.commit];
+  // An entry that cannot be read may be one of this session's: then none is known.
+  let stored: unknown;
+  try {
+    stored = JSON.parse(readMetadataValue(integrationKeptIntentsKey(projectId)) || "[]");
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(stored) || !stored.every((entry) => isSavedMove(entry))) return undefined;
+  const merges = (stored as KeptMove[]).filter((move) => move.sessionId === work.sessionId).map((move) => move.mergeCommit);
+  if (!merges.length || !merges.every((merge): merge is string => typeof merge === "string" && OBJECT_ID.test(merge))) return undefined;
+  const commits = merges.map((merge) => objectId(git, `${merge}^2`));
+  return commits.every((commit): commit is string => commit !== undefined) ? commits : undefined;
+}
+
+/** Whether `commit` holds `work` (`holdsWaiting` for each of its commits); yes where its commits are not known. */
+function holdsWork(projectId: string, git: Git, commit: string, work: WaitingWork): boolean {
+  const commits = waitingCommits(projectId, git, work);
+  return !commits || commits.some((held) => holdsWaiting(projectId, git, commit, held));
+}
+
+/**
+ * Another session's waiting work (`waitingWork`) that `commit`, the work of `sessionId`, holds (`holdsWaiting`), where its
+ * own commit is known; also when that cannot be told. The integration worker holds such work before any review is paid
+ * for. Work kept out whose hold of older code stored no commit is left to the door (`holdsWork`), which refuses what holds
+ * it: the commits of the app's kept moves of it may already be on rf/integration, which every branch started there holds.
+ */
+export function heldWorkIn(projectId: string, sessionId: string, commit: string, mode?: GitRuntimeMode): WaitingWork | undefined {
+  const git = gitFor(projectId, mode);
+  return waitingWork(projectId).find((work) => work.sessionId !== sessionId && work.commit !== undefined && holdsWaiting(projectId, git, commit, work.commit));
 }
 
 /** Whether parts of answers wait to be tried again: the integration worker then runs. */

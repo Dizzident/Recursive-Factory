@@ -43,6 +43,11 @@ export interface MustAskEffect {
   settle?: string[];
   /** The changed file it is about. Absent in records written before it was stored, and for a change that could not be read at all. */
   path?: string;
+  /**
+   * Of a reason a merge is held for (lib/must-ask/hold-reasons.ts): what its fingerprint is made of besides its key, such
+   * as the kinds and files an owner's escalation names. Absent in records written before it was stored.
+   */
+  salt?: string[];
 }
 
 export interface FileVersion {

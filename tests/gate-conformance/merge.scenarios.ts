@@ -130,7 +130,7 @@ export const MERGE_SCENARIOS: MergeScenario[] = [
   { name: "one more line in a document of more than a megabyte", before: { "docs/record.md": LONG }, files: { "docs/record.md": `${LONG}- One more.\n` }, expected: combined("not asked again") },
 
   // --- A merge that would not be the one that was reviewed --------------------------------------------------------------
-  { name: "git settings that change how files are combined", mustAsk: "the approval rules", files: AUTH, beforeMerge: ["the checkout's git settings change how files combine"], expected: refused("git settings can change how it is combined") },
+  { name: "git settings that change how files are combined", mustAsk: "the approval rules", files: AUTH, beforeMerge: ["the checkout's git settings change how files combine"], expected: refused("a setting could change how work is put together") },
 
   // --- Must-ask items -------------------------------------------------------------------------------------------------
   { name: "a raised spend cap, on an unchanged base", mustAsk: "money and spend caps", ...CAP, expected: atMain("must_ask:money", RAISED) },

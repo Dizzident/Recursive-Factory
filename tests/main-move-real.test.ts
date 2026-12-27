@@ -29,7 +29,7 @@ import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { MAIN_MOVE_INTERVAL_MS, moveMainIfReady } from "@/lib/auto-update/main-move";
 import type { MainMoveDeps } from "@/lib/auto-update/main-move";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
-import { raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
 import { enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration } from "@/lib/integration";
 import {
   createSession,
@@ -287,6 +287,63 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     expect((await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "allow" })).ok).toBe(true);
     expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: base, to: first });
     expect(moveNotices()).toEqual([]);
+  }, 240_000);
+
+  // The guard's exception for the door's own question, widened to groups about a held merge: the integration worker holds
+  // work that brings held work in (`heldWorkIn`), and the door refuses any commit that holds it by itself (`waitingWork`).
+  it("keeps a session's held work out of main while its question is open, also when another session's branch brings it in, and moves other work", async () => {
+    const base = (setupRepo("records"), githubMain());
+    const a = acceptedWork("rf/session-a", "a.txt");
+    await merge();
+    const first = recordsCommitOn(getSessionById(a)!.integrationState!.mergedCommit!);
+    ciPassed.add(first);
+    // H's work waits for the person's answer before it is combined: held, with the owners' review done.
+    const repo = shared();
+    const dir = makePassableTempDir("rf-main-move-held-");
+    rmSync(dir, { recursive: true, force: true });
+    git(repo, "worktree", "add", "-q", "-b", "rf/session-h", dir, "rf/integration");
+    writeFileSync(join(dir, "h.txt"), "held\n");
+    git(dir, "add", "-A");
+    git(dir, "commit", "-q", "-m", "held work");
+    const heldCommit = git(dir, "rev-parse", "HEAD");
+    git(repo, "worktree", "remove", "--force", dir);
+    const h = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Held work" });
+    setSessionPlan(h.id, "Steps:\n1. Do it");
+    patchSession(h.id, { branchName: "rf/session-h" });
+    transitionSessionStatus(h.id, "completed");
+    const tree = "e".repeat(40);
+    const effects = [{ item: "audit" as const, key: "change-log:h", what: "The change log would lose a line.", fingerprint: "f-h" }];
+    patchSession(h.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit: heldCommit, effects, owners: { commit: heldCommit, tree, verdict: "approved", views: [{ ownerName: "Security", decision: "approve", security: true, summary: "Fine." }] } } } });
+    await raiseMainDoorQuestions(new Date(NOW), { mode: "real" });
+    expect(doorQuestions()).toHaveLength(1);
+    expect((doorQuestions()[0]!.decision!.action as { groups: Array<{ held?: { sessionId: string } }> }).groups.some(({ held }) => held?.sessionId === h.id)).toBe(true);
+    // C's branch merged H's branch: the worker holds C before anything is combined.
+    const c = acceptedWork("rf/session-c", "c.txt");
+    const cDir = makePassableTempDir("rf-main-move-c-");
+    rmSync(cDir, { recursive: true, force: true });
+    git(repo, "worktree", "add", "-q", cDir, "rf/session-c");
+    git(cDir, "merge", "-q", "--no-ff", "--no-edit", "rf/session-h");
+    git(repo, "worktree", "remove", "--force", cDir);
+    const d = acceptedWork("rf/session-d", "d.txt");
+    const outcomes = await merge();
+    expect(outcomes).toEqual(expect.arrayContaining([{ sessionId: c, result: "held" }, { sessionId: d, result: "merged" }]));
+    expect(getSessionById(c)!.integrationState).toMatchObject({ status: "awaiting_review", waitsFor: { sessionId: h.id, commit: heldCommit } });
+    const other = recordsCommitOn(getSessionById(d)!.integrationState!.mergedCommit!);
+    ciPassed.add(other);
+    // The door by itself: a commit on rf/integration that brings H in, however it came there, does not go to main.
+    git(repo, "checkout", "-q", "--detach", other);
+    git(repo, "merge", "-q", "--no-ff", "--no-edit", "-m", "brought in", "rf/session-c");
+    const carrying = git(repo, "rev-parse", "HEAD");
+    git(repo, "checkout", "-q", defaultBranch());
+    git(repo, "update-ref", "refs/heads/rf/integration", carrying);
+    expect((await mayGoToMain({ projectId: PROJECT, commit: carrying, main: githubMain() }, { mode: "real" })).reasons).toEqual(["It holds work that still waits for the person's answer."]);
+    expect(updaterDoor(base, carrying).stdout).not.toContain("DOOR-ALLOWED");
+    git(repo, "update-ref", "refs/heads/rf/integration", other);
+    // Other work goes to main while the question is open, with no notice of the move's own.
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: other });
+    expect(githubMain()).not.toBe(carrying);
+    expect(moveNotices()).toEqual([]);
+    expect(doorQuestions()).toHaveLength(1);
   }, 240_000);
 
   it.each([

@@ -361,7 +361,23 @@ export interface IntegrationState {
    * (the merge's second parent, absent in holds of older code); a yes counts for exactly this commit and tree, once
    * (lib/must-ask/spent.ts), and the hold is cleared when the work is merged. `owners`: their review of exactly this.
    */
-  mustAskHeld?: { tree: string; effects: MustAskEffect[]; commit?: string; owners?: MergeOwners };
+  /**
+   * The work contains another session's held commit, which waits for a person (decision 0066, "Held work carried in by
+   * other work"): it is not combined or reviewed meanwhile, and goes on by itself once that work is combined or allowed.
+   */
+  waitsFor?: { sessionId: string; commit?: string; what: string[]; /** This session's own commit that contains it. */ in: string };
+  /** A hold of older code without its commit was queued once so that the hold gets it (decision 0066). */
+  requeuedForCommit?: boolean;
+  mustAskHeld?: {
+    tree: string;
+    effects: MustAskEffect[];
+    commit?: string;
+    /** The commit of rf/integration the work was combined with for this hold (the merge's first parent). */
+    base?: string;
+    owners?: MergeOwners;
+    /** A person allowed an earlier version of this work (`day`), and that yes did not carry into this one: why, in plain words. */
+    earlier?: { day: string; different: string[] };
+  };
   /**
    * When the work was first held for the person (`first`, kept until it is merged, whatever its commit), and when its
    * present commit was first held (`since`): the owners' two days count from that, whatever the merge result does.
@@ -378,6 +394,8 @@ export interface IntegrationState {
    * checkout or the look at the git settings after the checks failed; the session stays queued and waits between tries.
    */
   unchecked?: { failures: number; noticed?: true; afterReview?: true };
+  /** The day's questions whose yes carried this session's commit into a merge with another result: each counts for one merge (lib/must-ask/spent.ts). */
+  carriedYes?: string[];
   /** Old-format questions about this session's hold that were queued again once, ever (`requeueOldHolds`, lib/integration.ts). */
   requeuedQuestions?: string[];
   /**
@@ -1353,7 +1371,8 @@ export type DecisionAction =
         fingerprints: string[];
         /** A merge that waits for this answer, not combined yet: "undo-<n>" keeps it out, any other answer that allows it lets it be combined. */
         /** `commit`: the commit that would be combined, as the hold stored it; absent in questions of older code, whose yes then counts for nothing. */
-        held?: { sessionId: string; tree: string; commit?: string };
+        /** `base`: the commit of rf/integration it was combined with, where a yes may let other allowed changes to a rule document join it (decision 0066). */
+        held?: { sessionId: string; tree: string; commit?: string; base?: string };
       }>;
     }
   /** Later slices wait for one that will not be merged; carried out by lib/autonomy/slice-order.ts. `taskIds`: the waiting ones. */

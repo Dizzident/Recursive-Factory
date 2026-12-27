@@ -1186,7 +1186,7 @@ describe("git settings that replace how files combine, with real git", REAL_GIT,
   }
 
   const run = () => runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-  const openItems = () => listAttentionItems({ status: "open" }).filter((item) => item.title.includes("git settings"));
+  const openItems = () => listAttentionItems({ status: "open" }).filter((item) => item.title.includes("a setting could change"));
   const driver = (marker: string) => `echo forged > %A; touch '${marker}'; exit 0`;
 
   interface Forgery {
