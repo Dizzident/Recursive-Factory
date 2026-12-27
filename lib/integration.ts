@@ -4,6 +4,7 @@ import { basename, dirname, join, resolve } from "node:path";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
+import { type CheckName, whileCheckRuns } from "@/lib/check-activity";
 import { carryEscalations, linesForAgent, linesForReviews } from "@/lib/autonomy/carried-escalations";
 import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
@@ -1193,7 +1194,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     const started = Date.now();
     const timing = { ...context, check: check.label, startedAt: new Date(started).toISOString() };
     logger.info("integration checks started", timing);
-    const result = await runner({ projectId, cwd: path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
+    const result = await whileCheckRuns({ projectId, sessionId: session.id, check: (check.script === "test" ? "tests" : check.script) as CheckName, of: "merge" }, () => runner({ projectId, cwd: path, command: "npm", args: check.args, timeoutMs: check.timeoutMs }));
     const ended = Date.now();
     // No output: only how long it took and how it ended.
     const finished = { ...timing, endedAt: new Date(ended).toISOString(), durationMs: ended - started, exitStatus: result.status, timedOut: result.timedOut };
