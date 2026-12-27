@@ -23,7 +23,8 @@ import { LIST_SPECS, parseListParams } from "@/lib/list-query";
 import { memberScope } from "@/lib/list-scope";
 import { getProjectById, getProjectMaxParallelSessions, getSystemSettings, listUsers, pageAuditEntries } from "@/lib/mock-db";
 import { PARALLEL_SESSIONS_NOTE } from "@/lib/parallel/limits";
-import { markTrialQuestionAction, savePolicyAction, saveParallelSessionsAction, setDelegateTrialAction, setDispatchPauseAction } from "./actions";
+import { ASK_NOW_SAID, mayAskMainDoorNow } from "@/lib/must-ask/main-door";
+import { askMainDoorNowAction, markTrialQuestionAction, savePolicyAction, saveParallelSessionsAction, setDelegateTrialAction, setDispatchPauseAction } from "./actions";
 
 const SELECT = "rf-input";
 const TRIAL_ERRORS: Record<string, string> = {
@@ -46,6 +47,7 @@ export default async function AutonomyPage({
     parallelSaved?: string;
     pauseSaved?: string;
     trialSaved?: string;
+    askedNow?: string;
     audit_type?: string;
     audit_from?: string;
     audit_to?: string;
@@ -116,6 +118,24 @@ export default async function AutonomyPage({
           <p className="mt-3 text-xs text-warning">You can look at these settings. Changing them is sent to an administrator for approval.</p>
         ) : null}
       </div>
+
+      {mayAskMainDoorNow(projectId, user.id) || query.askedNow ? (
+        <form action={askMainDoorNowAction} className="rf-panel space-y-3 p-5" id="ask-now">
+          <input type="hidden" name="projectId" value={projectId} />
+          <h2 className="text-lg uppercase tracking-wider text-accent">Something urgent?</h2>
+          {query.askedNow ? <p role="status" className="text-sm text-text">{(Object.values(ASK_NOW_SAID) as string[]).includes(query.askedNow) ? query.askedNow : "Done."}</p> : null}
+          {mayAskMainDoorNow(projectId, user.id) ? (
+            <>
+              <p className="max-w-3xl text-sm text-muted">
+                You answered today&apos;s question about changes that wait for your yes. If something new is urgent, the app can ask you about it now instead of tomorrow. You can do this once a day.
+              </p>
+              <PendingSubmitButton pendingLabel="Asking…" className="rf-button-secondary">
+                Ask me now
+              </PendingSubmitButton>
+            </>
+          ) : null}
+        </form>
+      ) : null}
 
       <form action={setDispatchPauseAction} className="rf-panel space-y-3 p-5" id="pause">
         <input type="hidden" name="projectId" value={projectId} />

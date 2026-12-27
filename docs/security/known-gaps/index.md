@@ -123,3 +123,5 @@
 - [118](118.md): Two kinds of change no longer ask, by a rule about their words
 - [119](119.md): A deploy builds \`main\` only where the operator runs the deploy scripts
 - [op-20261226-1](op-20261226-1.md): The app's change log is only as complete as its records and its record commit
+- [op-dq-1](op-dq-1.md): A protected file under \`lib/\` is combined before the person's yes
+- [op-dq-2](op-dq-2.md): An undo an agent makes can keep \`main\` waiting for days, and the agent's work is reviewed as any work

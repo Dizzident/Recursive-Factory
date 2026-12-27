@@ -597,6 +597,8 @@ export const carriedDigestKey = (projectId: string) => `carried_acceptance_diges
 /** The day the door to main last asked about waiting work, and the undos the owner asked for (lib/must-ask/main-door.ts). */
 export const mainDoorDayKey = (projectId: string) => `must-ask:main-door-day:${projectId}`;
 export const mainDoorRevertsKey = (projectId: string) => `must-ask:reverts:${projectId}`;
+/** The day a person last asked for the question about work that waits once more (lib/must-ask/main-door.ts). */
+export const mainDoorAskNowKey = (projectId: string) => `must-ask:main-door-ask-now:${projectId}`;
 
 /** `sourceSessionId` of tasks the CI watch raises. Their text quotes CI logs, so fewer people see it. */
 export const CI_WATCH_SOURCE = "ci-watch";
@@ -5206,6 +5208,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(integrationHeadKey(projectId));
   deleteMetadata(mainDoorDayKey(projectId));
   deleteMetadata(mainDoorRevertsKey(projectId));
+  deleteMetadata(mainDoorAskNowKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);
   }

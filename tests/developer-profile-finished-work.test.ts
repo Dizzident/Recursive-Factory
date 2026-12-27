@@ -237,12 +237,12 @@ describe("the developer profile on finished work", () => {
   });
 
   describe("questions the app already asks come first", () => {
-    async function conclude(review: OwnerGateResult, files: string[], prepare?: (sessionId: string) => void) {
+    async function conclude(review: OwnerGateResult, files: string[] | undefined, prepare?: (sessionId: string) => void) {
       profile();
       const session = executingSession();
       prepare?.(session.id);
       const startAgent = restarted();
-      const fake = runner({ files });
+      const fake = runner({ files: files ?? ["tool.py"] });
       const checked = await inspectCheckout(PROJECT, { runner: fake.run, hasScript }, session.id);
       checked.changedFiles = files;
       const result = await concludeFinishedTurn(session.id, { id: getSessionById(session.id)!.agentTurn!.id, endedAt: getSessionById(session.id)!.agentTurn!.endedAt! }, checked, review, { runner: fake.run, startAgent: startAgent as never });
@@ -257,9 +257,11 @@ describe("the developer profile on finished work", () => {
       expect(item.detail).toContain("tool.py");
     });
 
-    it("a protected file", async () => {
-      const item = await conclude({ status: "none" }, ["screens/Home.tsx"]);
-      expect(item.detail).toContain("protected file");
+    // A protected file is asked in the day's one question instead (decision 0066); a file list that cannot be read still
+    // asks here, as it could be one.
+    it("a list of changed files the app could not read", async () => {
+      const item = await conclude({ status: "none" }, undefined);
+      expect(item.detail).toContain("could not read which files");
     });
 
     it("changed instructions that need a person", async () => {

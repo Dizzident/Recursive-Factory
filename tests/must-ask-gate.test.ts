@@ -59,13 +59,14 @@ afterEach(() => {
 describe("nothing in the repository hides a change", () => {
   it(".gitattributes that call the file binary, generated or without a diff", async () => {
     const work = finishedSession({ files: { ...cap(2000), ".gitattributes": "lib/** binary -diff linguist-generated\n" } });
-    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+    // The file is a protected one as well, which a person allows on its own (decision 0066).
+    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`, "protected:.gitattributes"]);
   });
 
   it("an attribute with a program that rewrites the file, and git settings and hooks of the checkout", async () => {
     const work = finishedSession({ files: { ...cap(2000), ".gitattributes": "lib/** filter=hide diff=hide\n" } });
     for (const [name, value] of [["filter.hide.clean", "true"], ["diff.hide.textconv", "true"], ["diff.external", "true"], ["core.hooksPath", "/dev/null"], ["diff.noprefix", "true"], ["diff.renames", "copies"], ["diff.ignoreSubmodules", "all"]]) git(work.folder, "config", name, value);
-    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+    expect(await openFor(work)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`, "protected:.gitattributes"]);
   });
 
   it("a replacement that shows git another commit", async () => {
@@ -170,12 +171,20 @@ describe("what is out once the branch is pushed", () => {
 });
 
 describe("a question about a protected file", () => {
-  it("names what the work does on the list too, not only that a protected file changed", async () => {
+  it("is the day's question, which names what the work does on the list too, the protected file first", async () => {
     const work = finishedSession({ files: { ...cap(2000), "lib/autonomy/policy.ts": "export const x = 1;\n" } });
-    expect(await evaluate(work.id)).toMatchObject({ action: "asked" });
+    // Finished work asks nobody about it: it waits before main for the day's one question (decision 0066).
+    expect(await evaluate(work.id)).not.toMatchObject({ action: "asked" });
+    handOver();
+    await runIntegration(PROJECT, { mode: "real", runner: runner(), owner: { oneShot: fakeOwners().oneShot }, startAgent: startAgent as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+    expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
     const [question] = questions();
-    expect(question.detail).toContain("It also does this on the list of what you decide yourself");
-    expect(question.detail).toMatch(/\$20\b[\s\S]*\$2000/);
+    expect(question.decision!.mustAsk!.map(({ key }) => key).sort()).toEqual([`limit:${CAPS}#DAILY_CAP_USD`, "protected:lib/autonomy/policy.ts"]);
+    expect(question.detail).toMatch(/The list of what always needs your yes[\s\S]*\$20\b[\s\S]*\$2000/);
+    expect(question.detail).toContain("What could go wrong: ");
+    // Only a person's yes counts for it.
+    expect(await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "allow" })).toMatchObject({ ok: false });
   });
 });
 
@@ -207,7 +216,7 @@ describe("whose yes counts, and for what", () => {
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.action.type === "integration_review")).toEqual([]);
     await raiseMainDoorQuestions(new Date(), { mode: "real" });
     const [item] = questions();
-    expect(item.decision!.question).toMatch(/It is not combined until you answer/);
+    expect(item.decision!.question).toMatch(/It is not added to the rest of the work until you answer/);
     expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
     await integrate();
     expect(getSessionById(work.id)!.integrationState!.status).toBe("merged");
@@ -270,7 +279,7 @@ describe("whose yes counts, and for what", () => {
   it("an undo lets nothing happen: the same effect asks again", async () => {
     const { work, item } = await asked();
     expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "revert" })).toMatchObject({ ok: true });
-    expect(applyRequestedReverts(PROJECT, { mode: "real" })).toBeDefined();
+    expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeDefined();
     expect(await openFor(work)).toHaveLength(1);
     commit(work.folder, cap(20));
     commit(work.folder, { "lib/a.ts": "export const a = 5;\n" });
@@ -345,12 +354,13 @@ describe("how it reaches the owner", () => {
     expect(items).toHaveLength(1);
     const [item] = items;
     expect(item.decision!.batchId).toMatch(/:must-ask$/);
-    expect(item.title).toMatch(/^Needs your yes before it goes live \(/);
-    expect(item.detail).toMatch(/1\. If you accept this, this happens:\n- .+\./);
-    expect(item.detail).toMatch(/2\. If you accept this, this happens:\n- .+\./);
-    expect(item.detail).toMatch(/If you allow all of it, it may go ahead/);
-    expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads/);
-    expect(item.decision!.options.map(({ id }) => id)).toEqual(["allow", "undo-0", "undo-1", "revert"]);
+    expect(item.title).toBe("Your yes is needed: 2 changes wait before going live");
+    for (const number of [1, 2]) expect(item.detail).toMatch(new RegExp(`${number}\\. What changes: .+\\.\\nWhat could go wrong: .+\\.\\nWhat the owners think: .+\\.\\n(?:Before: .+\\n)?Recommended: .+\\.`));
+    expect(item.detail).toMatch(/If you allow all, they may go ahead/);
+    // Files, merges and sessions only in the details.
+    expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads|lib\/|\bs-\d|[0-9a-f]{12}|rf\/integration/);
+    expect(item.decision!.details).toContain("lib/access-control.ts");
+    expect(item.decision!.options.map(({ id }) => id)).toEqual(["allow", "undo-0", "undo-1", "revert", "later"]);
   });
 
   /**

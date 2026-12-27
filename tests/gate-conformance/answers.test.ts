@@ -105,13 +105,16 @@ async function raise(question: Question): Promise<Raised> {
     const taskId = await dispatchOne();
     return { item: only(), yes: "approve", no: "reject", took: () => Boolean(getImprovementTask(taskId)!.spendApprovedAt) };
   }
-  if (question === "finished work with a protected file") {
-    const sessionId = await finishedWith({ "lib/autonomy/policy.ts": "export const ask = true;\n" });
-    return { item: only(), yes: "accept", no: "stop", sessionId, took: () => getSessionById(sessionId)!.status === "completed" };
+  if (question === "finished work an owner escalated") {
+    repository({});
+    const session = finishedSession({ files: { "lib/auth/session.ts": "export const sessionHours = 4;\n" } });
+    await evaluateFinishedSession(session.id, { runner: runner(), owner: { oneShot: fakeOwners({ security: "escalates" }).oneShot, gitMode: "real" }, startAgent: agentStart as never, gitMode: "real" });
+    return { item: only(), yes: "accept", no: "stop", sessionId: session.id, took: () => getSessionById(session.id)!.status === "completed" };
   }
-  if (question === "combined work that raises the spend cap" || question === "combined work whose spend cap was raised after acceptance") {
-    const later = question !== "combined work that raises the spend cap";
-    const sessionId = await finishedWith(later ? { "lib/a.ts": "export const a = 2;\n" } : cap(2000), cap(20));
+  if (question === "combined work that raises the spend cap" || question === "combined work whose spend cap was raised after acceptance" || question === "combined work that changes a protected file") {
+    const later = question === "combined work whose spend cap was raised after acceptance";
+    const files: Record<string, string> = question === "combined work that changes a protected file" ? { "lib/autonomy/policy.ts": "export const ask = true;\n" } : later ? { "lib/a.ts": "export const a = 2;\n" } : cap(2000);
+    const sessionId = await finishedWith(files, cap(20));
     // Finished work does not ask about it: the door to main does.
     expect(getSessionById(sessionId)!.status).toBe("completed");
     if (later) commit(getSessionById(sessionId)!.worktreePath!, cap(2000));

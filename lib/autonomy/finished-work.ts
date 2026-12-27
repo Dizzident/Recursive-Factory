@@ -858,7 +858,7 @@ export async function concludeFinishedTurn(
     const waiting = waitingEscalations(sessionId);
     // Why an earlier acceptance does not count, with only what changed since it; without a comparison, the usual text too.
     const shown = carry?.why ? [describeRefusal(carry), ...(carry.comparison.ok ? [] : [more])].filter(Boolean).join("\n\n") : more;
-    const heldNote = touchesProtected() && getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
+    const heldNote = getSessionById(sessionId)?.integrationState?.personMustAccept ? `\n\n${HELD_BEFORE}` : "";
     // Not only "protected files": what it changes on the list is named, although it is asked again later.
     const laterNote = touchesProtected() && later.length ? `\n\nIt also does this on the list of what you decide yourself, which is asked again at the merge or before main whatever you answer here:\n${[...new Set(later.map(({ what }) => redactText(what)))].map((what) => `- ${what}`).join("\n")}` : "";
     const text = `${reason}${heldNote}${laterNote}\n\n${plainChecks(inspection, timedOutThisTurn)}${shown ? `\n\n${shown}` : ""}${waiting.owners}${profile.note ? `\n\n${profile.note}` : ""}${instructionNote}`;
@@ -920,7 +920,6 @@ export async function concludeFinishedTurn(
   profile = await checkDeveloperProfile(getSessionById(sessionId)!, inspection, deps);
 
   let ownerNote = "";
-  let ownerHardStop = false;
   let ownerDecisions: OwnerDecisionSummary[] = [];
   // Work that touches a protected file, or whose files cannot be told, is never carried: the merge into rf/integration
   // would hold it, with only "Send it back" or "Keep it out", unless a person accepted this very commit.
@@ -934,7 +933,6 @@ export async function concludeFinishedTurn(
     if (review.status !== "none") {
       ownerNote = describeOwnerDecisions(review.decisions);
       ownerDecisions = review.decisions;
-      ownerHardStop = diffHardStopPaths(review.files ?? []).length > 0;
     }
     if (review.status === "changes_requested") {
       const escalated = escalationsOf(review.decisions);
@@ -959,7 +957,8 @@ export async function concludeFinishedTurn(
         return askForDecision(`${missedAgain.map((decision) => decision.ownerName).join(" and ")} could not review this work, and a review was missing in the round before too, so nobody has looked at it for ${missedAgain.length === 1 ? "that owner" : "them"}.`, "owner_review", reasons, true);
       }
       if (onlyQuality) {
-        if (ownerHardStop || diffHardStopPaths(inspection.changedFiles ?? []).length > 0) return askForDecision(PROTECTED_FILE, "hard_stop:policy_change", reasons);
+        // A protected file is not asked about here: it waits for the person's yes in the day's one question, at the merge
+        // or before main (decision 0066), so the Quality Manager's requests go back first.
         if (inspection.commitsAhead > 0 && inspection.changedFiles === undefined && review.decisions.every((decision) => decision.reviewsEverything)) {
           return askForDecision(UNREADABLE_FILES, "hard_stop:policy_change", reasons);
         }
@@ -1003,12 +1002,10 @@ export async function concludeFinishedTurn(
     }
     clearFailures("owner_review", sessionId);
   }
-  // From the session's own changed files too: when no owner's area matched, the owners' file list is empty, and s-1272
-  // changed lib/autonomy/policy.ts and was accepted without a person (2026-12-22).
-  ownerHardStop ||= diffHardStopPaths(inspection.changedFiles ?? []).length > 0;
-  if (ownerHardStop) {
-    return await askForDecision(PROTECTED_FILE, "hard_stop:policy_change", ownerNote);
-  }
+  // A protected file no longer asks here (decision 0066): the merge finds it, from the merged files themselves, and it
+  // waits for the person's own yes in the day's one question, held at the merge where it takes effect there and otherwise
+  // before main (lib/must-ask/protected.ts). Before, s-1272 changed lib/autonomy/policy.ts and was accepted without a
+  // person (2026-12-22) because only the owners' file list was looked at; the merge reads every file of the merge.
   // A review by the Quality Manager alone counts as none here: it takes every change, so it does not show that an owner
   // of the changed files looked.
   const noAreaReview = review.status === "none" || review.decisions.every((decision) => decision.reviewsEverything);
@@ -1258,8 +1255,8 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   return { ...judged, method: REVIEW_METHOD, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), personAccepted: false };
 }
 
-const PROTECTED_FILE = "This work changes a protected file (the intervention policy, the code that decides when a person is asked, the security policy, the host safety list, the workflow rules, the approved mockups in screens/** or a .gitattributes file), which always needs a person.";
-const HELD_BEFORE = "The review of its merge held this work or sent it back before. If it changes a protected file, the app does not combine it even when you accept it: a person has to have its branch merged into rf/integration by hand.";
+const PROTECTED_FILE = "This work changes something only you may allow (how the app decides what it may do on its own and when it asks you, the security rules, the list of what agents must never do on this computer, an approved screen design, or how work is combined), and an owner asked for you as well. Whatever you answer here, that change is asked again in the day's one question before it takes effect.";
+const HELD_BEFORE = "The app held this work, or sent it back, once before when it tried to combine it, so only a person can accept it now. If you accept it, the owners look at the combined result again before it is combined.";
 const UNREADABLE_FILES = "The app could not read which files this work changes, so it cannot tell whether it changes a protected file.";
 const OTHER_COMMIT = "The app cannot tell that every owner reviewed the commit the checks ran on, so it cannot accept this work on its own.";
 const CHANGED_INSTRUCTIONS = "This work changes the instructions planners and builders follow in a way that needs a person.";

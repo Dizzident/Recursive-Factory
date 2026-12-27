@@ -1329,6 +1329,8 @@ export interface DecisionRecord {
   ownersAllApproved?: boolean;
   /** What on the owner's must-ask list the work would do (lib/must-ask); only a person's yes lets it happen. */
   mustAsk?: MustAskEffect[];
+  /** For whoever reads code: files, commits, sessions. Shown folded away; the question itself says what a person needs. */
+  details?: string;
   answer?: { optionId: string; text?: string; /** Whether `text` was cut before it was stored; absent on older answers. */ textCut?: boolean; answeredByUserId: string; /** Set by the store from the account, never by the caller; absent on answers from before it was recorded. */ answeredByKind?: ActorKind; answeredAt: string; outcome?: string };
 }
 

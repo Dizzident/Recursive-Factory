@@ -168,3 +168,21 @@ export async function markTrialQuestionAction(formData: FormData) {
     redirect(`${basePath}?trialSaved=1`);
   });
 }
+
+/**
+ * A person's "ask me now" about work that waits for their yes (decision 0066): one more question today, after the day's
+ * question was answered. Only a person's account may; the check is `askMainDoorNow`'s own, not the page's.
+ */
+export async function askMainDoorNowAction(formData: FormData) {
+  const projectId = String(formData.get("projectId") || "");
+  const basePath = `/projects/${encodeURIComponent(projectId)}/autonomy`;
+  await runLoggedAction(logger, { route: "/projects/[projectId]/autonomy#askMainDoorNow", projectId }, async (_log, setMeta) => {
+    const actor = await requireProjectAccess(projectId);
+    setMeta({ userId: actor.id });
+    // Loaded here: the daily question's module reads git and must not load with every action of the page.
+    const { askMainDoorNow } = await import("@/lib/must-ask/main-door");
+    const said = await askMainDoorNow(projectId, actor.id);
+    setMeta({ said });
+    redirect(`${basePath}?askedNow=${encodeURIComponent(said)}#ask-now`);
+  });
+}

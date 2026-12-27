@@ -49,6 +49,12 @@ export const PROTECTED_FILES = [
   "lib/.gitattributes"
 ] as const;
 
+/**
+ * Of the protected files, the ones that take effect as soon as they are combined, so that their change holds the merge for the
+ * day's question; every other one is combined and waits before main for it (decision 0066).
+ */
+export const AT_MERGE_PROTECTED_FILES = ["docs/security/policy.md", "docs/security/host-safety-list.md", "screens/dashboard.tsx", ".gitattributes", "lib/.gitattributes"] as const;
+
 /** Files that take part in the gates and are not protected as a whole: only a change that has a must-ask effect asks a person. */
 export const UNPROTECTED_GATE_FILES = [
   "lib/autonomy/guards.ts",

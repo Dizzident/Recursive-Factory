@@ -835,6 +835,14 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [ ] Person: say yes or no to switching on "looked at, no effect" (`NO_EFFECT_SETTLES`, `lib/must-ask/settle.ts`; a loosening)
 - [x] At the join with the alerts branch (gap 100 there): renumbered the guards' Known gaps 100-118 to 101-119, now `docs/security/known-gaps/101.md` to `119.md`, with every reference to them (decisions 0057 and 0062, `docs/security/must-ask.md`, the guards' lines in `docs/security/change-log.md`, gap 14)
 
+### Protected files in the day's one question (operator/daily-question, decision 0066)
+
+- [x] A protected file is an effect of "the rules" (`lib/must-ask/protected.ts`): held at the merge where it takes effect there (security documents, `.gitattributes`, now `screens/**`), otherwise combined and waiting before `main`; only the person's own yes counts, and the owners settle none of it
+- [x] The day's question in plain words for someone who does not program: what changes, what could go wrong, what the owners think, what is recommended; the most serious first, at most 10 groups; files, commits and sessions only under "Details"; "Not now" (a person's only)
+- [x] "Ask me now": a person may ask for the day's question once more after answering it, once a day (`askMainDoorNow`, the project's autonomy page)
+- [x] No step by hand: an undo that would take out later work goes to an agent as a task; the old notices asking a person to revert or file work again are gone; "Already merged by hand" is taken out of the question about held work (an older answer reopens the question)
+- [ ] Person: accept or reject how decision 0066 is built, and its gaps `docs/security/known-gaps/op-dq-1.md` and `op-dq-2.md`
+
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 
 - [x] it-1019: the sessions collector lists executing sessions with no live process whose last turn finished successfully in their own section, longest wait first, with the time since that turn ended (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The stalled count is unchanged since it-1018

@@ -46,7 +46,7 @@ async function answerAtMain(scenario: MergeScenario): Promise<Observed> {
   if (!answered.ok) return { outcome: "refused", text: answered.error };
   const tip = integrationTip()!;
   if (answer === "revert") {
-    const undone = applyRequestedReverts(PROJECT, { mode: "real" });
+    const undone = await applyRequestedReverts(PROJECT, { mode: "real" });
     return undone && integrationTip() === undone && (await mayGoToMain({ projectId: PROJECT, commit: undone, main: mainTip() }, { mode: "real" })).allowed ? { outcome: "undone on rf/integration" } : { outcome: `nothing was undone (${tip})` };
   }
   return (await mayGoToMain({ projectId: PROJECT, commit: tip, main: mainTip() }, { mode: "real" })).allowed ? { outcome: "may go to main" } : { outcome: "still waits before main" };
@@ -124,6 +124,12 @@ async function combine(session: Session, scenario: MergeScenario, owners: FakeOw
     return { outcome: "combined", owners: owners.reviews.length > reviews ? "asked again" : "not asked again" };
   }
   if (isIn()) return { outcome: `rf/integration holds the work, but it is ${status}` };
+  if (status === "awaiting_review" && getSessionById(session.id)!.integrationState?.mustAskHeld) {
+    // Held for the owner's yes: asked in the day's one question, and the merge waits for it (decision 0066).
+    await raiseMainDoorQuestions(new Date(), { mode: "real" });
+    const [daily] = mainDoorQuestions();
+    if (daily) return { outcome: "held at merge", rule: daily.decision!.ruleId, text: daily.detail };
+  }
   const [question] = questions();
   if (question?.decision!.action.type === "integration_review" && status === "awaiting_review") return { outcome: agentStart.mock.calls.length ? "held at merge, and the agent went on" : "held at merge", text: question.detail };
   if (agentStart.mock.calls.length === 1 && getSessionById(session.id)!.status === "executing" && integrationTip() === (before ?? integrationTip())) return { outcome: "sent back" };

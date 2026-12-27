@@ -239,8 +239,8 @@ describe("a marked reversal goes to a person", () => {
   });
 
   it.each([
-    ["a protected file", { files: ["lib/autonomy/policy.ts"] }, "changes a protected file"],
-    ["a protected file the checkout lists", { files: ["lib/mock-db.ts"], changedFiles: "lib/autonomy/policy.ts\n" }, "changes a protected file"]
+    ["a protected file", { files: ["lib/autonomy/policy.ts"] }, "This work changes something only you may allow"],
+    ["a protected file the checkout lists", { files: ["lib/mock-db.ts"], changedFiles: "lib/autonomy/policy.ts\n" }, "This work changes something only you may allow"]
   ])("keeps the protected-file question for %s", async (_case, turn, text) => {
     await finish({ verdicts: { Security: changes(`${MARK} undo.`) }, ...turn });
     const [decision] = open();

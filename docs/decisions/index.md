@@ -65,3 +65,4 @@
 - [0063-isolated-one-shot-calls](0063-isolated-one-shot-calls.md): The app's own Claude calls load nothing from the project and run on a login the app recorded
 - [0064-limits-on-queued-work](0064-limits-on-queued-work.md): Limits on which queued work starts and how much the owners add
 - [0065-reuse-of-unchanged-reviews](0065-reuse-of-unchanged-reviews.md): An owner is not asked again about exactly the same finished work
+- [0066-protected-files-in-the-daily-question](0066-protected-files-in-the-daily-question.md): Protected files are asked in the day's one question, in words for someone who does not program

@@ -16,6 +16,7 @@ import { answerDecision } from "@/lib/autonomy/decisions";
 import { runIntegration } from "@/lib/integration";
 import { getSessionById, listAttentionItems, listAutopilotAudit, patchSession, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { mustAskEffects } from "@/lib/must-ask/effects";
+import { isProtectedEffect } from "@/lib/must-ask/protected";
 import { answeredFingerprints, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -71,7 +72,9 @@ async function finish(files: Files, owners: Owners, prepare?: (id: string) => vo
   const heldForOwner = listAttentionItems({ status: "open" }).some((item) => item.projectId === PROJECT && item.decision?.action.type === "integration_review" && item.decision.mustAsk?.length);
   const run = (args: string[]) => defaultCheckoutRunner({ projectId: PROJECT, cwd: work.folder, command: "git", args, timeoutMs: 20_000, maxStdoutBytes: MAX_READ_BYTES });
   const open = await openMustAsk({ id: work.id, projectId: PROJECT }, run, { from: main, to: git(work.folder, "rev-parse", "HEAD") });
-  return { id: work.id, asksOwner: heldForOwner || open.length > 0, question, prompts };
+  // A changed protected file always waits for the person's own yes (decision 0066), whatever the owners say: asking means
+  // something beyond that here, so that a settlement that fails is seen.
+  return { id: work.id, asksOwner: heldForOwner || open.some((effect) => !isProtectedEffect(effect)), question, prompts, open };
 }
 const listed = () => listAttentionItems({ status: "open" }).filter(({ title }) => title.startsWith("Changes to approval rules the owners settled on "));
 const recorded = () => listAutopilotAudit(PROJECT, 500).filter(({ ruleId }) => ruleId === "owners_settled_rule");
@@ -89,16 +92,26 @@ afterEach(() => {
 
 describe("every owner says that a rule is only stricter", () => {
   it("then the project's owner is not asked, and finds it on the day's list", async () => {
-    const { id, asksOwner, question } = await finish(STRICTER, SETTLED);
+    const { id, asksOwner, question, open } = await finish(STRICTER, SETTLED);
     expect(asksOwner).toBe(false);
-    // The file is a protected one, so the work still waits for somebody's yes.
-    expect(question.decision!.ruleId).toBe("hard_stop:policy_change");
+    // The file is a protected one, which the owners never settle (decision 0066): that alone still waits for the person's
+    // yes, in the day's question, before main. What the change does to the rule is settled.
+    expect(open?.map(({ key }) => key)).toEqual([`protected:${POLICY}`]);
+    expect(question).toBeUndefined();
     expect(listed()).toHaveLength(1);
     const { detail } = listed()[0];
     for (const part of [`Finished work of ${id}, commit `, "which finished work the app accepts without asking", ACCEPTANCE, "Security: ", "Architect: ", "Quality Manager: ", "only stricter (One more check"]) expect(detail).toContain(part);
     // On the work and again on its merge.
     expect(detail).toContain(`Merge of ${id}, commit `);
     expect(recorded().map(({ refs }) => refs?.where).sort()).toEqual(["Finished work", "Merge"]);
+  });
+
+  it("still holds the merge for a protected file beside it that takes effect when combined (decision 0066)", async () => {
+    const { id, open } = await finish({ ...STRICTER, "lib/.gitattributes": "*.md text\n" }, SETTLED);
+    // Held for the day's one question by the file that takes effect when combined; the protected code waits before main.
+    // What the change does to the rule is settled.
+    expect(getSessionById(id)?.integrationState?.mustAskHeld?.effects.map(({ key }) => key)).toEqual(["protected:lib/.gitattributes"]);
+    expect(open?.map(({ key }) => key).sort()).toEqual(["protected:lib/.gitattributes", `protected:${POLICY}`]);
   });
 
   it("not when they say that it decides the same: that settlement is built but off until the owner switches it on", async () => {

@@ -160,8 +160,15 @@ describe("review routing", () => {
 
   const asksForChanges = { ...all, quality: () => ({ ...changes("ignored"), findings: [FINDING] }) };
 
+  // Only the Quality Manager asks for changes: they go back as for any work, and the person's own yes to the protected
+  // file is asked in the day's one question before the merge (decision 0066).
+  it("hands the requests back when a protected file changed and only the Quality Manager asks for changes", async () => {
+    const { result } = await finish(["screens/Dashboard.tsx"], asksForChanges);
+    expect(result).toMatchObject({ action: "owner_changes_requested" });
+    expect(startAgent).toHaveBeenCalledOnce();
+  });
+
   it.each([
-    ["a protected file changed", ["screens/Dashboard.tsx"], asksForChanges, "hard_stop:policy_change"],
     ["a protected file changed and another owner escalated", ["screens/Dashboard.tsx", "lib/mock-db.ts"], { ...asksForChanges, security: () => ({ decision: "escalate" as const, summary: "Unsure.", recommendation: "Look." }) }, "hard_stop:policy_change"]
   ])("asks a person, and hands nothing back, when %s", async (_name, files, verdicts, ruleId) => {
     const { result } = await finish(files, verdicts);

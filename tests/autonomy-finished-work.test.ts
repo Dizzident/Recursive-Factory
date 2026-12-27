@@ -450,12 +450,14 @@ describe("areas from what a session really changed", () => {
 describe("finished work that changes the policy engine", () => {
   const decisionFor = (sessionId: string) => listAttentionItems({ status: "open" }).find((item) => item.decision?.action?.type === "accept_work" && "sessionId" in item.decision.action && item.decision.action.sessionId === sessionId);
 
-  it("asks a person from the session's own changed files, even when no owner reviewed them", async () => {
+  // The person's yes is asked in the day's one question, from the files of the merge itself, whoever reviewed them
+  // (decision 0066; tests/must-ask-main-door.test.ts, tests/gate-conformance/finished.scenarios.ts).
+  it("asks nobody about it here, even when no owner reviewed it", async () => {
     setPolicy("autonomous");
     const session = executingSession();
     const result = await evaluateFinishedSession(session.id, { runner: fakeRunner({ ahead: 2, changedFiles: "lib/autonomy/policy.ts\ntests/autonomy-hard-stops.test.ts\n" }).runner, hasScript });
-    expect(result).toMatchObject({ action: "asked" });
-    expect(decisionFor(session.id)?.decision?.ruleId).toBe("hard_stop:policy_change");
+    expect(result).toMatchObject({ action: "accepted" });
+    expect(decisionFor(session.id)).toBeUndefined();
   });
 
   it("asks when the changed files cannot be read, and accepts ordinary work", async () => {

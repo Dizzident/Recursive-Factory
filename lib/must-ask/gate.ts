@@ -16,10 +16,12 @@ import { allowedBy, allowedMustAsk, MUST_ASK_YES } from "./answers";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { PLACES } from "./places";
+import { loadProtectedList, protectedEffects } from "./protected";
 import { readChangedFiles } from "./read";
 import type { ReadGit } from "./read";
 import { NO_EFFECT_ENTRY, NO_EFFECT_SETTLES } from "./settle";
 
+import { MAIN_DOOR_LATER } from "./when";
 export { takesEffectAtMerge, takesEffectWhenPushed } from "./when";
 
 const logger = getLogger("must-ask");
@@ -36,7 +38,8 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
   let effects: MustAskEffect[] | undefined;
   try {
     const files = change && (await readChangedFiles(git, change.from, change.to));
-    effects = files && mustAskEffects(files, ownSecrets());
+    // A protected file asks too, in the same question (decision 0066).
+    effects = files && [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())];
   } catch (error) {
     logger.error("could not check a change against the must-ask list", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
   }
@@ -126,6 +129,8 @@ export function mayReaccept(session: Pick<Session, "integrationState"> | undefin
 export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optionId: string, kind?: ActorKind): boolean {
   if (!item.decision) return false;
   const { action, mustAsk, ruleId } = item.decision;
+  // Putting the day's question off closes it for the day: only the person it is for may do that (decision 0066).
+  if (action.type === "record_only" && action.topic === "main_door" && optionId === MAIN_DOOR_LATER) return true;
   // An undo of one group that allows the rest lets something happen as well.
   if (!MUST_ASK_YES.has(optionId)) return allowedBy(item.decision, optionId).length > 0;
   if (mustAsk?.length) return true;

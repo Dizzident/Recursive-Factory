@@ -1,6 +1,7 @@
 /**
  * The review of a merge before rf/integration moves to it (lib/integration.ts): owners review the exact change the merge
- * would make, and a change to a protected file asks a person. This file holds the rules for when that review is skipped;
+ * would make; a change to a protected file asks a person in the day's one question (lib/must-ask/protected.ts, decision
+ * 0066), not here. This file holds the rules for when that review is skipped;
  * a change to it needs a person (`diffHardStopPaths`).
  *
  * Shadow mode: before the owners are asked, the app logs whether the finished-work review could have been reused
@@ -31,7 +32,6 @@ import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
 import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import type { SettleQuestion } from "@/lib/must-ask/settle";
-import { cleanRepositoryText } from "@/lib/plan-drift";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import type { Session, SessionReviewRecord } from "@/lib/types";
@@ -171,7 +171,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   const unanswered = holdForUnanswered(session);
   if (unanswered) return unanswered;
   // Work that was ever held gets no credit for an earlier approval: a person's "accept the work" alone never combines
-  // it. The owners are asked about this exact merge, and a protected file holds it again.
+  // it. The owners are asked about this exact merge.
   const heldBefore = Boolean(stored?.integrationState?.personMustAccept);
   // Git made no merge commit: rf/integration has the branch's commit already, for example after a merge by hand.
   const alreadyIn = input.merged === input.before;
@@ -181,7 +181,6 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   if (waitsForPerson(session, heldBefore, commit) || (heldBefore && alreadyIn && !(commit && personAcceptedCommit(session, commit)))) {
     logger.info("integration holds work: it waits for a person, and no person accepted this commit", { ...context, heldBefore });
     const why = heldBefore ? "This work was held or sent back before" : "The question about this work needs a person";
-    // Not "a person has to accept it": with a protected file, accepting it now combines nothing (`whatFollows`).
     return hold(`${why}, and no person accepted the commit that would be combined, so it waits for a person.`, stored?.integrationState?.reviewRequests ?? []);
   }
   if (heldBefore && alreadyIn) {
@@ -213,12 +212,10 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     if (by === "person" && !protectedFiles.length && !unreadFiles.length && !input.settle) return skipForPerson();
     approved = undefined;
   }
-  const protectedNote = protectedFiles.length
-    ? `The merge changes protected files, which always need a person: ${protectedFiles.slice(0, MAX_NAMED_FILES).join(", ")}${protectedFiles.length > MAX_NAMED_FILES ? `, and ${protectedFiles.length - MAX_NAMED_FILES} more` : ""}.${heldBefore ? " This work was held before, so no earlier acceptance counts for it." : ""}`
-    : "";
   const matches = ownerMatches(projectId, change.files, { sessionId: session.id, change, log: true });
   // The operator's yes overrides an owner's own ordinary question about this result; every other owner must have approved
-  // it. A protected file is still held below, and one the app could not read goes to the owners, whose review holds it.
+  // it. A file the app could not read goes to the owners, whose review holds it. A protected file is not held here: it
+  // waits for the person's own yes in the day's one question (lib/must-ask/protected.ts, decision 0066).
   const answered = unreadFiles.length ? undefined : ownersOperatorAnswered(session, approved);
   const operatorSpares = Boolean(answered) && matches.every(({ playbook }) => answered!.includes(playbook.id) || approved!.approvedBy?.includes(playbook.id));
   const ownersApproved = Boolean(approved?.ownersApproved) && matches.every((match) => approved!.ownerIds.includes(match.playbook.id));
@@ -232,7 +229,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   if (quoted.length) return hold(`The app could not read all of the merge: ${quoted.slice(0, MAX_NAMED_FILES).join(", ")}.`);
   if (ownersSkipped || !matches.length) {
     if (ownersSkipped) logger.info("integration owner review skipped: the owners approved this result, or the operator answered their questions about it", { ...context, operatorAccepted: operatorSpares });
-    return protectedNote ? hold(protectedNote) : { verdict: "pass" };
+    return { verdict: "pass" };
   }
 
   logReuseShadow(input, { record, heldBefore, change, matches, protectedFiles });
@@ -249,11 +246,10 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
     ])
   ];
   const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
-  // A person's yes to exactly this result still counts for a protected file where the owners were asked only to settle.
-  const personNeeded = Boolean((protectedNote && !(approved && by === "person")) || unreadNote);
+  const personNeeded = Boolean(unreadNote);
   const reversed = reversalNote(decisions);
   // The rule of finished work (lib/autonomy/finished-work.ts): requests go back first, with what another owner left for a
-  // person, which is asked when the work returns. A question about a protected or unread file is not put off when an owner
+  // person, which is asked when the work returns. A question about an unread file is not put off when an owner
   // asked for a person too, nor by the Quality Manager alone, which takes every change.
   const onlyQuality = decisions.every((decision) => decision.decision !== "request_changes" || decision.reviewsEverything);
   const escalated = escalationsOf(decisions);
@@ -261,7 +257,7 @@ export async function reviewMergedChange(input: MergeReviewInput): Promise<Merge
   if (combined.status !== "approved" || personNeeded) {
     const words = describeOwnerDecisions(decisions);
     // The app's own notes first; the cut of a long summary takes only the owners' words.
-    const notes = [reversed, protectedNote, unreadNote].filter(Boolean);
+    const notes = [reversed, unreadNote].filter(Boolean);
     return { ...hold(notes.join("\n"), [...notes, ...pointsOf(decisions)], words), decisions };
   }
   return { verdict: "pass", decisions };
@@ -417,38 +413,6 @@ function mergeOf({ session, before, git }: Pick<MergeReviewInput, "session" | "b
   const after = new Set(lines(["rev-list", "--ancestry-path", `${commit}..${before}`]));
   const merge = line.filter((entry) => after.has(entry)).at(-1);
   return merge ? { line, commit, after, merge } : undefined;
-}
-
-/** What the question about work that is in rf/integration already says of the merge that brought it in. */
-export interface EarlierMerge {
-  /** The merge commit, with the name git has for who made it. Whoever makes a commit chooses that name. */
-  madeBy?: { commit: string; name: string };
-  /** Protected files that the merge or the work changed. Undefined: the app could not tell. */
-  guarded?: string[];
-  /** The commit the app last asked about, where the branch is at another one now. */
-  askedAbout?: string;
-}
-
-export function describeEarlierMerge(input: Pick<MergeReviewInput, "session" | "before" | "git">, head: string): EarlierMerge {
-  const found = mergeOf(input, head);
-  const last = reviewedCommits(input.session).at(-1);
-  const askedAbout = last && last !== head ? { askedAbout: last } : {};
-  if (!found) return askedAbout;
-  const { git } = input;
-  const from = linesOf(git)(["rev-parse", "--verify", `${found.merge}^1`])[0] ?? "";
-  const bases = linesOf(git)(["merge-base", "--all", from, found.commit]);
-  // What the work was, and what the merge made of it: an agent's merge can bring in more than the work.
-  const lists = bases.length === 1 ? [changedNames(git, bases[0], found.commit), changedNames(git, from, found.merge)] : [undefined];
-  const guarded = lists.every((list) => list !== undefined) ? { guarded: diffHardStopPaths([...new Set(lists.flatMap((list) => list!))]) } : {};
-  const result = git(["--no-replace-objects", "log", "-1", "--no-show-signature", "--format=%cn", found.merge]);
-  const name = result.status === 0 ? redactText(cleanRepositoryText(result.stdout.trim())).slice(0, 100) : "";
-  return { ...askedAbout, ...guarded, ...(name ? { madeBy: { commit: found.merge, name } } : {}) };
-}
-
-/** The files that differ between two commits, which may be none; undefined when that could not be read. */
-function changedNames(git: MergeReviewInput["git"], from: string, to: string): string[] | undefined {
-  const result = git(["--no-replace-objects", "diff-tree", "-r", "-z", "--name-only", "--no-renames", "--ignore-submodules=none", from, to]);
-  return result.status === 0 && !result.stdout.includes("\uFFFD") ? result.stdout.split("\0").filter(Boolean) : undefined;
 }
 
 async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[]): Promise<OwnerDecisionSummary[]> {

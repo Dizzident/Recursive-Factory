@@ -39,7 +39,7 @@ export function routineKind(decision: Pick<DecisionRecord, "action" | "ruleId" |
       return ruleId === "plan_approval" ? "plan_approval" : undefined;
     case "accept_work":
       return ruleId === "owner_review" && !action.instructionVersions?.length && !hasSafetyConcern(action) ? "send_back" : undefined;
-    // Not a merge that was held: its question always says what a person does by hand, and one of its answers is a person's own statement.
+    // Not a merge that was held: its answers decide whether held work is combined.
     default:
       return undefined;
   }

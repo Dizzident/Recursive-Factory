@@ -17,7 +17,7 @@
 
 **Changed on 2026-12-26** (built by the operator, an AI; no person has accepted the first two). The bullet "Who answers" is overtaken in three places:
 
-- Held work with nothing left to combine also offers "Already merged by hand", to a person's account only. It ends the work as merged on that person's statement; the app checks only that the branch and `rf/integration`, in the checkout and on GitHub, have the commit.
+- Held work with nothing left to combine offered "Already merged by hand", to a person's account only, from 2026-12-26 until decision 0066 took it out: the person running the factory never merges by hand. Given on an older question, it changes nothing and the question is asked again without it.
 - Held work that a person accepted at the branch's commit and that is in `rf/integration` already ends as merged, with the commit that brought it in, if GitHub has that commit. What both leave open: `../security/threat-model.md`, gap 99.
 - The operator's yes stands in at the merge for an owner that asked an ordinary question, if every other matching owner approved the commit (`0053-account-kinds.md`, accepted by the project owner). Requested changes go back before another owner's question for a person (`0046-marked-reversals-and-commit-match.md`).
 

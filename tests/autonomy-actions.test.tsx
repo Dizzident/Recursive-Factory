@@ -37,7 +37,7 @@ import { DecisionPanel } from "@/components/decision-panel";
 import { AutopilotActivity } from "@/components/autopilot-activity";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
-import { APPROVE_OPTION, REJECT_OPTION, requestDecision } from "@/lib/autonomy/decisions";
+import { APPROVE_OPTION, MAX_DECISION_DETAILS, REJECT_OPTION, requestDecision } from "@/lib/autonomy/decisions";
 import { parsePolicyForm } from "@/lib/autonomy/form";
 import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildExecutionPrompt } from "@/lib/claude/session-plan";
@@ -273,6 +273,18 @@ describe("savePolicyAction", () => {
 });
 
 describe("pages and panels", () => {
+  it("shows files, commits and sessions only folded away under Details, and keeps the stored details short (decision 0066)", () => {
+    const session = executingSession({ idle: false });
+    const draft = { projectId: PROJECT, title: "T", question: "Q?", context: "Plain words only.", options: [{ id: "accept", label: "Accept", description: "D." }], ruleId: "session_acceptance", action: { type: "accept_work" as const, sessionId: session.id } };
+    const withDetails = requestDecision({ ...draft, dedupeKey: `details:${session.id}:1`, details: `Session ${session.id}, branch rf/session-x.` }).item;
+    const html = renderToStaticMarkup(<DecisionPanel items={[withDetails]} projectNames={new Map([[PROJECT, "Core"]])} viewerId="u-admin" />);
+    expect(html).toMatch(/<details[^>]*><summary[^>]*>Details \(files, commits and sessions, for someone who reads code\)<\/summary><p[^>]*>Session s-\d+, branch rf\/session-x\.<\/p><\/details>/);
+    const without = requestDecision({ ...draft, dedupeKey: `details:${session.id}:2` }).item;
+    expect(renderToStaticMarkup(<DecisionPanel items={[without]} projectNames={new Map([[PROJECT, "Core"]])} viewerId="u-admin" />)).not.toContain("<details");
+    const long = requestDecision({ ...draft, dedupeKey: `details:${session.id}:3`, details: "x".repeat(MAX_DECISION_DETAILS + 50) }).item;
+    expect(long.decision!.details).toHaveLength(MAX_DECISION_DETAILS);
+  });
+
   it("renders the Autonomy page with the preset cards, the rule table and the preview", async () => {
     await signInAs("admin");
     const html = renderToStaticMarkup(await AutonomyPage({ params: Promise.resolve({ projectId: PROJECT }), searchParams: Promise.resolve({}) }));
@@ -322,9 +334,10 @@ describe("pages and panels", () => {
     expect(buttons(panel(needsPerson, "u-operator"))).toEqual(["keep_going"]);
     expect(panel(needsPerson, "u-operator")).toContain("Accept the work: Only a person can give this answer.");
     const merge = { ...work, decision: { ...work.decision!, options: [{ id: "send_back", label: "Send it back", description: "d" }, { id: "merged_by_hand", label: "Already merged by hand", description: "d" }], action: { type: "integration_review" as const, sessionId: "s-x", tree: "t" } } };
-    expect(buttons(panel(merge, "u-admin"))).toEqual(["send_back", "merged_by_hand"]);
+    // "Already merged by hand" of a question of older code is shown to nobody (decision 0066).
+    expect(buttons(panel(merge, "u-admin"))).toEqual(["send_back"]);
     expect(buttons(panel(merge, "u-operator"))).toEqual(["send_back"]);
-    expect(panel(merge, "u-operator")).toContain("Already merged by hand: Only a person can give this answer. It records a person&#x27;s own statement");
+    expect(panel(merge, "u-admin")).not.toContain("by hand");
     // A question about spending is for people, whatever the answer.
     const spend = { ...work, decision: { ...work.decision!, ruleId: "spend" } };
     expect(buttons(panel(spend, "u-operator"))).toEqual([]);
