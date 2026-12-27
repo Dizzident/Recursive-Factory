@@ -5564,6 +5564,15 @@ export function inTransaction<T>(work: () => T): T {
   return db().transaction(work)();
 }
 
+/**
+ * All of the changes, or none, with the write lock taken at the start (an immediate transaction): for work that reads
+ * and then writes, so that another process waits for it (the connection's busy timeout) instead of one of them failing
+ * when its read turns into a write. Inside another transaction it is a savepoint of that one.
+ */
+export function inWriteTransaction<T>(work: () => T): T {
+  return db().transaction(work).immediate();
+}
+
 const MAX_EARLIER_VERSIONS = 10;
 const MAX_VERSION_RECOMMENDATION_CHARS = 500;
 const MAX_SEEN_RUN_IDS = 20;

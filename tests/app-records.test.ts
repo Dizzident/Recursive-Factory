@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +8,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
-import { answerIntegrationReview, enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration as appRunIntegration } from "@/lib/integration";
+import { getDb } from "@/lib/db/connection";
+import { ANSWER_NOT_SAVED, answerIntegrationReview, enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration as appRunIntegration } from "@/lib/integration";
 import type { IntegrationStop } from "@/lib/integration";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
@@ -48,6 +50,7 @@ import { decodeValue, encodeValue, parseLog, renderEntry } from "@/lib/records/f
 import { decisionTitle, gapTitle, inlineText, renderDecisionsIndex, renderGapsIndex } from "@/lib/records/indexes";
 import { projectTasks } from "@/lib/records/plan-status";
 import { sessionFields } from "@/lib/records/entry";
+import * as mainDoor from "@/lib/must-ask/main-door";
 import { keptMoveCounts, markKeptNo, mayGoToMain, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { LOG_PRELUDE, noteForLog, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
@@ -151,6 +154,26 @@ function fakeRunner(onTest?: (cwd: string) => void) {
   return { runner, calls };
 }
 
+/**
+ * Another process takes the database's write lock, writes, and holds it for `ms` before it commits. Returns once the lock
+ * is held; the process that holds it goes on by itself.
+ */
+function holdWriteLock(ms: number): void {
+  const holder = `const [sqlite, path, ms] = process.argv.slice(1);
+const db = new (require(sqlite))(path);
+db.exec("BEGIN IMMEDIATE");
+db.prepare("INSERT OR REPLACE INTO metadata (key, value) VALUES ('test-lock-holder', ?)").run(String(process.pid));
+process.stdout.write("locked\\n");
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Number(ms));
+db.exec("COMMIT");
+db.close();`;
+  const starter = `const { spawn } = require("node:child_process");
+const [holder, ...rest] = process.argv.slice(1);
+const child = spawn(process.execPath, ["-e", holder, ...rest], { detached: true, stdio: ["ignore", "pipe", "ignore"] });
+child.stdout.once("data", () => process.exit(0));
+child.on("exit", (code) => process.exit(code || 1));`;
+  execFileSync(process.execPath, ["-e", starter, holder, createRequire(import.meta.url).resolve("better-sqlite3"), getDb().name, String(ms)], { timeout: 30_000 });
+}
 const startAgent = vi.fn(async () => ({ ok: true as const, runtimeSessionId: "rs", alreadyRunning: false }));
 const deps = (extra: Record<string, unknown> = {}) => ({ mode: "real" as const, hasScript: () => true, startAgent: startAgent as never, ...extra });
 const tip = (repo: string) => git(repo, "rev-parse", "refs/heads/rf/integration");
@@ -1337,6 +1360,64 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: first }));
     expect(kept()).toEqual([expect.objectContaining({ sessionId: second.id })]);
     expect(notices(`${unrecorded}${second.id}`)).toEqual([]);
+  });
+
+  describe("while another process writes the database", () => {
+    const busy = () => Number(getDb().pragma("busy_timeout", { simple: true }));
+    const waitForLock = () => writeMetadataValue("test-lock-waited", "1");
+    let timeout = 0;
+    beforeEach(() => {
+      timeout = busy();
+    });
+    afterEach(() => {
+      getDb().pragma(`busy_timeout = ${timeout}`);
+    });
+
+    it("a person's no waits for the other write and is kept", async () => {
+      const { id } = await keptOnLine();
+      heldFor(id, "t-1");
+      holdWriteLock(400);
+      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps())).toContain("Kept out");
+      expect(kept()[0].no).toMatchObject({ why: "a person kept its session out or sent it back" });
+    });
+
+    it("the run keeps a move it waited for the database to write", async () => {
+      const run = await started("after-move");
+      patchSession(run.id, { integrationState: { ...getSessionById(run.id)!.integrationState!, status: "escalated" } });
+      await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: (at: IntegrationStop) => at === "before-kept-write" && holdWriteLock(400) }));
+      expect(kept()).toEqual([expect.objectContaining({ sessionId: run.id, target: run.saved.target })]);
+      expect(intent()).toBe("");
+    });
+
+    it("writes nothing of a person's no that cannot be written, and gives the error to the caller", async () => {
+      const { id } = await keptOnLine();
+      heldFor(id, "t-1");
+      const question = createDecisionItem({
+        projectId: PROJECT,
+        title: "Held work",
+        detail: "",
+        severity: "warning",
+        decision: { question: "What should happen?", options: [{ id: "keep_out", label: "Keep it out", description: "" }], ruleId: "owner_review", dedupeKey: `integration_review:${id}:t-1`, batchId: "b", action: { type: "integration_review", sessionId: id, tree: "t-1" } }
+      });
+      const item = answerDecisionItem(question.id, { optionId: "keep_out", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() })!;
+      getDb().pragma("busy_timeout = 50");
+      holdWriteLock(1500);
+      // The question cannot be asked again either while the database stays locked: the error goes to the caller
+      // (answerDecision), as it does without the question (the owner's answer at the door to main, answerMainDoor).
+      await expect(answerIntegrationReview(id, "t-1", "keep_out", deps(), item)).rejects.toThrow(/locked|busy/);
+      await expect(answerIntegrationReview(id, "t-1", "keep_out", deps())).rejects.toThrow(/locked|busy/);
+      getDb().pragma(`busy_timeout = ${timeout}`);
+      waitForLock();
+      expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: "t-1" });
+      expect(kept()[0].no).toBeUndefined();
+      // Asked again when the question can be written (the reply to the person: tests/session-end-reason.test.tsx).
+      const spy = vi.spyOn(mainDoor, "markKeptNo").mockImplementation(() => {
+        throw new Error("database is locked");
+      });
+      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps(), item)).toBe(ANSWER_NOT_SAVED);
+      spy.mockRestore();
+      expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === question.id)).toEqual([expect.objectContaining({ title: "Held work" })]);
+    });
   });
 
   it("counts a kept move with no end in time, also after 30 days, with its session gone or failed, and with the checkout's main at it", async () => {

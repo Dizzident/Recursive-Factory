@@ -17,6 +17,7 @@ import { resolve } from "node:path";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
+import { NOT_SAVED_START } from "@/lib/session-status";
 import { findMergeOverrides, readRemoteBranchTip, resolveGitMode, runGit } from "@/lib/git-runtime";
 import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
@@ -30,7 +31,7 @@ import {
   getParentRepositoryByProjectId,
   getSessionById,
   getSystemSettings,
-  inTransaction,
+  inWriteTransaction,
   integrationKeptIntentsKey,
   listAllProjects,
   listAttentionItems,
@@ -279,12 +280,13 @@ function readKeptMoves(projectId: string): KeptMove[] {
 
 /**
  * Writes a no on the kept moves of one session that have none, when a person or the owner keeps its work out or sends
- * it back. In one transaction that reads the list again first, so a write of it by another process is not lost; changes
- * nothing when the list cannot be read.
+ * it back. In one immediate transaction that reads the list again first, so another process writing it waits or this
+ * one waits, and nothing is lost; a write that still fails throws, so the answer is not taken as saved. Changes nothing
+ * when the list cannot be read.
  */
 export function markKeptNo(projectId: string, sessionId: string, why: string): void {
   const key = integrationKeptIntentsKey(projectId);
-  inTransaction(() => {
+  inWriteTransaction(() => {
     let list: unknown;
     try {
       list = JSON.parse(readMetadataValue(key) || "[]");
@@ -742,9 +744,18 @@ export async function answerMainDoor(
   // Merges that waited for this answer: kept out when undone, and otherwise free to be combined, where the integration
   // worker still finds the person's yes itself before it combines anything.
   const notes: string[] = [];
-  for (const [index, { held }] of groups.entries()) if (held) notes.push(await decideHeld(held.sessionId, held.tree, chosen.includes(index) ? "keep_out" : "allow"));
-  const said = notes.filter(Boolean).map((note) => ` ${note}`).join("");
-  if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said}`;
+  const said = () => notes.filter(Boolean).map((note) => ` ${note}`).join("");
+  for (const [index, { held }] of groups.entries()) {
+    if (!held) continue;
+    try {
+      notes.push(await decideHeld(held.sessionId, held.tree, chosen.includes(index) ? "keep_out" : "allow"));
+    } catch (error) {
+      // Nothing more of the answer is carried out: what still waits is in the next day's question again.
+      logger.error("an answer about work that waits before main could not be carried out", { projectId: item.projectId, decisionId: item.id, sessionId: held.sessionId, error: serializeError(error) });
+      return `${NOT_SAVED_START} for the work of ${held.sessionId}: the app could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.${said()}`;
+    }
+  }
+  if (optionId === "allow") return `Allowed; it may go ahead. A later change of the same thing asks again.${said()}`;
   const requests = readReverts(item.projectId);
   for (const index of chosen) {
     const { files, culprits, fingerprints } = groups[index];
@@ -756,10 +767,10 @@ export async function answerMainDoor(
   }
   writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
   schedule(item.projectId);
-  if (chosen.every((index) => groups[index].held)) return `${one ? `Kept ${Number(one[1]) + 1} out; the rest may go ahead.` : "Kept out."}${said}`;
+  if (chosen.every((index) => groups[index].held)) return `${one ? `Kept ${Number(one[1]) + 1} out; the rest may go ahead.` : "Kept out."}${said()}`;
   return one
-    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said}`
-    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said}`;
+    ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said()}`
+    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said()}`;
 }
 
 /**

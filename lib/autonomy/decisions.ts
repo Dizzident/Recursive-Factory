@@ -27,6 +27,7 @@ import { needsPersonToChoose } from "@/lib/must-ask/gate";
 import { MAX_APPROVAL_NOTE_CHARS } from "@/lib/playbooks/plan-decisions";
 import { proposalRaisesCost } from "@/lib/playbooks/proposals";
 import { redactText } from "@/lib/playbooks/text";
+import { CONTINUE_FAILED_OUTCOME } from "@/lib/session-status";
 import type { AttentionItem, DecisionAction, DecisionOption, User } from "@/lib/types";
 
 const logger = getLogger("autonomy.decisions");
@@ -327,7 +328,7 @@ export async function answerDecision(input: {
       outcome = await runDecisionContinuation(answered, option, text, input.user);
     }
   } catch (error) {
-    outcome = "The answer was recorded, but continuing failed. See the logs.";
+    outcome = CONTINUE_FAILED_OUTCOME;
     logger.error("decision continuation failed", {
       projectId: item.projectId,
       decisionId: item.id,

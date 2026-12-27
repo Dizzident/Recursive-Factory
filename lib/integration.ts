@@ -43,6 +43,7 @@ import { hasPackageScript } from "@/lib/package-scripts";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { ownersToSettle } from "@/lib/playbooks/owner-review";
 import { redactText } from "@/lib/playbooks/text";
+import { NOT_SAVED_START } from "@/lib/session-status";
 import {
   createAttentionItem,
   getGithubAuthorization,
@@ -51,6 +52,7 @@ import {
   getSessionById,
   getSystemSettings,
   inTransaction,
+  inWriteTransaction,
   listAllProjects,
   listAttentionItems,
   listSessionsForProject,
@@ -1403,7 +1405,7 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
   }
   // The list read again and changed in one transaction, so that a no or a move another process wrote meanwhile stays.
   deps.interrupt?.("before-kept-write");
-  inTransaction(() => {
+  inWriteTransaction(() => {
     const before = readMetadataValue(keptKey) ?? "";
     const list = readKeptIntents(projectId).filter((move) => !(move.mergeCommit && facts.get(move.mergeCommit)?.inMain));
     let note: (() => void) | undefined;
@@ -1578,6 +1580,8 @@ function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[]):
 /** It is accepted again as finished work before it is combined (`mayReaccept`: by whom), and no automatic acceptance stands in for that. */
 const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
 
+export const ANSWER_NOT_SAVED = `${NOT_SAVED_START}: the app could not write it. Nothing was changed, and the same question is asked again.`;
+
 /** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
 export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}, item?: AttentionItem): Promise<string> {
   const session = getSessionById(sessionId);
@@ -1592,8 +1596,18 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
   }
   if (optionId === MERGED_BY_HAND) return recordMergedByHand(session, item, deps);
   // Either answer is remembered: a retry must not combine the work on a new owner answer alone.
-  // A no: a merge of this session the app kept after a stop is taken out again and does not count at the door.
-  markKeptNo(session.projectId, session.id, KEPT_OUT);
+  // A no: a merge of this session the app kept after a stop is taken out again and does not count at the door. Written
+  // first, so that when it cannot be written nothing of the answer is, and the person is told and asked again.
+  try {
+    markKeptNo(session.projectId, session.id, KEPT_OUT);
+  } catch (error) {
+    logger.error("a person's answer about held work could not be saved", { projectId: session.projectId, sessionId: session.id, decisionId: item?.id, error: serializeError(error) });
+    // Without the question (the owner's answer at the door to main), the caller tells of it (answerMainDoor). When the
+    // question cannot be asked again either, that error goes to the caller (answerDecision: continuing failed).
+    if (!item) throw error;
+    reopenQuestion(item, `integration_review:${session.id}:${tree}`);
+    return ANSWER_NOT_SAVED;
+  }
   if (optionId !== "send_back") {
     patchSession(session.id, { reviewRecord: undefined });
     setState(session, { status: "escalated", message: `Kept out of ${INTEGRATION_BRANCH} by a person's decision.`, heldTree: undefined, ...MUST_BE_REACCEPTED });

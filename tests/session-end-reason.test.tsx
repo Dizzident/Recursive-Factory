@@ -35,7 +35,9 @@ import ProjectSessionsPage from "@/app/(workspace)/projects/[projectId]/sessions
 import { controlFlowOutcome } from "@/lib/actions/run-action";
 import { loginWithInternalOAuth } from "@/lib/auth";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import * as decisions from "@/lib/autonomy/decisions";
 import { requestDecision } from "@/lib/autonomy/decisions";
+import * as mainDoor from "@/lib/must-ask/main-door";
 import { replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
 import {
   CURRENT_DATA_SCHEMA_VERSION,
@@ -45,6 +47,7 @@ import {
   patchImprovementTask,
   getDataSchemaVersionForTests,
   getSessionById,
+  listAttentionItems,
   patchSession,
   recordSessionEnd,
   runDataUpgrades,
@@ -458,6 +461,52 @@ describe("the reply to a Stop", () => {
       transitionSessionStatus(id, "completed");
       expect(await answer(item.id, "stop")).toBe("/dashboard?decision=answered");
     }
+  });
+});
+
+describe("the reply to an answer about held work that could not be saved", () => {
+  function heldQuestion() {
+    const id = executingSession().id;
+    transitionSessionStatus(id, "completed");
+    patchSession(id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: "t-1" } });
+    const item = requestDecision({
+      projectId: PROJECT,
+      dedupeKey: `integration_review:${id}:t-1`,
+      title: "Held work",
+      question: "What should happen?",
+      context: "c",
+      options: [{ id: "keep_out", label: "Keep it out", description: "d" }],
+      ruleId: "escalation",
+      action: { type: "integration_review", sessionId: id, tree: "t-1" }
+    }).item;
+    return { id, item };
+  }
+  const shown = async (code: string) => renderToStaticMarkup(await DashboardPage({ searchParams: Promise.resolve({ decision: code }) }));
+  const locked = () => {
+    throw new Error("database is locked");
+  };
+
+  it("says that it was not saved, never that it was recorded, and asks the same question again", async () => {
+    const { id, item } = heldQuestion();
+    const spy = vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked);
+    expect(await answer(item.id, "keep_out")).toBe("/dashboard?decision=not_saved");
+    spy.mockRestore();
+    expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: "t-1" });
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toHaveLength(1);
+    const html = await shown("not_saved");
+    expect(/<p role="alert" class="([^"]*)">Your answer was not saved: the app could not write it\. The work it was about still waits, and you are asked again\.<\/p>/.exec(html)?.[1]).toContain("border-danger");
+    expect(html).not.toContain("Your answer was recorded");
+  });
+
+  it("says that continuing failed when the question cannot be asked again either", async () => {
+    const { id, item } = heldQuestion();
+    const spies = [vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked), vi.spyOn(decisions, "reopenQuestion").mockImplementation(locked)];
+    expect(await answer(item.id, "keep_out")).toBe("/dashboard?decision=continue_failed");
+    for (const spy of spies) spy.mockRestore();
+    expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: "t-1" });
+    const html = await shown("continue_failed");
+    expect(/<p role="alert" class="([^"]*)">The answer was recorded, but continuing failed\. See the logs\.<\/p>/.exec(html)?.[1]).toContain("border-danger");
+    expect(html).not.toContain("the work continues");
   });
 });
 

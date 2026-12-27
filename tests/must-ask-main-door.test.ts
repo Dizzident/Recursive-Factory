@@ -16,7 +16,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, listAppLogEntries, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorDayKey, OPERATOR_USER_ID, patchSession, setSessionPlan, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
+import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, listAppLogEntries, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchSession, readMetadataValue, setSessionPlan, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
@@ -985,6 +985,21 @@ describe("a merge held because it would take hold at once", () => {
     // What the person allowed counts as their yes when the merge is tried again; the undone one does not.
     expect(personAnswered(getAttentionItem(question.id)!.decision!.answer)).toBe(true);
     expect(allowedBy(getAttentionItem(question.id)!.decision!, "undo-1").map(({ fingerprint }) => fingerprint)).toEqual(["f-a"]);
+  });
+
+  it("says so when a keep-out of held work could not be saved, carries out nothing more of the answer, and asks again the next day", async () => {
+    const first = heldMerge("a");
+    await ask();
+    const [question] = mainDoorQuestions();
+    answerDecisionItem(question.id, { optionId: "revert", answeredByUserId: PERSON.id, answeredAt: DAY.toISOString() });
+    const said = await answerMainDoor(getAttentionItem(question.id)!, "revert", () => undefined, () => {
+      throw new Error("database is locked");
+    });
+    expect(said).toBe(`Your answer was not saved for the work of ${first.id}: the app could not write it. That work still waits, nothing more of your answer was carried out, and the next day's question asks again about what is left.`);
+    expect(getSessionById(first.id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: first.tree });
+    expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "").toBe("");
+    await ask(NEXT_DAY);
+    expect(groupsOf(mainDoorQuestions()[0]).map(({ held }) => held?.sessionId)).toEqual([first.id]);
   });
 
   it("an undo of all keeps every held merge out", async () => {
