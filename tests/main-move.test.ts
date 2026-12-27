@@ -29,10 +29,10 @@ const { HOLDS_REFUSED } = await import("@/lib/must-ask/main-door");
 
 const { applyPolicyChange } = await import("@/lib/autonomy/policy-store");
 const { autoUpdateDigestLines } = await import("@/lib/auto-update/digest");
-const { ciStateOf, MAIN_MOVE_INTERVAL_MS, moveMainIfReady, openMustAskQuestions, pushFailure, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
+const { ciStateOf, inspectFailure, LONG_WAIT_MS, MAIN_MOVE_INTERVAL_MS, moveMainIfReady, openMustAskQuestions, pushFailure, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
 const { GATE_CODE_FILES } = await import("@/lib/autonomy/policy");
 const { diffHardStopPaths } = await import("@/lib/playbooks/owner-review");
-const { createAttentionItem, createProject, createSession, deleteProjectWithOptions, listAttentionItems, listAutopilotAudit, mainMoveKey, mainMoveRecordedKey, patchSession, readMetadataValue, writeMetadataValue } = await import("@/lib/mock-db");
+const { createAttentionItem, createProject, resolveAttentionItem, createSession, deleteProjectWithOptions, listAttentionItems, listAutopilotAudit, mainMoveKey, mainMoveRecordedKey, patchSession, readMetadataValue, writeMetadataValue } = await import("@/lib/mock-db");
 const { fastForwardMain, inspectMainMove } = await import("@/lib/git-runtime");
 const { setGitRemoteUrlForTests } = await import("@/lib/git-network");
 const { makeTempDir, removeTempDirs } = await import("./temp");
@@ -57,6 +57,8 @@ let doorStrange: Set<string>;
 /** The commits it holds because they hold work a person said no to, which the app takes out by itself. */
 let doorRefused = new Set<string>();
 let doorAsked: { kind: "newest" | "check"; commit?: string; main: string }[];
+/** What the CI fake was asked: a commit, or `branch:<name>` for the list of the branch's newest runs. */
+let ciAsked: string[];
 
 const verdict = (commit: string, allowed: boolean) =>
   allowed
@@ -97,7 +99,11 @@ function deps(extra: Partial<Deps> = {}): Deps {
       pushes.push(input);
       return { ok: true, value: null };
     },
-    runs: async ({ headSha }) => ({ ok: true, runs: passing.has(headSha!) ? [run(headSha!), run(headSha!, { branch: "main" })] : [] }) as Run,
+    // By commit, or the branch's newest runs in one list, as GitHub answers both.
+    runs: async ({ headSha, branch }) => {
+      ciAsked.push(headSha ?? `branch:${branch}`);
+      return { ok: true, runs: headSha ? (passing.has(headSha) ? [run(headSha), run(headSha, { branch: "main" })] : []) : [...passing].map((commit) => run(commit)) } as Run;
+    },
     door: fakeDoor,
     ...extra
   };
@@ -114,6 +120,7 @@ beforeEach(() => {
   doorAllows = new Set([C1, C2, C3]);
   doorStrange = new Set();
   doorAsked = [];
+  ciAsked = [];
 });
 
 describe("when the app moves the default branch", () => {
@@ -251,6 +258,109 @@ describe("when the app moves the default branch", () => {
     merged(C3);
     passing.delete(C3);
     expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C2 });
+  });
+
+  it("finds the newest commit whose tests passed in one list of the branch's runs, however far back it is", async () => {
+    chain = Array.from({ length: 40 }, (_, index) => sha(100 + index));
+    doorAllows = new Set(chain);
+    // Only one pushed tip, far back, ran the tests; none of the commits after it did.
+    passing = new Set([chain[3]!]);
+    const listed = (await moveMainIfReady(projectId, deps({ runs: async ({ headSha, branch }) => (ciAsked.push(headSha ?? `branch:${branch}`), { ok: true, runs: headSha ? [] : [run(chain[3]!)] }) as Run })));
+    expect(listed).toEqual({ state: "moved", from: MAIN, to: chain[3] });
+    expect(ciAsked[0]).toBe("branch:rf/integration");
+    expect(ciAsked.length).toBeLessThanOrEqual(6);
+  });
+
+  it("goes further back each attempt for commits the list does not show, never asking again about one that failed or never ran", async () => {
+    chain = Array.from({ length: 12 }, (_, index) => sha(200 + index));
+    doorAllows = new Set(chain);
+    const pending = chain[9]!;
+    // The list of the branch's newest runs shows none of them: each is looked up by itself, five an attempt.
+    const runs: Deps["runs"] = async ({ headSha, branch }) => {
+      ciAsked.push(headSha ?? `branch:${branch}`);
+      if (!headSha) return { ok: true, runs: [] } as Run;
+      if (headSha === chain[1]) return { ok: true, runs: [run(headSha)] } as Run;
+      if (headSha === chain[8]) return { ok: true, runs: [run(headSha, { conclusion: "failure" })] } as Run;
+      if (headSha === pending) return { ok: true, runs: [run(headSha, { status: "in_progress", conclusion: null })] } as Run;
+      return { ok: true, runs: [] } as Run;
+    };
+    const asked = () => ciAsked.filter((one) => !one.startsWith("branch:"));
+    expect(await moveMainIfReady(projectId, deps({ runs }))).toMatchObject({ state: "waiting" });
+    expect(asked()).toEqual([chain[11], chain[10], chain[9], chain[8], chain[7]]);
+    ciAsked = [];
+    // The tip may only not have started yet, and a run still going is asked about again; the rest are not.
+    expect(await moveMainIfReady(projectId, deps({ runs, now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting" });
+    expect(asked()).toEqual([chain[11], pending, chain[6], chain[5], chain[4]]);
+    ciAsked = [];
+    expect(await moveMainIfReady(projectId, deps({ runs, now: () => NOW + 2 * MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "moved", from: MAIN, to: chain[1] });
+    expect(asked()).toEqual([chain[11], pending, chain[3], chain[2], chain[1]]);
+    expect(pushes).toEqual([expect.objectContaining({ target: chain[1] })]);
+  });
+
+  it("names the open question that holds the newest work, wherever it is", async () => {
+    merged(C3);
+    doorAllows = new Set();
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: "the waiting work needs your answer to the daily question about it first (what it asks: a test effect)" });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
+  });
+
+  it("tells a person once, in plain words, when a push of main has waited for GitHub for a day, and closes it once main moved", async () => {
+    merged(C3);
+    let down = true;
+    const push: Deps["push"] = (input) => {
+      if (down) return { ok: false, error: "git_failure", errorDescription: "fatal: unable to access 'https://github.com/acme/factory.git/': Could not resolve host: github.com" };
+      pushes.push(input);
+      return { ok: true, value: null };
+    };
+    const longWaits = () => listAttentionItems({ projectIds: [projectId] }).filter((item) => item.key === "main-move/waiting-long");
+    const hours = Math.ceil(LONG_WAIT_MS / MAIN_MOVE_INTERVAL_MS);
+    for (let hour = 0; hour < hours; hour += 1) {
+      expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + hour * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting", reason: expect.stringContaining("could not be reached") });
+      expect(longWaits()).toEqual([]);
+    }
+    expect(readMainMoveRecord(projectId)).toMatchObject({ phase: "waiting", waitingSince: new Date(NOW).toISOString() });
+    // A day after the first try: told once.
+    for (let hour = hours; hour < hours + 3; hour += 1) {
+      expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + hour * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting" });
+    }
+    const [told] = longWaits();
+    expect(longWaits()).toHaveLength(1);
+    expect(told!.detail).toContain("Nothing is lost");
+    expect(told!.recommendation).toContain("Nothing to do for you now");
+    // Plain words for a person who does not program.
+    expect(`${told!.title} ${told!.detail} ${told!.recommendation}`).not.toMatch(/[0-9a-f]{12}|commit|git |rf\/integration|terminal|docker|CI\b|resolve host/i);
+    // Dismissed, it does not come back while the same wait goes on.
+    resolveAttentionItem(told!.id, "dismissed", "u-admin");
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + (hours + 3) * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting" });
+    expect(longWaits().filter((item) => item.status === "open")).toEqual([]);
+    down = false;
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + (hours + 4) * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "moved", to: C3 });
+    expect(longWaits().filter((item) => item.status === "open")).toEqual([]);
+  });
+
+  it("starts the day again when the reason for waiting changes", async () => {
+    merged(C3);
+    passing = new Set();
+    // Waiting for the tests first, then for GitHub: the day counts from the first wait for GitHub.
+    expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "waiting", reason: expect.stringContaining("tests on GitHub") });
+    passing = new Set([C3]);
+    const push: Deps["push"] = () => ({ ok: false, error: "git_failure", errorDescription: "fatal: unable to access 'x': Failed to connect to github.com" });
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting" });
+    expect(readMainMoveRecord(projectId).waitingSince).toBe(new Date(NOW + MAIN_MOVE_INTERVAL_MS).toISOString());
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + LONG_WAIT_MS }))).toMatchObject({ state: "waiting" });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/waiting-long")).toEqual([]);
+  });
+
+  it("tells a person at once when main on GitHub moved to where the finished work is no plain step forward from it", async () => {
+    merged(C3);
+    const inspect: Deps["inspect"] = () => ({ ok: false, error: "git_failure", errorDescription: "main is not on the first-parent history of rf/integration." });
+    expect(await moveMainIfReady(projectId, deps({ inspect }))).toEqual({ state: "refused", reason: expect.stringContaining("changed outside the app") });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toHaveLength(1);
+    // GitHub out of reach while comparing is a wait, in the same words each time.
+    for (const text of ["fatal: unable to access 'x': Could not resolve host: github.com", "fatal: unable to access 'y': Could not resolve host: github.com"]) {
+      expect(inspectFailure(text)).toEqual({ state: "waiting", reason: "GitHub could not be reached; the app tries again within the hour" });
+    }
+    expect(inspectFailure("GitHub has no main branch to compare.")).toEqual({ state: "waiting", reason: "GitHub could not be read; the app tries again within the hour" });
   });
 
   it("refuses on any finding of a must-ask guard, and when a guard fails", async () => {
@@ -588,5 +698,7 @@ describe.skipIf(process.getuid?.() === 0)("the git side", () => {
     pushIntegration();
     const inspected = inspectMainMove({ ...connection, source: "rf/integration" });
     expect(inspected).toMatchObject({ ok: false, errorDescription: expect.stringContaining("first-parent") });
+    // In the move's words: refused at once, since such a main branch never becomes a plain step back by itself.
+    expect(inspectFailure((inspected as { errorDescription: string }).errorDescription)).toEqual({ state: "refused", reason: expect.stringContaining("changed outside the app") });
   });
 });

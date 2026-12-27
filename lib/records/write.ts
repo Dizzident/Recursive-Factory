@@ -185,8 +185,13 @@ function outsideEntries(git: RecordGit, projectId: string, before: string, basel
     if (found) {
       const { session } = found;
       // Named by the session's own record: an earlier version of the app made it (one that wrote no entries, before a
-      // switch back and forward again); found only by a branch, an agent can have made it.
-      const fields = sessionFields(session, { kind: found.byBranch ? "outside" : "earlier", mergeCommit: commit, branchTip: second }, []);
+      // switch back and forward again), unless the record says the work was found in rf/integration already
+      // (`acceptedCommit`, `mergeMadeByApp` false) or a person said it was merged by hand. Found only by a branch, an
+      // agent can have made it. Both of those are steps the app did not make.
+      const state = session.integrationState;
+      const byHand = state?.mergedCommit === commit && (state.acceptedCommit !== undefined || state.mergeMadeByApp === false || state.mergedByHand?.commit === commit);
+      const earlier = !found.byBranch && (Boolean(state?.earlierMerges?.includes(commit)) || !byHand);
+      const fields = sessionFields(session, { kind: earlier ? "earlier" : "outside", mergeCommit: commit, branchTip: second }, []);
       make(session.id, session.id, found.byBranch ? [...fields, { label: "Session found", value: { plain: BY_BRANCH } }] : fields, commit);
     } else direct.push(`${commit} ${second ? "(a merge)" : "(a commit)"}: ${subjectOf(git, commit)}`);
   }
@@ -535,8 +540,11 @@ function reportProblems(projectId: string, problems: readonly LogProblem[], link
   }
   const fresh = problems.filter((problem) => !reported.includes(problem.key));
   const keys = problems.map((problem) => problem.key).slice(0, MAX_REPORTED_PROBLEMS);
-  if (keys.length !== reported.length || keys.some((key, index) => key !== reported[index])) writeMetadataValue(reportedProblemsKey(projectId), JSON.stringify(keys));
-  if (!fresh.length) return;
+  // Marked as told only after the notice: a notice that failed is tried again at the next merge.
+  const remember = () => {
+    if (keys.length !== reported.length || keys.some((key, index) => key !== reported[index])) writeMetadataValue(reportedProblemsKey(projectId), JSON.stringify(keys));
+  };
+  if (!fresh.length) return remember();
   const of = (kind: LogProblem["kind"]) => fresh.filter((problem) => problem.kind === kind).map((problem) => problem.what);
   const unknown = of("unknown");
   const doubled = of("doubled");
@@ -561,4 +569,5 @@ function reportProblems(projectId: string, problems: readonly LogProblem[], link
     link,
     key: "records/log-differs"
   });
+  remember();
 }

@@ -170,6 +170,7 @@ Every switch of the live app from one version to another, back or forward, by th
 
 - **Before going forward by hand, and before switching the updater on:** check that `main` on GitHub and `rf/integration` of each project name the same commit. Where they differ, wait until the app's own move of `main` (or the owner's answer to the day's question about work before main) has caught `main` up, and switch only then.
 - **On the updater's way back and forward:** the updater cannot read the projects' branches, so it checks nothing. It writes the step in its log at the switch ("going back from … to …: step of every switch: …" when it starts going back, and "went forward from … to …: step of every switch: …" when an update is recorded as deployed). The operator reads it there and checks the step by hand. While they differ, the door judges the steps the other version combined by the running version's records, and a step it cannot match to them keeps `main` where it is.
+- **After going back to a version that does not move `main` by itself** (one without `lib/auto-update/main-move.ts`, such as fd35454b, the live version on 2026-12-27): nothing moves `main` while it runs, so the operator moves `main` by hand, a plain fast-forward to `rf/integration` once its tests on GitHub passed, and the day's question about work before main is not asked either.
 - **A person who does not program** does nothing here; the notices tell them to tell the person who looks after the server.
 
 ## How to stop it

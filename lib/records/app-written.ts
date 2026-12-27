@@ -192,13 +192,18 @@ export function appWrittenChanges(git: ReadGit, before: string, merged: string):
 
 /** What the hand-back tells the session; names come from the branch and are cleaned by the caller. */
 export function appWrittenHandBack(paths: readonly string[]): string {
+  // An honest heading can read as a status heading: the agent keeps its plan changes and only renames the heading.
+  const heading = paths.some((path) => path.includes(STATUS_HEADING_ADDED.trim()));
+  const others = paths.filter((path) => !path.includes(STATUS_HEADING_ADDED.trim()));
   return [
     "Your branch changes files that only the app writes, so it was not merged:",
     ...paths.map((path) => `- ${path}`),
-    // An honest heading can read as a status heading: the agent keeps its plan changes and only renames the heading.
-    ...(paths.some((path) => path.includes(STATUS_HEADING_ADDED.trim()))
-      ? [`A heading you added to ${PLAN_FILE} reads as a status heading. Keep your other changes and only rename that heading, so that "status" is neither its first or last word nor stands before punctuation, "of", or a word such as report, summary, overview or update; for example "Dashboard status line" instead of "Status of the dashboard".`]
+    ...(heading
+      ? [`A heading you added to ${PLAN_FILE} reads as a status heading. Keep your other changes and only rename that heading: choose a heading without the word "status", for example "Dashboard line" instead of "Status of the dashboard".`]
       : []),
-    `Undo those changes: restore each file to its version on rf/integration (\`git checkout rf/integration -- <path>\`, or remove a file you added) and commit, then merge rf/integration again. The app writes ${APP_LOG}, the indexes ${GAPS_INDEX} and ${DECISIONS_INDEX}, and the status part of ${PLAN_FILE} itself (nothing above it may hide it in a code fence or comment, and no other status heading may be added), from its records, at each merge. ${FROZEN_CHANGE_LOG} is history and is frozen: name each loosening under \`Loosenings:\` in your final report instead of writing a change-log line.`
+    others.length
+      ? `Undo those changes${heading ? " to the other files" : ""}: restore each ${heading ? "of the other files" : "file"} to its version on rf/integration (\`git checkout rf/integration -- <path>\`, or remove a file you added) and commit, then merge rf/integration again.`
+      : "Commit the renamed heading, then merge rf/integration again.",
+    `The app writes ${APP_LOG}, the indexes ${GAPS_INDEX} and ${DECISIONS_INDEX}, and the status part of ${PLAN_FILE} itself (nothing above it may hide it in a code fence or comment, and no other status heading may be added), from its records, at each merge. ${FROZEN_CHANGE_LOG} is history and is frozen: name each loosening under \`Loosenings:\` in your final report instead of writing a change-log line.`
   ].join("\n");
 }

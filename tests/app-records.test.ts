@@ -1062,6 +1062,33 @@ describe("what reached rf/integration outside the app's merges", REAL_GIT, () =>
     expect(parsed.entries.at(-1)!.text).toContain(`- Session: ${b}`);
   });
 
+  it.each([
+    ["found in rf/integration already, with the commit a person accepted", (merged: string) => ({ mergeMadeByApp: false, acceptedCommit: merged })],
+    ["recorded as not made by the app", () => ({ mergeMadeByApp: false })],
+    ["with an accepted commit only", (merged: string) => ({ acceptedCommit: merged })],
+    ["stated by a person as merged by hand", (merged: string) => ({ mergedByHand: { commit: merged, integration: merged, statedByUserId: "u-admin", statedAt: new Date().toISOString(), decisionId: "dec-1" } })]
+  ] as const)("never writes a merge the record knows as a hand merge as one an earlier version of the app made: %s", async (_name, known) => {
+    const repo = setupRepo();
+    branch(repo, "rf/session-a", (dir) => write(dir, "a.txt", "a\n"));
+    acceptedSession("rf/session-a");
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    branch(repo, "rf/session-h", (dir) => write(dir, "h.txt", "h\n"));
+    const hand = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Work merged by hand" });
+    patchSession(hand.id, { branchName: "rf/session-h" });
+    const dir = integration();
+    git(dir, "merge", "-q", "--no-ff", "--no-edit", "rf/session-h");
+    const merged = git(dir, "rev-parse", "HEAD");
+    git(repo, "branch", "-f", "rf/session-h", `${merged}^1`);
+    patchSession(hand.id, { integrationState: { status: "merged", attempts: 1, queuedAt: new Date().toISOString(), updatedAt: new Date().toISOString(), mergedCommit: merged, ...known(merged) } });
+
+    branch(repo, "rf/session-b", (dir2) => write(dir2, "b.txt", "b\n"));
+    const b = acceptedSession("rf/session-b");
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: b, result: "merged" }]);
+    const entry = parseLog(logAt(repo)).entries.find((candidate) => candidate.text.includes(`- Session: ${hand.id}`))!;
+    expect(entry.text).toContain("combined into rf/integration outside the app's merges");
+    expect(entry.text).not.toContain("earlier version of the app");
+  });
+
   it("names a rollback that left the commit of the last entry, and writes again the entries the file lost", async () => {
     const repo = setupRepo();
     const base = git(repo, "rev-parse", "HEAD");
@@ -2133,7 +2160,11 @@ describe("the check against the stored trees", () => {
       "## Overall status \u2014 3 open",
       "## Project status (live)",
       "## Overall status: 3 open",
-      "## Weekly status report for the owner"
+      "## Weekly status report for the owner",
+      // Named by the lead's review of 2026-12-27.
+      "## Current status: done",
+      "## 1. Status \u2014 done",
+      "## Today's status update"
     ]) {
       expect(adding(heading), heading).toEqual(forged);
     }
@@ -2141,7 +2172,16 @@ describe("the check against the stored trees", () => {
     const refused = adding("## Session status") as { ok: false; paths: string[] };
     const told = appWrittenHandBack(cleanFileList(refused.paths).files);
     expect(told).toContain("Keep your other changes and only rename that heading");
+    // One general rule, not a list of words, and with the heading the only finding nothing is to be restored.
+    expect(told).toContain('choose a heading without the word "status"');
+    expect(told).not.toContain("git checkout");
+    expect(told).not.toMatch(/restore each/);
     expect(appWrittenHandBack([`${APP_LOG}`])).not.toContain("rename that heading");
+    expect(appWrittenHandBack([`${APP_LOG}`])).toContain("restore each file to its version on rf/integration (`git checkout rf/integration -- <path>`");
+    // With other files too: only those are restored.
+    const both = appWrittenHandBack([...cleanFileList(refused.paths).files, APP_LOG]);
+    expect(both).toContain("Undo those changes to the other files: restore each of the other files to its version on rf/integration");
+    expect(both).toContain("only rename that heading");
   });
 
   it("keeps the app's part of a plan whose markers are already broken, so it cannot be rewritten either", () => {

@@ -82,9 +82,9 @@ const logger = getLogger("must-ask.main-door");
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_TIMEOUT_MS = 60_000;
 /**
- * First-parent steps judged at once between `main` and a commit: a commit further from main is refused with that reason,
- * and main goes there in parts, the oldest MAX_STEPS steps first (`newestForMain`, and the day's question asks about the
- * next MAX_STEPS only).
+ * First-parent steps judged at once between `main` and a commit: a commit further from main is judged in parts of
+ * MAX_STEPS from main, each as if main were at the end of the part before (`mayGoToMain`, `newestForMain`); the day's
+ * question asks about the next MAX_STEPS after the newest commit that may go only.
  */
 export const MAX_STEPS = 200;
 /** A task to take out a change a person said no to after it went live comes before ordinary work (as CI fixes do). */
@@ -727,8 +727,8 @@ function samePlanBesideStatus(git: Git, step: string): boolean {
  * Whether `main` may be moved to `commit`, for the updates builder (B11), and why not. `main` is the commit main is at on
  * GitHub, as the caller read it from GitHub itself: the shared checkout's `origin/<default>` is a ref the project's agents
  * can write, and a later one there would take steps out of what is judged. All of these must hold: the commit is a full
- * id that exists, on rf/integration, with `main` on its first-parent line within MAX_STEPS (so the move is a fast-forward
- * and never forced); the checkout borrows no objects from another store (its reads ignore grafts and shallow lists,
+ * id that exists, on rf/integration, with `main` on its first-parent line (so the move is a fast-forward and never
+ * forced; a line longer than MAX_STEPS is judged in parts, below); the checkout borrows no objects from another store (its reads ignore grafts and shallow lists,
  * `NO_GRAFTS`); every step on that line is a merge the app made, a revert it made or a commit it wrote for its own
  * records (`recordCommits`); and every effect on the must-ask list of the change from `main` to it has a yes
  * for exactly the merges that brought it in (`judgeInParts`). Anything that cannot be read or judged means no. It does
@@ -761,7 +761,14 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     if (holding.length) return no(holding.some((work) => !work.no) ? HOLDS_WAITING : HOLDS_REFUSED, main);
     const line = wholeLine(git, main, commit);
     if (!line) return no("Main is not on the first-parent line of the commit, so moving it would not be a plain fast-forward of combined work.", main);
-    if (line.length > MAX_STEPS) return no(`The commit is ${line.length} steps after main, more than the ${MAX_STEPS} the app judges at once: main goes there in parts, the oldest ${MAX_STEPS} steps first.`, main);
+    if (line.length > MAX_STEPS) {
+      // In parts of MAX_STEPS from main, each as if main were at the end of the part before, as `newestForMain` walks
+      // them: the first part that may not go answers for the whole, with its own reasons and open effects.
+      const end = line[MAX_STEPS - 1]!;
+      const first = await mayGoToMain({ projectId, commit: end, main }, { ...deps, git });
+      if (!first.allowed) return { ...first, commit, main };
+      return { ...(await mayGoToMain({ projectId, commit, main: end }, { ...deps, git })), commit, main };
+    }
     const steps = line;
     const made = madeByApp(projectId, git, steps);
     const records = recordCommits(projectId, git, main, steps, made);
@@ -824,13 +831,27 @@ export async function mayGoToMainNow(projectId: string, commit?: string, deps: {
 export async function newestForMain(projectId: string, main: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
   const git = deps.git ?? gitFor(projectId, deps.mode);
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-  // Past MAX_STEPS, only the oldest MAX_STEPS steps since main are judged: main catches up in parts.
-  const steps = main && tip ? wholeLine(git, main, tip)?.slice(0, MAX_STEPS) : undefined;
-  for (const step of [...(steps ?? [])].reverse()) {
-    const verdict = await mayGoToMain({ projectId, commit: step, main }, { ...deps, git });
-    if (verdict.allowed) return verdict;
+  const line = main && tip ? wholeLine(git, main, tip) : undefined;
+  // The whole line in parts of MAX_STEPS, as `mayGoToMain` judges a longer one: the next part only when the end of this
+  // one may go, judged from there; within the first part that does not go to its end, its newest step that may go.
+  let from = main;
+  let newest: MainDoorVerdict | undefined;
+  for (let start = 0; line && start < line.length; start += MAX_STEPS) {
+    const part = line.slice(start, start + MAX_STEPS);
+    let found: MainDoorVerdict | undefined;
+    for (const step of [...part].reverse()) {
+      const verdict = await mayGoToMain({ projectId, commit: step, main: from }, { ...deps, git });
+      if (verdict.allowed) {
+        found = verdict;
+        break;
+      }
+    }
+    if (!found) break;
+    newest = { ...found, main };
+    if (found.commit !== part.at(-1)) break;
+    from = found.commit;
   }
-  return undefined;
+  return newest;
 }
 
 /** The files each first-parent step changed against its first parent; undefined when one could not be read. */
