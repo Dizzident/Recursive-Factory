@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
+import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { getDb } from "@/lib/db/connection";
-import { ANSWER_NOT_SAVED, answerIntegrationReview, enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration as appRunIntegration } from "@/lib/integration";
+import { ANSWER_NOT_CARRIED_OUT, answerIntegrationReview, enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration as appRunIntegration } from "@/lib/integration";
 import type { IntegrationStop } from "@/lib/integration";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
@@ -152,6 +153,21 @@ function fakeRunner(onTest?: (cwd: string) => void) {
     return { status: 0, stdout: "", stderr: "", timedOut: false };
   };
   return { runner, calls };
+}
+
+/** Where an agent could put an attribute that makes git combine both sides of a file: an undo merges nothing, so none counts. */
+const PLANTED: Array<[string, string | undefined]> = [
+  ["nothing planted", undefined],
+  ["a .gitattributes in the checkout", ".gitattributes"],
+  ["a .gitattributes in a subfolder", "sub/.gitattributes"],
+  ["the checkout's info/attributes", "info/attributes"]
+];
+
+function plantUnion(repo: string, where: string | undefined): void {
+  if (!where) return;
+  const path = where.startsWith("info/") ? join(execFileSync("git", ["-C", repo, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim(), where) : join(repo, where);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "* merge=union\n** merge=union\n");
 }
 
 /**
@@ -904,7 +920,7 @@ describe("held work that was in rf/integration already", REAL_GIT, () => {
 
 describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
   const intent = () => readMetadataValue(integrationIntentKey(PROJECT)) ?? "";
-  const kept = () => JSON.parse(readMetadataValue(integrationKeptIntentsKey(PROJECT)) || "[]") as Array<{ sessionId: string; target: string; mergeCommit?: string; no?: { why: string; undosWhenAsked?: number } }>;
+  const kept = () => JSON.parse(readMetadataValue(integrationKeptIntentsKey(PROJECT)) || "[]") as Array<{ sessionId: string; target: string; mergeCommit?: string; no?: { why: string } }>;
   const stopAt = (point: IntegrationStop) => (at: IntegrationStop) => {
     if (at === point) throw new Error(`the app stopped (${at})`);
   };
@@ -1177,6 +1193,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
   };
   /** The app's notice of its undo, which names whose work it was. */
   const undoneNotice = (id: string) => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.title === "A change you said no to was taken out" && item.detail.includes(`session ${id}`));
+  const reverts = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]") as Array<Record<string, unknown>>;
   const heldFor = (id: string, tree: string) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "awaiting_review", heldTree: tree } });
 
   it("saves the try's own id with the move, also when the session's stored id changed during the checks, and finishes nothing then", async () => {
@@ -1269,7 +1286,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     // Undone there: not asked again while the undo stands after it.
     await runWithMain(repo);
     expect(tip(repo)).toBe(first);
-    expect(kept()[0].no).toMatchObject({ undosWhenAsked: 0 });
+    expect(reverts()).toEqual([]);
     // Brought back once more (the undo dropped): refused, and taken out again.
     git(repo, "update-ref", "refs/heads/rf/integration", saved.target);
     expect((await door(repo, saved.target)).allowed).toBe(false);
@@ -1283,22 +1300,155 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
   });
 
-  it("asks the undo once when it cannot be made, and not again at each run", async () => {
+  it.each(PLANTED)("takes out exactly the kept merge or nothing: later approved work in the same file stays, main waits, and one notice says so, with %s", async (_name, where) => {
+    const { repo, id, saved } = await keptOnLine();
+    // Another session's approved work on top of it, in the same file.
+    branch(repo, "rf/session-b", (dir) => write(dir, "a.txt", "a\nb\n"), saved.target);
+    const other = acceptedSession("rf/session-b");
+    await aSecondLater();
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
+    const withOther = tip(repo);
+    const main = git(repo, "rev-parse", defaultBranch());
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    // GitHub's main cannot be read: the undo waits, is not tried, and is not asked twice.
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, culprits: [saved.mergeCommit], only: true, tries: 0 })]);
+    // Taking out only that merge clashes with the later work: nothing is taken out, at each of its tries, whatever
+    // attribute was planted (the undo combines nothing).
+    plantUnion(repo, where);
+    for (let run = 0; run < 3; run += 1) await runWithMain(repo);
+    expect(tip(repo)).toBe(withOther);
+    expect(git(repo, "show", `${withOther}:a.txt`)).toContain("b");
+    expect(reverts()).toEqual([]);
+    const gaveUp = "The app could not take a kept merge out of rf/integration";
+    expect(notices(gaveUp)).toHaveLength(1);
+    expect(undoneNotice(other)).toEqual([]);
+    // Not asked again after it gave up, nor told again; main waits.
+    await runWithMain(repo);
+    expect(reverts()).toEqual([]);
+    expect(notices(gaveUp)).toHaveLength(1);
+    expect((await door(repo, withOther)).allowed).toBe(false);
+    expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
+  });
+
+  it("gives up on a clash only for that tip: on a tip moved since, by anyone, it asks and tries again", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    branch(repo, "rf/session-b", (dir) => write(dir, "a.txt", "a\nb\n"), saved.target);
+    const other = acceptedSession("rf/session-b");
+    await aSecondLater();
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
+    const withOther = tip(repo);
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    for (let run = 0; run < 4; run += 1) await runWithMain(repo);
+    expect(reverts()).toEqual([]);
+    const gaveUp = "The app could not take a kept merge out of rf/integration";
+    expect(notices(gaveUp)).toHaveLength(1);
+    // A commit on top, as an agent could put there: a new tip, so the undo is asked again, and its tries start again.
+    const onTop = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${withOther}^{tree}`, "-p", withOther, "-m", "on top");
+    git(repo, "update-ref", "refs/heads/rf/integration", onTop);
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, tries: 0 })]);
+    await runWithMain(repo);
+    expect(reverts()).toEqual([expect.objectContaining({ tries: 1, clashTip: onTop })]);
+    expect(tip(repo)).toBe(onTop);
+    // Moved again while the request waits: its count starts again on the new tip.
+    const again = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${withOther}^{tree}`, "-p", onTop, "-m", "on top again");
+    git(repo, "update-ref", "refs/heads/rf/integration", again);
+    await runWithMain(repo);
+    expect(reverts()).toEqual([expect.objectContaining({ tries: 1, clashTip: again })]);
+  });
+
+  it("counts a kept merge that changed nothing as cleared by its no: there is nothing to undo", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    // A second kept move whose merge changed nothing against its first parent, with a no on it.
+    const empty = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${saved.target}^{tree}`, "-p", saved.target, "-m", "Merge nothing");
+    git(repo, "update-ref", "refs/heads/rf/integration", empty);
+    const first = kept()[0] as Record<string, unknown>;
+    writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify([first, { ...first, sessionId: `${id}-empty`, before: saved.target, target: empty, mergeCommit: empty, no: { at: new Date().toISOString(), why: "a person kept its session out or sent it back" } }]));
+    expect(await door(repo, empty)).toMatchObject({ allowed: true, reasons: [] });
+    // Nor is an undo asked for it.
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(reverts()).toEqual([]);
+  });
+
+  it("asks the undo again when its merge left the line before the undo ran and is brought back later", async () => {
+    const { repo, id, before, saved } = await keptOnLine();
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    // Asked at the next run, while GitHub's main cannot be read.
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(reverts()).toHaveLength(1);
+    // The merge leaves the line before the undo runs: nothing to undo, and no try counted.
+    git(repo, "update-ref", "refs/heads/rf/integration", before);
+    await runWithMain(repo);
+    expect(reverts()).toEqual([]);
+    expect(tip(repo)).toBe(before);
+    // Brought back later: refused, asked again and taken out.
+    git(repo, "update-ref", "refs/heads/rf/integration", saved.target);
+    expect((await door(repo, saved.target)).allowed).toBe(false);
+    await runWithMain(repo);
+    const undone = tip(repo);
+    expect(git(repo, "rev-parse", `${undone}^`)).toBe(saved.target);
+    expect(await door(repo, undone)).toMatchObject({ allowed: true, reasons: [] });
+    expect(git(repo, "ls-tree", "--name-only", undone, "a.txt")).toBe("");
+  });
+
+  it("counts at the door no undo that does not put the merge's files back: one recorded for another commit, or one made by combining both sides", async () => {
     const { repo, id, saved } = await keptOnLine();
     heldFor(id, "t-1");
     await answerIntegrationReview(id, "t-1", "keep_out", deps());
-    // GitHub's main cannot be read: the undo waits, and is not asked twice.
-    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-    expect(kept()[0].no).toMatchObject({ undosWhenAsked: 0 });
-    const asked = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]") as unknown[];
-    expect(asked).toHaveLength(1);
-    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-    expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]")).toHaveLength(1);
-    // Dropped after its tries, as the undo does with one it could not make (and says so): not asked again.
+    branch(repo, "rf/session-b", (dir) => write(dir, "a.txt", "a\nb\n"), saved.target);
+    const other = acceptedSession("rf/session-b");
+    await aSecondLater();
+    expect(await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }))).toEqual([{ sessionId: other, result: "merged" }]);
+    const withOther = tip(repo);
     writeMetadataValue(mainDoorRevertsKey(PROJECT), "[]");
+    // A record that names the other session's step as an undo of the kept merge.
+    recordAutopilotEvent({ projectId: PROJECT, ruleId: "must_ask_reverted", kind: "automatic", summary: "Undid", outcome: "Reverted", refs: { commit: withOther, decisionId: "d-forged", undone: saved.mergeCommit } });
+    expect((await door(repo, withOther)).allowed).toBe(false);
+    // An undo commit whose file still holds the kept merge's line, as a merge that keeps both sides leaves it.
+    const both = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${withOther}^{tree}`, "-p", withOther, "-m", "Undo");
+    git(repo, "update-ref", "refs/heads/rf/integration", both);
+    recordAutopilotEvent({ projectId: PROJECT, ruleId: "must_ask_reverted", kind: "automatic", summary: "Undid", outcome: "Reverted", refs: { commit: both, decisionId: "d-both", undone: saved.mergeCommit } });
+    expect((await door(repo, both)).allowed).toBe(false);
+    // Nor does the integration worker: it asks its own undo of exactly that merge.
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-    expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]")).toEqual([]);
-    expect((await door(repo, saved.target)).allowed).toBe(false);
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, only: true })]);
+  });
+
+  it.each([
+    ["a graft", "info/grafts", true],
+    ["a merge driver in the checkout's attributes", "info/attributes", false]
+  ])("with %s planted for many runs, counts no try and says once that the undo waits, and makes it once that is gone", async (_name, file, waits) => {
+    const { repo, id, saved } = await keptOnLine();
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(reverts()).toHaveLength(1);
+    const planted = join(git(repo, "rev-parse", "--absolute-git-dir"), file);
+    mkdirSync(dirname(planted), { recursive: true });
+    writeFileSync(planted, file === "info/grafts" ? `${saved.mergeCommit}\n` : "* merge=union\n");
+    const waiting = "An undo on rf/integration waits";
+    try {
+      for (let run = 0; run < (waits ? 5 : 1); run += 1) await runWithMain(repo);
+      if (waits) {
+        expect(tip(repo)).toBe(saved.target);
+        expect(reverts()).toEqual([expect.objectContaining({ tries: 0 })]);
+        expect(notices(waiting)).toHaveLength(1);
+        expect(notices("The app could not take a kept merge out of rf/integration")).toEqual([]);
+      }
+    } finally {
+      rmSync(planted);
+    }
+    await runWithMain(repo);
+    const undone = tip(repo);
+    expect(git(repo, "rev-parse", `${undone}^`)).toBe(saved.target);
+    expect(git(repo, "ls-tree", "--name-only", undone, "a.txt")).toBe("");
+    expect(await door(repo, undone)).toMatchObject({ allowed: true, reasons: [] });
+    expect(reverts()).toEqual([]);
   });
 
   it("keeps the old merge refused after a later yes to another try, and lets the new try's merge go", async () => {
@@ -1315,7 +1465,6 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(kept()[0].no).toBeDefined();
     // Its merge was not on rf/integration: no undo was asked.
     expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) || "[]")).toEqual([]);
-    expect(kept()[0].no!.undosWhenAsked).toBeUndefined();
     git(repo, "update-ref", "refs/heads/rf/integration", saved.target);
     expect((await door(repo, saved.target)).allowed).toBe(false);
   });
@@ -1415,7 +1564,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
       const spy = vi.spyOn(mainDoor, "markKeptNo").mockImplementation(() => {
         throw new Error("database is locked");
       });
-      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps(), item)).toBe(ANSWER_NOT_SAVED);
+      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps(), item)).toBe(ANSWER_NOT_CARRIED_OUT);
       spy.mockRestore();
       expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === question.id)).toEqual([expect.objectContaining({ title: "Held work" })]);
     });

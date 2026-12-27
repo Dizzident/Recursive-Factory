@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { isUpdateQuiesced } from "@/lib/host-updater/quiesce";
 import { carryEscalations, linesForAgent, linesForReviews } from "@/lib/autonomy/carried-escalations";
+import { latestQuestion } from "@/lib/autonomy/decision-keys";
 import { reopenQuestion, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
 import { MERGED_BY_HAND } from "@/lib/autonomy/who-accepted";
@@ -38,7 +39,7 @@ import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { answeredByNoYes, boundReasons, holdReason, holdReasonKind, isHoldReason, ownerMissing } from "@/lib/must-ask/hold-reasons";
 import { mergeYeses } from "@/lib/must-ask/spent";
-import { applyRequestedReverts, askUndo, carryOutAnswers, hasRequestedReverts, hasUnfinishedAnswers, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, OWNERS_WAIT_DAYS, sentBackNotDone, STOPPED, undosOf } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, askUndo, carryOutAnswers, clearingUndos, hasRequestedReverts, hasUnfinishedAnswers, KEPT_OUT, keptNo, mainOnGitHub, markKeptNo, NOTHING_TO_UNDO, OWNERS_WAIT_DAYS, sentBackNotDone, STOPPED } from "@/lib/must-ask/main-door";
 import type { KeptMove } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
@@ -47,7 +48,7 @@ import { hasPackageScript } from "@/lib/package-scripts";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { ownersToSettle } from "@/lib/playbooks/owner-review";
 import { redactText } from "@/lib/playbooks/text";
-import { NOT_SAVED_START } from "@/lib/session-status";
+import { CONTINUE_FAILED_OUTCOME, NOT_FINISHED_START } from "@/lib/session-status";
 import {
   createAttentionItem,
   getGithubAuthorization,
@@ -1361,8 +1362,9 @@ function noteUnrecordedMerge(projectId: string, session: Session, intent: MergeI
  * with no end in time; a notice says so once, raised with the write that keeps it, when its merge is on rf/integration's
  * first-parent line. A no to the session's work after that (a person's or the owner's keep-out or send-back,
  * `markKeptNo`, or the session stopped, written here) is kept on the move; while its merge is on rf/integration with no
- * undo of the app's after it, the app asks its undo (`applyRequestedReverts`, which runs next) to take it out, again
- * whenever it is brought back after an undo, and the door refuses it until then. The list is read again and changed in one transaction.
+ * undo of the app's after it, the app asks its undo (`applyRequestedReverts`, which runs next) to take out exactly that
+ * merge, whenever that is so and no request waits, until one gave up after its tries; the door refuses it until then.
+ * The list is read again and changed in one immediate transaction.
  * It is shortened only above `MAX_KEPT_MOVES`, by the moves whose merge main on GitHub holds. History is read with
  * grafts and replacements off, and nothing is read from it while the checkout has merge overrides (`findMergeOverrides`).
  *
@@ -1461,17 +1463,18 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
     }
   }
   // What git says, read before the write below: whether each merge is on rf/integration's first-parent line, with an undo
-  // of the app's after it, and, only to keep the list short, whether main on GitHub holds it.
-  const undos = undosOf(projectId);
+  // of the app's after it there that puts back what it changed (`clearingUndos`, as the door counts it), and, only to keep
+  // the list short, whether main on GitHub holds it.
+  const merges = [...new Set([...kept, ...(added ? [added.move] : [])].flatMap((move) => (move.mergeCommit ? [move.mergeCommit] : [])))];
   const githubMain = kept.length > MAX_KEPT_MOVES ? mainOnGitHub(projectId, mode) : undefined;
-  const facts = new Map<string, { here: boolean; undone: boolean; inMain: boolean; undos: number }>();
-  for (const merge of [...kept, ...(added ? [added.move] : [])].flatMap((move) => (move.mergeCommit ? [move.mergeCommit] : []))) {
-    if (facts.has(merge)) continue;
-    const here = onLine(merge, tip) === true;
-    // `onLine` above has looked for merge overrides: with any, nothing is read from history.
-    const trusted = overrides?.ok === true && overrides.found.length === 0;
+  const facts = new Map<string, { here: boolean; undone: boolean; inMain: boolean }>();
+  const here = new Map(merges.map((merge) => [merge, onLine(merge, tip) === true]));
+  // `onLine` above has looked for merge overrides: with any, nothing is read from history.
+  const trusted = overrides?.ok === true && overrides.found.length === 0;
+  const undos = trusted ? clearingUndos(projectId, merges, mode) : new Map<string, string[]>();
+  for (const merge of merges) {
     const inMain = Boolean(githubMain) && trusted && git(["merge-base", "--is-ancestor", merge, githubMain!]).ok;
-    facts.set(merge, { here, undone: (undos.get(merge) ?? []).some((undo) => onLine(undo, tip) === true), inMain, undos: undos.get(merge)?.length ?? 0 });
+    facts.set(merge, { here: here.get(merge)!, undone: (undos.get(merge) ?? []).some((undo) => undo === NOTHING_TO_UNDO || onLine(undo, tip) === true), inMain });
   }
   // The list read again and changed in one transaction, so that a no or a move another process wrote meanwhile stays.
   deps.interrupt?.("before-kept-write");
@@ -1488,11 +1491,9 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
     for (const move of list) {
       move.no ??= keptNo(move) && { at: new Date().toISOString(), why: STOPPED };
       const fact = move.mergeCommit ? facts.get(move.mergeCommit) : undefined;
-      // A no whose merge is on rf/integration and not undone after it there: the app's undo takes it out. Asked again only
-      // after an undo of it was made since (it was brought back), not while one waits or after one could not be made.
-      if (move.no && fact?.here && !fact.undone && (move.no.undosWhenAsked === undefined || fact.undos > move.no.undosWhenAsked)) {
-        move.no.undosWhenAsked = fact.undos;
-        askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`);
+      // A no whose merge is on rf/integration and not undone after it there: the app's undo takes out exactly that merge.
+      // Asked whenever that is so and no request waits, until an undo of it gave up after its tries (askUndo).
+      if (move.no && fact?.here && !fact.undone && askUndo(projectId, `kept-move:${move.sessionId}:${move.mergeCommit}`, move.mergeCommit!, `The app's merge of ${move.sessionId} (${move.mergeCommit!.slice(0, 12)}), made before it stopped and kept since; ${move.no.why}.`, tip!)) {
         logger.info("the app asked its undo to take a kept merge out of the integration branch", { projectId, sessionId: move.sessionId, mergeCommit: move.mergeCommit, why: move.no.why });
       }
     }
@@ -1755,7 +1756,7 @@ function holdForOwner(session: Session, tree: string, mustAsk: MustAskEffect[], 
 /** It is accepted again as finished work before it is combined (`mayReaccept`: by whom), and no automatic acceptance stands in for that. */
 const MUST_BE_REACCEPTED = { personMustAccept: true, reacceptanceRequired: true } as const;
 
-export const ANSWER_NOT_SAVED = `${NOT_SAVED_START}: the app could not write it. Nothing was changed, and the same question is asked again.`;
+export const ANSWER_NOT_CARRIED_OUT = `${NOT_FINISHED_START}. Nothing of it was carried out, and the same question is asked again.`;
 
 /** A person's answer about held work. Does nothing when the session or the merge result it was asked about has changed. */
 export async function answerIntegrationReview(sessionId: string, tree: string, optionId: string, deps: IntegrationDeps = {}, item?: AttentionItem): Promise<string> {
@@ -1786,7 +1787,7 @@ export async function answerIntegrationReview(sessionId: string, tree: string, o
     // question cannot be asked again either, that error goes to the caller (answerDecision: continuing failed).
     if (!item) throw error;
     reopenQuestion(item, `integration_review:${session.id}:${tree}`);
-    return ANSWER_NOT_SAVED;
+    return ANSWER_NOT_CARRIED_OUT;
   }
   if (optionId !== "send_back") {
     patchSession(session.id, { reviewRecord: undefined });
@@ -2047,10 +2048,65 @@ async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeo
   });
 }
 
+/** The session a saved answer about held work was not carried out for (continuing failed), while it still waits for that very answer. */
+function unfinishedReview(item: AttentionItem): Session | undefined {
+  const action = item.decision?.action;
+  if (action?.type !== "integration_review" || item.status !== "answered" || item.decision?.answer?.outcome !== CONTINUE_FAILED_OUTCOME) return undefined;
+  const session = getSessionById(action.sessionId);
+  const state = session?.integrationState;
+  return session?.projectId === item.projectId && session.status === "completed" && state?.status === "awaiting_review" && state.heldTree === action.tree ? session : undefined;
+}
+
+/**
+ * Whether a person's answer about held work was saved and nothing of it carried out (continuing failed, answerDecision)
+ * while the work still waits for that very answer: then the autopilot scan asks the question again
+ * (`settleUnfinishedReviews`). Not where the no is in force already (`reacceptanceRequired`, a send-back whose hand-back
+ * to the agent failed): asked again, no answer could combine the work.
+ */
+export function reviewWaitsAgain(item: AttentionItem): boolean {
+  const session = unfinishedReview(item);
+  return Boolean(session && !session.integrationState?.reacceptanceRequired);
+}
+
+/**
+ * Asks again each question about held work whose latest answer `reviewWaitsAgain`; the new question is the latest after
+ * that. A send-back whose no is in force but whose hand-back to the agent failed is not asked again: the work stays kept
+ * out, and one notice says so (raised once, also after a person closed it).
+ */
+function settleUnfinishedReviews(projectId: string): void {
+  for (const session of listSessionsForProject(projectId)) {
+    const tree = session.integrationState?.heldTree;
+    if (!tree) continue;
+    const base = `integration_review:${session.id}:${tree}`;
+    const { latest } = latestQuestion(projectId, base);
+    if (!latest) continue;
+    if (reviewWaitsAgain(latest)) {
+      reopenQuestion(latest, base);
+      continue;
+    }
+    if (!unfinishedReview(latest)?.integrationState?.reacceptanceRequired) continue;
+    const title = `The work of ${session.id} stays kept out: it could not be sent back`;
+    if (listAttentionItems({ projectIds: [projectId] }).some((item) => item.title === title)) continue;
+    createAttentionItem({
+      projectId,
+      severity: "warning",
+      title,
+      detail: `A person's answer to send it back was saved and is in force: the work is not combined into ${INTEGRATION_BRANCH} before it is accepted again. The app could not hand it back to the agent, so nothing is changing it.`,
+      recommendation: "Ask the operator to send it back to the agent.",
+      link: `/projects/${projectId}/sessions/${session.id}`
+    });
+  }
+}
+
 /** Autopilot scan: picks up queued work after a restart (a run interrupted mid-merge is simply started again). */
 export function resumeIntegrations(): string[] {
   const resumed: string[] = [];
   for (const project of listAllProjects()) {
+    try {
+      settleUnfinishedReviews(project.id);
+    } catch (error) {
+      logger.error("could not ask again about held work whose answer was not carried out", { projectId: project.id, error: serializeError(error) });
+    }
     retryUnreviewedHolds(project.id);
     retryUncheckedHolds(project.id);
     requeueOldHolds(project.id);
