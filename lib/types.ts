@@ -363,11 +363,19 @@ export interface IntegrationState {
    */
   /**
    * The work contains another session's held commit, which waits for a person (decision 0066, "Held work carried in by
-   * other work"): it is not combined or reviewed meanwhile, and goes on by itself once that work is combined or allowed.
+   * other work"): it is not combined or reviewed meanwhile, and goes on once that work is combined or allowed, or once a
+   * person said no to it or its session ended (`releaseWaiting`, lib/integration.ts).
    */
   waitsFor?: { sessionId: string; commit?: string; what: string[]; /** This session's own commit that contains it. */ in: string };
   /** A hold of older code without its commit was queued once so that the hold gets it (decision 0066). */
   requeuedForCommit?: boolean;
+  /**
+   * The commit of the session's latest merge try, as read once (`integrateOne`): the work that waits when that try held
+   * it, kept it out or sent it back (decision 0066, `waitingWork`, lib/must-ask/main-door.ts).
+   */
+  triedCommit?: string;
+  /** When a person said no to this work (kept it out, sent it back); absent on records of older code. */
+  personNo?: string;
   mustAskHeld?: {
     tree: string;
     effects: MustAskEffect[];

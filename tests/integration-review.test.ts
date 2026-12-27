@@ -864,7 +864,7 @@ describe("whose acceptance counts at the merge", () => {
         ]);
         expect(state(b)).toMatchObject({ status: "merged", mergeMadeByApp: true });
         expect(state(id).message).toContain(`is the one of ${b}`);
-        expect(await mayGoToMain({ projectId: PROJECT, commit: tip(), main: base }, { mode: "real" })).toMatchObject({ allowed: false, reasons: ["It holds work that still waits for the person's answer."] });
+        expect(await mayGoToMain({ projectId: PROJECT, commit: tip(), main: base }, { mode: "real" })).toMatchObject({ allowed: false, reasons: ["It holds work that is still asked about or reviewed."] });
       });
 
       it("records nothing as the app's own when no records commit is made, in a project that keeps no log, and the door refuses an agent's commit of records files on top", async () => {

@@ -1969,7 +1969,7 @@ describe("undoing what the owner rejects", () => {
   // Joined (door fix and daily question 6e16c717): work kept out counts as waiting wherever it is contained, until an undo
   // of the app took out the merge that brought it in, by the same rule as a kept move (`clearingUndos`).
   describe("work kept out that an undo of the app took out again", () => {
-    const WAITS = "It holds work that still waits for the person's answer.";
+    const WAITS = "It holds work that is still asked about or reviewed.";
     /** K's work merged by the app (M), then kept out by a person. */
     function keptOutInLine() {
       const merged = appMerge({ "lib/k.ts": "export const k = 1;\n", "lib/k2.ts": "export const k2 = 1;\n" }, { asMerge: true });
@@ -1983,7 +1983,8 @@ describe("undoing what the owner rejects", () => {
     it("no longer counts it as waiting at the door or for other work once the undo stands, and does before", async () => {
       const merged = keptOutInLine();
       expect((await door(merged.commit)).reasons).toEqual([WAITS]);
-      expect(heldWorkIn(PROJECT, "s-other", merged.commit, "real")).toMatchObject({ commit: merged.work });
+      // The integration worker leaves it to the door: rf/integration's tip holds it, so every branch started there does.
+      expect(heldWorkIn(PROJECT, "s-other", merged.commit, "real")).toBeUndefined();
       expect(askUndo(PROJECT, `kept-move:k:${merged.commit}`, merged.commit, "Kept out.", merged.commit)).toBe(true);
       const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
       expect(undone).toMatch(/^[0-9a-f]{40}$/);
@@ -2021,8 +2022,12 @@ describe("undoing what the owner rejects", () => {
       expect((await door(undone)).reasons).not.toContain(WAITS);
     });
 
+    it("for a hold of older code with no kept move of it and no branch any more, counts the work as in nothing", async () => {
+      const merged = keptMoveOlderHold(() => [{ sessionId: "s-someone-else" }]);
+      expect((await door(merged.commit)).reasons).not.toContain(WAITS);
+    });
+
     it.each<[string, (merged: { commit: string; work: string }) => Record<string, unknown>[]]>([
-      ["no kept move of it", () => [{ sessionId: "s-someone-else" }]],
       ["a kept move without its merge", () => [{ mergeCommit: undefined }]],
       ["a kept move whose merge has no second parent", (merged) => [{ mergeCommit: merged.work === merged.commit ? merged.commit : git(shared(), "rev-parse", `${merged.commit}^1`) }]],
       ["another entry of the list that cannot be read", () => [{}, { sessionId: 7 }]],
@@ -2048,7 +2053,7 @@ describe("undoing what the owner rejects", () => {
       git(repo, "update-ref", "refs/heads/rf/integration", kept);
       expect(fileAt(kept, "lib/k.ts")).toBeDefined();
       expect((await door(kept)).reasons).toContain(WAITS);
-      expect(heldWorkIn(PROJECT, "s-other", kept, "real")).toBeDefined();
+      expect(heldWorkIn(PROJECT, "s-other", kept, "real")).toBeUndefined();
     });
 
     it("still counts it where it sits on the line itself and an undo took out a later merge", async () => {
@@ -2061,7 +2066,7 @@ describe("undoing what the owner rejects", () => {
       recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: undo, undone: later.commit } });
       expect(merged.commit).not.toBe(onLine);
       expect((await door(undo)).reasons).toContain(WAITS);
-      expect(heldWorkIn(PROJECT, "s-other", undo, "real")).toBeDefined();
+      expect(heldWorkIn(PROJECT, "s-other", undo, "real")).toBeUndefined();
     });
 
     it("still counts it where the undo is not on the line the commit is on", async () => {
@@ -2071,19 +2076,19 @@ describe("undoing what the owner rejects", () => {
       git(shared(), "update-ref", "refs/heads/rf/integration", merged.commit);
       const beside = moveIntegration({ "lib/beside.ts": "export const beside = 1;\n" });
       expect((await door(beside)).reasons).toContain(WAITS);
-      expect(heldWorkIn(PROJECT, "s-other", beside, "real")).toBeDefined();
+      expect(heldWorkIn(PROJECT, "s-other", beside, "real")).toBeUndefined();
     });
 
     it("still counts it after a commit that takes the work out but is no undo of the app, or an undo that puts back only part", async () => {
       const merged = keptOutInLine();
       const byHand = moveIntegration({ "lib/k.ts": null, "lib/k2.ts": null });
       expect((await door(byHand)).reasons).toContain(WAITS);
-      expect(heldWorkIn(PROJECT, "s-other", byHand, "real")).toBeDefined();
+      expect(heldWorkIn(PROJECT, "s-other", byHand, "real")).toBeUndefined();
       git(shared(), "update-ref", "refs/heads/rf/integration", merged.commit);
       const part = moveIntegration({ "lib/k.ts": null });
       recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: part, undone: merged.commit } });
       expect((await door(part)).reasons).toContain(WAITS);
-      expect(heldWorkIn(PROJECT, "s-other", part, "real")).toBeDefined();
+      expect(heldWorkIn(PROJECT, "s-other", part, "real")).toBeUndefined();
     });
   });
 

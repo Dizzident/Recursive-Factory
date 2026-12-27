@@ -23,6 +23,7 @@ import { findMergeOverrides, readRemoteBranchTip, resolveGitMode, runGit } from 
 import type { GitRuntimeMode, RuntimeFailure, RuntimeResult } from "@/lib/git-runtime";
 import { projectCheckoutPaths } from "@/lib/git-worktrees";
 import type { HeldAnswer } from "@/lib/integration";
+import { handBackBranch } from "@/lib/integration-handback";
 import { getProjectIntegrationState, INTEGRATION_BRANCH, isSavedMove } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import {
@@ -54,7 +55,7 @@ import {
 import { redactText } from "@/lib/playbooks/text";
 import { isWrittenByApp, PLAN_FILE, statusBlock } from "@/lib/records/app-written";
 import { withStatus } from "@/lib/records/plan-status";
-import type { AttentionItem, DecisionAction, MergeOwners } from "@/lib/types";
+import type { AttentionItem, DecisionAction, MergeOwners, Session } from "@/lib/types";
 
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
@@ -726,11 +727,12 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
     if (!tip || (tip !== commit && git.text(["merge-base", "--is-ancestor", commit, tip]) === undefined)) return no(`The commit is not on ${INTEGRATION_BRANCH}.`, main);
     // Work that still waits for a person goes nowhere meanwhile, also inside other work that contains it (decision 0066,
-    // "Held work carried in by other work"): held without a yes, kept out, sent back. A hold whose commit is not known, or
-    // what cannot be told, counts as contained.
+    // "Held work carried in by other work"): held without a yes, kept out, sent back. It stops only what contains it;
+    // where git cannot be read, it counts as contained (`holdsWork`).
     const waiting = waitingWork(projectId);
     // Not where an undo of the app took that work out again, which `commit` holds too (`holdsWork`).
-    if (waiting.some((work) => holdsWork(projectId, git, commit, work))) return no("It holds work that still waits for the person's answer.", main);
+    const holding = waiting.filter((work) => holdsWork(projectId, git, commit, work));
+    if (holding.length) return no(holding.some((work) => !work.no) ? HOLDS_WAITING : HOLDS_REFUSED, main);
     const steps = firstParentSteps(git, main, commit);
     if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
     const made = madeByApp(projectId, git, steps);
@@ -1579,10 +1581,12 @@ export function heldNoFor(projectId: string, sessionId: string): HeldNo | undefi
 /** Work of a session that waits for a person and has no yes (`waitingWork`). */
 export interface WaitingWork {
   sessionId: string;
-  /** The commit that waits; absent for a hold of older code that did not store it. */
+  /** The commit that waits; absent for a record of older code that did not store it (`waitingCommits`). */
   commit?: string;
   /** Why, in the app's own plain words. */
   what: string[];
+  /** A person said no to it (kept it out, sent it back): nobody is asked about it any more. Otherwise it is asked or reviewed. */
+  no: boolean;
 }
 
 const KEPT_OUT_WHAT = "A person kept this work out, or it could not be given back to an agent.";
@@ -1593,45 +1597,80 @@ const OLD_HOLD_WHAT = "It waits for a person's answer.";
  * Every session's work that waits for a person, whatever the reason, and has no valid yes (decision 0066, "Held work
  * carried in by other work"): a held merge whose effects and reasons are not all answered for exactly its commit and
  * result (`mergeYeses`), work a person kept out or sent back until it is combined, and a "send it back" the app has not
- * carried out. Merged work never waits.
+ * carried out. Merged work never waits. Nor does the work of a session that ended (stopped, rejected, failed) without a
+ * person's no: nobody is asked about it any more. A person's no keeps counting after the session ended, so that the work
+ * never reaches `main` inside other work. Its commit: the hold's, else that of the session's latest merge try
+ * (`triedCommit`), else the one its clock started with (`heldSince`); records of older code without one are left to
+ * `waitingCommits`.
  */
 export function waitingWork(projectId: string): WaitingWork[] {
   const found = new Map<string, WaitingWork>();
+  const noes = readHeldNoes(projectId);
   for (const session of listSessionsForProject(projectId)) {
     const state = session.integrationState;
     if (!state || state.status === "merged") continue;
     const held = state.mustAskHeld;
-    const commit = held?.commit ?? state.heldSince?.commit;
+    const commit = held?.commit ?? state.triedCommit ?? state.heldSince?.commit;
+    const no = saidNo(session, noes);
+    if (session.status === "failed" && !no) continue;
     if (state.reacceptanceRequired) {
-      found.set(session.id, { sessionId: session.id, ...(commit ? { commit } : {}), what: [KEPT_OUT_WHAT] });
+      found.set(session.id, { sessionId: session.id, ...(commit ? { commit } : {}), what: [KEPT_OUT_WHAT], no });
       continue;
     }
     if (!held) {
       // A hold of older code, before the hold stored what it was for.
-      if (state.status === "awaiting_review" && state.heldTree) found.set(session.id, { sessionId: session.id, ...(commit ? { commit } : {}), what: [OLD_HOLD_WHAT] });
+      if (state.status === "awaiting_review" && state.heldTree) found.set(session.id, { sessionId: session.id, ...(commit ? { commit } : {}), what: [OLD_HOLD_WHAT], no });
       continue;
     }
     const answered = held.commit ? mergeYeses(projectId, { sessionId: session.id, commit: held.commit, tree: held.tree }) : new Set<string>();
     const open = held.effects.filter((effect) => answeredByNoYes(effect) || !answered.has(effect.fingerprint));
     if (held.effects.length && !open.length) continue;
-    found.set(session.id, { sessionId: session.id, ...(held.commit ? { commit: held.commit } : {}), what: [...new Set(open.map(({ what }) => redactText(what)))].slice(0, 6) });
+    found.set(session.id, { sessionId: session.id, ...(held.commit ? { commit: held.commit } : {}), what: [...new Set(open.map(({ what }) => redactText(what)))].slice(0, 6), no });
   }
-  for (const no of readHeldNoes(projectId)) {
-    if (!found.has(no.sessionId) || found.get(no.sessionId)!.commit !== no.commit) found.set(`${no.sessionId}:${no.commit}`, { sessionId: no.sessionId, commit: no.commit, what: [SENT_BACK_WHAT] });
+  for (const no of noes) {
+    if (!found.has(no.sessionId) || found.get(no.sessionId)!.commit !== no.commit) found.set(`${no.sessionId}:${no.commit}`, { sessionId: no.sessionId, commit: no.commit, what: [SENT_BACK_WHAT], no: true });
   }
   for (const entry of readUnfinished(projectId)) {
     if (entry.choice !== "send_back" || !stillStands(projectId, entry)) continue;
     const commit = entry.commit ?? found.get(entry.sessionId)?.commit;
-    found.set(entry.sessionId, { sessionId: entry.sessionId, ...(commit ? { commit } : {}), what: [SENT_BACK_WHAT] });
+    found.set(entry.sessionId, { sessionId: entry.sessionId, ...(commit ? { commit } : {}), what: [SENT_BACK_WHAT], no: true });
   }
   return [...found.values()];
 }
 
-/** Whether `commit` contains `held`; also yes when that cannot be told (git failed, no common history). */
+/**
+ * Whether a person said no to the session's work and it still stands: kept out or sent back (`personNo`, while the work
+ * must be accepted again), or a no the app keeps (`readHeldNoes`). A hand-back the app gave up on is no person's no.
+ * Work that must be accepted again on a record of older code (no `triedCommit`), which does not say which it was,
+ * counts as a no once its session ended, so that it never reaches `main` inside other work.
+ */
+function saidNo(session: Session, noes: readonly HeldNo[]): boolean {
+  const state = session.integrationState;
+  if (noes.some((entry) => entry.sessionId === session.id)) return true;
+  if (!state?.reacceptanceRequired) return false;
+  return Boolean(state.personNo) || (session.status === "failed" && !state.triedCommit);
+}
+
+/**
+ * Whether `commit` contains `held`; also yes when that cannot be told (git failed, no common history), except where `held`
+ * is gone from the repository (its branch deleted and cleaned up) and `commit`'s whole history can be read: a commit that
+ * is not there cannot be one of its ancestors (`goneFromWholeHistory`).
+ */
 function containsOrUnknown(git: Git, commit: string, held: string): boolean {
   if (!OBJECT_ID.test(held)) return true;
   const base = git.text(["merge-base", held, commit])?.trim();
-  return base === undefined || base === held;
+  if (base !== undefined) return base === held;
+  return !goneFromWholeHistory(git, commit, held);
+}
+
+/**
+ * Whether `held` is missing from the repository while every ancestor of `commit` is there. The door's git reads no graft
+ * or shallow list (`NO_GRAFTS`), so `rev-list` walks the true parents and fails where one of them is missing, as in a
+ * shallow copy: then nothing is known and the answer is no. Borrowed objects stop the door before (`historyRewrites`).
+ */
+function goneFromWholeHistory(git: Git, commit: string, held: string): boolean {
+  if (git.text(["cat-file", "--batch-check"], `${held}\n`)?.trim() !== `${held} missing`) return false;
+  return git.text(["rev-list", "--quiet", commit]) !== undefined;
 }
 
 /**
@@ -1664,9 +1703,10 @@ function holdsWaiting(projectId: string, git: Git, commit: string, held: string)
 }
 
 /**
- * The commits of waiting work: its own, else, for work kept out whose hold of older code stored none, the session's work
- * each of the app's kept moves of it merged (the second parent of its merge, from the app's own list). Undefined where
- * none is known or one cannot be read, also any entry of that list: such work counts as contained in everything.
+ * The commits of waiting work: its own, else, for a record of older code that stored none, the session's work each of
+ * the app's kept moves of it merged (the second parent of its merge, from the app's own list), else the tip of the
+ * session's branch. None where the session has no branch any more: then it is in nothing and stops nothing. Undefined
+ * where git, or an entry of that list, cannot be read: such work counts as contained in everything.
  */
 function waitingCommits(projectId: string, git: Git, work: WaitingWork): string[] | undefined {
   if (work.commit) return [work.commit];
@@ -1679,26 +1719,89 @@ function waitingCommits(projectId: string, git: Git, work: WaitingWork): string[
   }
   if (!Array.isArray(stored) || !stored.every((entry) => isSavedMove(entry))) return undefined;
   const merges = (stored as KeptMove[]).filter((move) => move.sessionId === work.sessionId).map((move) => move.mergeCommit);
-  if (!merges.length || !merges.every((merge): merge is string => typeof merge === "string" && OBJECT_ID.test(merge))) return undefined;
+  if (!merges.length) return branchTip(git, work.sessionId);
+  if (!merges.every((merge): merge is string => typeof merge === "string" && OBJECT_ID.test(merge))) return undefined;
   const commits = merges.map((merge) => objectId(git, `${merge}^2`));
   return commits.every((commit): commit is string => commit !== undefined) ? commits : undefined;
 }
 
-/** Whether `commit` holds `work` (`holdsWaiting` for each of its commits); yes where its commits are not known. */
+/** The tip of the session's branch, as one commit; none where the branch is gone; undefined where git cannot be read. */
+function branchTip(git: Git, sessionId: string): string[] | undefined {
+  const session = getSessionById(sessionId);
+  if (!session) return [];
+  const listed = git.text(["for-each-ref", "--format=%(objectname)", `refs/heads/${handBackBranch(session)}`]);
+  if (listed === undefined) return undefined;
+  const tip = listed.split("\n")[0].trim();
+  if (!tip) return [];
+  return OBJECT_ID.test(tip) ? [tip] : undefined;
+}
+
+/** Why the door refuses a commit that holds work still asked about or reviewed. */
+export const HOLDS_WAITING = "It holds work that is still asked about or reviewed.";
+/** Why the door refuses a commit that holds work a person said no to. */
+export const HOLDS_REFUSED = "It holds work a person said no to; it goes to main only once the app has taken that work out again.";
+
+/** Whether `commit` holds `work` (`holdsWaiting` for each of its commits); yes where git cannot tell which they are. */
 function holdsWork(projectId: string, git: Git, commit: string, work: WaitingWork): boolean {
   const commits = waitingCommits(projectId, git, work);
   return !commits || commits.some((held) => holdsWaiting(projectId, git, commit, held));
 }
 
 /**
- * Another session's waiting work (`waitingWork`) that `commit`, the work of `sessionId`, holds (`holdsWaiting`), where its
- * own commit is known; also when that cannot be told. The integration worker holds such work before any review is paid
- * for. Work kept out whose hold of older code stored no commit is left to the door (`holdsWork`), which refuses what holds
- * it: the commits of the app's kept moves of it may already be on rf/integration, which every branch started there holds.
+ * Another session's waiting work (`waitingWork`) that `commit`, the work of `sessionId`, brings in itself (`holdsWaiting`),
+ * with the waiting commit it holds. The integration worker holds such work before any review is paid for. A waiting commit
+ * that rf/integration's tip already contains does not count against it (decision 0066): every branch started there holds
+ * it, and the door keeps it from `main` until the app's undo of it stands on the line (`holdsWork`, `undoneOnLine`).
+ * Work whose commits cannot be read is left to the door too, which refuses what may hold it.
  */
-export function heldWorkIn(projectId: string, sessionId: string, commit: string, mode?: GitRuntimeMode): WaitingWork | undefined {
+export function heldWorkIn(projectId: string, sessionId: string, commit: string, mode?: GitRuntimeMode): (WaitingWork & { held: string }) | undefined {
   const git = gitFor(projectId, mode);
-  return waitingWork(projectId).find((work) => work.sessionId !== sessionId && work.commit !== undefined && holdsWaiting(projectId, git, commit, work.commit));
+  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  const me = getSessionById(sessionId);
+  for (const work of waitingWork(projectId)) {
+    if (work.sessionId === sessionId) continue;
+    for (const held of waitingCommits(projectId, git, work) ?? []) {
+      if (tip && containsSurely(git, tip, held)) continue;
+      // Two sessions with exactly the same commit: the older one is asked, the other waits for it.
+      if (held === commit && me && olderThan(me, getSessionById(work.sessionId))) continue;
+      if (holdsWaiting(projectId, git, commit, held)) return { ...work, held };
+    }
+  }
+  return undefined;
+}
+
+/** Whether session `one` was created before `other` (by id where both were created at once); yes where `other` is gone. */
+export function olderThan(one: Pick<Session, "id" | "createdAt">, other: Pick<Session, "id" | "createdAt"> | undefined): boolean {
+  if (!other) return true;
+  return one.createdAt < other.createdAt || (one.createdAt === other.createdAt && one.id < other.id);
+}
+
+/**
+ * The open reasons of waiting work that `commit`, the work of `sessionId`, brings in from a session that ended without a
+ * person's no (decision 0066): that work no longer waits on its own, so nobody would be asked about it; the work that
+ * contains it is judged as itself, with these reasons added to its own. Only where git can tell for sure that it contains
+ * that work, and rf/integration's tip does not. Not "could not check" or "could not look": this merge, which holds that
+ * content, is checked and looked at itself.
+ */
+export function endedWorkIn(projectId: string, sessionId: string, commit: string, mode?: GitRuntimeMode): MustAskEffect[] {
+  const git = gitFor(projectId, mode);
+  const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
+  const noes = readHeldNoes(projectId);
+  return listSessionsForProject(projectId).flatMap((other) => {
+    const state = other.integrationState;
+    const held = state?.mustAskHeld;
+    if (other.id === sessionId || other.status !== "failed" || !state || state.status === "merged" || !held?.effects.length || saidNo(other, noes)) return [];
+    const at = held.commit ?? state.triedCommit ?? state.heldSince?.commit;
+    if (!at || !containsSurely(git, commit, at) || (tip && containsSurely(git, tip, at))) return [];
+    const answered = held.commit ? mergeYeses(projectId, { sessionId: other.id, commit: held.commit, tree: held.tree }) : new Set<string>();
+    // What the app or an owner could not check about that merge is checked again on this one, which holds its content.
+    return held.effects.filter((effect) => isHoldReason(effect) && !answeredByNoYes(effect) && holdReasonKind(effect) !== "not_reviewed" && !answered.has(effect.fingerprint));
+  });
+}
+
+/** Whether `commit` contains `held`, as git can tell for sure. */
+function containsSurely(git: Git, commit: string, held: string): boolean {
+  return OBJECT_ID.test(held) && git.text(["merge-base", "--is-ancestor", held, commit]) !== undefined;
 }
 
 /** Whether parts of answers wait to be tried again: the integration worker then runs. */

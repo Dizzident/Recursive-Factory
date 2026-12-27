@@ -17,10 +17,11 @@ import { startBlocker } from "@/lib/autonomy/dispatcher";
 import { defaultCheckoutRunner, evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { SHAREABLE_AREAS, UNKNOWN_AREA } from "@/lib/dispatch/areas";
 import { getDb } from "@/lib/db/connection";
+import { integrationKeptIntentsKey, listAutopilotAudit, transitionSessionStatus, writeMetadataValue } from "@/lib/mock-db";
 import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, mainDoorRevertsKey, patchSession, getUserById, listUsers, OPERATOR_USER_ID, readMetadataValue, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
-import { answerMainDoor, applyRequestedReverts, carryOutAnswers, hasUnfinishedAnswers, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, sentBackNotDone, setGitHubMainForTests } from "@/lib/must-ask/main-door";
-import { answerIntegrationReview, enqueueIntegration, resumeIntegrations, runIntegration } from "@/lib/integration";
+import { answerMainDoor, applyRequestedReverts, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, sentBackNotDone, setGitHubMainForTests } from "@/lib/must-ask/main-door";
+import { answerIntegrationReview, enqueueIntegration, MAX_INTEGRATION_RETRIES, resumeIntegrations, runIntegration } from "@/lib/integration";
 import type { HeldAnswer } from "@/lib/integration";
 import { carryPoints } from "@/lib/autonomy/carried-escalations";
 import { holdReason, holdReasonKind } from "@/lib/must-ask/hold-reasons";
@@ -815,12 +816,12 @@ describe("whose yes counts, and for what", () => {
         git(shared(), "checkout", "-q", defaultBranch());
         git(shared(), "update-ref", "refs/heads/rf/integration", byHand);
         const door = await mayGoToMain({ projectId: PROJECT, commit: byHand, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" });
-        expect(door).toMatchObject({ allowed: false, reasons: ["It holds work that still waits for the person's answer."] });
+        expect(door).toMatchObject({ allowed: false, reasons: ["It holds work a person said no to; it goes to main only once the app has taken that work out again."] });
         git(shared(), "update-ref", "refs/heads/rf/integration", tip);
         // The next run sends it back, and nothing stops the door for it any more.
         await carryOutAnswers(PROJECT, real);
         expect(getSessionById(order[1])!.status).not.toBe("completed");
-        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain("It holds work that still waits for the person's answer.");
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain("It holds work that is still asked about or reviewed.");
       });
     });
 
@@ -829,7 +830,8 @@ describe("whose yes counts, and for what", () => {
     describe("a no that could not be carried out at once, and a later no", () => {
       const status = (id: string) => getSessionById(id)!.integrationState!.status;
       const real = (sessionId: string, tree: string, choice: "allow" | "send_back") => answerIntegrationReview(sessionId, tree, choice, { mode: "real", startAgent: startAgent as never });
-      const WAITS = "It holds work that still waits for the person's answer.";
+      const WAITS = "It holds work that is still asked about or reviewed.";
+      const REFUSED = "It holds work a person said no to; it goes to main only once the app has taken that work out again.";
       /** Held for the Quality Manager's escalation, and shown in the day's question. */
       async function shown() {
         const work = await held();
@@ -858,7 +860,7 @@ describe("whose yes counts, and for what", () => {
         const byHand = git(shared(), "rev-parse", "HEAD");
         git(shared(), "checkout", "-q", defaultBranch());
         git(shared(), "update-ref", "refs/heads/rf/integration", byHand);
-        expect(await mayGoToMain({ projectId: PROJECT, commit: byHand, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).toMatchObject({ allowed: false, reasons: [WAITS] });
+        expect(await mayGoToMain({ projectId: PROJECT, commit: byHand, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).toMatchObject({ allowed: false, reasons: [REFUSED] });
         git(shared(), "update-ref", "refs/heads/rf/integration", tip);
         // The next run: the work goes back to its agent before anything of it is combined, and nothing waits any more.
         await integrateWith(fakeOwners());
@@ -866,7 +868,9 @@ describe("whose yes counts, and for what", () => {
         expect(getSessionById(work.id)!.status).not.toBe("completed");
         expect(startAgent.mock.calls.some(([input]) => input.sessionId === work.id)).toBe(true);
         expect(() => git(shared(), "merge-base", "--is-ancestor", commit, git(shared(), "rev-parse", "refs/heads/rf/integration"))).toThrow();
-        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons).not.toContain(WAITS);
+        const after = (await mayGoToMain({ projectId: PROJECT, commit: tip, main: git(shared(), "rev-parse", defaultBranch()) }, { mode: "real" })).reasons;
+        expect(after).not.toContain(WAITS);
+        expect(after).not.toContain(REFUSED);
       });
 
       it("takes a Send it back as an undo of the merge when the commit went in meanwhile with an earlier yes", async () => {
@@ -1159,7 +1163,7 @@ describe("whose yes counts, and for what", () => {
     // and the door refuses any commit that contains held work without a yes.
     describe("held work carried in by other work", () => {
       const status = (id: string) => getSessionById(id)!.integrationState!.status;
-      const WAITS = "It holds work that still waits for the person's answer.";
+      const WAITS = "It holds work that is still asked about or reviewed.";
       const main = () => git(shared(), "rev-parse", defaultBranch());
       /** A held, then B, finished and accepted, whose branch merged A's branch; queued for the merge. */
       async function carried() {
@@ -1175,10 +1179,11 @@ describe("whose yes counts, and for what", () => {
         return { a, b };
       }
       /** rf/integration with A's commit merged by hand, as another way in; the door is asked about it. */
-      async function doorWithA(a: { folder: string }) {
+      async function doorWithA(a: { folder: string }, head?: string) {
         const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        const work = head ?? git(a.folder, "rev-parse", "HEAD");
         git(shared(), "checkout", "-q", "--detach", tip);
-        git(shared(), "merge", "-q", "--no-ff", "--no-edit", "-m", "brought in", git(a.folder, "rev-parse", "HEAD"));
+        git(shared(), "merge", "-q", "--no-ff", "--no-edit", "-m", "brought in", work);
         const byHand = git(shared(), "rev-parse", "HEAD");
         git(shared(), "checkout", "-q", defaultBranch());
         git(shared(), "update-ref", "refs/heads/rf/integration", byHand);
@@ -1210,6 +1215,175 @@ describe("whose yes counts, and for what", () => {
         expect((await doorWithA(a)).reasons).toEqual([WAITS]);
       });
 
+      const REFUSED = "It holds work a person said no to; it goes to main only once the app has taken that work out again.";
+      const REVERSAL = { decision: "request_changes", summary: "Not yet.", reasons: ["Reverses an earlier request: put the old check back."], findings: [{ file: "lib/a.ts", line: 1, input: "none", problem: "Reverses an earlier request: put the old check back.", fix: "Put it back." }] };
+      const groupsOf = () => mainDoor().flatMap((item) => (item.decision!.action as { groups: Array<{ held?: { sessionId: string } }> }).groups.map(({ held: one }) => one?.sessionId));
+      const keepOut = (id: string) => answerIntegrationReview(id, getSessionById(id)!.integrationState!.heldTree!, "keep_out", { mode: "real", startAgent: startAgent as never });
+
+      it("tells the truth of B while A is still asked about: B waits, and says what happens in each case", async () => {
+        const { a, b } = await carried();
+        await integrateWith(fakeOwners());
+        const message = getSessionById(b.id)!.integrationState!.message!;
+        expect(message).toContain("is still asked about or reviewed");
+        expect(message).toContain("if a person says no to it, this goes back to its own agent to leave it out");
+        expect(message).not.toContain("waits for your answer");
+        expect(status(a.id)).toBe("awaiting_review");
+      });
+
+      it.each<[string, "keep_out" | "send_back", (id: string) => void]>([
+        ["kept A out, while A's session goes on", "keep_out", () => undefined],
+        ["kept A out, and A's session was stopped", "keep_out", (id) => transitionSessionStatus(id, "failed", { endReason: "stopped", skipReflection: true })],
+        ["sent A back", "send_back", () => undefined]
+      ])("gives B back to its own agent, asking nobody, when a person %s; the usual tries, then the usual question", async (_when, choice, end) => {
+        const { a, b } = await carried();
+        // B waits while A is asked about, and goes on (back to its agent) once a person said no to A.
+        await integrateWith(fakeOwners());
+        expect(getSessionById(b.id)!.integrationState!.waitsFor).toMatchObject({ sessionId: a.id });
+        const answer = await answerIntegrationReview(a.id, getSessionById(a.id)!.integrationState!.heldTree!, choice, { mode: "real", startAgent: startAgent as never });
+        expect(answer).toMatchObject({ done: true, outcome: choice === "keep_out" ? "kept_out" : "sent_back" });
+        expect(getSessionById(a.id)!.integrationState!.personNo).toBeDefined();
+        end(a.id);
+        startAgent.mockClear();
+        calls = 0;
+        const outcomes = await integrateWith(fakeOwners());
+        expect(outcomes.find(({ sessionId }) => sessionId === b.id)).toMatchObject({ result: "changes_requested" });
+        expect(calls).toBe(0);
+        const aCommit = git(a.folder, "rev-parse", "HEAD");
+        const sent = startAgent.mock.calls.find(([input]) => input.sessionId === b.id)![0].message!;
+        expect(sent).toContain(`Your branch contains commit ${aCommit} of session ${a.id}, which a person said no to.`);
+        expect(sent).toContain("git reset --keep rf/integration");
+        expect(sent).toContain(`git merge-base --is-ancestor ${aCommit} HEAD && echo contained`);
+        expect(getSessionById(b.id)!.integrationState).toMatchObject({ status: "changes_requested", reviewRequests: [expect.stringContaining(aCommit)] });
+        expect(getSessionById(b.id)!.integrationState!.waitsFor).toBeUndefined();
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        expect(groupsOf()).not.toContain(b.id);
+        // A stays out of main inside any other work.
+        expect((await doorWithA(a)).reasons).toEqual([REFUSED]);
+        // The agent hands back the same work again and again: after the usual tries, the usual question.
+        transitionSessionStatus(b.id, "completed", { skipReflection: true });
+        patchSession(b.id, { integrationState: { ...getSessionById(b.id)!.integrationState!, status: "queued", attempts: MAX_INTEGRATION_RETRIES } });
+        await integrateWith(fakeOwners());
+        expect(getSessionById(b.id)!.integrationState).toMatchObject({ status: "escalated", reacceptanceRequired: true });
+      });
+
+      it("judges B as itself, with A's reasons added to its own, once A's session ended without a no, and asks about B", async () => {
+        const { a, b } = await carried();
+        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: { ...hold(a.id), effects: [holdReason("needs_person")] } } });
+        await integrateWith(fakeOwners());
+        expect(getSessionById(b.id)!.integrationState!.waitsFor).toMatchObject({ sessionId: a.id });
+        transitionSessionStatus(a.id, "failed", { endReason: "stopped", skipReflection: true });
+        await integrateWith(fakeOwners());
+        const state = getSessionById(b.id)!.integrationState!;
+        expect(state).toMatchObject({ status: "awaiting_review", mustAskHeld: { commit: git(b.folder, "rev-parse", "HEAD") } });
+        expect(state.waitsFor).toBeUndefined();
+        expect(state.mustAskHeld!.effects.map(({ key }) => key)).toContain("held:needs_person");
+        // A no longer waits on its own: nothing about it stops the door, and B is asked about in the day's question.
+        expect((await doorWithA(a)).reasons).not.toContain(WAITS);
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        expect(groupsOf()).toContain(b.id);
+      });
+
+      it("of two sessions with exactly the same commit, asks the older one and lets the other wait for it", async () => {
+        const a = await held();
+        await integrateWith(fakeOwners(ESCALATED));
+        const aCommit = git(a.folder, "rev-parse", "HEAD");
+        const b = finishedSession({ files: {} });
+        git(b.folder, "reset", "-q", "--hard", aCommit);
+        await evaluate(b.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === b.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        handOver();
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(getSessionById(b.id)!.integrationState).toMatchObject({ status: "awaiting_review", waitsFor: { sessionId: a.id, commit: aCommit } });
+        expect(hold(a.id).commit).toBe(aCommit);
+        // The younger one held for itself first (as before this rule): its hold is written anew to wait for the older one.
+        patchSession(b.id, { integrationState: { ...getSessionById(b.id)!.integrationState!, waitsFor: undefined, heldTree: hold(a.id).tree, mustAskHeld: { ...hold(a.id) } } });
+        await integrateWith(fakeOwners(ESCALATED));
+        const state = getSessionById(b.id)!.integrationState!;
+        expect(state).toMatchObject({ waitsFor: { sessionId: a.id, commit: aCommit } });
+        expect(state.mustAskHeld).toBeUndefined();
+        expect(state.heldTree).toBeUndefined();
+        expect(hold(a.id).commit).toBe(aCommit);
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        expect(groupsOf()).toContain(a.id);
+        expect(groupsOf()).not.toContain(b.id);
+      });
+
+      it("does not let two sessions that contain each other's older work wait for each other", async () => {
+        const { a, b } = await carried();
+        const b1 = git(b.folder, "rev-parse", "HEAD^1");
+        // B was held for itself at its first commit, and that hold is still on it.
+        patchSession(b.id, { integrationState: { ...getSessionById(b.id)!.integrationState!, mustAskHeld: { tree: "t", commit: b1, effects: [holdReason("needs_person")] } } });
+        git(a.folder, "merge", "-q", "--no-ff", "--no-edit", b1);
+        const a2 = git(a.folder, "rev-parse", "HEAD");
+        handOver();
+        await integrateWith(fakeOwners());
+        // B waits for A, and its old hold no longer counts or is asked about.
+        expect(getSessionById(b.id)!.integrationState!.waitsFor).toMatchObject({ sessionId: a.id });
+        expect(getSessionById(b.id)!.integrationState!.mustAskHeld).toBeUndefined();
+        // A's newer work, which holds B's older commit, is judged as itself and asked about.
+        expect(enqueueIntegration(a.id)).toBe(true);
+        await integrateWith(fakeOwners(ESCALATED));
+        expect(getSessionById(a.id)!.integrationState!.waitsFor).toBeUndefined();
+        expect(hold(a.id).commit).toBe(a2);
+        await raiseMainDoorQuestions(new Date(), { mode: "real" });
+        expect(groupsOf()).toContain(a.id);
+      });
+
+      it("keeps the noYes question of held work open while other work goes to main, and stops only what contains it", async () => {
+        const a = await held();
+        await integrateWith(fakeOwners({ architect: REVERSAL, security: REVERSAL, ux: REVERSAL, quality: REVERSAL }));
+        const state = getSessionById(a.id)!.integrationState!;
+        expect(state).toMatchObject({ status: "awaiting_review", personMustAccept: true, triedCommit: git(a.folder, "rev-parse", "HEAD") });
+        expect(state.mustAskHeld).toBeUndefined();
+        expect(questions().filter(({ decision }) => decision?.action.type === "integration_review" && decision.action.noYes)).toHaveLength(1);
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).not.toContain(WAITS);
+        expect((await doorWithA(a)).reasons).toEqual([WAITS]);
+        // The same with a record of older code, which stored no commit: its branch's tip stands in.
+        const { triedCommit: _tried, ...older } = getSessionById(a.id)!.integrationState!;
+        patchSession(a.id, { integrationState: older });
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).not.toContain(WAITS);
+        expect((await doorWithA(a)).reasons).toEqual([WAITS]);
+      });
+
+      it("merges B started from rf/integration while A's kept-out merge is on it; main waits until the app's undo, then both go", async () => {
+        const a = await held();
+        await integrateWith(fakeOwners(ESCALATED));
+        const aCommit = git(a.folder, "rev-parse", "HEAD");
+        // A's merge kept on rf/integration after a stop, then kept out by a person.
+        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        git(shared(), "checkout", "-q", "--detach", tip);
+        git(shared(), "merge", "-q", "--no-ff", "--no-edit", "-m", "kept move", aCommit);
+        const kept = git(shared(), "rev-parse", "HEAD");
+        git(shared(), "checkout", "-q", defaultBranch());
+        git(shared(), "update-ref", "refs/heads/rf/integration", kept);
+        writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify([{ sessionId: a.id, before: tip, target: kept, combined: true, summary: "s", outcome: "o", mergeCommit: kept }]));
+        expect(await keepOut(a.id)).toMatchObject({ done: true, outcome: "kept_out" });
+        // B starts from there.
+        const b = finishedSession({ files: {} });
+        git(b.folder, "reset", "-q", "--hard", kept);
+        commit(b.folder, { "lib/b.ts": "export const b = 1;\n" }, "b");
+        await evaluate(b.id);
+        for (const accept of questions().filter(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === b.id)) await answerDecision({ itemId: accept.id, user: PERSON, optionId: "accept" });
+        handOver();
+        // Before the app's undo, nothing that holds A goes to main.
+        expect((await mayGoToMain({ projectId: PROJECT, commit: kept, main: main() }, { mode: "real" })).reasons).toEqual([REFUSED]);
+        // B is judged as itself: it holds A only through rf/integration.
+        expect(heldWorkIn(PROJECT, b.id, git(b.folder, "rev-parse", "HEAD"), "real")).toBeUndefined();
+        startAgent.mockClear();
+        await integrateWith(fakeOwners());
+        expect(status(b.id)).toBe("merged");
+        expect(startAgent.mock.calls.filter(([input]) => input.sessionId === b.id)).toEqual([]);
+        // The run took that merge out first (the app's undo of exactly it), then merged B: both go.
+        const withB = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        const undo = listAutopilotAudit(PROJECT, 50).find((entry) => entry.ruleId === "must_ask_reverted" && entry.refs?.undone === kept)?.refs?.commit as string;
+        expect(undo).toMatch(/^[0-9a-f]{40}$/);
+        expect(git(shared(), "merge-base", "--is-ancestor", undo, withB)).toBe("");
+        const door = await mayGoToMain({ projectId: PROJECT, commit: withB, main: main() }, { mode: "real" });
+        expect(door.reasons).not.toContain(WAITS);
+        expect(door.reasons).not.toContain(REFUSED);
+      });
+
       it("lets B go by itself once A is allowed and combined", async () => {
         const { a, b } = await carried();
         await integrateWith(fakeOwners());
@@ -1222,28 +1396,44 @@ describe("whose yes counts, and for what", () => {
         expect(getSessionById(b.id)!.integrationState!.waitsFor).toBeUndefined();
       });
 
-      it("treats a hold without its commit as contained in everything until it is queued once and gets its commit", async () => {
-        const a = await held();
-        await integrateWith(fakeOwners(ESCALATED));
+      it("takes a hold of older code without its commit from its branch's tip, and from nothing once that branch is gone; queued once so it gets its commit", async () => {
+        const { a } = await carried();
         const { commit: _commit, ...withoutCommit } = hold(a.id);
-        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: withoutCommit, heldSince: undefined } });
-        const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
-        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).toEqual([WAITS]);
+        const older = () => {
+          const { triedCommit: _tried, ...state } = getSessionById(a.id)!.integrationState!;
+          patchSession(a.id, { integrationState: { ...state, mustAskHeld: withoutCommit, heldSince: undefined } });
+        };
+        older();
+        expect((await doorWithA(a)).reasons).toEqual([WAITS]);
+        // Its branch gone (deleted and cleaned up): it is in nothing and stops nothing.
+        const branchTip = git(a.folder, "rev-parse", "HEAD");
+        git(shared(), "update-ref", "-d", `refs/heads/${a.branch}`);
+        expect((await doorWithA(a, branchTip)).reasons).not.toContain(WAITS);
+        git(shared(), "update-ref", `refs/heads/${a.branch}`, branchTip);
         resumeIntegrations();
         expect(getSessionById(a.id)!.integrationState).toMatchObject({ status: "queued", requeuedForCommit: true });
         await integrateWith(fakeOwners(ESCALATED));
-        expect(hold(a.id).commit).toBe(git(a.folder, "rev-parse", "HEAD"));
-        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).not.toContain(WAITS);
+        expect(hold(a.id).commit).toBe(branchTip);
         // Once only: held again without its commit, it is not queued again.
-        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: withoutCommit, heldSince: undefined } });
+        older();
         resumeIntegrations();
         expect(status(a.id)).toBe("awaiting_review");
       });
 
-      it("counts held work as contained where git cannot tell", async () => {
+      it("does not count a held commit gone from the repository against work whose whole history is there, and counts what git cannot tell", async () => {
         const { a, b } = await carried();
-        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: { ...hold(a.id), commit: "f".repeat(40) } } });
+        const gone = "f".repeat(40);
+        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: { ...hold(a.id), commit: gone } } });
         const tip = git(shared(), "rev-parse", "refs/heads/rf/integration");
+        expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).not.toContain(WAITS);
+        expect(heldWorkIn(PROJECT, b.id, git(b.folder, "rev-parse", "HEAD"), "real")).toBeUndefined();
+        // A commit whose own history is not all there (as in a shallow copy): nothing is known, so it counts.
+        const raw = join(shared(), ".git", "broken-commit");
+        writeFileSync(raw, `tree ${git(shared(), "rev-parse", `${tip}^{tree}`)}\nparent ${"e".repeat(40)}\nauthor a <a@a> 0 +0000\ncommitter a <a@a> 0 +0000\n\nbroken\n`);
+        const broken = git(shared(), "hash-object", "-t", "commit", "-w", "--literally", raw);
+        expect(heldWorkIn(PROJECT, b.id, broken, "real")).toMatchObject({ sessionId: a.id, held: gone });
+        // Not a commit at all: git cannot tell, so it counts.
+        patchSession(a.id, { integrationState: { ...getSessionById(a.id)!.integrationState!, mustAskHeld: { ...hold(a.id), commit: git(a.folder, "rev-parse", "HEAD^{tree}") } } });
         expect((await mayGoToMain({ projectId: PROJECT, commit: tip, main: main() }, { mode: "real" })).reasons).toEqual([WAITS]);
         await integrateWith(fakeOwners());
         expect(getSessionById(b.id)!.integrationState!.waitsFor).toMatchObject({ sessionId: a.id });

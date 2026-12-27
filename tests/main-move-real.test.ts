@@ -336,7 +336,7 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     const carrying = git(repo, "rev-parse", "HEAD");
     git(repo, "checkout", "-q", defaultBranch());
     git(repo, "update-ref", "refs/heads/rf/integration", carrying);
-    expect((await mayGoToMain({ projectId: PROJECT, commit: carrying, main: githubMain() }, { mode: "real" })).reasons).toEqual(["It holds work that still waits for the person's answer."]);
+    expect((await mayGoToMain({ projectId: PROJECT, commit: carrying, main: githubMain() }, { mode: "real" })).reasons).toEqual(["It holds work that is still asked about or reviewed."]);
     expect(updaterDoor(base, carrying).stdout).not.toContain("DOOR-ALLOWED");
     git(repo, "update-ref", "refs/heads/rf/integration", other);
     // Other work goes to main while the question is open, with no notice of the move's own.

@@ -1473,7 +1473,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     heldFor(id, "t-1");
     expect((await door(repo, saved.target)).allowed).toBe(false);
     expect(kept()[0].no).toBeUndefined();
-    expect(await answerIntegrationReview(id, "t-1", "allow", deps())).toContain("Allowed");
+    expect((await answerIntegrationReview(id, "t-1", "allow", deps())).said).toContain("Allowed");
     expect(kept()[0].no).toBeUndefined();
     expect(await door(repo, saved.target)).toMatchObject({ allowed: true, reasons: [] });
   });
@@ -1526,7 +1526,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
       const { id } = await keptOnLine();
       heldFor(id, "t-1");
       holdWriteLock(400);
-      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps())).toContain("Kept out");
+      expect((await answerIntegrationReview(id, "t-1", "keep_out", deps())).said).toContain("Kept out");
       expect(kept()[0].no).toMatchObject({ why: "a person kept its session out or sent it back" });
     });
 
@@ -1563,7 +1563,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
       const spy = vi.spyOn(mainDoor, "markKeptNo").mockImplementation(() => {
         throw new Error("database is locked");
       });
-      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps(), item)).toBe(ANSWER_NOT_CARRIED_OUT);
+      expect(await answerIntegrationReview(id, "t-1", "keep_out", deps(), item)).toEqual({ done: false, outcome: "failed", said: ANSWER_NOT_CARRIED_OUT });
       spy.mockRestore();
       expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === question.id)).toEqual([expect.objectContaining({ title: "Held work" })]);
     });

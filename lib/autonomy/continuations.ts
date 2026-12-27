@@ -281,7 +281,7 @@ function markAccepted(session: Session, reviewedCommit: string | undefined, by: 
     const state = session.integrationState;
     patchSession(session.id, {
       reviewRecord: { ...record, personAccepted: true },
-      ...(state?.reacceptanceRequired ? { integrationState: { ...state, reacceptanceRequired: undefined } } : {})
+      ...(state?.reacceptanceRequired ? { integrationState: { ...state, reacceptanceRequired: undefined, personNo: undefined } } : {})
     });
   }
   return true;
