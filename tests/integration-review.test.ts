@@ -28,6 +28,8 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
 import { enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
 import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
+import { mayGoToMain } from "@/lib/must-ask/main-door";
+import { LOG_PRELUDE } from "@/lib/records/write";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { PUSH_BRANCH_MOVED } from "@/lib/git-network";
 import { pushSessionBranch } from "@/lib/git-runtime";
@@ -58,6 +60,7 @@ import {
   readMetadataValue,
   inviteUser,
   listAttentionItems,
+  listAppLogEntries,
   listAutopilotAudit,
   listPlaybooks,
   patchSession,
@@ -715,6 +718,38 @@ describe("whose acceptance counts at the merge", () => {
         expect(getDb().prepare("SELECT value FROM metadata WHERE key = ?").get(integrationHeadKey(PROJECT))).toEqual({ value: "UNTOUCHED" });
         expect(getProjectIntegrationState(PROJECT).mergedSessionIds).toContain(id);
         expect(listAutopilotAudit(PROJECT).filter((entry) => entry.summary === `${id} was in rf/integration already`)).toMatchObject([{ outcome: expect.stringContaining(made.slice(0, 8)) }]);
+      });
+
+      it("writes its records commit on top of the one of a later merge, and the door to main lets both go", async () => {
+        const { id } = await accepted("u-admin", { "lib/held.ts": "export const held = 1;\n" }, {}, HELD);
+        // The project keeps the app's log, so each merge of the app ends in a records commit (lib/records/write.ts).
+        git(shared(), "branch", "rf/integration", defaultBranch());
+        const base = onTop(() => {
+          write(shared(), "docs/records/change-log.md", LOG_PRELUDE);
+          git(shared(), "add", "-A");
+          git(shared(), "commit", "-q", "-m", "the app's log");
+        });
+        const made = byHand();
+        // Another session's work, combined by the app before the held work is looked at again.
+        branchWith("rf/session-b", { "lib/other.ts": "export const other = 1;\n" });
+        const b = queue("rf/session-b");
+        patchSession(b, { integrationState: { ...state(b), queuedAt: "2020-01-01T00:00:00.000Z" } });
+        const out = await run({ runner: checks().runner, owner: { oneShot: owners(APPROVE).oneShot } });
+        expect(out).toEqual([
+          { sessionId: b, result: "merged" },
+          { sessionId: id, result: "merged" }
+        ]);
+        expect(state(id)).toMatchObject({ status: "merged", mergedCommit: made });
+        const merged = state(b).mergedCommit!;
+        const [first, second] = [listAppLogEntries(PROJECT).find((entry) => entry.sessionId === b)!.recordCommit!, tip()];
+        expect(git(shared(), "rev-parse", `${first}^`)).toBe(merged);
+        // Nothing was combined for the held work: its records commit sits on the other merge's.
+        expect(git(shared(), "rev-parse", `${second}^`)).toBe(first);
+        expect(listAppLogEntries(PROJECT).find((entry) => entry.sessionId === id)).toMatchObject({ recordCommit: second });
+        const door = (commit: string, main: string) => mayGoToMain({ projectId: PROJECT, commit, main }, { mode: "real" });
+        expect(await door(second, base)).toMatchObject({ allowed: true, reasons: [] });
+        // And once main went to the other merge's records commit.
+        expect(await door(second, first)).toMatchObject({ allowed: true, reasons: [] });
       });
 
       it.each<[string, () => void, string]>([

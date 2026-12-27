@@ -230,6 +230,148 @@ describe("which commit may go to main", () => {
       saveAppLogEntry({ id: "e-merge", projectId: PROJECT, status: "written", rendered: "An entry.", recordCommit: at, head: at });
       expect((await door(at)).reasons[0]).toMatch(/not a merge, revert or records commit the app recorded/);
     });
+
+    describe("on top of another records commit, as for held work that was in rf/integration already (nothing combined)", () => {
+      const LOG = "docs/records/change-log.md";
+      const STRANGE = /not a merge, revert or records commit the app recorded/;
+      const short = (commit: string) => commit.slice(0, 12);
+
+      it("may go after a records commit that sits on a merge", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        records({ [LOG]: "- one\n" });
+        const second = records({ [LOG]: "- one\n- two\n" });
+        expect(await door(second)).toMatchObject({ allowed: true, reasons: [] });
+      });
+
+      it("may go when main is at the records commit below it already", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const first = records({ [LOG]: "- one\n" });
+        const second = records({ [LOG]: "- one\n- two\n" });
+        expect(await door(second, first)).toMatchObject({ allowed: true, reasons: [], main: first });
+      });
+
+      it("two in a row, with main at the one below them and without", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const first = records({ [LOG]: "- one\n" });
+        records({ [LOG]: "- one\n- two\n" });
+        const third = records({ [LOG]: "- one\n- two\n- three\n" });
+        expect(await door(third)).toMatchObject({ allowed: true });
+        expect(await door(third, first)).toMatchObject({ allowed: true });
+      });
+
+      it("may go on top of a revert the app made", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const undo = moveIntegration({ "lib/b.ts": "export const b = 0;\n" });
+        recordAutopilotEvent({ projectId: PROJECT, ruleId: "must_ask_reverted", kind: "automatic", summary: "Undid work", outcome: "Reverted.", refs: { commit: undo } });
+        const after = records({ [LOG]: "- one\n" });
+        expect(await door(after)).toMatchObject({ allowed: true });
+      });
+
+      it("may go when the project keeps no log file and only the generated files changed (saved as where rf/integration moved)", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const at = records({ "docs/security/known-gaps/index.md": "# Known gaps\n" }, false);
+        saveAppLogEntry({ id: "e-db", projectId: PROJECT, status: "database_only", rendered: "An entry.", head: at });
+        expect(await door(at)).toMatchObject({ allowed: true });
+        const next = records({ "docs/decisions/index.md": "# Decisions\n" }, false);
+        saveAppLogEntry({ id: "e-db2", projectId: PROJECT, status: "pending", rendered: "An entry.", head: next });
+        expect(await door(next, at)).toMatchObject({ allowed: true });
+      });
+
+      it("not one saved only as where rf/integration was to move, when that move did not land", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const at = records({ "docs/security/known-gaps/index.md": "# Known gaps\n" }, false);
+        saveAppLogEntry({ id: "e-gone", projectId: PROJECT, status: "not_landed", rendered: "An entry.", head: at });
+        expect((await door(at)).reasons[0]).toMatch(STRANGE);
+      });
+
+      it("not one saved with an entry in a state the app does not know", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const at = records({ [LOG]: "- one\n" }, false);
+        saveAppLogEntry({ id: "e-odd", projectId: PROJECT, status: "landed_maybe" as never, rendered: "An entry.", recordCommit: at, head: at });
+        expect((await door(at)).reasons[0]).toMatch(STRANGE);
+      });
+
+      it("not one on top of a commit saved as a records commit that changes code, which is no records commit", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const forged = records({ [LOG]: "- one\n", "lib/a.ts": "export const a = 9;\n" });
+        const on = records({ [LOG]: "- one\n- two\n" });
+        expect((await door(on)).reasons[0]).toContain(`2 steps since main are not a merge, revert or records commit the app recorded: ${short(forged)}, ${short(on)}.`);
+      });
+
+      it("not one on top of a commit the app did not make, also when main is at that commit's parent", async () => {
+        const merged = appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const direct = moveIntegration({ [LOG]: "- written by an agent\n" });
+        const on = records({ [LOG]: "- written by an agent\n- one\n" });
+        for (const at of [main(), merged.commit]) {
+          const verdict = await door(on, at);
+          expect(verdict.allowed).toBe(false);
+          expect(verdict.reasons[0]).toMatch(/^2 steps since main are not/);
+          expect(verdict.reasons[0]).toContain(`${short(direct)}, ${short(on)}`);
+        }
+      });
+
+      it("not an unsaved commit in the middle of a chain, nor any records commit after it; what came before may go", async () => {
+        appMerge({ "lib/b.ts": "export const b = 1;\n" });
+        const first = records({ [LOG]: "- one\n" });
+        const unsaved = records({ [LOG]: "- one\n- not saved\n" }, false);
+        const second = records({ [LOG]: "- one\n- not saved\n- two\n" });
+        const third = records({ [LOG]: "- one\n- not saved\n- two\n- three\n" });
+        const later = appMerge({ "lib/c.ts": "export const c = 1;\n" });
+        const fourth = records({ [LOG]: "- four\n" });
+        expect(await door(first)).toMatchObject({ allowed: true });
+        const verdict = await door(third);
+        expect(verdict.allowed).toBe(false);
+        expect(verdict.reasons[0]).toContain(`3 steps since main are not a merge, revert or records commit the app recorded: ${[unsaved, second, third].map(short).join(", ")}.`);
+        // A later merge of the app does not make what is below it pass.
+        expect((await door(fourth)).reasons[0]).toContain(`3 steps since main are not a merge, revert or records commit the app recorded: ${[unsaved, second, third].map(short).join(", ")}.`);
+        expect((await door(later.commit)).allowed).toBe(false);
+        // Nor does main moving past the first.
+        expect((await door(third, first)).reasons[0]).toContain(`3 steps since main are not`);
+        expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(first);
+      });
+
+      describe("not a commit an agent wrote to look like one", () => {
+        /** A commit on rf/integration whose two parents are `first` and a side commit with only the records changed. */
+        const recordsMerge = () => {
+          const repo = shared();
+          const from = integrationTip()!;
+          git(repo, "checkout", "-q", "--detach", from);
+          const side = commit(repo, { [LOG]: "- side\n" }, "side");
+          git(repo, "checkout", "-q", "--detach", from);
+          git(repo, "merge", "-q", "--no-ff", "--no-edit", side);
+          const at = git(repo, "rev-parse", "HEAD");
+          git(repo, "checkout", "-q", defaultBranch());
+          git(repo, "update-ref", "refs/heads/rf/integration", at);
+          saveAppLogEntry({ id: `e-${at.slice(0, 8)}`, projectId: PROJECT, status: "written", rendered: "An entry.", recordCommit: at, head: at });
+          return at;
+        };
+        const forgeries: Array<[string, () => string]> = [
+          ["unsaved, changing only the records", () => records({ [LOG]: "- one\n- forged\n" }, false)],
+          ["saved, but changing code too", () => records({ [LOG]: "- one\n- two\n", "lib/a.ts": "export const a = 9;\n" })],
+          ["saved, but changing the plan outside its status part", () => records({ "IMPLEMENTATION_PLAN.md": "# Plan\n\n- [x] done\n" })],
+          ["saved, but a merge", recordsMerge]
+        ];
+
+        it.each(forgeries)("on an accepted records commit: %s", async (_name, forge) => {
+          appMerge({ "lib/b.ts": "export const b = 1;\n" });
+          const first = records({ [LOG]: "- one\n" });
+          const forged = forge();
+          const verdict = await door(forged);
+          expect(verdict.allowed).toBe(false);
+          expect(verdict.reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+          expect(await door(first)).toMatchObject({ allowed: true });
+        });
+
+        it.each(forgeries)("on main, which is a records commit: %s", async (_name, forge) => {
+          appMerge({ "lib/b.ts": "export const b = 1;\n" });
+          const first = records({ [LOG]: "- one\n" });
+          const forged = forge();
+          const verdict = await door(forged, first);
+          expect(verdict.allowed).toBe(false);
+          expect(verdict.reasons[0]).toContain(`A step since main is not a merge, revert or records commit the app recorded: ${short(forged)}.`);
+        });
+      });
+    });
   });
 
   it("not when a step since main is no merge the app recorded: something written to rf/integration directly", async () => {
