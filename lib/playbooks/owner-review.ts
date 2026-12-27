@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { latestQuestion } from "@/lib/autonomy/decision-keys";
@@ -36,7 +36,7 @@ import {
   updateImprovementTaskStatus,
   withdrawDecisionItem
 } from "@/lib/mock-db";
-import { MAX_MATERIAL_CHARS, MAX_REASON_CHARS, REVERSAL_MARK, createOwnerRun, executeOwnerRun, guardOwnerRun, ownerCodeRoot, ownerRunFingerprint } from "@/lib/playbooks/owner-run";
+import { MAX_MATERIAL_CHARS, MAX_REASON_CHARS, REVERSAL_MARK, createOwnerRun, executeOwnerRun, guardOwnerRun, ownerCodeRoot, type OwnerAnswerStore } from "@/lib/playbooks/owner-run";
 import type { OwnerRunDeps } from "@/lib/playbooks/owner-run";
 import { findOwnersForPaths, isOwnerPlaybook, matchesAny } from "@/lib/playbooks/ownership";
 import { QUALITY_MANAGER_TEMPLATE_KEY } from "@/lib/playbooks/owner-templates";
@@ -1254,19 +1254,6 @@ export async function reviewChangeAsOwner(
   );
   const questionFor = (part: number) =>
     `Review ${part > 1 ? `part ${part} of ` : ""}the finished work of session ${sessionId}${match.owned.length ? ` (it changes your own documents: ${match.owned.join(", ")})` : ""}. Task: ${oneLine(session.initialPrompt, 600).replace(/[\u0080-\u009f\u2028\u2029]+/g, " ")}`;
-  // An answer this owner gave to exactly the same prompt, on an earlier try of the same change (decision 0066): reused
-  // only where everything the owner would be told is the same, its instructions and settings included.
-  const masked = (text: string) => (options.answers?.volatile ?? []).filter(Boolean).reduce((done, word) => done.split(word).join("<volatile>"), text);
-  const promptKey = options.answers
-    ? createHash("sha256")
-        .update(JSON.stringify([options.answers.about, match.playbook.id, ownerRunFingerprint(match.playbook as Playbook, "review"), masked(questionFor(1)), masked(material), files, session.baseCommit ?? session.planCommit ?? null, options.coverUnseen === true, deps.repoRoot ?? null]))
-        .digest("hex")
-    : undefined;
-  const kept = promptKey ? options.answers!.find(promptKey) : undefined;
-  if (kept) {
-    logger.info("owner review reused: this owner answered exactly this prompt on an earlier try", { projectId, sessionId, playbookId: match.playbook.id });
-    return kept;
-  }
   /** One run of the owner over one material, between two checks of the folder of its own. */
   const runPass = async (passMaterial: string, passFiles: string[], part = 1): Promise<OwnerDecisionSummary> => {
     if (live !== undefined && !(await liveIsAtCommit())) {
@@ -1291,7 +1278,9 @@ export async function reviewChangeAsOwner(
         sessionId,
         files: passFiles
       },
-      live === undefined ? deps : { ...deps, repoRoot: live, verdictCounts: stillAtCommit }
+      // An answer of this owner to exactly the same call on an earlier try stands in for the call (`ownerCallKey`); all that
+      // follows here is done again with it.
+      { ...deps, ...(live === undefined ? {} : { repoRoot: live, verdictCounts: stillAtCommit }), ...(options.answers ? { answers: options.answers } : {}) }
     );
     // Before the verdict is used: an approval of a folder that changed keeps no instructions and clears no weakening.
     if (live !== undefined && !(await stillAtCommit())) {
@@ -1438,23 +1427,10 @@ export async function reviewChangeAsOwner(
   if ((match.playbook as Playbook).templateKey === "security-owner" && addsOwnChangeLogLine(change.diffs[CHANGE_LOG] ?? "", sessionId)) {
     decision.alreadyLogged = true;
   }
-  // Kept as soon as it is there, before any later step can fail: the next try of the same prompt does not pay again.
-  if (promptKey && decision.decision !== "unavailable") options.answers!.keep(promptKey, decision);
   return decision;
 }
 
-/**
- * Where an owner's answers about one change are kept between tries (`askOwners`, lib/integration-review.ts): `about`
- * names the change (the session's commit, the commit before and the result, and what the owners settle); each answer is
- * keyed by a fingerprint of the whole prompt that owner gets (`reviewChangeAsOwner`).
- */
-export interface OwnerAnswerStore {
-  about: string;
-  /** Words of the prompt that differ on every try of the same `about` (the trial merge's id), left out of the key. */
-  volatile?: string[];
-  find(key: string): OwnerDecisionSummary | undefined;
-  keep(key: string, decision: OwnerDecisionSummary): void;
-}
+export type { OwnerAnswerStore } from "@/lib/playbooks/owner-run";
 
 /** Room for what the session named; a longer list is cut, and then nothing it names is cleared. */
 const MAX_DECLARED_CHARS = 8000;

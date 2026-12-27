@@ -347,7 +347,7 @@ export async function answerDecision(input: {
     const { forgetOwnerAnswersAfter } = await import("@/lib/integration-review");
     forgetOwnerAnswersAfter(answered);
   } catch (error) {
-    logger.error("could not drop the owners' stored answers after a person's answer", { projectId: item.projectId, decisionId: item.id, error: error instanceof Error ? error.message : "unknown" });
+    logger.error("could not drop the owners' stored answers after a person's answer", { projectId: item.projectId, decisionId: item.id, error: serializeError(error) });
   }
   let outcome: string;
   try {

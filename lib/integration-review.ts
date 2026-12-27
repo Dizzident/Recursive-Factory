@@ -40,6 +40,7 @@ import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import type { AttentionItem, Session, SessionReviewRecord } from "@/lib/types";
 import { personAnswered } from "@/lib/must-ask/answers";
+import { MAIN_DOOR_LATER } from "@/lib/must-ask/when";
 
 const logger = getLogger("integration.review");
 
@@ -544,9 +545,10 @@ async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: Ow
     // The trial merge is made anew on every try, so its id differs while the commit, the commit before and the result,
     // which the key holds, are the same.
     volatile: [merged],
-    find: (key) => asked.answers[key],
-    keep: (key, decision) => {
-      asked.answers[key] = decision;
+    // An entry of older code (a processed decision, not the owner's text) is not used: that owner is asked again.
+    find: (key) => (typeof asked.answers[key] === "string" ? asked.answers[key] : undefined),
+    keep: (key, text) => {
+      asked.answers[key] = text;
       writeMetadataValue(integrationOwnerAnswersKey(session.id), JSON.stringify(asked));
     }
   };
@@ -567,11 +569,12 @@ async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: Ow
 
 /**
  * Owners' answers about one change of a session's merge: the session's commit, from `before` to the result `tree`, with
- * the same question; each keyed by a fingerprint of the whole prompt that owner got (`reviewChangeAsOwner`).
+ * the same question; each the owner's own answer text, keyed by a fingerprint of the whole call as it would be sent
+ * (`ownerCallKey`, lib/playbooks/owner-run.ts).
  */
 interface OwnerAnswers {
   change: string;
-  answers: Record<string, OwnerDecisionSummary>;
+  answers: Record<string, unknown>;
 }
 
 /** What the answers are about: the session's commit, the change (the commit before and the result) and what the owners were asked to settle. */
@@ -601,6 +604,8 @@ export function forgetOwnerAnswers(sessionId: string): void {
 export function forgetOwnerAnswersAfter(item: AttentionItem): void {
   const decision = item.decision;
   if (!decision?.answer || !personAnswered(decision.answer)) return;
+  // "Not now" tells an owner nothing new.
+  if (decision.answer.optionId === MAIN_DOOR_LATER) return;
   const action = decision.action as { sessionId?: unknown; type?: string; topic?: string; groups?: Array<{ held?: { sessionId?: unknown } }> } | undefined;
   const ids = new Set<string>();
   if (typeof action?.sessionId === "string") ids.add(action.sessionId);
