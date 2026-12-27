@@ -599,6 +599,8 @@ export const mainDoorDayKey = (projectId: string) => `must-ask:main-door-day:${p
 export const mainDoorRevertsKey = (projectId: string) => `must-ask:reverts:${projectId}`;
 /** The day a person last asked for the question about work that waits once more (lib/must-ask/main-door.ts). */
 export const mainDoorAskNowKey = (projectId: string) => `must-ask:main-door-ask-now:${projectId}`;
+/** The yeses to something on the must-ask list whose change reached main, so that they count no more (lib/must-ask/spent.ts). */
+export const mustAskSpentKey = (projectId: string) => `must-ask:spent:${projectId}`;
 
 /** `sourceSessionId` of tasks the CI watch raises. Their text quotes CI logs, so fewer people see it. */
 export const CI_WATCH_SOURCE = "ci-watch";
@@ -5209,6 +5211,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(mainDoorDayKey(projectId));
   deleteMetadata(mainDoorRevertsKey(projectId));
   deleteMetadata(mainDoorAskNowKey(projectId));
+  deleteMetadata(mustAskSpentKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {
     deletePlaybook(playbook.id);
   }

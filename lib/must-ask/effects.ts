@@ -30,8 +30,13 @@ export interface MustAskEffect {
   item: MustAskItem;
   /** The check and what it is about, stable across versions of the same work. */
   key: string;
-  /** One plain sentence: what would happen. Never the value of a secret or of a setting of the server. */
+  /**
+   * One plain sentence for a person who does not program: what would happen. No file, name in the code or commit
+   * (`detail` has those), and never the value of a secret or of a setting of the server.
+   */
   what: string;
+  /** Where exactly, for the details a person can open: files, names in the code, containers. Not shown as the question. */
+  detail?: string;
   /** Of exactly this effect, before and after: an approval counts for this value only. */
   fingerprint: string;
   /** `path#name` of the changed places, only when the owners may settle a change to every one of them (settle.ts). */
@@ -67,6 +72,8 @@ interface Found {
   item: MustAskItem;
   about?: string;
   what: string;
+  /** Names in the code, settings or containers it is about, for the details only (`MustAskEffect.detail`). */
+  detail?: string;
   /** What the approval is for. */
   state: string;
   /** Instead of the one made of the key and the state. */
@@ -99,12 +106,12 @@ export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readon
   // What a file that is gone did already is not new in the file it moved to.
   const gone = files.filter(({ path, before, after }) => before?.text !== undefined && !after && SCRIPT.test(path) && !TEST.test(path)).map(({ path, before }) => tokensOf(path, before!.text!));
   return files.flatMap((file) =>
-    checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone.flat()).map(({ rule, item, about, what, state, fingerprint, settle }) => {
+    checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone.flat()).map(({ rule, item, about, what, detail, state, fingerprint, settle }) => {
       const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
       // A check that names no place in the file says only what was added: the whole file stands for where it was added,
       // so that a yes does not count for the same lines put elsewhere in it (decision 0062).
       const where = about ? [] : [file.after?.id ?? file.after?.text ?? null];
-      return { item, key, what, fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state, ...where])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
+      return { item, key, what, ...(detail ? { detail } : {}), fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state, ...where])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
     })
   );
 }
@@ -129,11 +136,11 @@ function checkFile(file: ChangedFile, ownSecrets: readonly string[], gone: reado
   const [before, after] = [file.before?.text, file.after?.text];
   const script = SHELL.test(path) || (!SCRIPT.test(path) && [before, after].some((text) => text?.startsWith("#!")));
   if (file.after && file.after.mode !== file.before?.mode && [LINK, SUBMODULE].includes(file.after.mode)) {
-    return [{ rule: "link", item: "rules", what: `${path} would only point to other files, so the app could no longer tell which code or settings are used there.`, state: JSON.stringify(file.after) }];
+    return [{ rule: "link", item: "rules", what: "A file would only point to other files, so the app could no longer tell which code or settings are used there.", state: JSON.stringify(file.after) }];
   }
   // Whatever the file is, and also when only what it was before cannot be read: the change is unknown then.
   if ([file.before, file.after].some((version) => version && version.mode !== SUBMODULE && version.text === undefined)) {
-    return [{ rule: "unread", item: "rules", what: `The app could not read ${path}, so it cannot tell whether the change does something that needs you.`, state: JSON.stringify([file.before, file.after].map((version) => version && [version.mode, version.id ?? version.text])) }];
+    return [{ rule: "unread", item: "rules", what: "The app could not read one of the changed files, so it cannot tell whether the change does something that needs you.", state: JSON.stringify([file.before, file.after].map((version) => version && [version.mode, version.id ?? version.text])) }];
   }
   const found = [...wholeFile(path, before, after, file.isNew), ...(after === undefined ? [] : secrets(path, before ?? "", after, ownSecrets))];
   if (file.before === undefined && file.sameName?.length && !isTestFile(path)) found.push(...replaces(path, after, file.sameName));
@@ -171,7 +178,7 @@ function wholeFile(path: string, before: string | undefined, after: string | und
 /** A new file that the app's build could take in place of one it uses now, while the tests read the other. */
 function replaces(path: string, after: string | undefined, others: readonly string[]): Found[] {
   if (PACKAGE.test(path) && !/"(?:main|module|browser|exports)"/.test(after ?? "")) return [];
-  return [{ rule: "same-name", item: "rules", what: `The app could use the new file ${path} in place of ${others.join(" and ")}, which has the same name, while the checks still look at the other one.`, state: JSON.stringify([others, after]) }];
+  return [{ rule: "same-name", item: "rules", what: "The app could use a new file in place of another one with the same name, while the checks still look at the other one.", detail: `${path} in place of ${others.join(" and ")}`, state: JSON.stringify([others, after]) }];
 }
 
 const TEST_CONFIG = /^vitest\.config\.[^/]+$/;
@@ -684,7 +691,7 @@ function testSetup(path: string, before: string | undefined, after: string | und
     });
   };
   const fresh = without(switches(after), switches(before));
-  return fresh.length ? [{ rule: "test-setup", item: "rules", what: `This would change what every test runs with (${path}) in a way that could switch off the tests that show when the app asks you.`, state: fresh.join("\n") }] : [];
+  return fresh.length ? [{ rule: "test-setup", item: "rules", what: "This would change what every test runs with, in a way that could switch off the tests that show when the app asks you.", state: fresh.join("\n") }] : [];
 }
 
 /** Where npm gets a library from, when that is not the public registry, or gets something else for the same version. */
@@ -720,14 +727,14 @@ function librarySources(path: string, before: string | undefined, after: string 
         const swapped = old && old.version === now.version && old.content && old.content !== now.content;
         return (now.from && now.from !== old?.from) || swapped ? [name.split("node_modules/").at(-1)!.split(" ").at(-1)!] : [];
       });
-  return changed.length ? [{ rule: "library", item: "rules", what: `A library would come from another place than before, or be another one under the same version (${[...new Set(changed)].slice(0, 5).join(", ")}). It runs inside the app or its checks.`, state: is ? JSON.stringify([...is].filter(([name]) => changed.includes(name.split("node_modules/").at(-1)!.split(" ").at(-1)!))) : (after ?? "") }] : [];
+  return changed.length ? [{ rule: "library", item: "rules", what: "A library would come from another place than before, or be another one under the same version. It runs inside the app or its checks.", detail: [...new Set(changed)].slice(0, 5).join(", "), state: is ? JSON.stringify([...is].filter(([name]) => changed.includes(name.split("node_modules/").at(-1)!.split(" ").at(-1)!))) : (after ?? "") }] : [];
 }
 
 /** Names of settings that can skip a check, hand it a key or let it write; more steps are ordinary. */
 const WORKFLOW_RISK = /^(?:if|continue-on-error|uses|env|shell|defaults|permissions|secrets|pull_request_target|workflow_run|environment|paths|paths-ignore|branches-ignore|types|container|services)$/;
 
 function workflow(path: string, before: string | undefined, after: string | undefined): Found[] {
-  const report = [{ rule: "workflow", item: "rules" as const, what: `This would change the checks that GitHub runs on every change (${path}), more than by adding one.`, state: JSON.stringify([before ?? "", after ?? ""]) }];
+  const report = [{ rule: "workflow", item: "rules" as const, what: "This would change the checks that GitHub runs on every change, more than by adding one.", state: JSON.stringify([before ?? "", after ?? ""]) }];
   if (before === undefined && after === undefined) return [];
   const [was, is] = [readSettings(before ?? ""), readSettings(after ?? "")];
   if (!was || !is) return report;
@@ -762,7 +769,7 @@ function packageScripts(before: string, after: string | undefined): Found[] {
     return old !== now && (HOOK_SCRIPT.test(name) ? now !== undefined : CHECK_SCRIPT.test(name) && old !== undefined);
   });
   if (was && is && !names.length && was.rest === is.rest) return [];
-  return [{ rule: "check-scripts", item: "rules", what: `This would change how the app's checks are started (${names.join(", ") || "package.json"}). The app relies on them before it accepts work.`, state: JSON.stringify([names.map((name) => [name, was?.scripts[name], is?.scripts[name]]), was?.rest, is ? is.rest : after]) }];
+  return [{ rule: "check-scripts", item: "rules", what: "This would change how the app's checks are started. The app relies on them before it accepts work.", detail: names.join(", ") || "package.json", state: JSON.stringify([names.map((name) => [name, was?.scripts[name], is?.scripts[name]]), was?.rest, is ? is.rest : after]) }];
 }
 
 /** What `npm run …` would start, one command line each. */
@@ -782,7 +789,7 @@ function upgradeLosses(before: string | undefined, after: string | undefined): F
   if (!is) return [{ rule: "unread", item: "deletion", what: "The app could not read the list of what an update may delete from the stored data.", state: after! }];
   return [...is].flatMap(([step, losses]): Found[] => {
     const [old, now] = [lossesFingerprint(step, was.get(step) ?? []), lossesFingerprint(step, losses)];
-    return old === now ? [] : [{ rule: "upgrade", item: "deletion", about: step, what: `The next update would delete stored data while it converts it: ${losses.join(", ")}.`, state: now, fingerprint: now }];
+    return old === now ? [] : [{ rule: "upgrade", item: "deletion", about: step, what: "The next update would delete stored data while it converts it.", detail: losses.join(", "), state: now, fingerprint: now }];
   });
 }
 
@@ -817,7 +824,7 @@ function compose(before: string | undefined, after: string): Found[] {
     ...exposureWidened(was, is).map((wider) => ({ rule: "exposure", item: "access" as const, ...wider })),
     ...handedKeys(was, is),
     ...containerSetup(was, is),
-    ...(lost.length ? [{ rule: "volume", item: "deletion" as const, what: `A container would lose the storage it keeps data in (${names.join(", ")}), so that data would be missing after the next update.`, state: lost.join("\n") }] : []),
+    ...(lost.length ? [{ rule: "volume", item: "deletion" as const, what: "A container would lose the storage it keeps data in, so that data would be missing after the next update.", detail: names.join(", "), state: lost.join("\n") }] : []),
     ...limits(caps(was), caps(is))
   ];
 }
@@ -831,7 +838,7 @@ function containerSetup(was: readonly Setting[], is: readonly Setting[]): Found[
   const [gone, added] = [without(read(was), read(is)), without(read(is), read(was)).filter((entry) => entry.split(" ")[1] !== "environment")];
   if (!was.length || (!gone.length && !added.length)) return [];
   const names = [...new Set([...gone, ...added].map((entry) => entry.split(" ").slice(0, entry.split(" ")[1] === "environment" ? 3 : 2).join(" ").split("=")[0]))];
-  return [{ rule: "setup", item: "access", what: `What runs in the app's containers, or the settings they start with, would change (${names.join(", ")}).`, state: JSON.stringify([gone, added]) }];
+  return [{ rule: "setup", item: "access", what: "What runs in the app's containers, or the settings they start with, would change.", detail: names.join(", "), state: JSON.stringify([gone, added]) }];
 }
 
 /** A script that puts an update live, or one that such a script or the updater runs. */
@@ -839,7 +846,7 @@ function deployScript(path: string, before: string, after: string): Found[] {
   const read = (text: string) => (SCRIPT.test(path) ? plainText(tokensOf(path, text)) : countedLines(path, text).join("\n"));
   const [old, now] = [read(before), read(after)];
   if (old === now) return [];
-  const what = DEPLOY.test(path) ? `This would change how an update is put live, or the check of who can reach the app before it (${path}).` : `This would change a script that the server runs to put an update live, to check it or to look for one (${path}).`;
+  const what = DEPLOY.test(path) ? "This would change how an update is put live, or the check of who can reach the app before it." : "This would change a script that the server runs to put an update live, to check it or to look for one.";
   return [{ rule: "deploy-script", item: "access", what, state: JSON.stringify([old, now]) }];
 }
 
@@ -854,7 +861,7 @@ function handedKeys(was: readonly Setting[], is: readonly Setting[]): Found[] {
     });
   const [had, has] = [read(was), read(is)];
   const more = has.filter(({ service, name }) => !had.some((one) => one.service === service && one.name === name) && (name.startsWith("the ") || had.some((one) => one.name === name)));
-  return more.length ? [{ rule: "handed-key", item: "credentials", what: `One more container would receive a password or key: ${more.map(({ service, name }) => `${service} gets ${name}`).join(", ")}.`, state: JSON.stringify(more) }] : [];
+  return more.length ? [{ rule: "handed-key", item: "credentials", what: more.length === 1 ? "One more container would receive a password or key." : `${more.length} times, a container would receive a password or key it did not have.`, detail: more.map(({ service, name }) => `${service} gets ${name}`).join(", "), state: JSON.stringify(more) }] : [];
 }
 
 const CONTAINERS = /^(?:docker|podman|docker-compose|podman-compose|"?\$\{?(?:COMPOSE|DOCKER)\}?"?)$/;
@@ -998,7 +1005,7 @@ function limits(before: readonly Limit[], after: readonly Limit[]): Found[] {
     // One that was worked out already: only what makes more of it, or no limit at all, shows.
     const more = added.filter((value) => amount(value) === Infinity || (/(?:^| )(?:\*|\+|\*\*) /.test(value) && !gone.includes(value)));
     if (gone.length && more.length && gone.every((value) => amount(value) === undefined && !/ (?:\*|\+) /.test(value))) {
-      return [{ rule: "limit", item: "money", about: name, what: `The ${called} "${name}" would be worked out in a way that makes it higher.`, state: JSON.stringify([gone, added]) }];
+      return [{ rule: "limit", item: "money", about: name, what: `A ${called} would be worked out in a way that makes it higher.`, detail: name, state: JSON.stringify([gone, added]) }];
     }
     const old = gone.flatMap((value) => amount(value) ?? []).sort((a, b) => b - a);
     const now = added.map((value) => amount(value) ?? Infinity).sort((a, b) => b - a);
@@ -1006,7 +1013,7 @@ function limits(before: readonly Limit[], after: readonly Limit[]): Found[] {
     if (raised < 0) return [];
     const unit = counted ? "" : "$";
     const to = added.some((value) => amount(value) === undefined) ? "an amount the app cannot read" : now[raised] === Infinity ? "no limit at all" : `${unit}${now[raised]}`;
-    return [{ rule: "limit", item: "money", about: name, what: `The ${called} "${name}" would go from ${unit}${old[raised]} to ${to}.`, state: JSON.stringify([gone, added]) }];
+    return [{ rule: "limit", item: "money", about: name, what: `A ${called} would go from ${unit}${old[raised]} to ${to}.`, detail: name, state: JSON.stringify([gone, added]) }];
   });
 }
 
@@ -1047,7 +1054,7 @@ function schedules(path: string, before: readonly Token[], after: readonly Token
   const runs = (list: readonly string[]) => list.map(runsOf).sort((a, b) => b - a);
   const [old, now] = [runs(gone), runs(added)];
   if (!old.some((count, index) => (now[index] ?? 0) > count)) return [];
-  return [{ rule: "schedule", item: "money", what: `Work that starts by itself would run more often, which costs more (${path}).`, state: JSON.stringify([gone, added]) }];
+  return [{ rule: "schedule", item: "money", what: "Work that starts by itself would run more often, which costs more.", state: JSON.stringify([gone, added]) }];
 }
 
 function runsOf(expression: string): number {
@@ -1068,7 +1075,7 @@ function code(path: string, before: string | undefined, after: string | undefine
     return { tokens, file: statements(tokens) };
   });
   const open = (read: Read) => read.tokens.at(-1)?.kind === "unclosed";
-  if (open(is) && !open(was)) return [{ rule: "unread", item: "rules", what: `The app could not read all of ${path}, so it cannot tell whether the change does something that needs you.`, state: after ?? "" }];
+  if (open(is) && !open(was)) return [{ rule: "unread", item: "rules", what: "The app could not read all of one of the changed files, so it cannot tell whether the change does something that needs you.", state: after ?? "" }];
   const added = (rule: string, item: MustAskItem, what: string, read: (tokens: readonly Token[]) => string[]): Found[] => {
     const fresh = without(read(is.tokens), [...read(was.tokens), ...(before === undefined ? read(gone) : [])]);
     return fresh.length ? [{ rule, item, what, state: fresh.join("\n") }] : [];
@@ -1087,10 +1094,10 @@ function code(path: string, before: string | undefined, after: string | undefine
     ...limits(limitsInCode(was.tokens), limitsInCode(is.tokens)),
     ...schedules(path, was.tokens, is.tokens),
     ...added("force-push", "history", "Code would overwrite what is on GitHub instead of adding to it, so earlier work there could be lost.", forcedPushes),
-    ...added("print", "credentials", `Code in ${path} would write a password, key or token to a log, a file, a page or another service.`, printedSecrets),
-    ...added("admin", "access", `Code in ${path} would make an account an administrator.`, (tokens) => roleGrants(tokens, "admin")),
-    ...(ADMIN_PAGE === path ? [] : added("role", "access", `Code in ${path} would give an account more rights.`, (tokens) => roleGrants(tokens, "power_user"))),
-    ...added("delete", "deletion", `Code in ${path} would delete stored records for good.`, deletions),
+    ...added("print", "credentials", "Code would write a password, key or token to a log, a file, a page or another service.", printedSecrets),
+    ...added("admin", "access", "Code would make an account an administrator.", (tokens) => roleGrants(tokens, "admin")),
+    ...(ADMIN_PAGE === path ? [] : added("role", "access", "Code would give an account more rights.", (tokens) => roleGrants(tokens, "power_user"))),
+    ...added("delete", "deletion", "Code would delete stored records for good.", deletions),
     ...upgradeDeletions(was, is),
     ...accessChecks(path, was, is)
   ];
@@ -1105,7 +1112,7 @@ function testImports(path: string, was: readonly Token[], is: readonly Token[]):
       return name && imported && /^(?:@\/|(?:\.\.?\/)+)(?:tests?|__tests__)\//i.test(name) ? [name] : [];
     });
   const fresh = /^vite/.test(path) ? [] : without(read(is), read(was));
-  return fresh.length ? [{ rule: "test-import", item: "rules", what: `${path} would use code from the tests (${fresh.join(", ")}), which the app checks less strictly.`, state: fresh.join("\n") }] : [];
+  return fresh.length ? [{ rule: "test-import", item: "rules", what: "Code of the app would use code from the tests, which the app checks less strictly.", detail: fresh.join(", "), state: fresh.join("\n") }] : [];
 }
 
 /** The entries of `list` that `other` does not have, counting repeats. */
@@ -1306,7 +1313,7 @@ const KIND_SQL = /\b(?:UPDATE|INSERT|REPLACE)\b(?=[\s\S]*(?:\$\.kind\b|\bkind\b[
  * uses a key that is worked out).
  */
 function accountKinds(path: string, was: Read, is: Read): Found[] {
-  const what = `Code in ${path} would change which accounts count as a person's, and only a person may say yes to what always needs you.`;
+  const what = "Code would change which accounts count as a person's, and only a person may say yes to what always needs you.";
   const given = (tokens: readonly Token[]) =>
     tokens.flatMap((token, at) => {
       const value = stringValue(token) ?? (token.kind === "template" ? token.text : "");
@@ -1350,7 +1357,7 @@ function accessGiven(path: string, was: Read, is: Read): Found[] {
   const nameOf = (use: string) => use.split(" ")[0];
   const [old, now] = [uses(was.tokens), uses(is.tokens)];
   const fresh = without(now.map(nameOf), old.map(nameOf));
-  return fresh.length ? [{ rule: "access-given", item: "access", what: `Code in ${path} would ${[...new Set(fresh.map((name) => GIVES_ACCESS.find(({ call }) => call === name)!.what))].join(", and ")}.`, state: JSON.stringify(without(now, old)) }] : [];
+  return fresh.length ? [{ rule: "access-given", item: "access", what: `Code would ${[...new Set(fresh.map((name) => GIVES_ACCESS.find(({ call }) => call === name)!.what))].join(", and ")}.`, detail: [...new Set(fresh)].join(", "), state: JSON.stringify(without(now, old)) }] : [];
 }
 
 const MEMBER_SQL = /\b(?:INSERT|REPLACE|UPDATE)\b[\s\S]*\bproject_member\b/i;
@@ -1379,7 +1386,7 @@ function memberships(path: string, was: Read, is: Read): Found[] {
       return [...writes, ...who];
     });
   const fresh = without(rows(is), rows(was));
-  return fresh.length ? [{ rule: "member", item: "access", what: `Code in ${path} would add somebody to a project, who could then open it.`, state: fresh.join("\n") }] : [];
+  return fresh.length ? [{ rule: "member", item: "access", what: "Code would add somebody to a project, who could then open it.", state: fresh.join("\n") }] : [];
 }
 
 /** Whether the `{ … }` around a token belongs to an `import` or an `export … from`. */
@@ -1490,7 +1497,7 @@ function accessChecks(path: string, was: Read, is: Read): Found[] {
       return roles && (!now || now.some((role) => !roles.includes(role))) ? [`${check} for ${roles.join(", ")} only`] : [];
     });
     if (had ? !lost.length : checkedAbove || checks.size) return [];
-    return [{ rule: "access-check", item: "access", about: name, what: had ? `${path} would check less strictly who is asking (${lost.join(", ")}).` : `A new address of the app (${path}) would answer without checking who is asking.`, state: JSON.stringify([lost, is.file.filter(({ names, tokens }) => names.includes(name) || (page && tokens[1]?.text === "default")).map(({ tokens }) => plainText(tokens))]) }];
+    return [{ rule: "access-check", item: "access", about: name, what: had ? "A page or address of the app would check less strictly who is asking." : "A new page or address of the app would answer without checking who is asking.", ...(had ? { detail: lost.join(", ") } : {}), state: JSON.stringify([lost, is.file.filter(({ names, tokens }) => names.includes(name) || (page && tokens[1]?.text === "default")).map(({ tokens }) => plainText(tokens))]) }];
   });
 }
 
@@ -1498,5 +1505,5 @@ function secrets(path: string, before: string, after: string, own: readonly stri
   const options = { named: !TEST.test(path) };
   const had = new Set(secretsIn(before, own, options).map(({ digest }) => digest));
   const fresh = secretsIn(after, own, options).filter(({ digest }) => !had.has(digest));
-  return fresh.length ? [{ rule: "secret", item: "credentials", what: `${path} would contain what looks like a real ${[...new Set(fresh.map(({ kind }) => kind))].join(" and ")}. Anyone who can read the code could use it.`, state: fresh.map(({ digest }) => digest).join(" ") }] : [];
+  return fresh.length ? [{ rule: "secret", item: "credentials", what: `A changed file would contain what looks like a real ${[...new Set(fresh.map(({ kind }) => kind))].join(" and ")}. Anyone who can read the code could use it.`, state: fresh.map(({ digest }) => digest).join(" ") }] : [];
 }

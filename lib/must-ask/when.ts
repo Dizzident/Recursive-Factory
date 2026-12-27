@@ -15,7 +15,7 @@ import { TEST_HELPER } from "./places";
  * - what the operator runs with Docker on the server before it moves `main` (`scripts/ci-local.sh`, which builds the
  *   `Dockerfile` with the files `.dockerignore` lets in);
  * - `.gitattributes`, which can pick the merge driver the integration worker uses;
- * - the mockups a person approved (`screens/`), which planners and builders of later sessions work from.
+ * - the mockups a person approved (`screens/`, and a file named `screens`), which planners and builders of later sessions work from.
  * Not here, so they wait before `main`: files under `.github/`, which the app never pushes on a review branch and which a
  * person applies to `main` (lib/git-protected-paths.ts, lib/git-network.ts); and every other script, which the operator, a
  * deploy or the updater runs from `main` or from an installed copy, or `ci-local.sh` runs inside a container that has no
@@ -33,7 +33,8 @@ const AT_MERGE: readonly RegExp[] = [
   TEST_HELPER,
   /(?:^|\/)node_modules\//,
   /(?:^|\/)\.gitattributes$/i,
-  /^screens\//i
+  // A file named "screens" is one too (`isMockupPath`, lib/playbooks/owner-review.ts).
+  /^(?:\.\/)?screens(?:\/|$)/i
 ];
 
 /**

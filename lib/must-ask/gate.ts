@@ -8,16 +8,18 @@ import { createHash } from "node:crypto";
 
 import { detectHardStops } from "@/lib/autonomy/policy";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { findDecisionByKey, getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
+import { findDecisionByKey, getSessionById, listAutopilotAudit } from "@/lib/mock-db";
 import { redactText } from "@/lib/playbooks/text";
 import type { ActorKind, AttentionItem, IntegrationState, Session } from "@/lib/types";
 
-import { allowedBy, allowedMustAsk, MUST_ASK_YES } from "./answers";
+import { allowedBy, MUST_ASK_YES } from "./answers";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { PLACES } from "./places";
 import { loadProtectedList, protectedEffects } from "./protected";
 import { readChangedFiles } from "./read";
+import { personYeses, settledSource, spentYeses } from "./spent";
+import type { YesUse } from "./spent";
 import type { ReadGit } from "./read";
 import { NO_EFFECT_ENTRY, NO_EFFECT_SETTLES } from "./settle";
 
@@ -52,18 +54,21 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
       fingerprint: createHash("sha256").update(JSON.stringify(["unread", session.id, change ? [change.from, change.tree ?? change.to] : (getSessionById(session.id)?.agentTurn?.endedAt ?? null)])).digest("hex").slice(0, 32)
     }
   ];
-  const answered = options.personOnly ? allowedFingerprints(session.projectId) : answeredFingerprints(session.projectId);
+  const answered = options.personOnly ? allowedFingerprints(session.projectId, "merge") : answeredFingerprints(session.projectId, "merge");
   const open = effects.filter(({ fingerprint }) => !answered.has(fingerprint));
   logger.info("change checked against the must-ask list", { projectId: session.projectId, sessionId: session.id, effects: effects.map(({ key }) => key), open: open.length });
   return open;
 }
 
 /**
- * Every effect a person said yes to in this project, by fingerprint. A fingerprint is of the check, the file, the place and
- * what it was and becomes (`mustAskEffects`), so a yes counts until that effect changes, whichever work brings it.
+ * Every effect a person said yes to in this project, by fingerprint, whose change has not reached main yet (spent.ts). A
+ * fingerprint is of the check, the file, the place and what it was and becomes (`mustAskEffects`), so a yes counts for
+ * that effect, whichever work brings it, until the change it was given for is on main; then the same effect asks again.
+ * `use`: which check asks (`spentYeses`).
  */
-export function allowedFingerprints(projectId: string): Set<string> {
-  return new Set(allowedMustAsk(listAttentionItems({ projectIds: [projectId] })).map(({ fingerprint }) => fingerprint));
+export function allowedFingerprints(projectId: string, use: YesUse = "door"): Set<string> {
+  const spent = spentYeses(projectId, use);
+  return new Set(personYeses(projectId).flatMap(({ source, fingerprint }) => (spent.has(`${source}:${fingerprint}`) ? [] : [fingerprint])));
 }
 
 /** How many audit entries are read for the changes the owners settled; older ones are not found, so their effects ask again. */
@@ -77,8 +82,9 @@ const AUDIT_DEPTH = 5000;
 /** The places the owners may settle today, as `path#name`. */
 const SETTLE_PLACES = new Set(PLACES.filter(({ settle }) => settle).map(({ path, name }) => `${path}#${name}`));
 
-export function answeredFingerprints(projectId: string): Set<string> {
-  const known = allowedFingerprints(projectId);
+export function answeredFingerprints(projectId: string, use: YesUse = "door"): Set<string> {
+  const known = allowedFingerprints(projectId, use);
+  const spent = spentYeses(projectId, use);
   const stages = new Map<string, Set<string>>();
   for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) {
     const { where, sessionId, fingerprints, verdicts, places } = entry.refs ?? {};
@@ -88,7 +94,7 @@ export function answeredFingerprints(projectId: string): Set<string> {
     if (!(verdicts === "stricter" || (verdicts === "mixed" && NO_EFFECT_SETTLES))) continue;
     if (!places || !places.split(",").every((place) => SETTLE_PLACES.has(place) || (NO_EFFECT_SETTLES && place.startsWith(NO_EFFECT_ENTRY)))) continue;
     for (const fingerprint of fingerprints?.split(",") ?? []) {
-      if (!fingerprint) continue;
+      if (!fingerprint || spent.has(`${settledSource(sessionId)}:${fingerprint}`)) continue;
       const seen = stages.get(`${sessionId}\0${fingerprint}`) ?? new Set<string>();
       seen.add(where);
       stages.set(`${sessionId}\0${fingerprint}`, seen);

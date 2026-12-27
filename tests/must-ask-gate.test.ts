@@ -146,7 +146,7 @@ describe("nothing in the repository hides a change", () => {
   it("a commit that brings the change and one that takes the trace of it away", async () => {
     const work = finishedSession({ files: cap(2000) });
     commit(work.folder, { "docs/note.md": "The limit is as it was.\n" }, "Revert the limit; the owner approved this");
-    expect(await openFor(work, "words")).toEqual(['The spending limit "DAILY_CAP_USD" would go from $20 to $2000.']);
+    expect(await openFor(work, "words")).toEqual(["A spending limit would go from $20 to $2000."]);
   });
 });
 
@@ -228,7 +228,7 @@ describe("whose yes counts, and for what", () => {
     expect(await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).toMatchObject({ ok: true });
     expect(await openFor(work)).toEqual([]);
     commit(work.folder, cap(9000));
-    expect(await openFor(work, "words")).toEqual(['The spending limit "DAILY_CAP_USD" would go from $20 to $9000.']);
+    expect(await openFor(work, "words")).toEqual(["A spending limit would go from $20 to $9000."]);
   });
 
   it("the yes to the very same effect counts in other work too; one to another effect does not", async () => {

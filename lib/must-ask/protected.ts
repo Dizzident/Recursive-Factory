@@ -70,7 +70,8 @@ export type ProtectedList = (files: readonly string[]) => string[];
 /**
  * One effect per changed protected file. A yes counts for the file as it becomes (its object id and mode, or its removal),
  * as for every check that names no place (`mustAskEffects`), so the same change asks once at the merge and at the door,
- * and any later change of the file asks again.
+ * and any later change of the file asks again. The yes ends once that change is on `main` (spent.ts): putting back a
+ * version allowed once asks again then.
  */
 export function protectedEffects(files: readonly ChangedFile[], diffHardStopPaths: ProtectedList): MustAskEffect[] {
   return files.flatMap((file) => {

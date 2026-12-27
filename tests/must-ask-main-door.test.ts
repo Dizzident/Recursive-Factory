@@ -16,16 +16,17 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
-import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, inviteUser, listAttentionItems, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchImprovementTask, patchSession, setSessionPlan, transitionSessionStatus, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
+import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, inviteUser, listAttentionItems, listAttentionItemsForUser, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchImprovementTask, patchSession, readMetadataValue, setSessionPlan, transitionSessionStatus, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
-import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
+import { allowedFingerprints, answeredFingerprints, needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, hasRequestedReverts, askMainDoorNow, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, hasRequestedReverts, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
 import type { AttentionItem } from "@/lib/types";
 import { buildAgentHostBundle } from "./agent-host-build";
 import { PROJECT } from "./autonomy-helpers";
+import { codeWordsIn } from "./plain-words";
 import { makeTempDir, removeTempDirs } from "./temp";
 import { admitOperator, commit, defaultBranch, freshProject, git, githubMainIsMainTip, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
 import type { Files } from "./gate-conformance/repository";
@@ -93,7 +94,7 @@ describe("which commit may go to main", () => {
       const verdict = await door(commit);
       expect(verdict.allowed).toBe(false);
       expect(verdict.open.map(({ key }) => key)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
-      expect(verdict.reasons.join(" ")).toMatch(/Waits for the owner's yes: The .* "DAILY_CAP_USD" would go from \$?20 to \$?2000/);
+      expect(verdict.reasons.join(" ")).toMatch(/Waits for the owner's yes: A spending limit would go from \$20 to \$2000/);
     }
     expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(before.commit);
   });
@@ -139,7 +140,7 @@ describe("which commit may go to main", () => {
     git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, raised.commit);
     const verdict = await door(raised.commit, real);
     expect(verdict.allowed).toBe(false);
-    expect(verdict.reasons.join(" ")).toMatch(/DAILY_CAP_USD/);
+    expect(verdict.reasons.join(" ")).toMatch(/A spending limit would go from \$20 to \$2000/);
   });
 
   it.each<[string, (gitDir: string, hidden: string, main: string) => void]>([
@@ -289,6 +290,17 @@ describe("which commit may go to main", () => {
     const change = { from: main(), to: work.commit };
     expect(await openMustAsk({ id: work.id, projectId: PROJECT }, read, change)).toEqual([]);
     expect((await openMustAsk({ id: work.id, projectId: PROJECT }, read, change, { personOnly: true })).map(({ fingerprint }) => fingerprint)).toEqual([effect.fingerprint]);
+  });
+
+  it("the owners' settlement ends too once that session's merge is on main", async () => {
+    const work = appMerge(cap(2000));
+    const [effect] = (await door(work.commit)).open;
+    for (const where of ["Finished work", "Merge"]) recordAutopilotEvent({ projectId: PROJECT, ruleId: "owners_settled_rule", kind: "automatic", summary: "settled", outcome: "", refs: { settled: `${where}-end`, sessionId: work.id, where, fingerprints: effect.fingerprint, verdicts: "stricter", places: TODAY } });
+    expect(answeredFingerprints(PROJECT).has(effect.fingerprint)).toBe(true);
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, work.commit);
+    await door(work.commit);
+    expect(answeredFingerprints(PROJECT).has(effect.fingerprint)).toBe(false);
+    expect(answeredFingerprints(PROJECT, "merge").has(effect.fingerprint)).toBe(false);
   });
 
   it("a change spread over several merges: a yes to one step does not cover the sum", async () => {
@@ -457,7 +469,7 @@ describe("one question a day for everything that waits", () => {
 
   it("lists each group in plain words, with what yes and no do, and offers a yes to all and a no to each one", async () => {
     const { money, access, question } = await two();
-    expect(question.detail).toMatch(/1\. What changes: The spending limit "DAILY_CAP_USD" would go from \$20 to \$2000\.\nWhat could go wrong: If this is wrong, the app could spend more money than you want\.\nWhat the owners think: /);
+    expect(question.detail).toMatch(/1\. What changes: A spending limit would go from \$20 to \$2000\.\nWhat could go wrong: If this is wrong, the app could spend more money than you want\.\nWhat the owners think: /);
     expect(question.detail).toMatch(/2\. What changes: This would change who can open a project\.\nWhat could go wrong: If this is wrong, people or programs that should not reach the app could reach it\./);
     // Sessions and merges only in the details (decision 0066).
     expect(question.detail).not.toContain(money.id);
@@ -724,6 +736,25 @@ describe("a merge held because it would take hold at once", () => {
     expect(allowedBy(getAttentionItem(question.id)!.decision!, "undo-1").map(({ fingerprint }) => fingerprint)).toEqual(["f-a"]);
   });
 
+  it("a yes to a held merge counts for its retries until its merge reached main, for the door until main holds it", async () => {
+    const held = heldMerge("a");
+    await ask();
+    const [question] = mainDoorQuestions();
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    // Tried again before anything moved: the yes still counts, however often.
+    for (const _ of [1, 2]) expect(allowedFingerprints(PROJECT, "merge").has("f-a")).toBe(true);
+    const merged = moveIntegration({ "lib/held.ts": "export const held = 1;\n" });
+    patchSession(held.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: merged } });
+    expect(allowedFingerprints(PROJECT, "merge").has("f-a")).toBe(true);
+    // The door lets it go to main: the merge no longer counts the yes, the door still does until main holds it.
+    expect((await door(merged)).allowed).toBe(true);
+    expect(allowedFingerprints(PROJECT, "merge").has("f-a")).toBe(false);
+    expect(allowedFingerprints(PROJECT, "door").has("f-a")).toBe(true);
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, merged);
+    await door(merged);
+    expect(allowedFingerprints(PROJECT, "door").has("f-a")).toBe(false);
+  });
+
   it("an undo of all keeps every held merge out", async () => {
     const first = heldMerge("a");
     await ask();
@@ -777,7 +808,7 @@ describe("undoing what the owner rejects", () => {
     const tasks = () => listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith(`main-door-undo:${question.id}:`));
     expect(tasks()).toHaveLength(1);
     expect(tasks()[0]).toMatchObject({ status: "queued", triageKept: true });
-    expect(tasks()[0].description).toMatch(/^Take out a change the project's owner said no to: The spending limit/);
+    expect(tasks()[0].description).toMatch(/^Take out a change the project's owner said no to: A spending limit/);
     // No question and no step for a person; the door holds it back meanwhile, and it is not asked about again.
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ severity, decision }) => decision || severity !== "info")).toEqual([]);
     expect(await door(tip)).toMatchObject({ allowed: false });
@@ -847,6 +878,70 @@ describe("undoing what the owner rejects", () => {
     expect(listAttentionItems({ projectIds: [PROJECT] }).some(({ detail }) => detail?.includes("an agent took it out"))).toBe(false);
   });
 
+  // The reviewer's case: B was allowed once and has not reached main; C was refused. An agent that writes B did not undo
+  // the change: what it replaced is what main has.
+  it("never counts an agent's work as the undo of a protected file unless the file is exactly as on main again", async () => {
+    const POLICY = "docs/security/policy.md";
+    appMerge({ [POLICY]: "- A\n" });
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
+    appMerge({ [POLICY]: "- B\n" });
+    await ask();
+    await answerDecision({ itemId: mainDoorQuestions()[0].id, user: PERSON, optionId: "allow" });
+    appMerge({ [POLICY]: "- C\n" });
+    await ask(NEXT_DAY);
+    const [question] = mainDoorQuestions();
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" })).ok).toBe(true);
+    // As after an agent's task that ended: its work put B back.
+    const [request] = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT))!);
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ ...request, agentTasks: ["it-none"], agentSince: "2026-01-01T00:00:00.000Z" }]));
+    moveIntegration({ [POLICY]: "- B\n" });
+    await applyRequestedReverts(PROJECT, { mode: "real" });
+    expect(listAttentionItems({ projectIds: [PROJECT] }).some(({ detail }) => detail?.includes("an agent took it out"))).toBe(false);
+    expect(hasRequestedReverts(PROJECT)).toBe(true);
+  });
+
+  it("tells once, in plain words and to the operator too, when main has waited LONG_WAIT_HOURS for an agent's undo", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(DAY);
+      admitOperator();
+      const { question } = await rejected(() => appMerge({ "lib/uses.ts": "export const use = 2;\n" }));
+      await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+      await applyRequestedReverts(PROJECT, { mode: "real" });
+      const tasks = listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith(`main-door-undo:${question.id}:`));
+      expect(tasks).toHaveLength(1);
+      const told = () => listAttentionItemsForUser(OPERATOR_USER_ID).filter(({ title }) => title === "Finished work has waited a day for a change you said no to be taken out");
+      vi.setSystemTime(new Date(DAY.getTime() + (LONG_WAIT_HOURS - 1) * 3_600_000));
+      await applyRequestedReverts(PROJECT, { mode: "real" });
+      expect(told()).toEqual([]);
+      for (const hours of [LONG_WAIT_HOURS + 1, LONG_WAIT_HOURS + 2]) {
+        vi.setSystemTime(new Date(DAY.getTime() + hours * 3_600_000));
+        await applyRequestedReverts(PROJECT, { mode: "real" });
+      }
+      expect(told()).toHaveLength(1);
+      expect(listAutopilotAudit(PROJECT, 200).filter(({ summary }) => summary.startsWith("Main has waited a day"))).toHaveLength(1);
+      expect(told()[0]).toMatchObject({ severity: "warning" });
+      expect(told()[0].detail).toContain("The app is still working on it, and there is nothing for you to do.");
+      expect(told()[0].detail).toContain("A spending limit would go from $20 to $2000.");
+      expect(codeWordsIn(`${told()[0].title}\n${told()[0].detail}\n${told()[0].recommendation}`)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never counts an agent's work as the undo when it leaves the same check at the same place with another value", async () => {
+    const { question } = await rejected(() => appMerge({ "lib/uses.ts": "export const use = 2;\n" }));
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+    await applyRequestedReverts(PROJECT, { mode: "real" });
+    const [request] = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT))!);
+    expect(request.agentTasks).toHaveLength(1);
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ ...request, agentSince: "2026-01-01T00:00:00.000Z" }]));
+    // The agent's work raised the limit to another amount instead of taking it out.
+    moveIntegration(cap(3000));
+    await applyRequestedReverts(PROJECT, { mode: "real" });
+    expect(listAttentionItems({ projectIds: [PROJECT] }).some(({ detail }) => detail?.includes("an agent took it out"))).toBe(false);
+  });
+
   it("tries again when the agent's work is not combined within AGENT_DAYS days", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -883,6 +978,32 @@ describe("undoing what the owner rejects", () => {
     expect(git(shared(), "log", "-1", "--format=%B", undone)).toContain(`Undone: ${raised.commit.slice(0, 12)} (${raised.id})`);
     expect(git(shared(), "log", "-1", "--format=%B", undone)).not.toContain(later.id);
     expect(await door(undone)).toMatchObject({ allowed: true });
+  });
+
+  // The reviewer's case: the rejected merge also changed policy.md, which a person allowed, and later work changed
+  // policy.md again. Git's revert of that merge alone would leave policy.md a mix of both that nobody saw.
+  it("never writes a protected file that takes effect at the merge at a version that was never there: an agent gets the job", async () => {
+    const POLICY = "docs/security/policy.md";
+    const lines = (first: string, last: string) => [first, ...Array.from({ length: 20 }, (_, at) => `- rule ${at}`), last, ""].join("\n");
+    moveIntegration({ [POLICY]: lines("- a", "- z") });
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
+    appMerge({ ...cap(2000), [POLICY]: lines("- a, changed", "- z") });
+    appMerge({ [POLICY]: lines("- a, changed", "- z, later") });
+    await ask();
+    const [question] = mainDoorQuestions();
+    const action = question.decision!.action as { groups: Array<{ files: string[] }> };
+    const capGroup = action.groups.findIndex(({ files }) => files.includes(CAPS));
+    expect(action.groups[capGroup].files).toEqual([CAPS]);
+    const tip = integrationTip()!;
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: `undo-${capGroup}` })).ok).toBe(true);
+    expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+    expect(integrationTip()).toBe(tip);
+    const seen = [main(), ...git(shared(), "rev-list", "--first-parent", `${main()}..${tip}`).split("\n")].map((at) => fileAt(at, POLICY));
+    expect(seen).toContain(fileAt(integrationTip()!, POLICY));
+    const tasks = listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith(`main-door-undo:${question.id}:`));
+    expect(tasks).toHaveLength(1);
+    // Git's revert alone was not used: putting the whole files back would take out the later work, so an agent has it.
+    expect(tasks[0].reflectionText).toContain("Git could not take it out alone");
   });
 
   it("is open to the operator, which may send work back", async () => {
@@ -1019,6 +1140,73 @@ describe("what stops the merge itself", () => {
   });
 });
 
+describe("a yes ends once its change reached main (decision 0062, changed by 0066)", () => {
+  const moveMain = () => git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
+  const day = (n: number) => new Date(DAY.getTime() + n * 86_400_000);
+  const allowToday = async (n: number) => {
+    await ask(day(n));
+    const [question] = mainDoorQuestions();
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    return question;
+  };
+
+  // The reviewer's case: A to B allowed, B to C allowed, then back to B. The yes to B was for a change that is on main.
+  it("a protected file put back to a version a person allowed once asks again", async () => {
+    const POLICY = "docs/security/policy.md";
+    appMerge({ [POLICY]: "- A\n" });
+    moveMain();
+    appMerge({ [POLICY]: "- B\n" });
+    await allowToday(0);
+    expect((await door(integrationTip()!)).allowed).toBe(true);
+    moveMain();
+    appMerge({ [POLICY]: "- C\n" });
+    await allowToday(1);
+    moveMain();
+    const back = appMerge({ [POLICY]: "- B\n" });
+    expect((await door(back.commit)).allowed).toBe(false);
+    await ask(day(2));
+    expect(mainDoorQuestions()[0].decision!.mustAsk!.map(({ key }) => key)).toEqual([`protected:${POLICY}`]);
+  });
+
+  it("a spending limit raised, lowered and raised again asks again", async () => {
+    appMerge(cap(2000));
+    await allowToday(0);
+    moveMain();
+    // Lowered: nothing to ask.
+    const lowered = appMerge(cap(20));
+    expect((await door(lowered.commit)).allowed).toBe(true);
+    moveMain();
+    const again = appMerge(cap(2000));
+    expect((await door(again.commit)).open.map(({ key }) => key)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+    await ask(day(1));
+    expect(mainDoorQuestions()).toHaveLength(1);
+  });
+
+  it("counts while its change has not reached main: the same change again, and the door's own checks, ask nothing more", async () => {
+    appMerge(cap(2000));
+    await allowToday(0);
+    appMerge(cap(20));
+    const same = appMerge(cap(2000));
+    // From main it is still the change the person allowed.
+    for (const _ of [1, 2]) expect((await door(same.commit)).allowed).toBe(true);
+    await ask(day(1));
+    expect(mainDoorQuestions()).toEqual([]);
+  });
+
+  it("a yes whose change reached main counts no more, however the app learned where main is", async () => {
+    const raised = appMerge(cap(2000));
+    const question = await allowToday(0);
+    const [{ fingerprint }] = question.decision!.mustAsk!;
+    expect(allowedFingerprints(PROJECT).has(fingerprint)).toBe(true);
+    moveMain();
+    // The day's question reads main from GitHub.
+    await ask(day(1));
+    expect(allowedFingerprints(PROJECT).has(fingerprint)).toBe(false);
+    expect(allowedFingerprints(PROJECT, "merge").has(fingerprint)).toBe(false);
+    expect(raised.commit).toBe(main());
+  });
+});
+
 describe("protected files, plain words, Not now and ask now (decision 0066)", () => {
   const POLICY_CODE = "lib/autonomy/policy.ts";
   /** An account of the project's members stored as a delegate's, past every function that guards it. */
@@ -1037,7 +1225,7 @@ describe("protected files, plain words, Not now and ask now (decision 0066)", ()
     await ask();
     const [question] = mainDoorQuestions();
     // The rule list first, although it was combined after the spend cap.
-    expect(question.detail).toMatch(/^[^\n]+\n\n1\. What changes: The list of what always needs your yes[\s\S]*\n2\. What changes: The spending limit/);
+    expect(question.detail).toMatch(/^[^\n]+\n\n1\. What changes: The list of what always needs your yes[\s\S]*\n2\. What changes: A spending limit/);
     expect((question.decision!.action as { groups: Array<{ culprits: string[] }> }).groups.map(({ culprits }) => culprits)).toEqual([[changed.commit], [expect.any(String)]]);
     expect(question.decision!.mustAsk!.map(({ key }) => key)).toContain(`protected:${POLICY_CODE}`);
     // The file is named in the details only.
@@ -1152,5 +1340,9 @@ describe("protected files, plain words, Not now and ask now (decision 0066)", ()
     const shown = `${question.title}\n${question.detail}\n${question.decision!.options.map(({ label, description }) => `${label}: ${description}`).join("\n")}`;
     for (const part of ["What changes: ", "What could go wrong: ", "What the owners think: ", "Recommended: "]) expect(shown.split(part).length - 1, part).toBe(2);
     expect(shown).not.toMatch(/by hand|terminal|\bgit\b|rf\/integration|\bmerge\b|commit|session|s-\d+|[0-9a-f]{12}|lib\//i);
+    // No name from the code either: those are in the details.
+    expect(codeWordsIn(shown)).toEqual([]);
+    expect(codeWordsIn(UNREAD_MAIN_WHAT)).toEqual([]);
+    expect(question.decision!.details).toContain("Exactly: DAILY_CAP_USD.");
   });
 });

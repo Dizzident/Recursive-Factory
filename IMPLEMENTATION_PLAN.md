@@ -842,6 +842,9 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] "Ask me now": a person may ask for the day's question once more after answering it, once a day (`askMainDoorNow`, the project's autonomy page)
 - [x] No step by hand: an undo that would take out later work goes to an agent as a task; the old notices asking a person to revert or file work again are gone; "Already merged by hand" is taken out of the question about held work (an older answer reopens the question)
 - [ ] Person: accept or reject how decision 0066 is built, and its gaps `docs/security/known-gaps/op-dq-1.md` and `op-dq-2.md`
+- [x] A yes to anything on the must-ask list ends once its change is on `main` (`lib/must-ask/spent.ts`; decision 0062 corrected), and an agent's undo of a protected file counts only when the file is exactly as on `main`
+- [x] An undo writes no protected file that takes effect at the merge at a version that was never there; a file named `screens` holds the merge too
+- [x] The checks' sentences name no file, name in the code or commit (`detail` holds them, shown under "Details"); one notice when `main` has waited a day for an agent's undo
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 

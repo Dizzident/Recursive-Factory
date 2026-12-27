@@ -32,7 +32,7 @@ vi.mock("@/lib/claude/background-runtime", () => ({
 
 import { answerDecisionAction } from "@/app/(workspace)/autonomy/actions";
 import AutonomyPage from "@/app/(workspace)/projects/[projectId]/autonomy/page";
-import { savePolicyAction } from "@/app/(workspace)/projects/[projectId]/autonomy/actions";
+import { askMainDoorNowAction, savePolicyAction } from "@/app/(workspace)/projects/[projectId]/autonomy/actions";
 import { DecisionPanel } from "@/components/decision-panel";
 import { AutopilotActivity } from "@/components/autopilot-activity";
 import { controlFlowOutcome } from "@/lib/actions/run-action";
@@ -43,7 +43,8 @@ import { loadPolicy } from "@/lib/autonomy/policy-store";
 import { buildExecutionPrompt } from "@/lib/claude/session-plan";
 import { getDb } from "@/lib/db/connection";
 import { holdNewTasks, pauseDispatch, releaseNewTasks } from "@/lib/dispatch/pause";
-import { createImprovementTaskFromPlaybook, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit } from "@/lib/mock-db";
+import { answerDecisionItem, createImprovementTaskFromPlaybook, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorAskNowKey, readMetadataValue } from "@/lib/mock-db";
+import { ASK_NOW_SAID } from "@/lib/must-ask/main-door";
 import { PROJECT, executingSession } from "./autonomy-helpers";
 
 async function signInAs(account: "admin" | "power" | "dev") {
@@ -375,5 +376,65 @@ describe("pages and panels", () => {
     expect(html).toContain("A person decided");
     expect(html).toContain("admin (a person)");
     expect(html).toContain("Accepting finished work");
+  });
+});
+
+// Decision 0066: a person who answered the day's question can ask once more the same day, when something is urgent.
+describe("ask me now", () => {
+  const today = () => new Date().toISOString().slice(0, 10);
+  function answeredToday(projectId = PROJECT) {
+    const { item } = requestDecision({ projectId, dedupeKey: `main-door-today:${projectId}`, title: "t", question: "q", context: "c", options: [{ id: "allow", label: "Allow it", description: "d" }], ruleId: "must_ask:rules", action: { type: "record_only", topic: "main_door", main: "a".repeat(40), tip: "b".repeat(40), day: today(), files: [], culprits: [] } });
+    answerDecisionItem(item.id, { optionId: "allow", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+  }
+  const page = async (query: Record<string, string> = {}) => renderToStaticMarkup(await AutonomyPage({ params: Promise.resolve({ projectId: PROJECT }), searchParams: Promise.resolve(query) }));
+  /** The whole address redirected to, with its query (`redirectOf` keeps the path only). */
+  const target = async (promise: Promise<unknown>) => {
+    const error = await promise.then(() => undefined, (caught: unknown) => caught);
+    const digest = String((error as { digest?: unknown } | undefined)?.digest ?? "");
+    expect(digest, String(error)).toMatch(/^NEXT_REDIRECT;/);
+    return digest.split(";")[2];
+  };
+  const panel = (html: string) => /<form[^>]*id="ask-now"[\s\S]*?<\/form>/.exec(html)?.[0] ?? "";
+
+  it("is offered only after the day's question was answered", async () => {
+    await signInAs("admin");
+    expect(await page()).not.toContain("Something urgent?");
+    answeredToday();
+    const html = await page();
+    expect(html).toContain("Something urgent?");
+    expect(html).toContain("Ask me now");
+  });
+
+  it("asks once, says what happened in plain words, and is not offered again that day", async () => {
+    answeredToday();
+    await signInAs("admin");
+    const to = await target(askMainDoorNowAction(form({ projectId: PROJECT })));
+    const said = decodeURIComponent(/[?&]askedNow=([^#&]*)/.exec(to)![1]);
+    expect(to).toMatch(new RegExp(`^/projects/${PROJECT}/autonomy\\?askedNow=.*#ask-now$`));
+    expect([ASK_NOW_SAID.asked, ASK_NOW_SAID.nothing, ASK_NOW_SAID.failed]).toContain(said);
+    expect(readMetadataValue(mainDoorAskNowKey(PROJECT))).toBe(today());
+    const after = panel(await page({ askedNow: said }));
+    expect(after).toContain(said);
+    expect(after).not.toContain("Ask me now");
+    // A second time the same day: refused by the check itself, not only by the page.
+    const again = decodeURIComponent(/[?&]askedNow=([^#&]*)/.exec(await target(askMainDoorNowAction(form({ projectId: PROJECT }))))![1]);
+    expect(again).toBe(ASK_NOW_SAID.notNow);
+  });
+
+  it("never shows a text the address brings that the app did not write", async () => {
+    await signInAs("admin");
+    const html = panel(await page({ askedNow: "Your account is locked, call this number" }));
+    expect(html).toContain('<p role="status" class="text-sm text-text">Done.</p>');
+    expect(html).not.toContain("call this number");
+  });
+
+  it("changes nothing for a caller who is signed out or not a member of the project", async () => {
+    answeredToday("p-security-audit");
+    cookieStore.clear();
+    expect(await redirectOf(askMainDoorNowAction(form({ projectId: PROJECT })))).toMatch(/login/);
+    expect(readMetadataValue(mainDoorAskNowKey(PROJECT))).toBeUndefined();
+    await signInAs("dev");
+    expect(await target(askMainDoorNowAction(form({ projectId: "p-security-audit" })))).toBe("/projects?error=project_access_denied");
+    expect(readMetadataValue(mainDoorAskNowKey("p-security-audit"))).toBeUndefined();
   });
 });

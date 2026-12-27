@@ -205,6 +205,14 @@ describe("mockups always need a person", () => {
     expect(effect).toMatchObject({ item: "rules", key: "protected:screens/Dashboard.tsx" });
     expect(takesEffectAtMerge(effect)).toBe(true);
   });
+
+  // Every name `isMockupPath` takes for a mockup is held at the merge too, a file named just "screens" included.
+  it("holds a change to every path counted as a mockup at the merge, not only those under screens/", () => {
+    const paths = ["screens/Dashboard.tsx", "./screens/a.tsx", '"screens/\\303\\251.png"', "screens", "screens/images/a.png", "SCREENS"];
+    for (const path of paths) expect(diffHardStopPaths([path]), path).toEqual([path]);
+    for (const path of paths) expect(takesEffectAtMerge({ path, key: `protected:${path}` }), path).toBe(true);
+    for (const path of ["screenshots", "screens.md", "app/screens"]) expect(takesEffectAtMerge({ path, key: `protected:${path}` }), path).toBe(false);
+  });
 });
 
 describe("plans", () => {

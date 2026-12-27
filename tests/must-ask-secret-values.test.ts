@@ -72,7 +72,7 @@ describe("how a raised limit is worded", () => {
     const template = (turns: number, usd: number) => `export const TEMPLATE = { budget: { maxTurns: ${turns}, maxBudgetUsd: ${usd} } };\n`;
     const path = "lib/playbooks/owner-templates.ts";
     const whats = mustAskEffects([{ path, before: { mode: "100644", text: template(20, 0.5) }, after: { mode: "100644", text: template(40, 1.5) } }]).map(({ what }) => what);
-    expect(whats).toContain('The limit "budget.maxTurns" would go from 20 to 40.');
-    expect(whats.find((what) => what.includes("maxBudgetUsd"))).toMatch(/^The spending limit ".*maxBudgetUsd" would go from \$0\.5 to \$1\.5\.$/);
+    expect(whats).toContain("A limit would go from 20 to 40.");
+    expect(whats).toContain("A spending limit would go from $0.5 to $1.5.");
   });
 });

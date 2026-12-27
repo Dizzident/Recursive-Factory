@@ -53,9 +53,11 @@ import type { AttentionItem, DecisionAction } from "@/lib/types";
 import { mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { allowedFingerprints, answeredFingerprints, mustAskRule, ownSecrets } from "./gate";
-import { MAIN_DOOR_LATER } from "./when";
+import { MAIN_DOOR_LATER, PROTECTED_KEY, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
 import { MAX_READ_BYTES, readChangedFiles } from "./read";
+import { markSpent } from "./spent";
+import type { Reached } from "./spent";
 import type { ReadGit } from "./read";
 
 const logger = getLogger("must-ask.main-door");
@@ -141,12 +143,27 @@ export function setGitHubMainForTests(reader: MainReader | undefined): void {
   mainReader = reader ?? readGitHubMain;
 }
 
-/** GitHub's `main`, as a commit the shared checkout has; a reason when either cannot be read. */
+/** GitHub's `main`, as a commit the shared checkout has; a reason when either cannot be read. Ends the yeses whose change it holds. */
 function mainOf(projectId: string, git: Git, mode?: GitRuntimeMode): { main: string } | { reason: string } {
   const read = mainReader(projectId, mode);
   if (!read.ok) return { reason: redactText(read.errorDescription) };
   const main = objectId(git, read.value);
-  return main === read.value ? { main } : { reason: `GitHub's main (${read.value.slice(0, 12)}) could not be found in the app's checkout.` };
+  if (main !== read.value) return { reason: `GitHub's main (${read.value.slice(0, 12)}) could not be found in the app's checkout.` };
+  reachedBy(projectId, git, main, "main");
+  return { main };
+}
+
+/**
+ * Ends every yes whose change `commit` holds (spent.ts): with "main" where `commit` is main, for every check; with "door"
+ * where the door let it go to main, for the merge and finished work only, which do not read GitHub. Never throws: a yes
+ * not ended here is ended at the next read of main.
+ */
+function reachedBy(projectId: string, git: Git, commit: string, how: Reached): void {
+  try {
+    markSpent(projectId, how, (anchor) => OBJECT_ID.test(anchor) && (anchor === commit || git.text(["merge-base", "--is-ancestor", anchor, commit]) !== undefined));
+  } catch (error) {
+    logger.error("could not record which yeses reached main", { projectId, how, error: serializeError(error) });
+  }
 }
 
 /** Says, once while it lasts, that GitHub's main could not be read; the caller tries again at its next run. */
@@ -209,6 +226,9 @@ function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?:
 }
 
 /** What a yes to a change from `main` to `tip` that could not be read is for: exactly that range. */
+/** What the day's question says when the app could not read what waits before main. */
+export const UNREAD_MAIN_WHAT = "The app could not read all of the combined work that waits before going live, so it cannot tell whether it does something that needs you.";
+
 export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
 
 /** Merge commits the app made into rf/integration, and the reverts it made there. */
@@ -266,6 +286,8 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const git = deps.git ?? gitFor(projectId, deps.mode);
     const main = objectId(git, input.main);
     if (main !== input.main) return no("The commit main is at could not be read in the project's checkout.");
+    // The caller read it from GitHub: what it holds reached main. A main given wrongly only ends yeses early, which asks more.
+    reachedBy(projectId, git, main, "main");
     const rewritten = historyRewrites(projectId, deps);
     if (rewritten) return no(rewritten, main);
     if (objectId(git, commit) !== commit) return no("The commit is not in the project's checkout.", main);
@@ -281,10 +303,15 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     const open = await openEffects(projectId, git, main, commit);
     if (!open) {
       // Only a person's yes to exactly this range, unread, lets it pass.
-      if (allowedFingerprints(projectId).has(unreadFingerprint(main, commit))) return { allowed: reasons.length === 0, reasons, open: [], commit, main };
+      if (allowedFingerprints(projectId).has(unreadFingerprint(main, commit))) {
+        if (!reasons.length) reachedBy(projectId, git, commit, "door");
+        return { allowed: reasons.length === 0, reasons, open: [], commit, main };
+      }
       return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
     }
     reasons.push(...[...new Set(open.map(({ what }) => redactText(what)))].map((what) => `Waits for the owner's yes: ${what}`));
+    // Main may now move there: the merge and finished work count those yeses as used from now on.
+    if (!reasons.length) reachedBy(projectId, git, commit, "door");
     return { allowed: reasons.length === 0, reasons, open, commit, main };
   } catch (error) {
     logger.error("the door to main could not judge a commit", { projectId, error: serializeError(error) });
@@ -451,7 +478,7 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[]; held?: { sessionId: string; tree: string } }>();
   if (unread) {
     // Which merge brought it in is not known: an undo takes out all of them.
-    groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: "unread:main", what: `The app could not read all of what ${INTEGRATION_BRANCH} changes since main (up to ${tip.slice(0, 12)}), so it cannot tell whether it does something that needs you.`, fingerprint: unreadFingerprint(main, tip) }] });
+    groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: "unread:main", what: UNREAD_MAIN_WHAT, detail: `${INTEGRATION_BRANCH} since main, up to ${tip.slice(0, 12)}`, fingerprint: unreadFingerprint(main, tip) }] });
   } else {
     for (const effect of open) {
       const culprits = steps.filter((step) => (effect.path ? files.get(step)!.includes(effect.path) : true));
@@ -600,6 +627,7 @@ function detailsOfPart(projectId: string, git: Git, part: Part, number: number):
   return [
     `${number}. ${part.effects.map(({ key }) => redactText(key)).join(", ")}`,
     files.length ? `Files: ${files.join(", ")}.` : "",
+    ...[...new Set(part.effects.flatMap(({ detail }) => (detail ? [redactText(detail)] : [])))].map((detail) => `Exactly: ${detail}.`),
     part.held ? `Not combined yet: ${part.held.sessionId}.` : brought.length ? `Brought into ${INTEGRATION_BRANCH} by ${brought.join(", ")}.` : "",
     part.held ? "" : ownersOn(projectId, git, part.culprits).technical,
     part.later.length ? `Later work changed the same files: ${part.later.join(", ")}. An undo keeps that work: when git cannot take out only this change, an agent gets the job.` : ""
@@ -672,6 +700,8 @@ interface RevertRequest {
   agentTasks?: string[];
   /** When the last of them was given (ISO time). */
   agentSince?: string;
+  /** Whether the person was told that main has waited a day for an agent's undo (`noteLongWait`); told once. */
+  waitNoticed?: boolean;
 }
 
 /** How often an agent gets the job of one undo before the person is asked again. */
@@ -696,9 +726,11 @@ function agentAtWork(request: RevertRequest, now: number): boolean {
 }
 
 /**
- * Whether what an undo was for is no longer in what waits before main, as when an agent's work took it out: every
- * effect it was for is no longer found from main to the tip. Not for a change the app could not read, which names no
- * effect that could go away; undefined when that cannot be told.
+ * Whether what an undo was for is no longer in what waits before main, as when an agent's work took it out: no effect it
+ * was for is found from main to the tip, nor any other of the same check and place (the same thing done another way),
+ * and every protected file it was for is exactly as on main, which is what the rejected change replaced: another version,
+ * even one a person allowed once, is not the undo. Not for a change the app could not read, which names no effect that
+ * could go away; undefined when that cannot be told.
  */
 async function undoneAlready(projectId: string, git: Git, request: RevertRequest, main: string): Promise<boolean | undefined> {
   const fingerprints = undoneFingerprints(request);
@@ -708,8 +740,13 @@ async function undoneAlready(projectId: string, git: Git, request: RevertRequest
   if (!tip) return undefined;
   const open = tip === main ? [] : await openEffects(projectId, git, main, tip);
   if (!open) return undefined;
-  const still = new Set(open.map(({ fingerprint }) => fingerprint));
-  return !fingerprints.some((fingerprint) => still.has(fingerprint));
+  const mine = effects.filter(({ fingerprint }) => fingerprints.includes(fingerprint));
+  const keys = new Set(mine.map(({ key }) => key));
+  if (open.some(({ fingerprint, key }) => fingerprints.includes(fingerprint) || keys.has(key))) return false;
+  const files = [...new Set(mine.flatMap((effect) => (isProtectedEffect(effect) && effect.path ? [effect.path] : [])))];
+  if (!files.length) return true;
+  const differs = git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", main, tip, "--", ...files]);
+  return differs === undefined ? undefined : !differs.split("\0").some(Boolean);
 }
 
 function readReverts(projectId: string): RevertRequest[] {
@@ -783,10 +820,13 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
   }
   let head: string | undefined;
   const left: RevertRequest[] = [];
+  // Without the list, every file that takes effect at the merge counts as protected.
+  const list = await loadProtectedList().catch(() => undefined);
+  const guarded = (path: string) => takesEffectAtMerge({ path, key: `${PROTECTED_KEY}${path}` }) && (!list || list([path]).length > 0);
   for (const request of requests) {
     // An agent is at it: nothing else is tried meanwhile, and what it undoes is not asked about again.
     if (agentAtWork(request, Date.now())) {
-      left.push(request);
+      left.push(noteLongWait(projectId, request, Date.now()));
       continue;
     }
     // The agent's work took it out: done.
@@ -795,7 +835,7 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
       createAttentionItem({ projectId, severity: "info", title: "A change you said no to was taken out", detail: `You said no to a change, and an agent took it out. Nothing of it goes live. There is nothing for you to do.\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}` });
       continue;
     }
-    const done = revertOne(projectId, git, request, read.main);
+    const done = revertOne(projectId, git, request, read.main, guarded);
     if (done.ok) {
       head = done.commit ?? head;
       continue;
@@ -811,6 +851,29 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
   }
   writeMetadataValue(revertsKey(projectId), JSON.stringify(left));
   return head;
+}
+
+/** How long main may wait for an agent's undo before the person, and the operator, are told. */
+export const LONG_WAIT_HOURS = 24;
+
+/**
+ * Once main has waited LONG_WAIT_HOURS for an agent to take out a change the person said no to, counted from their answer,
+ * says so once, in plain words: what waits, and that the app is still at it. Nothing to do; any account of the project,
+ * the operator's included, sees it.
+ */
+function noteLongWait(projectId: string, request: RevertRequest, now: number): RevertRequest {
+  if (request.waitNoticed || !request.agentTasks?.length) return request;
+  const answered = Date.parse(getAttentionItem(request.decisionId)?.decision?.answer?.answeredAt ?? request.agentSince ?? "");
+  if (!(now - answered > LONG_WAIT_HOURS * 3_600_000)) return request;
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title: "Finished work has waited a day for a change you said no to be taken out",
+    detail: `You said no to a change more than a day ago. An agent is still taking it out, because the app could not do that by itself without also taking out later work. Until it is done, nothing finished since then goes live: it all waits. The app is still working on it, and there is nothing for you to do.\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}`,
+    recommendation: "Nothing to do. If the agents cannot take it out, the app asks you about it again."
+  });
+  recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "blocked", summary: "Main has waited a day for an agent's undo of work the owner rejected", outcome: `Agent tasks: ${request.agentTasks.join(", ")}.`, refs: { decisionId: request.decisionId } });
+  return { ...request, waitNoticed: true };
 }
 
 /**
@@ -853,7 +916,38 @@ function handToAgent(projectId: string, request: RevertRequest, reason: string):
   return { ...request, tries: 0, agentTasks: [...tasks, task.id], agentSince: new Date().toISOString() };
 }
 
-function revertOne(projectId: string, git: Git, request: RevertRequest, main: string): { ok: true; commit?: string } | { ok: false; reason: string; toAgent?: true } {
+/**
+ * The files of `tree` that differ from `before` and take effect at the merge as protected files (policy.md, the host
+ * safety list, the mockups, .gitattributes: `guarded`), each at a version no commit from `main` to the tip had; undefined
+ * when that could not be read. An undo may only put such a file back to a version that was there, which passed the
+ * merge's own hold (decision 0066): a revert git combines could write a mix nobody saw.
+ */
+function unseenVersions(git: Git, before: string, tree: string, line: readonly string[], guarded: (path: string) => boolean): string[] | undefined {
+  const listed = git.text(["diff-tree", "-r", "-z", "--no-renames", "--name-only", before, tree]);
+  if (listed === undefined) return undefined;
+  const changed = listed.split("\0").filter(Boolean).filter(guarded);
+  const entry = (commit: string, file: string): string | undefined => {
+    const one = git.text(["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", commit, "--", file]);
+    if (one === undefined) return undefined;
+    const found = parseEntries(one).find(({ name }) => name === file);
+    return found ? `${found.mode} ${found.id}` : "none";
+  };
+  const unseen: string[] = [];
+  for (const file of changed) {
+    const now = entry(tree, file);
+    if (now === undefined) return undefined;
+    const seen = new Set<string>();
+    for (const commit of line) {
+      const was = entry(commit, file);
+      if (was === undefined) return undefined;
+      seen.add(was);
+    }
+    if (!seen.has(now)) unseen.push(file);
+  }
+  return unseen;
+}
+
+function revertOne(projectId: string, git: Git, request: RevertRequest, main: string, guarded: (path: string) => boolean): { ok: true; commit?: string } | { ok: false; reason: string; toAgent?: true } {
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   if (!tip) return { ok: false, reason: "The integration branch could not be read." };
   const steps = tip === main ? [] : firstParentSteps(git, main, tip);
@@ -872,7 +966,11 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   // Later work is never taken out with it (decision 0066): an agent takes out only this change instead.
   const later = (list: readonly string[]) => list.some((step) => !culprits.includes(step));
   if (later(direct)) return { ok: false, toAgent: true, reason: "Later work changed the same files." };
-  const narrow = revertedInPlace(projectId, git, tip, direct, main, request.files);
+  const line = [main, ...steps];
+  const inPlace = revertedInPlace(projectId, git, tip, direct, main, request.files);
+  // A protected file that takes effect at the merge only ever goes back to a version that was there: otherwise the whole
+  // files are put back instead, or an agent does it.
+  const narrow = inPlace && unseenVersions(git, before, inPlace, line, guarded)?.length === 0 ? inPlace : undefined;
   if (!narrow && later(closure.steps)) return { ok: false, toAgent: true, reason: "Git could not take it out alone, and putting the files back would take out later work too." };
   let undo: { steps: string[] };
   let tree: string | undefined;
@@ -899,6 +997,11 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   }
   // The undone steps left nothing behind, as when a later one took the change back.
   if (tree === before) return { ok: true };
+  // Every file the undo changes, not only the rejected ones: nothing is written that would put a protected file that
+  // takes effect at the merge at a version nobody allowed.
+  const unseen = unseenVersions(git, before, tree, line, guarded);
+  if (!unseen) return { ok: false, reason: "The files the undo would change could not be read." };
+  if (unseen.length) return { ok: false, toAgent: true, reason: `The undo would put ${unseen.map((file) => redactText(file)).join(", ")} at a version that was never there.` };
   const sessions = sessionsOf(projectId, undo.steps);
   const message = [
     "Undo work the owner rejected before it went live",
