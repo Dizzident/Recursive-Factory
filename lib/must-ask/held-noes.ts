@@ -67,7 +67,14 @@ export interface RefusedCommit {
    * lib/must-ask/main-door.ts); `carrier`: another session's merge it takes out whole; `carriers`: the sessions whose
    * later work the undo took out with it, on a person's answer (`undoRefusal`). Each is told once the undo stands.
    */
-  undoFiled?: { step: string; at: string; carrier?: string; carriers?: string[] };
+  undoFiled?: {
+    step: string;
+    at: string;
+    carrier?: string;
+    carriers?: string[];
+    /** Of `carriers`, the work in the set only because a narrower take-out failed the project's checks or could not be made (`undoRefusal`). */
+    widened?: { sessions: string[]; why: "checks" | "unseen" };
+  };
   /** The app's undo of that step, found standing on rf/integration's line once: a commit that holds it is clear of this refusal. */
   undoneBy?: string;
 }

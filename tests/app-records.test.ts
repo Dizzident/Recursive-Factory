@@ -54,7 +54,7 @@ import { projectTasks } from "@/lib/records/plan-status";
 import { sessionFields } from "@/lib/records/entry";
 import * as mainDoor from "@/lib/must-ask/main-door";
 import { keptMoveCounts, markKeptNo, mayGoToMain, setGitHubMainForTests } from "@/lib/must-ask/main-door";
-import { endForYes } from "@/lib/must-ask/held-noes";
+import { endForYes, endNo, readRefused, writeNo } from "@/lib/must-ask/held-noes";
 import { LOG_PRELUDE, noteForLog, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
 import { PROJECT, clearBusyProject, legacyDocumentationTask } from "./autonomy-helpers";
@@ -1278,6 +1278,17 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(tip(repo)).toBe(saved.target);
     expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, noUndo: expect.stringContaining("does not pass the project's checks") })]);
     expect(refusedQuestions()).toHaveLength(1);
+    // The failed result counts only until the wait after it is over; then the undo is checked again, and where it passes
+    // it lands and the question goes (G1 of the review of fddc1633).
+    await runWithMain(repo);
+    expect(tip(repo)).toBe(saved.target);
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(reverts().map((entry) => ({ ...entry, checkTries: { count: 1, at: new Date(Date.now() - 2 * 3_600_000).toISOString() } }))));
+    await runWithMain(repo);
+    const undone = tip(repo);
+    expect(git(repo, "rev-list", "--first-parent", `${saved.target}..${undone}`).split("\n")).toContain(listAutopilotAudit(PROJECT, 100).find((entry) => entry.summary.startsWith("Undid work the owner rejected"))!.refs!.commit);
+    expect(git(repo, "ls-tree", "--name-only", undone, "a.txt")).toBe("");
+    expect(reverts()).toEqual([]);
+    expect(refusedQuestions()).toEqual([]);
   });
 
   it.each(["keep_out", "send_back"])("after a %s, takes the old merge out again each time it is brought back, and main goes on without any of that work", async (answer) => {
@@ -1349,6 +1360,25 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(notices("Work that must not go live needs the operator to take it out")).toHaveLength(1);
     expect((await door(repo, withOther)).allowed).toBe(false);
     expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
+  });
+
+  it("never lifts a stopped session's no on a kept merge by \"Let in\" (L2 of the review of fddc1633)", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    markKeptNo(PROJECT, id, mainDoor.STOPPED);
+    const work = git(repo, "rev-parse", `${saved.mergeCommit}^2`);
+    writeNo(PROJECT, { sessionId: id, commit: work, choice: "keep_out", decisionId: "d-work", at: new Date(Date.now() - 60_000).toISOString(), by: "u-admin" });
+    endNo(PROJECT, id, work);
+    const item = { id: "d-let-in", projectId: PROJECT, kind: "decision", decision: { action: { type: "record_only", topic: "refused_undo", sessionId: id, commit: work, steps: [] }, answer: { optionId: "allow", answeredByUserId: "u-admin", answeredByKind: "person", answeredAt: new Date().toISOString() } } } as unknown as Parameters<typeof mainDoor.answerRefusedUndo>[0];
+    expect(mainDoor.answerRefusedUndo(item, "allow", "real")).toContain("That change is no longer refused.");
+    expect(readRefused(PROJECT)).toEqual([]);
+    // The stopped session's no stands: the kept merge still does not pass.
+    expect(kept()[0]).toMatchObject({ no: { why: mainDoor.STOPPED } });
+    expect((kept()[0] as { letIn?: unknown }).letIn).toBeUndefined();
+    expect((await door(repo, saved.target)).allowed).toBe(false);
+    // Even a "Let in" written on that move later does not lift a stopped session's no.
+    writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify(kept().map((entry) => ({ ...entry, letIn: { at: new Date(Date.now() + 60_000).toISOString() } }))));
+    expect(mainDoor.keptNo(kept()[0] as never)).toMatchObject({ why: mainDoor.STOPPED });
+    expect((await door(repo, saved.target)).allowed).toBe(false);
   });
 
   it("gives up after three clashes in all where no person said no (a stopped session), said once; on a tip moved since, by anyone, it tries once more without a new notice", async () => {
@@ -1483,6 +1513,14 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
       }
     } finally {
       rmSync(planted);
+    }
+    if (!waits) {
+      // The checks ran with the planted file and gave nothing to rely on: could not be run, so the next check waits
+      // (G1 of the review of fddc1633), and nothing is tried meanwhile.
+      expect(reverts()).toEqual([expect.objectContaining({ checkTries: { count: 1, at: expect.any(String) } })]);
+      await runWithMain(repo);
+      expect(tip(repo)).toBe(saved.target);
+      writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(reverts().map((entry) => ({ ...entry, checkTries: { count: 1, at: new Date(Date.now() - 2 * 3_600_000).toISOString() } }))));
     }
     await runWithMain(repo);
     const undone = tip(repo);

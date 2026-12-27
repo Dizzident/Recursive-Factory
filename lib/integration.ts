@@ -231,8 +231,9 @@ const INTEGRATION_CHECKS: ReadonlyArray<{ label: string; script: string; args: s
 /**
  * The project's checks on an undo commit that takes out more than a refused step (decision 0066, "One rule for every
  * no"; `undoRefusal`, lib/must-ask/main-door.ts), in the integration worktree, before rf/integration moves: true where
- * every check passed, false where one failed or ran out of time, undefined where they could not be run (tried again on
- * the next run). The worktree goes back to rf/integration afterwards.
+ * every check passed, false where one reported failures, undefined where they could not be run (the install failed, a
+ * check ran out of time or was killed; tried again after a wait, `checkTries`). The worktree goes back to rf/integration
+ * afterwards.
  */
 async function checkUndo(projectId: string, defaultBranch: string, commit: string, deps: IntegrationDeps): Promise<boolean | undefined> {
   // The panel's list of running checks (whileCheckRuns, lib/check-activity.ts, which comes with the dashboard) wraps this.
@@ -241,18 +242,23 @@ async function checkUndo(projectId: string, defaultBranch: string, commit: strin
   const mode = resolveGitMode(deps.mode);
   const git = (args: string[]) => runGit({ projectId, cwd: prepared.path, args: [...TRUE_HISTORY_CONFIG, ...args], mode });
   const runner = deps.runner ?? defaultCheckoutRunner;
-  const install = async () => {
-    if (existsSync(join(prepared.path, "package-lock.json"))) await runner({ projectId, cwd: prepared.path, command: "npm", args: ["ci", "--prefer-offline", "--no-audit", "--no-fund"], timeoutMs: INSTALL_TIMEOUT_MS });
+  // Whether the install ran through; one that failed or ran out of time means the checks could not be run (G1 of the review of fddc1633).
+  const install = async (): Promise<boolean> => {
+    if (!existsSync(join(prepared.path, "package-lock.json"))) return true;
+    const result = await runner({ projectId, cwd: prepared.path, command: "npm", args: ["ci", "--prefer-offline", "--no-audit", "--no-fund"], timeoutMs: INSTALL_TIMEOUT_MS });
+    return !result.timedOut && result.status === 0;
   };
   const lockChanges = !git(["diff", "--quiet", "--ignore-submodules=none", "HEAD", commit, "--", "package-lock.json"]).ok;
   if (!git(["checkout", "--quiet", "--force", "--detach", commit]).ok) return undefined;
   try {
-    if (lockChanges || !existsSync(join(prepared.path, "node_modules"))) await install();
+    if ((lockChanges || !existsSync(join(prepared.path, "node_modules"))) && !(await install())) return undefined;
     for (const check of INTEGRATION_CHECKS) {
       if (!hasScript(prepared.path, check.script, deps)) continue;
       const result = await runner({ projectId, cwd: prepared.path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
       logger.info("checks of an undo finished", { projectId, check: check.label, exitStatus: result.status, timedOut: result.timedOut });
-      if (result.timedOut || result.status !== 0) return false;
+      // A timeout, a killed process or cut output gave no result: could not be run, never "failed".
+      if (result.timedOut || result.status === null || result.overflowed) return undefined;
+      if (result.status !== 0) return false;
     }
     // The checks ran the project's scripts, which can write a grafts or shallow file: then nothing is relied on.
     const after = findMergeOverrides({ projectId, cwd: prepared.path, mode });
@@ -345,7 +351,9 @@ export async function runIntegration(projectId: string, deps: IntegrationDeps = 
     if (resolveGitMode(deps.mode) !== "mock" && refusedUndoWaits(projectId)) {
       for (const session of queuedSessions(projectId)) if (session.integrationState?.message !== WAITS_FOR_REFUSED_OUT) setState(session, { status: "queued", message: WAITS_FOR_REFUSED_OUT });
       logger.info("integration combines nothing while a refused change waits to be taken out", { projectId });
-      await finishRun(projectId, parent, deps);
+      // An undo that landed in this run is pushed all the same (G3 of the review of fddc1633), so that GitHub's copy, which
+      // the move of main judges, does not hold refused work longer than the app's own branch does.
+      await finishRun(projectId, parent, deps, { evenWhileQueued: Boolean(undone) });
       return outcomes;
     }
     // Held work that contained other waiting work goes on once that no longer waits; each at most once a run.
@@ -2227,10 +2235,13 @@ async function carryOutClaimedNo(no: HeldNo, deps: IntegrationDeps, tree?: strin
 }
 
 /** What finished work in the queue says while a refused change waits to be taken out (`refusedUndoWaits`). */
-export const WAITS_FOR_REFUSED_OUT = "Waits until a refused change is out of the shared version of the project. Nothing of this work is lost, and it goes on by itself.";
+export const WAITS_FOR_REFUSED_OUT = "Waits while a refused change is taken out of the shared version of the project. Nothing of this work is lost; it waits until the change is out or the question about it is answered.";
 
 /** Said where the app could not tell whether a merge holds work a person said no to (L-c of the review of dca3858e). */
 export const COULD_NOT_CHECK_NOES = "The app could not check whether this work holds work a person said no to. Nothing of it was added; the app tries again by itself.";
+
+/** Said where a no came in while the merge looked (the review of fddc1633): the app could check, but a new no needs another look. */
+export const NO_CAME_MEANWHILE = "A no about some work came in while this was being combined. Nothing of it was added; the app looks again and tries again by itself.";
 
 /**
  * Work whose merge the app did not make because it could not tell whether it holds work a person said no to, or a no came
@@ -2239,9 +2250,10 @@ export const COULD_NOT_CHECK_NOES = "The app could not check whether this work h
  */
 function couldNotCheckNoes(session: Session, context: Record<string, unknown>, fresh = false): IntegrationOutcome {
   const previous = getSessionById(session.id)?.integrationState?.unchecked;
-  setState(session, { status: "queued", message: COULD_NOT_CHECK_NOES, ...(fresh ? {} : { unchecked: countUnchecked(session, previous, true) }) });
-  logger.warn("integration did not combine the work: whether it holds work a person said no to could not be told", context);
-  return { sessionId: session.id, result: "failed", detail: COULD_NOT_CHECK_NOES };
+  const said = fresh ? NO_CAME_MEANWHILE : COULD_NOT_CHECK_NOES;
+  setState(session, { status: "queued", message: said, ...(fresh ? {} : { unchecked: countUnchecked(session, previous, true) }) });
+  logger.warn(fresh ? "integration did not combine the work: a no came in while it looked" : "integration did not combine the work: whether it holds work a person said no to could not be told", context);
+  return { sessionId: session.id, result: "failed", detail: said };
 }
 
 /** The open noes and refused commits of the project, as keys, to tell one written since a look. */
@@ -2458,9 +2470,9 @@ function refusePush(projectId: string, reason: string): void {
 }
 
 /** After the queue is empty: record the state, publish the integration branch for review and surface that it is ready. */
-async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeof getParentRepositoryByProjectId>>, deps: IntegrationDeps): Promise<void> {
+async function finishRun(projectId: string, parent: NonNullable<ReturnType<typeof getParentRepositoryByProjectId>>, deps: IntegrationDeps, options: { evenWhileQueued?: boolean } = {}): Promise<void> {
   const state = getProjectIntegrationState(projectId);
-  if (queuedSessions(projectId).length || !state.mergedSessionIds.length) {
+  if ((queuedSessions(projectId).length && !options.evenWhileQueued) || !state.mergedSessionIds.length) {
     refreshBranchState(projectId);
     return;
   }

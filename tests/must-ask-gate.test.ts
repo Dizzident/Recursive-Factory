@@ -21,7 +21,7 @@ import { integrationKeptIntentsKey, listAutopilotAudit, listImprovementTasks, ma
 import { createImprovementTaskFromPlaybook, patchImprovementTask, updateImprovementTaskStatus } from "@/lib/mock-db";
 import { answerDecisionItem, createSession, getAttentionItem, getSessionById, inviteUser, listAttentionItems, mainDoorRevertsKey, patchSession, getUserById, listUsers, OPERATOR_USER_ID, readMetadataValue, recordAgentTurn, setProjectMaxParallelSessions, updateUserRole } from "@/lib/mock-db";
 import { heldAgain, keptHolds, mayReaccept, needsPersonToChoose, openMustAsk } from "@/lib/must-ask/gate";
-import { answerMainDoor, applyRequestedReverts, PART_STAYS_OUT, yesEndsNoes, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
+import { answerMainDoor, answerRefusedUndo, applyRequestedReverts, PART_STAYS_OUT, yesEndsNoes, askUndo, carryOutAnswers, hasUnfinishedAnswers, heldWorkIn, LATER, MAX_ANSWER_TRIES, mayGoToMain, raiseMainDoorQuestions, REDO_SAID, sentBackNotDone, setGitHubMainForTests, undoRefusedOnLine } from "@/lib/must-ask/main-door";
 import { answerIntegrationReview, COULD_NOT_CHECK_NOES, enqueueIntegration, MAX_INTEGRATION_RETRIES, noesOfAnswer, resumeIntegrations, runIntegration, WAITS_FOR_REFUSED_CARRIER, WAITS_FOR_REFUSED_OUT } from "@/lib/integration";
 import type { HeldAnswer } from "@/lib/integration";
 import type { HeldAbout } from "@/lib/must-ask/main-door";
@@ -1405,7 +1405,8 @@ describe("whose yes counts, and for what", () => {
         const kept = getSessionById(a.id)!.integrationState!;
         patchSession(a.id, { integrationState: { ...kept, status: "escalated", personMustAccept: true, reacceptanceRequired: true, personNo: { at: new Date().toISOString(), commits: [refused] }, triedCommit: refused } });
         expect(await door()).toContain(REFUSED);
-        expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+        answerDecisionItem(question.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        expect(answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real")).toContain("That change is no longer refused.");
         await integrateWith(fakeOwners());
         expect(statusOf(c.id)).toBe("merged");
         expect(git(shared(), "ls-tree", "--name-only", tip(), "lib/refused-part.ts")).toBe("lib/refused-part.ts");
@@ -1414,6 +1415,24 @@ describe("whose yes counts, and for what", () => {
         const reasons = await door();
         expect(reasons).not.toContain(REFUSED);
         expect(reasons).not.toContain(WAITS);
+      });
+
+      it("keeps newer work of a kept-out session waiting for a person after \"Let in\" about its refused commit (G2)", async () => {
+        const { a, question, refused } = await stalled();
+        const kept = getSessionById(a.id)!.integrationState!;
+        patchSession(a.id, { integrationState: { ...kept, status: "escalated", personMustAccept: true, reacceptanceRequired: true, personNo: { at: new Date().toISOString(), commits: [refused] }, triedCommit: refused } });
+        // The agent went on and handed in B, which waits for a person.
+        const b = commit(a.folder, { "lib/refused-part.ts": "export const refused = 2;\n" }, "more work");
+        endTurn(a.id);
+        await evaluate(a.id);
+        const handIn = questions().find(({ decision }) => decision?.action.type === "accept_work" && decision.action.sessionId === a.id);
+        expect(handIn).toBeDefined();
+        answerDecisionItem(question.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+        answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real");
+        // The refusal of A ends; B still needs a person, and A leaves the kept-out list.
+        expect(readRefused(PROJECT)).toEqual([]);
+        expect(getSessionById(a.id)!.integrationState).toMatchObject({ personMustAccept: true, reacceptanceRequired: true, personNo: { commits: [] } });
+        expect(git(a.folder, "rev-parse", "HEAD")).toBe(b);
       });
 
       it("goes on once the refusal ends by a person's later yes (E2)", async () => {

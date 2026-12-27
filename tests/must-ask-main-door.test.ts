@@ -26,6 +26,7 @@ import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { AGENT_DAYS, HOLDS_REFUSED, OWNERS_WAIT_DAYS, answerMainDoor, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, yesEndsNoes, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
 import { recordsGit, runIntegration } from "@/lib/integration";
+import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { integrationWorktreePath } from "@/lib/git-worktrees";
 import { getSystemSettings } from "@/lib/mock-db";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
@@ -2515,7 +2516,7 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
   });
 
   it("grows to every step since the refused one where the project's checks fail on the exact set, checks that too, and says so", async () => {
-    const { refused } = refusedThenLater();
+    const { refused, later } = refusedThenLater();
     const third = appMerge({ "lib/third.ts": "export const third = 1;\n" }, { asMerge: true });
     let checked = 0;
     // The exact set fails its checks, every step since the refused one passes them.
@@ -2531,6 +2532,10 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
     // The version before the refused step; the checks are not run again for the same set and tip.
     expect(treeOf(undone)).toBe(treeOf(`${refused.commit}^1`));
     expect(checked).toBe(2);
+    // Each piece of work reads why it came out, true for it (the review of fddc1633).
+    undoRefusedOnLine(PROJECT, "real");
+    expect(getSessionById(later.id)!.integrationState!.message).toContain("because it changed the same files.");
+    expect(getSessionById(third.id)!.integrationState!.message).toContain("because taking out less did not pass the project's checks.");
   });
 
   it("checks the undo of the refused step alone too, and asks the person with no undo where every take-out fails its checks (E1)", async () => {
@@ -2547,11 +2552,18 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
     expect(question.decision!.options.map(({ id }) => id)).toEqual(["allow", "later"]);
     expect(question.detail).toContain("would leave a version of the project that does not pass the project's checks");
     expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live needs the operator to take it out")).toHaveLength(1);
-    // Where it passes, it lands; the checks ran on exactly the commit that landed.
-    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(requests().map((entry) => ({ ...entry, checked: undefined }))));
+    // The failed result counts only while the wait after it lasts (G1 of the review of fddc1633): meanwhile nothing is
+    // checked and the question stays; then the undo is checked again.
+    expect(requests()).toEqual([expect.objectContaining({ checkTries: { count: 1, at: expect.any(String) } })]);
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async (commit) => (seen.push(commit), true) });
+    expect(seen).toHaveLength(1);
+    expect(questions().map(({ id }) => id)).toEqual([question.id]);
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(requests().map((entry) => ({ ...entry, checkTries: { count: 1, at: new Date(Date.now() - 2 * 3_600_000).toISOString() } }))));
+    // Where it passes, it lands; the checks ran on exactly the commit that landed, and the question goes.
     const undone = await applyRequestedReverts(PROJECT, { mode: "real", check: async (commit) => (seen.push(commit), true) });
     expect(undone).toBe(seen.at(-1));
     expect(fileAt(undone!, REFUSED)).toBeUndefined();
+    expect(questions()).toEqual([]);
   });
 
   it("runs the project's checks on the undo in the integration worktree, inside the integration worker", async () => {
@@ -2669,7 +2681,7 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
     expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ decisionId: "d-3" })]);
   });
 
-  it("asks the person where later work put the refused step's files back, which never ends the refusal by itself", async () => {
+  it("asks the person where later work put the refused step's files back, which never ends the refusal by itself, and \"Yes, the change stays out\" ends the wait (G1)", async () => {
     const refused = appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
     appMerge({ [REFUSED]: null }, { asMerge: true });
     writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
@@ -2679,10 +2691,195 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
     for (let run = 0; run < 2; run += 1) await applyRequestedReverts(PROJECT, passing);
     expect(tip()).toBe(at);
     const [question] = questions();
-    expect(question.decision!.options.map(({ id }) => id)).toEqual(["allow", "later"]);
-    expect(question.detail).toContain("there is nothing left for the app to take out");
+    expect(questions()).toHaveLength(1);
+    expect(question.decision!.options.map(({ id }) => id)).toEqual(["stays_out", "allow", "later"]);
+    expect(question.detail).toContain("Every file this change touched is back as it was before it.");
+    expect(question.detail).not.toMatch(/cannot be taken out|Until it is out|take it out/);
+    // Nothing has to come out, so the operator is not told to take it out.
+    expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live needs the operator to take it out")).toEqual([]);
     expect(requests()).toHaveLength(1);
-    expect((await door(at)).allowed).toBe(false);
+    expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
+    // Only a person's answer counts.
+    const byOperator = { ...question, decision: { ...question.decision!, answer: { optionId: "stays_out", answeredByUserId: OPERATOR_USER_ID, answeredAt: new Date().toISOString() } } };
+    expect(answerRefusedUndo(byOperator, "stays_out", "real")).toContain("Only a person's answer counts");
+    expect(readRefused(PROJECT)[0]!.undoneBy).toBeUndefined();
+    answerDecisionItem(question.id, { optionId: "stays_out", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+    expect(answerRefusedUndo(getAttentionItem(question.id)!, "stays_out", "real")).toContain("The change stays out");
+    // The refusal stays; the tip looked at counts as its undo, and the wait ends at the next run.
+    expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ sessionId: refused.id, undoneBy: at })]);
+    await applyRequestedReverts(PROJECT, passing);
+    expect(requests()).toEqual([]);
+    expect((await door(at)).reasons).not.toContain(HOLDS_REFUSED);
+  });
+
+  it("waits after checks that could not be run, with growing waits and the usual notice after the usual tries, and never asks the person because of it (G1)", async () => {
+    const refused = appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    const waits = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "An undo on rf/integration waits");
+    let ran = 0;
+    const notRun = { mode: "real" as const, check: async () => ((ran += 1), undefined) };
+    const waitOver = (count: number, hours: number) => writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(requests().map((entry) => ({ ...entry, checkTries: { count, at: new Date(Date.now() - hours * 3_600_000).toISOString() } }))));
+    await applyRequestedReverts(PROJECT, notRun);
+    expect(ran).toBe(1);
+    // Within the wait nothing is checked.
+    await applyRequestedReverts(PROJECT, notRun);
+    expect(ran).toBe(1);
+    expect(requests()).toEqual([expect.objectContaining({ checkTries: { count: 1, at: expect.any(String) } })]);
+    // The wait doubles: after two tries, one hour is not enough, two are.
+    waitOver(1, 1.1);
+    await applyRequestedReverts(PROJECT, notRun);
+    expect(ran).toBe(2);
+    waitOver(2, 1.1);
+    await applyRequestedReverts(PROJECT, notRun);
+    expect(ran).toBe(2);
+    expect(waits()).toEqual([]);
+    waitOver(2, 2.1);
+    await applyRequestedReverts(PROJECT, notRun);
+    expect(ran).toBe(3);
+    expect(waits()).toHaveLength(1);
+    expect(waits()[0]!.detail).toContain("could not be run on the undo (3 tries so far)");
+    // Never a question because of it, and nothing is taken as failed.
+    expect(questions()).toEqual([]);
+    expect((requests()[0] as { checked?: unknown[] }).checked ?? []).toEqual([]);
+    waitOver(3, 20.1);
+    const undone = await applyRequestedReverts(PROJECT, passing);
+    expect(undone).toBe(tip());
+    expect(requests()).toEqual([]);
+  });
+
+  it("counts a check that timed out, was killed or whose install failed as one that could not be run, never as failed (G1)", async () => {
+    // The undo puts the package lock back, so the packages are installed before the checks.
+    appMerge({ "package-lock.json": "{}\n" }, { asMerge: true });
+    const refused = appMerge({ [SHARED]: "export const shared = 1;\n", "package-lock.json": "{ \"changed\": true }\n" }, { asMerge: true });
+    appMerge({ [SHARED]: "export const shared = 2;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    for (const broken of ["timeout", "killed", "install"] as const) {
+      const ran: string[] = [];
+      const runner = async (input: { command: string; args: string[] }) => {
+        if (input.command === "git") return defaultCheckoutRunner(input as never);
+        const script = input.args[0] === "ci" ? "install" : input.args.at(-1)!;
+        ran.push(script);
+        if (broken === "install" && script === "install") return { status: 1, stdout: "", stderr: "", timedOut: false };
+        if (broken === "timeout" && script === "test") return { status: null, stdout: "", stderr: "", timedOut: true };
+        if (broken === "killed" && script === "test") return { status: null, stdout: "", stderr: "", timedOut: false };
+        return { status: 0, stdout: "", stderr: "", timedOut: false };
+      };
+      writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify((requests() as Array<Record<string, unknown>>).map(({ checkTries: _tries, checked: _checked, ...entry }) => entry)));
+      await runIntegration(PROJECT, { mode: "real", runner: runner as never, push: vi.fn(() => ({ ok: false as const, errorCode: "git_failure" as const, errorDescription: "no pushes in tests" })) as never });
+      expect(ran).toContain(broken === "install" ? "install" : "test");
+      expect(questions()).toEqual([]);
+      expect(requests()).toEqual([expect.objectContaining({ checkTries: { count: 1, at: expect.any(String) } })]);
+      expect((requests()[0] as { checked?: unknown[] }).checked ?? []).toEqual([]);
+    }
+  });
+
+  it("counts an undo that stands on the local rf/integration but is not pushed yet as under way (G3)", async () => {
+    const refused = appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, refused.id, refused.work);
+    undoRefusedOnLine(PROJECT, "real");
+    const pushed = tip();
+    const undone = (await applyRequestedReverts(PROJECT, passing))!;
+    expect(requests()).toEqual([]);
+    // GitHub still has the tip from before the undo: the undo is under way, not something the operator must do.
+    expect(refusalWorkOpen(PROJECT, pushed, "real")).toBe(true);
+    // Where the local branch no longer holds it (set back), it is not.
+    git(shared(), "update-ref", "refs/heads/rf/integration", pushed, undone);
+    expect(refusalWorkOpen(PROJECT, pushed, "real")).toBe(false);
+  });
+
+  it("pushes rf/integration when an undo landed in a run that stands still for another no (G3)", async () => {
+    refusedThenLater();
+    const alone = appMerge({ "lib/alone.ts": "export const alone = 1;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: alone.id, commit: alone.work, choice: "keep_out", decisionId: "d-alone", at: new Date(Date.now() - 30_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, alone.id, alone.work);
+    const queued = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Other finished work" });
+    patchSession(queued.id, { integrationState: { status: "queued", attempts: 0, queuedAt: new Date().toISOString(), updatedAt: new Date().toISOString() } });
+    saveProjectIntegrationState(PROJECT, { ...getProjectIntegrationState(PROJECT), mergedSessionIds: [alone.id] });
+    connectGithubForUser({ userId: autopilotActorUserId(PROJECT)!, accessToken: "not-a-real-token", organizations: [getParentRepositoryByProjectId(PROJECT)!.githubOrg] });
+    const push = vi.fn(() => ({ ok: true as const, value: { pushed: true as const, branch: "rf/integration", commits: 1 } }));
+    const runner = async (input: { command: string; args: string[] }) => (input.command === "git" ? defaultCheckoutRunner(input as never) : { status: 0, stdout: "", stderr: "", timedOut: false });
+    await runIntegration(PROJECT, { mode: "real", runner: runner as never, push: push as never });
+    // The other no still waits for the person, so nothing is combined; the undo that landed is pushed all the same.
+    expect(questions()).toHaveLength(1);
+    expect(fileAt(tip(), "lib/alone.ts")).toBeUndefined();
+    expect(getSessionById(queued.id)!.integrationState!.status).toBe("queued");
+    expect(push).toHaveBeenCalledTimes(1);
+    expect((push.mock.calls[0] as unknown as [Record<string, unknown>])[0]).toMatchObject({ branch: "rf/integration", expectedCommit: tip() });
+  });
+
+  it("writes the undo on every refusal whose step is in the set, and drops their requests and questions at once (L1)", async () => {
+    const first = appMerge({ [SHARED]: "export const shared = 1;\n" }, { asMerge: true });
+    const second = appMerge({ [SHARED]: "export const shared = 2;\n", [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+    for (const [work, id] of [[second, "d-second"], [first, "d-first"]] as const) {
+      writeNo(PROJECT, { sessionId: work.id, commit: work.work, choice: "keep_out", decisionId: id, at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+      endNo(PROJECT, work.id, work.work);
+    }
+    undoRefusedOnLine(PROJECT, "real");
+    // The second's own undo waits after checks that could not be run, so it is looked at before the first's in each run.
+    const waitNow = () => writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify((requests() as Array<Record<string, unknown>>).map((entry) => ((entry.noOf as { commit: string }).commit === second.work ? { ...entry, checkTries: { count: 1, at: new Date().toISOString() } } : entry))));
+    waitNow();
+    expect((requests()[0]!.noOf as { commit: string }).commit).toBe(second.work);
+    await applyRequestedReverts(PROJECT, passing);
+    const [question] = questions();
+    expect((question.decision!.action as { commit: string }).commit).toBe(first.work);
+    expect((question.decision!.action as { steps: string[] }).steps).toEqual([first.commit, second.commit]);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "take_out" })).ok).toBe(true);
+    const undone = (await applyRequestedReverts(PROJECT, passing))!;
+    expect(fileAt(undone, SHARED)).toBeUndefined();
+    // Both refusals hold that undo, and the second's request went in the same run.
+    expect(readRefused(PROJECT).map(({ commit, undoneBy }) => [commit, undoneBy])).toEqual([[second.work, undone], [first.work, undone]]);
+    expect(requests()).toEqual([]);
+    expect(questions()).toEqual([]);
+    expect((await door(undone)).reasons).not.toContain(HOLDS_REFUSED);
+  });
+
+  it("withdraws the question asked where every take-out failed its checks once a later check passes and the set needs another question (G1)", async () => {
+    refusedThenLater();
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async () => false });
+    const [first] = questions();
+    expect(first.decision!.options.map(({ id }) => id)).toEqual(["allow", "later"]);
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify((requests() as Array<Record<string, unknown>>).map((entry) => ({ ...entry, checkTries: { count: 2, at: new Date(Date.now() - 3 * 3_600_000).toISOString() } }))));
+    await applyRequestedReverts(PROJECT, passing);
+    const open = questions();
+    expect(open).toHaveLength(1);
+    expect(open[0]!.id).not.toBe(first.id);
+    expect(open[0]!.decision!.options.map(({ id }) => id)).toEqual(["take_out", "allow", "later"]);
+  });
+
+  it("lets in only exactly the commit asked about: an earlier refused commit of the same session stands (the review of fddc1633)", async () => {
+    const earlier = appMerge({ "lib/early.ts": "export const early = 1;\n" }, { asMerge: true });
+    const later = moveIntegration({ [REFUSED]: "export const refused = 1;\n" });
+    const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+    writeNo(PROJECT, { sessionId: session.id, commit: earlier.work, choice: "keep_out", decisionId: "d-early", at: new Date(Date.now() - 120_000).toISOString(), by: PERSON.id });
+    writeNo(PROJECT, { sessionId: session.id, commit: later, choice: "keep_out", decisionId: "d-later", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+    endNo(PROJECT, session.id, earlier.work);
+    endNo(PROJECT, session.id, later);
+    undoRefusedOnLine(PROJECT, "real");
+    await applyRequestedReverts(PROJECT, passing);
+    const question = questions().find(({ decision }) => (decision!.action as { commit: string }).commit === later)!;
+    answerDecisionItem(question.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+    answerRefusedUndo(getAttentionItem(question.id)!, "allow", "real");
+    expect(readRefused(PROJECT).map(({ commit }) => commit)).toEqual([earlier.work]);
+  });
+
+  it("says that nothing was changed where the time of the answer cannot be read, or the change was taken out meanwhile (the review of fddc1633)", async () => {
+    const { refused } = refusedThenLater();
+    await applyRequestedReverts(PROJECT, passing);
+    const [question] = questions();
+    const at = (answeredAt: string) => ({ ...question, decision: { ...question.decision!, answer: { optionId: "allow", answeredByUserId: PERSON.id, answeredByKind: "person" as const, answeredAt } } });
+    expect(answerRefusedUndo(at("not a time"), "allow", "real")).toBe("The time of your answer could not be read, so nothing was changed. You are asked again.");
+    expect(readRefused(PROJECT)).toHaveLength(1);
+    // The undo landed another way: the open question goes, and an answer to it changes nothing and says so.
+    answerDecisionItem(question.id, { optionId: "take_out", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
+    const undone = (await applyRequestedReverts(PROJECT, passing))!;
+    expect(readRefused(PROJECT)).toEqual([expect.objectContaining({ sessionId: refused.id, undoneBy: undone })]);
+    expect(answerRefusedUndo(at(new Date().toISOString()), "allow", "real")).toBe("The change was taken out in the meantime, so nothing was changed.");
+    expect(readRefused(PROJECT)).toHaveLength(1);
   });
 
   it("names what comes out by the steps of the set: an earlier merge of a session by its work, a step of no session as another change (L1)", async () => {
