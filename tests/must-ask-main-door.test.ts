@@ -24,7 +24,7 @@ import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/auto
 import { redactText } from "@/lib/playbooks/text";
 import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, HOLDS_REFUSED, OWNERS_WAIT_DAYS, answerMainDoor, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, yesEndsNoes, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, HOLDS_REFUSED, undoForNo, OWNERS_WAIT_DAYS, answerMainDoor, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, yesEndsNoes, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
 import { recordsGit, runIntegration } from "@/lib/integration";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { integrationWorktreePath } from "@/lib/git-worktrees";
@@ -2817,7 +2817,7 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       expect(fileAt(tip(), REFUSED)).toBeUndefined();
       expect(agentTasks()).toBe(tasks);
       expect(requests()).toEqual([]);
-      expect(operatorNotices().map(({ detail }) => detail)).toEqual([expect.stringContaining("taking it out would bring back another change a person said no to, and the app could not take out both together")]);
+      expect(operatorNotices().map(({ detail }) => detail)).toEqual([expect.stringContaining("taking it out would bring back another refused change, and the app could not take out both together")]);
       expect(listAutopilotAudit(PROJECT, 50).some((entry) => entry.ruleId === REVERTED_RULE && entry.kind === "blocked")).toBe(true);
     });
 
@@ -2895,7 +2895,7 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       await noToBack(back);
       expect(tip()).toBe(at);
       const [question] = both();
-      expect(question!.detail).toContain("You said no to two changes, and the second one had already taken out the first. The files are now as they were before both, so there is nothing left to take out.");
+      expect(question!.detail).toContain("You said no to two changes, and later work had already taken the first one out. The files are now as they were before both, so there is nothing left to take out.");
       expect(question!.decision!.question).toBe("May the rest go live like this?");
       expect(question!.decision!.options.map(({ id, label }) => [id, label])).toEqual([["stays_out", "Yes, leave it like this"], ["later", "Not now"]]);
       expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
@@ -2924,6 +2924,92 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       expect(readRefused(PROJECT).find(({ commit }) => commit === back.work)!.undoneBy).toBeUndefined();
       expect(questions().some(({ detail }) => detail.includes('Your answer "Yes, leave it like this" was not carried out: the files are no longer as they were before both changes.'))).toBe(true);
       expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
+    });
+
+    it("says \"Two changes were refused\" where not a person refused both (U3 of the review of dbd3165b)", async () => {
+      const { back } = await restsOnBack();
+      writeNo(PROJECT, { sessionId: back.id, commit: back.work, choice: "keep_out", decisionId: "d-back", at: new Date(Date.now() - 60_000).toISOString(), by: OPERATOR_USER_ID });
+      endNo(PROJECT, back.id, back.work);
+      undoRefusedOnLine(PROJECT, "real");
+      await applyRequestedReverts(PROJECT, passing);
+      const [question] = questions().filter(({ title }) => title === "Two refused changes leave nothing to take out");
+      expect(question!.detail).toContain("Two changes were refused, and later work had already taken the first one out.");
+      expect(question!.detail).not.toContain("You said no");
+    });
+
+    it("refuses at the door where the refused content is back by ordinary work, and the refusal lives again (the door's own look, U1 to U3)", async () => {
+      const { refused } = await restsOnBack();
+      // Ordinary work of an agent puts the refused file back exactly as the refused change had it.
+      appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+      const at = tip();
+      expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
+      undoRefusedOnLine(PROJECT, "real");
+      const entry = readRefused(PROJECT).find(({ commit }) => commit === refused.work)!;
+      expect(entry.undoneBy).toBeUndefined();
+      expect(entry.restsOn).toBeUndefined();
+      expect(requests().some((request) => (request.noOf as { commit: string } | undefined)?.commit === refused.work)).toBe(true);
+      expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
+    });
+
+    it("lets an ordinary later change to the same file pass: another version is not the refused content", async () => {
+      const { refused } = await restsOnBack();
+      appMerge({ [REFUSED]: "export const other = 2;\n" }, { asMerge: true });
+      const at = tip();
+      expect((await door(at)).reasons).not.toContain(HOLDS_REFUSED);
+      undoRefusedOnLine(PROJECT, "real");
+      expect(readRefused(PROJECT).find(({ commit }) => commit === refused.work)!.restsOn).toEqual(expect.objectContaining({ to: expect.any(String) }));
+    });
+
+    it("refuses at the door where git cannot tell whether the refused content is back, and changes nothing about the refusal", async () => {
+      const { refused } = await restsOnBack();
+      const rest = readRefused(PROJECT)[0]!.restsOn!;
+      updateRefused(PROJECT, { sessionId: refused.id, commit: refused.work }, { restsOn: { from: "e".repeat(40), to: rest.to } });
+      const at = tip();
+      expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
+      undoRefusedOnLine(PROJECT, "real");
+      expect(readRefused(PROJECT)[0]!.restsOn).toEqual({ from: "e".repeat(40), to: rest.to });
+    });
+
+    it("asks the person, never an agent, where a no to work that is live already would bring back a change that stays out (U1)", async () => {
+      const { back } = await restsOnBack();
+      // The door let it go: main is at the tip, the work that put the files back is live.
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, tip());
+      const tasks = agentTasks();
+      writeNo(PROJECT, { sessionId: back.id, commit: back.work, choice: "keep_out", decisionId: "d-back", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+      endNo(PROJECT, back.id, back.work);
+      undoRefusedOnLine(PROJECT, "real");
+      expect(agentTasks()).toBe(tasks);
+      expect(questions().some(({ detail }) => detail.includes("taking it out would bring back another refused change, and the app could not take out both together"))).toBe(true);
+      expect(operatorNotices()).toHaveLength(1);
+      // The person reads what they can do.
+      expect(undoForNo(PROJECT, { sessionId: back.id, commit: back.work, decisionId: "d-back", at: new Date().toISOString() }, "real")).toMatchObject({ filed: true, said: expect.stringContaining("To keep it out, ask for a new change that takes it out without bringing the other one back") });
+      expect(agentTasks()).toBe(tasks);
+    });
+
+    it("does not carry out \"Yes, the change stays out\" while an agent's undo of later work on the same files is still open (U2)", async () => {
+      // The refused file, later work that takes it out and adds another, and work after that takes the other out: all
+      // the files are back as before the refused change.
+      const refused = appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+      const back = appMerge({ [REFUSED]: null, [X_FILE]: "export const x = 1;\n" }, { asMerge: true });
+      appMerge({ [X_FILE]: null }, { asMerge: true });
+      writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+      endNo(PROJECT, refused.id, refused.work);
+      undoRefusedOnLine(PROJECT, "real");
+      await applyRequestedReverts(PROJECT, passing);
+      const [question] = questions();
+      expect(question!.decision!.options.map(({ id }) => id)).toContain("stays_out");
+      // Before the answer, an owner's undo of the middle work goes to an agent (later work changed its other file).
+      const tasks = agentTasks();
+      undoOf(back.commit);
+      await applyRequestedReverts(PROJECT, passing);
+      expect(agentTasks()).toBe(tasks + 1);
+      await staysOut(question!.id);
+      await applyRequestedReverts(PROJECT, passing);
+      const entry = readRefused(PROJECT).find(({ commit }) => commit === refused.work)!;
+      expect(entry.undoneBy).toBeUndefined();
+      expect(entry.restsOn).toBeUndefined();
+      expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).some(({ detail }) => detail.includes("an agent is still taking out later work that changed the same files"))).toBe(true);
+      expect((await door(tip())).reasons).toContain(HOLDS_REFUSED);
     });
 
     it("carries out only a person's answer", async () => {
