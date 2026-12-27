@@ -593,9 +593,16 @@ export const ownerFindingsLeftKey = (projectId: string) => `owner_findings_left:
 export const integrationHeadKey = (projectId: string) => `integration_head:${projectId}`;
 /**
  * Metadata key of the move of rf/integration the app is about to make (lib/integration.ts, `MergeIntent`): written before
- * the move, emptied once the session is recorded as merged or the move failed; deleted with the project.
+ * the move, emptied once the session is recorded as merged or the move failed, or once its move is kept
+ * (`integrationKeptIntentsKey`) or dropped at the next run; deleted with the project.
  */
 export const integrationIntentKey = (projectId: string) => `integration_intent:${projectId}`;
+/**
+ * Metadata key of the moves the app saved and found not on rf/integration when it looked (lib/integration.ts,
+ * `resumeInterruptedMerge`): a JSON list, kept so that the merge is recorded if its commit comes back on the branch;
+ * an entry goes once it is recorded or its session is gone; deleted with the project.
+ */
+export const integrationKeptIntentsKey = (projectId: string) => `integration_intents_kept:${projectId}`;
 
 /** Metadata key of the carried acceptances a daily digest has listed (lib/autonomy/skipped-questions.ts). */
 export const carriedDigestKey = (projectId: string) => `carried_acceptance_digest:${projectId}`;
@@ -5210,6 +5217,7 @@ function deletePlaybookDataForProject(projectId: string): void {
   deleteMetadata(carriedDigestKey(projectId));
   deleteMetadata(integrationHeadKey(projectId));
   deleteMetadata(integrationIntentKey(projectId));
+  deleteMetadata(integrationKeptIntentsKey(projectId));
   deleteMetadata(mainDoorDayKey(projectId));
   deleteMetadata(mainDoorRevertsKey(projectId));
   for (const playbook of listPlaybooks({ projectIds: [projectId] })) {

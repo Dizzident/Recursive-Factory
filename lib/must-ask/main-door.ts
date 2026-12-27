@@ -200,9 +200,17 @@ function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?:
 /** What a yes to a change from `main` to `tip` that could not be read is for: exactly that range. */
 export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
 
-/** Merge commits the app made into rf/integration, and the reverts it made there. */
+/**
+ * Merge commits the app made into rf/integration, and the reverts it made there: each merged session's merge, and the
+ * ones recorded for a session before it was queued or combined again (`earlierMerges`), whatever its state now.
+ */
 function madeByApp(projectId: string): Set<string> {
-  const made = new Set(listSessionsForProject(projectId).flatMap((session) => (session.integrationState?.status === "merged" && session.integrationState.mergedCommit ? [session.integrationState.mergedCommit] : [])));
+  const made = new Set(
+    listSessionsForProject(projectId).flatMap((session) => {
+      const state = session.integrationState;
+      return [...(state?.earlierMerges ?? []), ...(state?.status === "merged" && state.mergedCommit ? [state.mergedCommit] : [])];
+    })
+  );
   for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) if (entry.ruleId === REVERTED_RULE && entry.refs?.commit) made.add(entry.refs.commit);
   return made;
 }

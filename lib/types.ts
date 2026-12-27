@@ -332,6 +332,12 @@ export interface IntegrationState {
   message?: string;
   /** Commit on rf/integration after a clean merge. Absent where the app combined nothing and no merge of this work was found. */
   mergedCommit?: string;
+  /**
+   * The merges recorded for this session (`mergedCommit` of a `merged` state) before it was queued or combined again,
+   * oldest first: the door to main still counts them as made by the app (lib/must-ask/main-door.ts), since they stay on
+   * rf/integration after the session's state moved on.
+   */
+  earlierMerges?: string[];
   /** Held work the app found in rf/integration already: the commit a person accepted, which is not always the one `mergedCommit` brought in. */
   acceptedCommit?: string;
   /** A person stated that this commit was merged by hand, when the app could not tell. The statement is all there is. */
