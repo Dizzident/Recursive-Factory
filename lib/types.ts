@@ -230,6 +230,24 @@ export interface PriorWorkReference {
   excerpt: string;
 }
 
+/** One owner's verdict on a commit, as stored for the day's question (`SessionReviewRecord.ownerViews`). */
+export interface OwnerView {
+  ownerName: string;
+  decision: "approve" | "request_changes" | "escalate" | "unavailable";
+  /** The Security owner's view. */
+  security?: true;
+  /** Its summary of the change, redacted, at most OWNER_VIEW_CHARS characters. */
+  summary: string;
+  /** Why it did not approve, redacted and as short: its first request, or its recommendation. */
+  reason?: string;
+  /** The files it looked at. */
+  files?: string[];
+  /** It judged another commit than this one, or which one could not be told: it did not look at this version. */
+  otherCommit?: true;
+  /** It was not shown all of the files in its area. */
+  notAllShown?: true;
+}
+
 /** The commit a finished-work review judged: its tree, and the commit the diff was measured from. */
 export interface JudgedChange {
   commit: string;
@@ -252,6 +270,11 @@ export interface SessionReviewRecord extends JudgedChange {
   method?: number;
   /** The owners that approved exactly this commit and saw all of it, also where another owner did not approve. */
   approvedBy?: string[];
+  /**
+   * What each owner that judged exactly this commit said, for the day's question (decision 0066): model output about an
+   * agent's work, redacted and cut short when stored, shown only as a quotation. Absent in records of older code.
+   */
+  ownerViews?: OwnerView[];
   /**
    * A person answered "accept" on the finished-work decision while the branch was still at `commit`. Older records say so
    * for any account: read it through `acceptedBy` (lib/autonomy/who-accepted.ts).

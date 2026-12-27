@@ -845,6 +845,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 - [x] A yes to anything on the must-ask list ends once its change is on `main` (`lib/must-ask/spent.ts`; decision 0062 corrected), and an agent's undo of a protected file counts only when the file is exactly as on `main`
 - [x] An undo writes no protected file that takes effect at the merge at a version that was never there; a file named `screens` holds the merge too
 - [x] The checks' sentences name no file, name in the code or commit (`detail` holds them, shown under "Details"); one notice when `main` has waited a day for an agent's undo
+- [x] Each change in the day's question shows an owner's words about exactly that commit as a quotation (redacted, cut short, file names and commit ids in the details), who did not agree and why in one case, and a recommendation from the verdicts alone
 
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 

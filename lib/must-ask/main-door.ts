@@ -599,22 +599,88 @@ const groupRank = (effects: readonly MustAskEffect[]) => Math.min(...effects.map
 function plainPart(projectId: string, git: Git, part: Part, number: number | undefined): string {
   // The most serious first here too.
   const effects = [...part.effects].sort((one, other) => effectRank(one) - effectRank(other));
-  const owners = part.held ? ownersOnHeld(projectId, part.held.sessionId) : ownersOn(projectId, git, part.culprits);
+  const owners = ownersSay(projectId, git, part);
   const unread = effects.some(({ key }) => key.startsWith("unread:"));
-  const recommended = unread
-    ? "Undo it. The app cannot tell what it does."
-    : owners.allApproved
-      ? `Allow it, if the change described above is what you want.${part.held ? " The owners look at the combined result again after your yes." : ""}`
-      : "Undo it. Not every owner agreed to it, and an agent can do it again in a way they agree to.";
+  // From what the app knows only: an owner's words never decide it.
+  const recommended = unread ? "Undo it. The app cannot tell what it does." : owners.recommended;
   return [
+    // The app's own sentence first, so that an owner's words cannot hide what kind of change it is.
     `${number === undefined ? "" : `${number}. `}What changes: ${[...new Set(effects.map(({ what }) => redactText(what)))].join(" ")}${part.held ? " It is not added to the rest of the work yet: it would take effect as soon as it is, so it waits for your answer." : ""}`,
+    `What it does, as an owner describes it: ${owners.described}`,
     // Every piece of work that changed the same thing since the live version is part of it, and an undo takes it out too.
     part.culprits.length > 1 ? `It came in with ${part.culprits.length} pieces of work that changed the same thing; undoing it takes all ${part.culprits.length} out.` : "",
     `What could go wrong: ${[...new Set(effects.map(riskOf))].join(" ")}`,
-    `What the owners think: ${owners.plain}`,
+    `What the owners think: ${owners.think}`,
     refusedBefore(projectId, effects),
     `Recommended: ${recommended}`
   ].filter(Boolean).join("\n");
+}
+
+/** At most this many characters of an owner's words in the question. */
+export const OWNER_WORDS_CHARS = 240;
+
+/**
+ * An owner's words as the question quotes them: model output about an agent's work. Redacted, on one line, with no
+ * quotation mark of its own (so it cannot end the quotation), paths, file names and commit ids left to the details,
+ * and cut short.
+ */
+export function ownerWords(text: string, max = OWNER_WORDS_CHARS): string {
+  const words = redactText(text)
+    // Control and direction characters could hide or reorder what follows; line breaks could start a line of the app's own.
+    .replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ")
+    .replace(/["\u201c\u201d\u201e\u00ab\u00bb]/g, "'")
+    .replace(/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{7,64}\b/g, "[a version number, see Details]")
+    .replace(/(?:\b(?:app|components|docs|lib|scripts|screens|tests|\.github)\/[\w./-]*|(?:[\w.-]+\/)+[\w-]*\.\w+)/g, "[a file name, see Details]")
+    .replace(/\b[\w-]+\.(?:[cm]?[jt]sx?|json|md|ya?ml|sh|py|lock|env)\b/g, "[a file name, see Details]")
+    .trim();
+  return words.length > max ? `${words.slice(0, max - 1).trimEnd()}\u2026` : words;
+}
+
+/** The first sentence of an owner's words. */
+const firstSentence = (text: string) => /^.*?[.!?](?=\s|$)/.exec(text)?.[0] ?? text;
+
+const quoted = (text: string) => `\u201c${text}\u201d`;
+
+/**
+ * What the owners said about the very commits of a group, in plain words, for a person who does not program (decision
+ * 0066): one owner's description of the change (Security's, else that of an owner who looked at its file), quoted; who
+ * did not agree and why, in one sentence, or that all agreed, or that none looked at this version; and the
+ * recommendation that follows from exactly that. The owners' words are quoted only: what they say changes neither the
+ * recommendation nor anything else of the question; their verdicts do.
+ */
+function ownersSay(projectId: string, git: Git, part: Part): { described: string; think: string; recommended: string; allApproved: boolean } {
+  const paths = new Set(part.effects.flatMap(({ path }) => (path ? [path] : [])));
+  const sessions = listSessionsForProject(projectId);
+  // Each piece of work with the review of exactly what was combined, if there is one.
+  const pieces = part.held
+    ? [sessions.find(({ id }) => id === part.held!.sessionId)].map((session) => ({ session, reviewed: Boolean(session?.reviewRecord && !session.reviewRecord.recheck) }))
+    : part.culprits.map((step) => {
+        const session = sessions.find(({ integrationState }) => integrationState?.mergedCommit === step);
+        const record = session?.reviewRecord;
+        return { session, reviewed: Boolean(record && !record.recheck && objectId(git, `${step}^2`) === record.commit) };
+      });
+  const views = pieces.flatMap(({ session, reviewed }) => (reviewed ? (session?.reviewRecord?.ownerViews ?? []) : []));
+  const looked = views.filter(({ otherCommit, decision, summary }) => !otherCommit && decision !== "unavailable" && summary);
+  const describer = looked.find(({ security }) => security) ?? looked.find(({ files }) => files?.some((file) => paths.has(file)));
+  const described = describer ? `In the words of ${ownerWords(describer.ownerName, 60)}: ${quoted(ownerWords(describer.summary))}` : "No owner has described this change yet.";
+  const no = (think: string, why: string) => ({ described, think, recommended: `Undo it. ${why}, and an agent can do it again in a way the owners agree to.`, allApproved: false });
+  if (!pieces.length || pieces.some(({ session, reviewed }) => !session?.reviewRecord || !reviewed)) {
+    return { described, think: "No owner has looked at this version.", recommended: "Undo it. No owner has looked at this version; an agent can do it again so that they do.", allApproved: false };
+  }
+  const refused = views.find(({ otherCommit, decision }) => !otherCommit && (decision === "request_changes" || decision === "escalate"));
+  if (refused) {
+    const name = ownerWords(refused.ownerName, 60);
+    return no(`${name} did not agree: ${quoted(firstSentence(ownerWords(refused.reason ?? refused.summary)))}`, `${name} did not agree`);
+  }
+  const missing = views.find(({ otherCommit, decision }) => otherCommit || decision === "unavailable");
+  if (missing) return no(`${ownerWords(missing.ownerName, 60)} has not looked at this version.`, "Not every owner has looked at it");
+  const partly = views.find(({ notAllShown }) => notAllShown);
+  if (partly) return no(`${ownerWords(partly.ownerName, 60)} approved, but was not shown all of it.`, "Not every owner saw all of it");
+  // Records of older code name the owners that approved, without their words.
+  const records = pieces.map(({ session }) => session!.reviewRecord!);
+  if (records.some(({ ownersApproved, ownerIds }) => !ownersApproved || !ownerIds.length)) return no("The app kept no record of what each owner said about this version.", "The app cannot show that every owner agreed");
+  if (!part.held && pieces.some(({ session }) => session!.integrationState?.personMustAccept)) return no("The owners agreed with the finished work, but an owner stopped it once when it was combined.", "It was stopped once when it was combined");
+  return { described, think: "All owners agreed.", recommended: `Allow it, if the change described above is what you want.${part.held ? " The owners look at the combined result again after your yes." : ""}`, allApproved: true };
 }
 
 /** The same group for whoever reads code: files, merges, sessions, and what an undo would touch. */
@@ -629,39 +695,46 @@ function detailsOfPart(projectId: string, git: Git, part: Part, number: number):
     files.length ? `Files: ${files.join(", ")}.` : "",
     ...[...new Set(part.effects.flatMap(({ detail }) => (detail ? [redactText(detail)] : [])))].map((detail) => `Exactly: ${detail}.`),
     part.held ? `Not combined yet: ${part.held.sessionId}.` : brought.length ? `Brought into ${INTEGRATION_BRANCH} by ${brought.join(", ")}.` : "",
-    part.held ? "" : ownersOn(projectId, git, part.culprits).technical,
+    part.held ? "" : ownersOn(projectId, git, part.culprits),
+    ...ownersWordsInFull(projectId, part),
     part.later.length ? `Later work changed the same files: ${part.later.join(", ")}. An undo keeps that work: when git cannot take out only this change, an agent gets the job.` : ""
   ].filter(Boolean).join("\n");
 }
 
-/** What the owners said about work held before it was combined: their review of the finished work. */
-function ownersOnHeld(projectId: string, sessionId: string): { plain: string; allApproved: boolean } {
-  const record = listSessionsForProject(projectId).find((session) => session.id === sessionId)?.reviewRecord;
-  const allApproved = Boolean(record?.ownersApproved && record.ownerIds.length > 0);
-  return { plain: allApproved ? `all ${record!.ownerIds.length} owner${record!.ownerIds.length === 1 ? "" : "s"} who looked at the finished work approved it.` : "not every owner approved the finished work, or no owner looked at it.", allApproved };
+/** Everything each owner said about the group's work, with its files and commits, for the details. */
+function ownersWordsInFull(projectId: string, part: Part): string[] {
+  const ids = part.held ? [part.held.sessionId] : sessionsOf(projectId, part.culprits);
+  return listSessionsForProject(projectId)
+    .filter(({ id }) => ids.includes(id))
+    .flatMap(({ id, reviewRecord }) => (reviewRecord?.ownerViews ?? []).map(({ ownerName, decision, summary, reason, files }) => `${oneLine(ownerName)} on ${id} (${decision}${files?.length ? `, looked at ${files.map(oneLine).join(", ")}` : ""}): ${quoted(oneLine(summary))}${reason ? ` Why: ${quoted(oneLine(reason))}` : ""}`));
+}
+
+/** An owner's words in the details: whole up to where they were cut when kept, but on one line and redacted. */
+function oneLine(text: string): string {
+  return redactText(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").replace(/["\u201c\u201d\u201e\u00ab\u00bb]/g, "'").trim();
 }
 
 /**
- * What the owners said about the merges, and whether that supports a yes. Their approval was of the work as a whole, not of
- * this effect, so it counts only when every owner asked approved the very commit each merge brought in.
+ * What the owners' reviews were of, for whoever reads code: one case per piece of work. The plain words and the
+ * recommendation are `ownersSay`'s.
  */
-function ownersOn(projectId: string, git: Git, culprits: readonly string[]): { plain: string; technical: string; allApproved: boolean } {
-  const sessions = culprits.map((step) => listSessionsForProject(projectId).find((session) => session.integrationState?.mergedCommit === step));
-  if (!sessions.length || sessions.some((session) => !session)) return { plain: "no owner looked at all of it (part of it was not added by the app).", technical: "Owners: no review of all of it (a merge the app did not make, or an undo).", allApproved: false };
-  // The owners reviewed one commit of each session's branch: only when that is the one each merge brought in.
-  const other = culprits.flatMap((step, index) => {
-    const record = sessions[index]!.reviewRecord;
-    // No review at all: said below, as not approved.
-    if (!record) return [];
-    const merged = objectId(git, `${step}^2`);
-    return merged === record.commit && !record.recheck ? [] : [`${sessions[index]!.id} (reviewed ${record.commit.slice(0, 12)}${record.recheck ? ", being reviewed again" : ""}, merged ${merged ? merged.slice(0, 12) : "an unread commit"})`];
-  });
-  if (other.length) return { plain: "the owners looked at an earlier version, not at what was added.", technical: `Owners: what they reviewed is not what was merged for ${other.join(", ")}.`, allApproved: false };
-  const approved = sessions.every((session) => session!.reviewRecord?.ownersApproved && session!.reviewRecord.ownerIds.length > 0 && !session!.integrationState?.personMustAccept);
-  const owners = new Set(sessions.flatMap((session) => session!.reviewRecord?.ownerIds ?? []));
-  return approved
-    ? { plain: `all ${owners.size} owner${owners.size === 1 ? "" : "s"} who looked at it approved it, without asking for you.`, technical: `Owners: all of ${[...owners].join(", ")} approved the merged commits.`, allApproved: true }
-    : { plain: "not every owner approved it, or it was held for a person before.", technical: "Owners: not every owner approved the work, or a merge was held for a person.", allApproved: false };
+function ownersOn(projectId: string, git: Git, culprits: readonly string[]): string {
+  const sessions = listSessionsForProject(projectId);
+  if (!culprits.length) return "Owners: no merge the app recorded brought this in.";
+  return culprits
+    .map((step) => {
+      const session = sessions.find(({ integrationState }) => integrationState?.mergedCommit === step);
+      if (!session) return `Owners: the app has no record of the merge ${step.slice(0, 12)}, so no review of it.`;
+      const record = session.reviewRecord;
+      if (!record) return `Owners: no review is recorded for ${session.id}.`;
+      const merged = objectId(git, `${step}^2`);
+      if (record.recheck) return `Owners: ${session.id} is being reviewed again (reviewed ${record.commit.slice(0, 12)}).`;
+      if (merged !== record.commit) return `Owners: what they reviewed is not what was merged for ${session.id} (reviewed ${record.commit.slice(0, 12)}, merged ${merged ? merged.slice(0, 12) : "an unread commit"}).`;
+      if (!record.ownersApproved || !record.ownerIds.length) return `Owners: not every owner approved ${session.id}.`;
+      if (session.integrationState?.personMustAccept) return `Owners: all of ${record.ownerIds.join(", ")} approved ${session.id}, but it was held for a person when it was combined.`;
+      return `Owners: all of ${record.ownerIds.join(", ")} approved ${session.id} at the merged commit.`;
+    })
+    .join("\n");
 }
 
 /** The fingerprints an undo is for: its group's, or every effect of its question when it was asked before groups. */

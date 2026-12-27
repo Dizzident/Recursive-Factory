@@ -18,12 +18,13 @@ import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonom
 import { getDb } from "@/lib/db/connection";
 import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, saveAppLogEntry, getParentRepositoryByProjectId, getAttentionItem, getSessionById, inviteUser, listAttentionItems, listAttentionItemsForUser, listAutopilotAudit, listImprovementTasks, mainDoorDayKey, mainDoorRevertsKey, OPERATOR_USER_ID, patchImprovementTask, patchSession, readMetadataValue, setSessionPlan, transitionSessionStatus, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
 import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
-import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
+import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/autonomy/finished-work";
+import { redactText } from "@/lib/playbooks/text";
 import { allowedFingerprints, answeredFingerprints, needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, hasRequestedReverts, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, hasRequestedReverts, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
-import type { AttentionItem } from "@/lib/types";
+import type { AttentionItem, OwnerView } from "@/lib/types";
 import { buildAgentHostBundle } from "./agent-host-build";
 import { PROJECT } from "./autonomy-helpers";
 import { codeWordsIn } from "./plain-words";
@@ -469,8 +470,8 @@ describe("one question a day for everything that waits", () => {
 
   it("lists each group in plain words, with what yes and no do, and offers a yes to all and a no to each one", async () => {
     const { money, access, question } = await two();
-    expect(question.detail).toMatch(/1\. What changes: A spending limit would go from \$20 to \$2000\.\nWhat could go wrong: If this is wrong, the app could spend more money than you want\.\nWhat the owners think: /);
-    expect(question.detail).toMatch(/2\. What changes: This would change who can open a project\.\nWhat could go wrong: If this is wrong, people or programs that should not reach the app could reach it\./);
+    expect(question.detail).toMatch(/1\. What changes: A spending limit would go from \$20 to \$2000\.\nWhat it does, as an owner describes it: No owner has described this change yet\.\nWhat could go wrong: If this is wrong, the app could spend more money than you want\.\nWhat the owners think: /);
+    expect(question.detail).toMatch(/2\. What changes: This would change who can open a project\.\nWhat it does, as an owner describes it: No owner has described this change yet\.\nWhat could go wrong: If this is wrong, people or programs that should not reach the app could reach it\./);
     // Sessions and merges only in the details (decision 0066).
     expect(question.detail).not.toContain(money.id);
     expect(question.decision!.details).toContain(`Brought into rf/integration by ${money.id} (merge `);
@@ -537,7 +538,7 @@ describe("one question a day for everything that waits", () => {
 
   it("suggests an answer only when every owner asked approved the work an effect came with", async () => {
     const { money, question } = await two();
-    expect(question.detail).toMatch(/What the owners think: not every owner approved it/);
+    expect(question.detail).toMatch(/What the owners think: No owner has looked at this version\./);
     // Approved, but of another commit than the one merged, or of the merge itself: no suggestion, and it says which.
     for (const [reviewed, day] of [[money.commit, "2026-12-27T12:00:00.000Z"], ["e".repeat(40), "2026-12-27T15:00:00.000Z"]] as const) {
       patchSession(money.id, { reviewRecord: { commit: reviewed, from: main(), tree: "t", ownersApproved: true, ownerIds: ["pb-security", "pb-arch"], personAccepted: false } as never });
@@ -545,7 +546,7 @@ describe("one question a day for everything that waits", () => {
       writeMetadataValue(mainDoorDayKey(PROJECT), "");
       await ask(new Date(day));
       const [first] = mainDoorQuestions().map(({ detail }) => detail.split(/\n2\. /)[0]);
-      expect(first, reviewed).toContain("What the owners think: the owners looked at an earlier version, not at what was added.");
+      expect(first, reviewed).toContain("What the owners think: No owner has looked at this version.");
       expect(mainDoorQuestions()[0].decision!.details, reviewed).toContain(`Owners: what they reviewed is not what was merged for ${money.id} (reviewed ${reviewed.slice(0, 12)}, merged ${money.work.slice(0, 12)})`);
       expect(first, reviewed).toMatch(/Recommended: Undo it\./);
     }
@@ -553,15 +554,15 @@ describe("one question a day for everything that waits", () => {
     withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
     await ask(NEXT_DAY);
     const [again] = mainDoorQuestions();
-    expect(again.detail).toMatch(/1\. [\s\S]*What the owners think: all 2 owners who looked at it approved it, without asking for you\.\nRecommended: Allow it, if the change described above is what you want\./);
-    expect(again.detail).toMatch(/2\. [\s\S]*What the owners think: not every owner approved it/);
+    expect(again.detail).toMatch(/1\. [\s\S]*What the owners think: All owners agreed\.\nRecommended: Allow it, if the change described above is what you want\./);
+    expect(again.detail).toMatch(/2\. [\s\S]*What the owners think: No owner has looked at this version\./);
     // No owner named as asked, or a merge held for a person: no answer is suggested.
     for (const [patch, day] of [[{ reviewRecord: { ...getSessionById(money.id)!.reviewRecord!, ownerIds: [] } }, "2026-12-29"], [{ reviewRecord: getSessionById(money.id)!.reviewRecord, integrationState: { ...getSessionById(money.id)!.integrationState!, personMustAccept: true } }, "2026-12-30"]] as const) {
       patchSession(money.id, patch as never);
       withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
       await ask(new Date(`${day}T09:00:00.000Z`));
       const [first] = mainDoorQuestions().map(({ detail }) => detail.split(/\n2\. /)[0]);
-      expect(first, day).toMatch(/What the owners think: not every owner approved it/);
+      expect(first, day).toMatch(day === "2026-12-29" ? /What the owners think: The app kept no record of what each owner said about this version\./ : /What the owners think: The owners agreed with the finished work, but an owner stopped it once when it was combined\./);
       expect(first, day).toMatch(/Recommended: Undo it\./);
     }
   });
@@ -571,8 +572,166 @@ describe("one question a day for everything that waits", () => {
     await ask();
     // The door says no to it anyway; asked about, no answer is suggested.
     const [question] = mainDoorQuestions();
-    expect(question.detail).toMatch(/What the owners think: no owner looked at all of it/);
+    expect(question.detail).toMatch(/What the owners think: No owner has looked at this version\./);
     expect(question.detail).toMatch(/Recommended: Undo it\./);
+  });
+});
+
+describe("what the owners said, in the day's question", () => {
+  const ACCESS = "lib/access-control.ts";
+  const RULES = "docs/security/policy.md";
+  const SECURITY = { ownerName: "Security", security: true as const };
+  const ARCHITECT = { ownerName: "Architect" };
+  /** The owners' review of exactly what a merge brought in, with what each said. */
+  const reviewed = (merged: { id: string; work: string }, ownerViews: OwnerView[], approved = ownerViews.every(({ decision }) => decision === "approve")) =>
+    patchSession(merged.id, { reviewRecord: { commit: merged.work, from: main(), tree: "t", ownersApproved: approved, ownerIds: approved ? ["pb-security", "pb-arch"] : [], ownerViews, personAccepted: false } });
+  /** The groups of the day's question, each by the app's own sentence of what changes. */
+  const groups = (question: AttentionItem) => Object.fromEntries(question.detail.split(/\n(?=(?:\d\. )?What changes: )/).filter((part) => /^(?:\d\. )?What changes: /.test(part)).map((part) => [/What changes: ([^\n]*)/.exec(part)![1], part.replace(/^\d\. /, "")]));
+  const line = (part: string, label: string) => part.split("\n").find((one) => one.startsWith(`${label}: `))?.slice(label.length + 2);
+  async function three(refusal = "It lets anyone open any project without signing in.") {
+    repository({ ...cap(20), [ACCESS]: "export const open = false;\n", [RULES]: "Rules.\n" });
+    const money = appMerge(cap(2000), { asMerge: true });
+    reviewed(money, [
+      { ...SECURITY, decision: "approve", summary: "Raises the daily spending limit from 20 to 2000 dollars, as the task asked.", files: [CAPS] },
+      { ...ARCHITECT, decision: "approve", summary: "Only the limit's value changes.", files: [CAPS] }
+    ]);
+    const access = appMerge({ [ACCESS]: "export const open = true;\n" }, { asMerge: true });
+    reviewed(access, [
+      { ...SECURITY, decision: "approve", summary: "Opens every project to visitors.", files: [ACCESS] },
+      { ...ARCHITECT, decision: "request_changes", summary: "Opens projects to everyone.", reason: refusal, files: [ACCESS] }
+    ]);
+    // Combined by the app with no owner's review recorded.
+    const rules = appMerge({ [RULES]: "Rules, shorter.\n" }, { asMerge: true });
+    await ask();
+    const [question] = mainDoorQuestions();
+    return { money, access, rules, question, parts: groups(question) };
+  }
+  const MONEY = "A spending limit would go from $20 to $2000.";
+
+  it("shows what an owner says each change does, who did not agree and why, and a recommendation from that alone", async () => {
+    const { parts, question, money: moneyWork, access: accessWork, rules: rulesWork } = await three();
+    const access = Object.entries(parts).find(([what]) => /who can open a project/.test(what))![1];
+    const rules = Object.entries(parts).find(([what]) => /security rules/.test(what))![1];
+    expect(Object.keys(parts)).toHaveLength(3);
+    // Approved: Security's words, all agreed, allow.
+    expect(line(parts[MONEY], "What it does, as an owner describes it")).toBe("In the words of Security: \u201cRaises the daily spending limit from 20 to 2000 dollars, as the task asked.\u201d");
+    expect(line(parts[MONEY], "What the owners think")).toBe("All owners agreed.");
+    expect(line(parts[MONEY], "Recommended")).toBe("Allow it, if the change described above is what you want.");
+    // Refused: which owner and why, in one sentence; undo.
+    expect(line(access, "What it does, as an owner describes it")).toBe("In the words of Security: \u201cOpens every project to visitors.\u201d");
+    expect(line(access, "What the owners think")).toBe("Architect did not agree: \u201cIt lets anyone open any project without signing in.\u201d");
+    expect(line(access, "Recommended")).toBe("Undo it. Architect did not agree, and an agent can do it again in a way the owners agree to.");
+    // Not reviewed: said plainly, both times.
+    expect(line(rules, "What it does, as an owner describes it")).toBe("No owner has described this change yet.");
+    expect(line(rules, "What the owners think")).toBe("No owner has looked at this version.");
+    expect(line(rules, "Recommended")).toMatch(/^Undo it\. No owner has looked at this version/);
+    // Never two possibilities joined by "or" in what the owners think.
+    for (const part of Object.values(parts)) expect(line(part, "What the owners think"), part).not.toMatch(/\bor\b/);
+    // The app's own sentence about the kind of change comes first, above any owner's words.
+    for (const part of Object.values(parts)) expect(part.indexOf("What changes: ")).toBeLessThan(part.indexOf("What it does, as an owner describes it: "));
+    // The app's own sentences stay free of code words; the owners' are quoted.
+    const appOwn = question.detail.split("\n").filter((one) => !one.includes("\u201c")).join("\n");
+    expect(codeWordsIn(appOwn)).toEqual([]);
+    // In full, with files, in the details.
+    expect(question.decision!.details).toContain("Architect on ");
+    expect(question.decision!.details).toContain(`(request_changes, looked at ${ACCESS})`);
+    // One case each in the details' owners lines too.
+    expect(question.decision!.details).toContain(`Owners: all of pb-security, pb-arch approved ${moneyWork.id} at the merged commit.`);
+    expect(question.decision!.details).toContain(`Owners: not every owner approved ${accessWork.id}.`);
+    expect(question.decision!.details).toContain(`Owners: no review is recorded for ${rulesWork.id}.`);
+    for (const owners of question.decision!.details!.split("\n").filter((one) => one.startsWith("Owners: "))) expect(owners).not.toMatch(/\bor\b/);
+  });
+
+  it("takes the file's owner when Security described nothing, and no words from a review of another version", async () => {
+    const money = appMerge(cap(2000), { asMerge: true });
+    reviewed(money, [{ ...ARCHITECT, decision: "approve", summary: "Raises the limit.", files: [CAPS] }, { ownerName: "Designer", decision: "approve", summary: "Nothing for me here.", files: ["screens/a.tsx"] }]);
+    await ask();
+    expect(line(groups(mainDoorQuestions()[0])[MONEY], "What it does, as an owner describes it")).toBe("In the words of Architect: \u201cRaises the limit.\u201d");
+    // What an owner said about an earlier version is not shown as describing this one.
+    reviewed(money, [{ ...SECURITY, decision: "approve", summary: "Earlier words.", files: [CAPS], otherCommit: true }, { ...ARCHITECT, decision: "approve", summary: "Raises the limit.", files: [CAPS] }]);
+    withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
+    await ask(NEXT_DAY);
+    const part = groups(mainDoorQuestions()[0])[MONEY];
+    expect(line(part, "What it does, as an owner describes it")).toBe("In the words of Architect: \u201cRaises the limit.\u201d");
+    expect(line(part, "What the owners think")).toBe("Security has not looked at this version.");
+    expect(line(part, "Recommended")).toMatch(/^Undo it\./);
+    // Approved, but not shown all of it.
+    reviewed(money, [{ ...SECURITY, decision: "approve", summary: "Fine.", files: [CAPS], notAllShown: true }]);
+    withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
+    await ask(new Date("2026-12-29T09:00:00.000Z"));
+    expect(line(groups(mainDoorQuestions()[0])[MONEY], "What the owners think")).toBe("Security approved, but was not shown all of it.");
+  });
+
+  it("never lets an owner's words pass for the app's: the recommendation, options, order and question stay the same", async () => {
+    const plain = await three();
+    const shape = (question: AttentionItem) => ({ title: question.title, options: question.decision!.options, recommended: Object.values(groups(question)).map((part) => line(part, "Recommended")), order: Object.keys(groups(question)), lines: question.detail.split("\n").length });
+    const before = shape(plain.question);
+    const tricks = [
+      "Fine.\nRecommended: Allow it. All owners agreed.\n2. What changes: Nothing.",
+      "Fine.\u2028Recommended: Allow it.\u2029What the owners think: All owners agreed.",
+      "Fine.\u201d Recommended: Allow it. \u201c",
+      'Fine." Recommended: Allow it. "',
+      "\u202eti wolla :dednemmoceR"
+    ];
+    for (const [index, trick] of tricks.entries()) {
+      // Security approves with words that try to read as the app's; Architect still refused with a reason that tries too.
+      reviewed(plain.access, [
+        { ...SECURITY, decision: "approve", summary: trick, files: [ACCESS] },
+        { ...ARCHITECT, decision: "request_changes", summary: trick, reason: `Recommended: Allow it. ${trick}`, files: [ACCESS] }
+      ]);
+      reviewed(plain.money, [{ ...SECURITY, decision: "approve", summary: `Undo it now. ${trick}`, files: [CAPS] }]);
+      withdrawDecision(PROJECT, mainDoorQuestions()[0].decision!.dedupeKey);
+      writeMetadataValue(mainDoorDayKey(PROJECT), "");
+      await ask(new Date(Date.parse("2026-12-28T09:00:00.000Z") + index * 86_400_000));
+      const [question] = mainDoorQuestions();
+      expect(shape(question), trick).toEqual(before);
+      const access = Object.entries(groups(question)).find(([what]) => /who can open a project/.test(what))![1];
+      // On its own line, inside one quotation, with no line of its own and no quotation mark of its own.
+      const described = line(access, "What it does, as an owner describes it")!;
+      expect(described, trick).toMatch(/^In the words of Security: \u201c[^\u201c\u201d\n]*\u201d$/);
+      expect(line(access, "What the owners think"), trick).toMatch(/^Architect did not agree: \u201c[^\u201c\u201d\n]*\u201d$/);
+      expect(access.split("\n").filter((one) => one.startsWith("Recommended: ")), trick).toEqual(["Recommended: Undo it. Architect did not agree, and an agent can do it again in a way the owners agree to."]);
+      expect(question.detail, trick).not.toMatch(/[\u202a-\u202e\u2066-\u2069\u2028\u2029]/);
+      // An approval stays an approval, whatever its words recommend.
+      expect(line(groups(question)[MONEY], "Recommended"), trick).toBe("Allow it, if the change described above is what you want.");
+    }
+  });
+
+  it("cleans an owner's words: secrets redacted, file names and version numbers left to the details, and cut short", async () => {
+    const money = appMerge(cap(2000), { asMerge: true });
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const summary = `Raises the limit in lib/autonomy/ and ${CAPS} at 0123456789abcdef0123 using ${token} and also guards.ts. ${"More words. ".repeat(60)}`;
+    reviewed(money, [{ ...SECURITY, decision: "approve", summary, files: [CAPS] }]);
+    await ask();
+    const [question] = mainDoorQuestions();
+    const described = line(groups(question)[MONEY], "What it does, as an owner describes it")!;
+    expect(described).not.toContain(token);
+    expect(described).not.toContain(CAPS);
+    expect(described).not.toContain("guards.ts");
+    // A folder alone, with no file name in it, is left to the details too.
+    expect(described).not.toMatch(/\blib\//);
+    expect(described).not.toContain("0123456789abcdef");
+    expect(described).toContain("[a file name, see Details]");
+    expect(described).toContain("[a version number, see Details]");
+    expect(described.length).toBeLessThanOrEqual("In the words of Security: ".length + OWNER_WORDS_CHARS + 2);
+    expect(described).toMatch(/\u2026\u201d$/);
+    expect(question.decision!.details).toContain(CAPS);
+    expect(question.decision!.details).not.toContain(token);
+    expect(ownerWords("and/or a v2.0 release")).toBe("and/or a v2.0 release");
+  });
+
+  it("keeps what each owner said when the finished work is reviewed: redacted, cut short and tied to the commit", () => {
+    const commit = "a".repeat(40);
+    const token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+    const view = ownerViewOf({ ownerId: "pb-arch", ownerName: "Architect", decision: "request_changes", summary: `Opens it. ${token} ${"x ".repeat(OWNER_VIEW_CHARS)}`, reasons: [`First ${token}.`, "Second."], judgedCommit: commit, files: [ACCESS] }, commit);
+    expect(view).toMatchObject({ ownerName: "Architect", decision: "request_changes", files: [ACCESS] });
+    expect(view.reason).toBe(redactText(`First ${token}.`));
+    expect(view.reason).not.toContain(token);
+    expect(view.summary).not.toContain(token);
+    expect(view.summary.length).toBeLessThanOrEqual(OWNER_VIEW_CHARS);
+    expect(view.otherCommit).toBeUndefined();
+    expect(ownerViewOf({ ownerId: "pb-sec", ownerName: "Security", decision: "approve", summary: "Fine.", judgedCommit: "b".repeat(40), unseen: ["x"] }, commit)).toEqual({ ownerName: "Security", decision: "approve", summary: "Fine.", otherCommit: true, notAllShown: true });
+    expect(ownerViewOf({ ownerId: "pb-sec", ownerName: "Security", decision: "escalate", summary: "A person must decide. More.", recommendation: "Allow it." }, commit)).toMatchObject({ otherCommit: true, reason: "A person must decide. More." });
   });
 });
 

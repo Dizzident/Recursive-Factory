@@ -37,7 +37,7 @@ import { runAsProjectUserAsync } from "@/lib/project-user-runtime";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
 import { sessionWorkingDirectory, sharedCheckoutPath } from "@/lib/session-workspace";
 import { transitionSession } from "@/lib/session-lifecycle";
-import type { AcceptedSecurityReview, DeveloperProfileContent, ReviewPoint, Session, SessionReviewRecord } from "@/lib/types";
+import type { AcceptedSecurityReview, DeveloperProfileContent, OwnerView, ReviewPoint, Session, SessionReviewRecord } from "@/lib/types";
 import { evaluateDeliveryTurn } from "@/lib/workflows/delivery";
 
 const logger = getLogger("autonomy.finished-work");
@@ -1252,7 +1252,30 @@ async function reviewRecordOf(sessionId: string, inspection: CheckoutInspection,
   const ownersApproved = isReviewable(inspection) && review.status === "approved" && decisions.length > 0 && judgedTheCheckedCommit(decisions, inspection.commit) && decisions.every((decision) => decision.decision === "approve" && !decision.unseen?.length);
   const approvedBy = isReviewable(inspection) ? decisions.filter((decision) => decision.decision === "approve" && !decision.unseen?.length && decision.judgedCommit === inspection.commit).map((decision) => decision.ownerId) : [];
   // Reviews made in an earlier way were run again before this (`evaluateDeliveryTurn`, lib/workflows/delivery.ts).
-  return { ...judged, method: REVIEW_METHOD, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), personAccepted: false };
+  const ownerViews = decisions.map((decision) => ownerViewOf(decision, judged!.commit));
+  return { ...judged, method: REVIEW_METHOD, ownersApproved, ownerIds: ownersApproved ? decisions.map((decision) => decision.ownerId) : [], ...(approvedBy.length ? { approvedBy } : {}), ...(ownerViews.length ? { ownerViews } : {}), personAccepted: false };
+}
+
+/** How long an owner's words may be where they are kept for the day's question. */
+export const OWNER_VIEW_CHARS = 600;
+
+/** What an owner said about a commit, kept for the day's question: redacted and cut short, never trusted as the app's words. */
+export function ownerViewOf(decision: OwnerDecisionSummary, commit: string): OwnerView {
+  const short = (text: string | undefined) => {
+    const one = redactText(text ?? "").replace(/\s+/g, " ").trim();
+    return one.length > OWNER_VIEW_CHARS ? `${one.slice(0, OWNER_VIEW_CHARS - 1)}…` : one;
+  };
+  const reason = decision.decision === "approve" ? undefined : short(decision.reasons?.[0] ?? decision.summary);
+  return {
+    ownerName: short(decision.ownerName).slice(0, 80),
+    decision: decision.decision,
+    ...(decision.security ? { security: true as const } : {}),
+    summary: short(decision.summary),
+    ...(reason ? { reason } : {}),
+    ...(decision.files?.length ? { files: decision.files.slice(0, 50) } : {}),
+    ...(decision.judgedCommit === commit ? {} : { otherCommit: true as const }),
+    ...(decision.unseen?.length ? { notAllShown: true as const } : {})
+  };
 }
 
 const PROTECTED_FILE = "This work changes something only you may allow (how the app decides what it may do on its own and when it asks you, the security rules, the list of what agents must never do on this computer, an approved screen design, or how work is combined), and an owner asked for you as well. Whatever you answer here, that change is asked again in the day's one question before it takes effect.";

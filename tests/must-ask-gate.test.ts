@@ -355,7 +355,7 @@ describe("how it reaches the owner", () => {
     const [item] = items;
     expect(item.decision!.batchId).toMatch(/:must-ask$/);
     expect(item.title).toBe("Your yes is needed: 2 changes wait before going live");
-    for (const number of [1, 2]) expect(item.detail).toMatch(new RegExp(`${number}\\. What changes: .+\\.\\nWhat could go wrong: .+\\.\\nWhat the owners think: .+\\.\\n(?:Before: .+\\n)?Recommended: .+\\.`));
+    for (const number of [1, 2]) expect(item.detail).toMatch(new RegExp(`${number}\\. What changes: .+\\.\\nWhat it does, as an owner describes it: .+\\n(?:It came in .+\\n)?What could go wrong: .+\\.\\nWhat the owners think: .+\\n(?:Before: .+\\n)?Recommended: .+\\.`));
     expect(item.detail).toMatch(/If you allow all, they may go ahead/);
     // Files, merges and sessions only in the details.
     expect(item.detail).not.toMatch(/fingerprint|must_ask|refs\/heads|lib\/|\bs-\d|[0-9a-f]{12}|rf\/integration/);
