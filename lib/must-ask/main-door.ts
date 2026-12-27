@@ -29,6 +29,7 @@ import {
   getGithubAuthorization,
   getParentRepositoryByProjectId,
   getSystemSettings,
+  integrationKeptIntentsKey,
   listAllProjects,
   listAttentionItems,
   listAppLogEntries,
@@ -201,10 +202,29 @@ function historyRewrites(projectId: string, deps: { mode?: GitRuntimeMode; git?:
 export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
 
 /**
+ * The moves of rf/integration the app kept unrecorded after a stop (`integrationKeptIntentsKey`, lib/integration.ts
+ * `resumeInterruptedMerge`, which ends them), each with the merge it made (`mergeCommit`; never a commit it found had
+ * brought work in) and where the move was to go (`target`, its records commit), only for 30 days from when the move was
+ * saved. A list that cannot be read gives none.
+ */
+const KEPT_MOVE_MS = 30 * 24 * 60 * 60_000;
+function keptMoves(projectId: string): Array<{ mergeCommit: string; target?: string }> {
+  try {
+    const list: unknown = JSON.parse(readMetadataValue(integrationKeptIntentsKey(projectId)) || "[]");
+    const recent = (savedAt: unknown) => typeof savedAt === "string" && Date.now() - Date.parse(savedAt) < KEPT_MOVE_MS;
+    return Array.isArray(list)
+      ? list.flatMap((entry) => (typeof entry?.mergeCommit === "string" && recent(entry.savedAt) ? [{ mergeCommit: entry.mergeCommit as string, ...(typeof entry.target === "string" ? { target: entry.target as string } : {}) }] : []))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Merge commits the app made into rf/integration, and the reverts it made there: each merged session's merge where the
  * app made it itself (`mergeMadeByApp`; never a commit it found had brought held work in, `broughtInBy`, nor one of a
  * record that does not say), and the ones it made for a session before it was queued or combined again
- * (`earlierMerges`), whatever its state now.
+ * (`earlierMerges`), whatever its state now, and the merges of moves it kept (`keptMoves`).
  */
 function madeByApp(projectId: string): Set<string> {
   const made = new Set(
@@ -214,6 +234,7 @@ function madeByApp(projectId: string): Set<string> {
     })
   );
   for (const entry of listAutopilotAudit(projectId, AUDIT_DEPTH)) if (entry.ruleId === REVERTED_RULE && entry.refs?.commit) made.add(entry.refs.commit);
+  for (const { mergeCommit } of keptMoves(projectId)) made.add(mergeCommit);
   return made;
 }
 
@@ -226,7 +247,8 @@ const ORDINARY_FILE = "100644";
  * The commits on `steps` (the first-parent line from `main`, oldest first) that the app wrote for its own records
  * (decision 0060, lib/records/write.ts): saved as one it built itself on one of its entries that landed or may have
  * (`recordCommit`, the commit that holds the entry, or `appCommit`, stored when the app built it, which is the records
- * commit where the project keeps no log file; never `head`, which can be a tip the project's agents moved), with one
+ * commit where the project keeps no log file; never `head`, which can be a tip the project's agents moved), or as the
+ * target of a move it kept (`keptMoves`), with one
  * parent, and changing nothing but what the app writes there, as ordinary files (the records folder, the generated
  * indexes, and the plan's status part, the rest of the plan unchanged). The parent is a merge or revert the app made, a
  * records commit found so on this same line before it, or exactly `main`: held work that was in rf/integration already
@@ -235,6 +257,8 @@ const ORDINARY_FILE = "100644";
  */
 function recordCommits(projectId: string, git: Git, main: string, steps: readonly string[], made: ReadonlySet<string>): Set<string> {
   const saved = new Set(listAppLogEntries(projectId).flatMap((entry) => (LANDED.has(entry.status) ? [entry.recordCommit, entry.appCommit].filter((commit): commit is string => typeof commit === "string") : [])));
+  // The records commit of a move the app kept after a stop, whose entry the session's next try may have replaced.
+  for (const { target } of keptMoves(projectId)) if (target) saved.add(target);
   const found = new Set<string>();
   for (const step of steps) {
     if (made.has(step) || !saved.has(step)) continue;

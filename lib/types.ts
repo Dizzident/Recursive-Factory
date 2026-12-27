@@ -322,6 +322,11 @@ export interface IntegrationState {
    * Counts only while `tree` is `heldTree`: a later hold of another kind leaves it behind.
    */
   mustAskHeld?: { tree: string; effects: MustAskEffect[] };
+  /**
+   * The id of the session's current try at being combined, new each time it starts merging; saved with the move of
+   * rf/integration it leads to (lib/integration.ts, `MergeIntent`), so that a stop is finished only for that very try.
+   */
+  attemptId?: string;
   /** Merge attempts that were sent back to the session (conflict or failing checks). */
   attempts: number;
   /** A person retried the integration after an escalation: later hand-backs are held to the spend budget. */
