@@ -325,6 +325,13 @@ export async function answerDecision(input: {
     return { ok: true, alreadyAnswered: true, item: getAttentionItem(item.id) ?? item };
   }
 
+  // A person's answer about sessions: their owners' stored answers are not reused for what comes after it.
+  try {
+    const { forgetOwnerAnswersAfter } = await import("@/lib/integration-review");
+    forgetOwnerAnswersAfter(answered);
+  } catch (error) {
+    logger.error("could not drop the owners' stored answers after a person's answer", { projectId: item.projectId, decisionId: item.id, error: error instanceof Error ? error.message : "unknown" });
+  }
   let outcome: string;
   try {
     if (isSliceQuestion(answered)) {

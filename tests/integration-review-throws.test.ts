@@ -32,14 +32,15 @@ vi.mock("@/lib/autonomy/who-accepted", async (original) => {
 import { carryPoints } from "@/lib/autonomy/carried-escalations";
 import { evaluateFinishedSession } from "@/lib/autonomy/finished-work";
 import { resumeIntegrations, runIntegration, UNCHECKED_NOTICE_AFTER } from "@/lib/integration";
-import { answerDecision } from "@/lib/autonomy/decisions";
-import { getSessionById, integrationOwnerAnswersKey, listAttentionItems, patchSession, readMetadataValue, setProjectMaxParallelSessions } from "@/lib/mock-db";
+import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
+import { getDb } from "@/lib/db/connection";
+import { getSessionById, integrationOwnerAnswersKey, listAttentionItems, listPlaybooks, patchSession, readMetadataValue, setProjectMaxParallelSessions } from "@/lib/mock-db";
 import { allowedBy } from "@/lib/must-ask/answers";
 import { holdReasonKind } from "@/lib/must-ask/hold-reasons";
 import { raiseMainDoorQuestions, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { PROJECT } from "./autonomy-helpers";
 import { fakeOwners } from "./gate-conformance/owners";
-import { finishedSession, freshProject, githubMainIsMainTip, handOver, integrationTip, moveIntegration, repository, runner } from "./gate-conformance/repository";
+import { finishedSession, freshProject, git, githubMainIsMainTip, handOver, integrationTip, moveIntegration, repository, runner } from "./gate-conformance/repository";
 
 beforeEach(() => {
   throws.at = "";
@@ -174,6 +175,49 @@ describe("a merge whose reasons could not all be worked out", () => {
     expect(state(work.id).status).toBe("merged");
     // The review finished: nothing is kept for a later review.
     expect(stored()).toBe("");
+  });
+
+  // Team-lead's rule of 2026-12-27: a stored answer is keyed by the whole prompt that owner gets, the commit included.
+  describe("an owner's stored answer is not reused for another prompt", () => {
+    const security = () => listPlaybooks({ projectIds: [PROJECT] }).find((playbook) => playbook.templateKey === "security-owner")!;
+    async function firstTry() {
+      const work = await accepted();
+      ownerCalls = 0;
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      expect(readMetadataValue(integrationOwnerAnswersKey(work.id)) ?? "").toContain("Security");
+      expect(ownerCalls).toBe(2);
+      patchState(work.id, { updatedAt: new Date(Date.now() - 2 * 86_400_000).toISOString(), heldSince: { ...state(work.id).heldSince!, since: new Date().toISOString() } });
+      resumeIntegrations();
+      expect(state(work.id).status).toBe("queued");
+      return work;
+    }
+
+    it("asks the owner again when its instructions changed between two tries of the same change", async () => {
+      await firstTry();
+      getDb().prepare("UPDATE records SET json = json_set(json, '$.instructions', ?) WHERE id = ?").run(`${security().instructions}\nA new rule.`, security().id);
+      await integrateWith(fakeOwners());
+      expect(ownerCalls).toBe(4);
+    });
+
+    it("asks the owner again for another commit with the same result", async () => {
+      const work = await firstTry();
+      // The same files under another commit: the merge's result is the same, the commit is not.
+      const head = git(work.folder, "rev-parse", "HEAD");
+      const other = git(work.folder, "commit-tree", `${head}^{tree}`, "-p", `${head}^`, "-m", "the same work again");
+      git(work.folder, "update-ref", `refs/heads/${work.branch}`, other);
+      handOver();
+      await integrateWith(fakeOwners());
+      expect(ownerCalls).toBe(4);
+    });
+
+    it("forgets the owners' stored answers after a person's answer about the session", async () => {
+      const work = await accepted();
+      await integrateWith(fakeOwners({ quality: "fails" }));
+      expect(readMetadataValue(integrationOwnerAnswersKey(work.id)) ?? "").toContain("Security");
+      const { item } = requestDecision({ projectId: PROJECT, ruleId: "owner_review", dedupeKey: `integration_review:${work.id}:t`, title: "Finished work waits for you", context: "C.", question: "Q?", options: [{ id: "send_back", label: "Send it back", description: "" }, { id: "keep_out", label: "Keep it out", description: "" }], action: { type: "integration_review", sessionId: work.id, tree: "t" } });
+      await answerDecision({ itemId: item.id, user: { id: "u-admin" }, optionId: "keep_out" });
+      expect(readMetadataValue(integrationOwnerAnswersKey(work.id)) ?? "").toBe("");
+    });
   });
 
   it(`asks the person after ${UNCHECKED_NOTICE_AFTER} failures in the day's question, with only Send it back and Not now, and says the app could not check it`, async () => {

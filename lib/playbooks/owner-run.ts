@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { SETUP_RECORD_MESSAGE } from "@/lib/setup-record";
 import { baseInstructions } from "@/lib/developer-profile";
 import { checkEscalation, checkSpend, clearFailures, failureCount, recordFailure } from "@/lib/autonomy/guards";
@@ -468,6 +469,29 @@ const PROPOSAL_ROLE =
 
 export function buildOwnerSystemPrompt(agentPrompt: string, playbook: Pick<Playbook, "instructions">, kind: OwnerRunRecord["kind"]): string {
   return [agentPrompt.trim(), playbook.instructions.trim(), ROLE_SUFFIX[kind], kind === "consult" || isJointKind(kind) ? "" : PROPOSAL_ROLE, "Respond with the structured output defined by the output schema only."].filter(Boolean).join("\n\n");
+}
+
+/**
+ * A fingerprint of what an owner's run takes from the app beside the question and material (decision 0066, "One rule for
+ * every no", owners' stored answers): its system prompt as `executeOwnerRun` builds it, model, effort, budget, the
+ * version of its instructions, its open instruction proposals and the project's name. Its documents and the project's
+ * rules are read from the checkout at run time, from commits the caller keys on.
+ */
+export function ownerRunFingerprint(playbook: Playbook, kind: OwnerRunRecord["kind"]): string {
+  const project = getProjectById(playbook.projectId);
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        buildOwnerSystemPrompt(baseInstructions(playbook), playbook, kind),
+        playbook.model ?? null,
+        playbook.effort ?? null,
+        playbook.budget ?? null,
+        getCurrentPlaybookVersionNumber(playbook.id),
+        kind === "consult" || isJointKind(kind) ? null : (describeOpenProposals(playbook) ?? null),
+        project?.name ?? null
+      ])
+    )
+    .digest("hex");
 }
 
 export function buildOwnerPrompt(input: { kind: OwnerRunRecord["kind"]; documents: string; question?: string; material?: string; projectName: string; asker?: string; proposals?: string; projectRules?: string }): string {

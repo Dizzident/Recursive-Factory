@@ -28,7 +28,7 @@ import {
   settleWeakeningByOwners,
   withIntegrationRequests
 } from "@/lib/playbooks/owner-review";
-import type { ChangeSet, OwnerDecisionSummary, OwnerMatch } from "@/lib/playbooks/owner-review";
+import type { ChangeSet, OwnerAnswerStore, OwnerDecisionSummary, OwnerMatch } from "@/lib/playbooks/owner-review";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { detailLines, ESCALATION_FILE, holdReason } from "@/lib/must-ask/hold-reasons";
 import { MAX_REASON_CHARS } from "@/lib/playbooks/owner-run";
@@ -38,7 +38,8 @@ import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
 import type { SettleQuestion } from "@/lib/must-ask/settle";
 import { redactText, truncateAtSentence } from "@/lib/playbooks/text";
 import type { AsyncRunResult } from "@/lib/project-user-runtime";
-import type { Session, SessionReviewRecord } from "@/lib/types";
+import type { AttentionItem, Session, SessionReviewRecord } from "@/lib/types";
+import { personAnswered } from "@/lib/must-ask/answers";
 
 const logger = getLogger("integration.review");
 
@@ -316,7 +317,7 @@ async function reviewByOwners(input: MergeReviewInput, known: { stored: Session 
 
   logReuseShadow(input, { record, heldBefore, change, matches, protectedFiles });
 
-  const decisions = await askOwners(input, input.settle ? { ...change, settle: input.settle } : change, toAsk);
+  const decisions = await askOwners(input, input.settle ? { ...change, settle: input.settle } : change, toAsk, known.commit);
   settleWeakeningByOwners(decisions, { projectId, sessionId: session.id, where: "Merge", commit: input.merged, mustAskFree: input.mustAskFree === true });
   const combined = combineOwnerDecisions(decisions);
   logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
@@ -523,7 +524,7 @@ function mergeOf({ session, before, git }: Pick<MergeReviewInput, "session" | "b
   return merge ? { line, commit, after, merge } : undefined;
 }
 
-async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[]): Promise<OwnerDecisionSummary[]> {
+async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[], commit: string | undefined): Promise<OwnerDecisionSummary[]> {
   const { session, path, before, merged } = input;
   // Owners' documents and CLAUDE.md are read from the version before the merge, never from unreviewed merged files.
   const checkout = input.git(["checkout", "--quiet", "--force", "--detach", before]);
@@ -537,22 +538,22 @@ async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: Ow
   const decisions: OwnerDecisionSummary[] = [];
   // Each owner's answer is stored as soon as it is there, before any step that can fail, and reused by a later try of the
   // same change (decision 0066): a failure after it never pays for that owner's review again.
-  const asked = ownerAnswersFor(session.id, input, change);
+  const asked = ownerAnswersFor(session.id, input, change, commit);
+  const answers: OwnerAnswerStore = {
+    about: asked.change,
+    // The trial merge is made anew on every try, so its id differs while the commit, the commit before and the result,
+    // which the key holds, are the same.
+    volatile: [merged],
+    find: (key) => asked.answers[key],
+    keep: (key, decision) => {
+      asked.answers[key] = decision;
+      writeMetadataValue(integrationOwnerAnswersKey(session.id), JSON.stringify(asked));
+    }
+  };
   try {
     for (const match of matches) {
-      const kept = asked.answers[ownerAnswerKey(match)];
-      if (kept) {
-        logger.info("integration owner review reused: this owner answered about exactly this change on an earlier try", { projectId: session.projectId, sessionId: session.id, playbookId: match.playbook.id });
-        decisions.push(kept);
-        continue;
-      }
       try {
-        const decision = await reviewChangeAsOwner(session.id, match, change, { ...input.owner, repoRoot: path }, notes, previous);
-        decisions.push(decision);
-        if (decision.decision !== "unavailable") {
-          asked.answers[ownerAnswerKey(match)] = decision;
-          writeMetadataValue(integrationOwnerAnswersKey(session.id), JSON.stringify(asked));
-        }
+        decisions.push(await reviewChangeAsOwner(session.id, match, change, { ...input.owner, repoRoot: path }, notes, previous, { answers }));
       } catch (error) {
         logger.error("integration owner review failed", { projectId: session.projectId, sessionId: session.id, playbookId: match.playbook.id, error: serializeError(error) });
         decisions.push(unavailable(match, "The review could not run."));
@@ -564,15 +565,18 @@ async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: Ow
   return decisions;
 }
 
-/** Owners' answers about one change of a session's merge: from `before` to the result `tree`, with the same question. */
+/**
+ * Owners' answers about one change of a session's merge: the session's commit, from `before` to the result `tree`, with
+ * the same question; each keyed by a fingerprint of the whole prompt that owner got (`reviewChangeAsOwner`).
+ */
 interface OwnerAnswers {
   change: string;
   answers: Record<string, OwnerDecisionSummary>;
 }
 
-/** What the answers are about: the change (the commit before and the result) and what the owners were asked to settle. */
-function ownerAnswersFor(sessionId: string, input: MergeReviewInput, change: ChangeSet): OwnerAnswers {
-  const about = createHash("sha256").update(JSON.stringify([input.before, input.tree, change.settle ?? null])).digest("hex");
+/** What the answers are about: the session's commit, the change (the commit before and the result) and what the owners were asked to settle. */
+function ownerAnswersFor(sessionId: string, input: MergeReviewInput, change: ChangeSet, commit: string | undefined): OwnerAnswers {
+  const about = createHash("sha256").update(JSON.stringify([commit ?? null, input.before, input.tree, change.settle ?? null])).digest("hex");
   try {
     const stored = JSON.parse(readMetadataValue(integrationOwnerAnswersKey(sessionId)) || "null") as OwnerAnswers | null;
     if (stored?.change === about && stored.answers && typeof stored.answers === "object") return stored;
@@ -582,12 +586,28 @@ function ownerAnswersFor(sessionId: string, input: MergeReviewInput, change: Cha
   return { change: about, answers: {} };
 }
 
-/** One owner as it was asked: its id and the files it owns and watches in this change. */
-const ownerAnswerKey = (match: OwnerMatch) => JSON.stringify([match.playbook.id, match.owned, match.watched]);
-
-/** Drops the owners' stored answers of a session once a review of its merge finished: the next review asks them again. */
+/**
+ * Drops the owners' stored answers of a session once a review of its merge finished, and after any answer of a person
+ * about the session (`answerDecision`, lib/autonomy/decisions.ts): the next review asks them again.
+ */
 export function forgetOwnerAnswers(sessionId: string): void {
   writeMetadataValue(integrationOwnerAnswersKey(sessionId), "");
+}
+
+/**
+ * After a person's answer to a question about sessions (its action's session, or each held merge of the day's question):
+ * their owners' stored answers are dropped, so what the person said is told to the owners at the next review.
+ */
+export function forgetOwnerAnswersAfter(item: AttentionItem): void {
+  const decision = item.decision;
+  if (!decision?.answer || !personAnswered(decision.answer)) return;
+  const action = decision.action as { sessionId?: unknown; type?: string; topic?: string; groups?: Array<{ held?: { sessionId?: unknown } }> } | undefined;
+  const ids = new Set<string>();
+  if (typeof action?.sessionId === "string") ids.add(action.sessionId);
+  for (const group of action?.type === "record_only" && action.topic === "main_door" ? (action.groups ?? []) : []) if (typeof group.held?.sessionId === "string") ids.add(group.held.sessionId);
+  for (const id of ids) {
+    if (readMetadataValue(integrationOwnerAnswersKey(id))) forgetOwnerAnswers(id);
+  }
 }
 
 function unavailable(match: OwnerMatch, summary: string): OwnerDecisionSummary {
