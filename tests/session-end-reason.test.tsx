@@ -550,6 +550,18 @@ describe("the reply to an answer about held work that could not be carried out",
     expect(getSessionById(id)!.integrationState).toMatchObject({ status: "awaiting_review", reacceptanceRequired: true });
   });
 
+  it("says that an answer was a send-back only when it was one: another answer that found an earlier send-back in force is told as such", () => {
+    const { id, item } = heldQuestion();
+    answerDecisionItem(item.id, { optionId: "allow", answeredByUserId: "u-admin", answeredAt: new Date().toISOString() });
+    setDecisionOutcome(item.id, "The answer was recorded, but continuing failed. See the logs.");
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, personMustAccept: true, reacceptanceRequired: true } });
+    resumeIntegrations();
+    const titles = listAttentionItems({ projectIds: [PROJECT] }).map(({ title }) => title);
+    expect(titles).not.toContain(`The work of ${id} stays kept out: it could not be sent back`);
+    expect(titles.filter((title) => title === `The work of ${id} stays kept out: an answer about it could not be carried out`)).toHaveLength(1);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ decision }) => decision?.reopens === item.id)).toEqual([]);
+  });
+
   it("does not ask again once the work no longer waits for that answer, and then promises nothing", async () => {
     const { id, item } = heldQuestion();
     const spies = [vi.spyOn(mainDoor, "markKeptNo").mockImplementation(locked), vi.spyOn(decisions, "reopenQuestion").mockImplementation(locked)];

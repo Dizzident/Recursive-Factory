@@ -1848,6 +1848,84 @@ describe("undoing what the owner rejects", () => {
       expect(git(shared(), "rev-parse", `${undone}^{tree}`)).toBe(git(shared(), "rev-parse", `${base}^{tree}`));
       expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]").toBe("[]");
     });
+
+    // The review of the door fix: the undone merge made a folder where a file was, and another session's work added a
+    // file under it. Putting the file back would remove that folder with the other work in it.
+    it.each([true, false])("never takes out another session's file under a folder the undone merge made (the app's own undo: %s)", async (only) => {
+      const base = appStep((repo) => file(repo, "k", "k\n"));
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, base);
+      const step = appStep((repo) => {
+        rmSync(join(repo, "k"));
+        file(repo, "k/b", "b\n");
+      });
+      const later = appStep((repo) => file(repo, "k/c", "c\n"));
+      if (only) expect(askUndo(PROJECT, `kept-move:s:${step}`, step, "Kept out.", step)).toBe(true);
+      else writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-kind", files: [], culprits: [step], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
+      expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+      expect(integrationTip()).toBe(later);
+      expect(fileAt(later, "k/c")).toBe("c");
+      const [left] = JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ tries: number; agentTasks?: string[] }>;
+      const tasks = listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith("main-door-undo:d-kind:"));
+      if (only) {
+        // A clash, counted as a try, and said once in plain words; no agent's task.
+        expect(left.tries).toBe(1);
+        expect(tasks).toEqual([]);
+        const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "Work that must not go live could not be taken out yet");
+        expect(told).toHaveLength(1);
+        expect(told[0].detail).toContain("no work is lost");
+      } else {
+        // A person's undo: an agent gets the job, and nothing is counted as a try.
+        expect(left.agentTasks).toHaveLength(1);
+        expect(tasks).toHaveLength(1);
+      }
+    });
+
+    it.each([true, false])("puts a folder back that the undone merge replaced with a file, keeping later work elsewhere (the app's own undo: %s)", async (only) => {
+      const base = appStep((repo) => file(repo, "k/b", "b\n"));
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, base);
+      const step = appStep((repo) => {
+        rmSync(join(repo, "k"), { recursive: true });
+        file(repo, "k", "k\n");
+      });
+      appStep((repo) => file(repo, "other/c", "c\n"));
+      if (only) expect(askUndo(PROJECT, `kept-move:s:${step}`, step, "Kept out.", step)).toBe(true);
+      else writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-kind", files: [], culprits: [step], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
+      const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
+      expect(undone).toMatch(/^[0-9a-f]{40}$/);
+      expect(fileAt(undone, "k/b")).toBe("b");
+      expect(fileAt(undone, "other/c")).toBe("c");
+      expect(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]").toBe("[]");
+    });
+
+    it("says the clash once, counts clashes on every tip together, gives up after three, and on a later tip tries once more without a new notice", async () => {
+      const base = appStep((repo) => file(repo, "k", "k\n"));
+      git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, base);
+      const step = appStep((repo) => file(repo, "k", "k, kept\n"));
+      appStep((repo) => file(repo, "k", "k, kept, later\n"));
+      const id = `kept-move:s:${step}`;
+      expect(askUndo(PROJECT, id, step, "Kept out.", integrationTip()!)).toBe(true);
+      const told = () => listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Work that must not go live could not be taken out yet");
+      const requests = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ tries: number }>;
+      // Other merges move the tip between the tries: the count does not start again.
+      for (const at of [1, 2]) {
+        expect(await applyRequestedReverts(PROJECT, { mode: "real" })).toBeUndefined();
+        expect(requests()).toEqual([expect.objectContaining({ tries: at })]);
+        appStep((repo) => file(repo, `other-${at}`, "o\n"));
+      }
+      await applyRequestedReverts(PROJECT, { mode: "real" });
+      expect(requests()).toEqual([]);
+      expect(told()).toHaveLength(1);
+      expect(codeWordsIn(`${told()[0].title}\n${told()[0].detail}`)).toEqual([]);
+      // Given up on that tip: not asked again there.
+      const gaveUpOn = integrationTip()!;
+      expect(askUndo(PROJECT, id, step, "Kept out.", gaveUpOn)).toBe(false);
+      // On a later tip, once more by itself, with no new notice.
+      appStep((repo) => file(repo, "other-3", "o\n"));
+      expect(askUndo(PROJECT, id, step, "Kept out.", integrationTip()!)).toBe(true);
+      await applyRequestedReverts(PROJECT, { mode: "real" });
+      expect(requests()).toEqual([]);
+      expect(told()).toHaveLength(1);
+    });
   });
 
   it("is open to the operator, which may send work back", async () => {

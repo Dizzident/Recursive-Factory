@@ -1322,7 +1322,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(tip(repo)).toBe(withOther);
     expect(git(repo, "show", `${withOther}:a.txt`)).toContain("b");
     expect(reverts()).toEqual([]);
-    const gaveUp = "The app could not take a kept merge out of rf/integration";
+    const gaveUp = "Work that must not go live could not be taken out yet";
     expect(notices(gaveUp)).toHaveLength(1);
     expect(undoneNotice(other)).toEqual([]);
     // Not asked again after it gave up, nor told again; main waits.
@@ -1333,7 +1333,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(git(repo, "rev-parse", defaultBranch())).toBe(main);
   });
 
-  it("gives up on a clash only for that tip: on a tip moved since, by anyone, it asks and tries again", async () => {
+  it("gives up after three clashes in all, said once; on a tip moved since, by anyone, it tries once more without a new notice", async () => {
     const { repo, id, saved } = await keptOnLine();
     branch(repo, "rf/session-b", (dir) => write(dir, "a.txt", "a\nb\n"), saved.target);
     const other = acceptedSession("rf/session-b");
@@ -1344,21 +1344,20 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     await answerIntegrationReview(id, "t-1", "keep_out", deps());
     for (let run = 0; run < 4; run += 1) await runWithMain(repo);
     expect(reverts()).toEqual([]);
-    const gaveUp = "The app could not take a kept merge out of rf/integration";
+    const gaveUp = "Work that must not go live could not be taken out yet";
     expect(notices(gaveUp)).toHaveLength(1);
-    // A commit on top, as an agent could put there: a new tip, so the undo is asked again, and its tries start again.
+    // A commit on top, as an agent could put there: a new tip, so the undo is asked once more, as its last try.
     const onTop = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${withOther}^{tree}`, "-p", withOther, "-m", "on top");
     git(repo, "update-ref", "refs/heads/rf/integration", onTop);
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, tries: 0 })]);
+    expect(reverts()).toEqual([expect.objectContaining({ decisionId: `kept-move:${id}:${saved.mergeCommit}`, tries: 2, clashNoticed: true })]);
     await runWithMain(repo);
-    expect(reverts()).toEqual([expect.objectContaining({ tries: 1, clashTip: onTop })]);
+    expect(reverts()).toEqual([]);
     expect(tip(repo)).toBe(onTop);
-    // Moved again while the request waits: its count starts again on the new tip.
-    const again = git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit-tree", `${withOther}^{tree}`, "-p", onTop, "-m", "on top again");
-    git(repo, "update-ref", "refs/heads/rf/integration", again);
-    await runWithMain(repo);
-    expect(reverts()).toEqual([expect.objectContaining({ tries: 1, clashTip: again })]);
+    expect(notices(gaveUp)).toHaveLength(1);
+    // Not asked again on that tip.
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(reverts()).toEqual([]);
   });
 
   it("counts a kept merge that changed nothing as cleared by its no: there is nothing to undo", async () => {
@@ -1438,7 +1437,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
         expect(tip(repo)).toBe(saved.target);
         expect(reverts()).toEqual([expect.objectContaining({ tries: 0 })]);
         expect(notices(waiting)).toHaveLength(1);
-        expect(notices("The app could not take a kept merge out of rf/integration")).toEqual([]);
+        expect(notices("Work that must not go live could not be taken out yet")).toEqual([]);
       }
     } finally {
       rmSync(planted);

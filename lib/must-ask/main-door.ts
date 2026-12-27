@@ -457,14 +457,17 @@ export function markKeptNo(projectId: string, sessionId: string, why: string): v
 /**
  * Asks the app's undo (`applyRequestedReverts`, with all its checks) to take exactly one merge out of rf/integration and
  * nothing else (`only`), unless such a request is waiting already or one gave up after its tries on this same `tip` of
- * rf/integration (its `blocked` entry in the last `AUDIT_DEPTH` audit entries); on a tip that moved since it asks again. `id` names the request where an undo of an owner's no names the decision. True
- * when it asked.
+ * rf/integration (its `blocked` entry in the last `AUDIT_DEPTH` audit entries). On a tip that moved since one gave up it
+ * asks for one more try, with no new notice. `id` names the request where an undo of an owner's no names the decision.
+ * True when it asked.
  */
 export function askUndo(projectId: string, id: string, merge: string, what: string, tip: string): boolean {
   const requests = readReverts(projectId);
   if (requests.some((request) => request.decisionId === id)) return false;
-  if (listAutopilotAudit(projectId, AUDIT_DEPTH).some((entry) => entry.ruleId === REVERTED_RULE && entry.kind === "blocked" && entry.refs?.decisionId === id && entry.refs.tip === tip)) return false;
-  writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { decisionId: id, files: [], culprits: [merge], fingerprints: [], what: [what], tries: 0, only: true }]));
+  const gaveUp = listAutopilotAudit(projectId, AUDIT_DEPTH).filter((entry) => entry.ruleId === REVERTED_RULE && entry.kind === "blocked" && entry.refs?.decisionId === id && typeof entry.refs.tip === "string");
+  if (gaveUp.some((entry) => entry.refs!.tip === tip)) return false;
+  const again = gaveUp.length ? { tries: MAX_REVERT_TRIES - 1, clashNoticed: true as const } : { tries: 0 };
+  writeMetadataValue(revertsKey(projectId), JSON.stringify([...requests, { decisionId: id, files: [], culprits: [merge], fingerprints: [], what: [what], ...again, only: true }]));
   return true;
 }
 
@@ -1177,8 +1180,10 @@ interface RevertRequest {
   /** The commit its question judged from: what came before was allowed and is kept. Absent in requests of older code (then main). */
   from?: string;
   tries: number;
-  /** The tip of rf/integration its last clash was on (`tries` counts the clashes on that tip). */
+  /** The tip of rf/integration its last clash was on (`tries` counts its clashes in total, on whatever tips). */
   clashTip?: string;
+  /** Whether the person was told of its clash (`noteClash`); told once, also for a request asked again after it gave up. */
+  clashNoticed?: true;
   /** Asked for by the app itself (`askUndo`): exactly the culprits are taken out, never later work with them. */
   only?: true;
   /** Tasks the app gave an agent to take it out, when it could not do so itself without taking out later work. */
@@ -1489,21 +1494,16 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
         left.push(request);
         continue;
       }
-      // Counted per tip of rf/integration: on a tip that moved since, the tries start again.
-      const tries = done.tip && request.clashTip !== done.tip ? 1 : request.tries + 1;
+      // Said once, at the first clash. Counted in total, on whatever tips: other merges moving the tip never put it off.
+      if (!request.clashNoticed) noteClash(projectId, request);
+      const tries = request.tries + 1;
       if (tries < MAX_REVERT_TRIES) {
-        left.push({ ...request, tries, ...(done.tip ? { clashTip: done.tip } : {}) });
+        left.push({ ...request, tries, clashNoticed: true, ...(done.tip ? { clashTip: done.tip } : {}) });
         continue;
       }
       if (request.only) {
-        // Never tried again by itself: a person looks at it.
-        createAttentionItem({
-          projectId,
-          severity: "warning",
-          title: `The app could not take a kept merge out of ${INTEGRATION_BRANCH}`,
-          detail: `${request.what.map((what) => redactText(what)).join(" ")} The app tried ${MAX_REVERT_TRIES} times to take out exactly that merge: ${done.reason} It took out nothing else. The merge still waits there, and nothing after it goes to main.`,
-          recommendation: `Revert that merge on ${INTEGRATION_BRANCH} by hand, or ask the operator to.`
-        });
+        // Given up: not tried again on this tip; on a later one once more, with no new notice (askUndo). Not given to an
+        // agent: the door counts only the app's own undo commit of that merge (`clearingUndos`), see known gap 115.
         recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "blocked", summary: "Could not undo work the owner rejected", outcome: done.reason, refs: { decisionId: request.decisionId, ...(done.tip ? { tip: done.tip } : {}) } });
         continue;
       }
@@ -1627,6 +1627,21 @@ function exactUndo(git: Git, tip: string, merge: string): { changes: Map<string,
   return { changes: new Map(changes.map(({ path, before }) => [path, before])) };
 }
 
+/**
+ * Says once, at an undo's first clash, in plain words: what must not go live is still in the shared version, nothing of
+ * it goes live until it is out, nothing is lost, and the app goes on trying. Nothing for a person to do.
+ */
+function noteClash(projectId: string, request: RevertRequest): void {
+  const what = request.what.map((said) => `- ${redactText(said)}`).join("\n");
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title: "Work that must not go live could not be taken out yet",
+    detail: `${request.only ? "Work that must not go live" : "Work you said no to"} is still in the shared version of the project, and the app could not take it out by itself yet, because later work changed the same files. Nothing of it goes live until it is out, and no work is lost. The app goes on trying by itself${request.only ? " whenever the shared version changes" : ", and gives the job to an agent if it cannot"}. There is nothing for you to do.\n\n${what}`
+  });
+  logger.warn("an undo clashed with later work; told once, tried again", { projectId, decisionId: request.decisionId });
+}
+
 /** Says, once while it lasts, that an undo waits for something in the way that is not a clash. */
 function noteUndoWaits(projectId: string, reason: string): void {
   logger.warn("an undo on the integration branch waits", { projectId, reason });
@@ -1712,8 +1727,15 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   ].join("\n");
   const commit = git.text([...IDENTITY, "commit-tree", "--no-gpg-sign", tree, "-p", tip, "-m", message])?.trim();
   if (!commit || !OBJECT_ID.test(commit)) return { ok: false, reason: "The undo commit could not be written." };
-  // Checked before the branch moves: an undo the app asked for by itself changes exactly its merge's files, each back.
-  if (request.only && !exactlyPutBack(git, tip, commit, changes)) return { ok: false, reason: "The undo commit would have changed more or less than the merge's files." };
+  // Checked before the branch moves, for every undo: it changes no path but those it puts back, each to its entry (and
+  // one the app asked for by itself every path of its merge). Any other path is later work, which is never taken out
+  // with it: for a person's undo an agent gets the job, for the app's own it is a clash.
+  const onlyThose = exactlyPutBack(git, tip, commit, changes, Boolean(request.only));
+  if (onlyThose === undefined) return { ok: false, reason: "What the undo commit changes could not be read." };
+  if (!onlyThose) {
+    const reason = "Later work in the same folders would have been taken out with it.";
+    return request.only ? { ok: false, clash: true, tip, reason } : { ok: false, toAgent: true, reason };
+  }
   // The effects' files are as they were where the question judged from again.
   const still = request.files.length ? git.text(["--literal-pathspecs", "diff-tree", "-r", "-z", "--no-renames", "--name-only", base, commit, "--", ...request.files]) : "";
   if (still === undefined || still.split("\0").some(Boolean)) return { ok: false, clash: true, tip, reason: "The undo would not have put the files back as they were before." };
@@ -1732,10 +1754,14 @@ function revertOne(projectId: string, git: Git, request: RevertRequest, main: st
   return { ok: true, commit };
 }
 
-/** Whether `commit` differs from `tip` in exactly the paths of `changes`, each to its entry there. */
-function exactlyPutBack(git: Git, tip: string, commit: string, changes: ReadonlyMap<string, Entry | null>): boolean {
+/**
+ * Whether `commit` differs from `tip` only in paths of `changes`, each to its entry there, and with `every` in each of
+ * them; undefined when that could not be read. A path outside `changes` is later work the undo would take out with it,
+ * such as another session's file under a folder the undone merge made where a file was.
+ */
+function exactlyPutBack(git: Git, tip: string, commit: string, changes: ReadonlyMap<string, Entry | null>, every: boolean): boolean | undefined {
   const listed = git.text(["diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", tip, commit]);
-  if (listed === undefined) return false;
+  if (listed === undefined) return undefined;
   const fields = listed.split("\0");
   if (fields.at(-1) === "") fields.pop();
   const seen = new Set<string>();
@@ -1745,7 +1771,7 @@ function exactlyPutBack(git: Git, tip: string, commit: string, changes: Readonly
     if (!meta || path === undefined || !changes.has(path) || !sameEntry(entryOf(meta[1]!, meta[2]!, path), changes.get(path))) return false;
     seen.add(path);
   }
-  return [...changes.keys()].every((path) => seen.has(path));
+  return !every || [...changes.keys()].every((path) => seen.has(path));
 }
 
 interface Entry {
