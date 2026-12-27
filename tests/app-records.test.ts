@@ -48,7 +48,7 @@ import { decodeValue, encodeValue, parseLog, renderEntry } from "@/lib/records/f
 import { decisionTitle, gapTitle, inlineText, renderDecisionsIndex, renderGapsIndex } from "@/lib/records/indexes";
 import { projectTasks } from "@/lib/records/plan-status";
 import { sessionFields } from "@/lib/records/entry";
-import { keptMoveEnd, mayGoToMain, setGitHubMainForTests } from "@/lib/must-ask/main-door";
+import { endKeptMoves, keptMoveEnd, mayGoToMain, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { LOG_PRELUDE, noteForLog, startRecords } from "@/lib/records/write";
 import type { RecordGit } from "@/lib/records/write";
 import { PROJECT, clearBusyProject, legacyDocumentationTask } from "./autonomy-helpers";
@@ -1138,7 +1138,18 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect(await door(run.repo, run.saved.target)).toMatchObject({ allowed: true });
     return run;
   };
-  const keptOut = (id: string) => `Work from ${id} that was kept out is still in rf/integration`;
+  const keptOut = (id: string) => `Work from ${id} that waits for a person or was kept out is still in rf/integration`;
+  // The app's own undo of a merge (`applyRequestedReverts`), asked for as the owner's no at the door would.
+  const undo = async (repo: string, merge: string) => {
+    const main = git(repo, "rev-parse", defaultBranch());
+    setGitHubMainForTests(() => ({ ok: true, value: main }));
+    try {
+      writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-undo", files: [], culprits: [merge], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
+      await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    } finally {
+      setGitHubMainForTests(undefined);
+    }
+  };
   const heldFor = (id: string, tree: string) => patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "awaiting_review", heldTree: tree } });
 
   it("saves the try's own id with the move, also when the session's stored id changed during the checks, and finishes nothing then", async () => {
@@ -1196,7 +1207,7 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
     const [notice] = notices(keptOut(id));
     expect(notice).toMatchObject({ severity: "warning" });
-    expect(notice.detail).toContain("Nothing from rf/integration goes live until that merge is out of it again.");
+    expect(notice.detail).toContain("Nothing from rf/integration goes live until that merge is out of it again, also after a later yes to that work.");
     expect(notice.detail).toContain("No work is lost");
     expect(notice.recommendation).toBeUndefined();
     expect(kept()[0].ended).toMatchObject({ told: true });
@@ -1250,28 +1261,102 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect((await door(repo, saved.target)).allowed).toBe(false);
   });
 
-  it("does not count a kept move once the app took its merge out of rf/integration again, also when it is brought back", async () => {
+  it("counts a kept merge the app's own undo follows, and not once it is brought back without that undo", async () => {
     const { repo, id, saved } = await keptOnLine();
-    const main = git(repo, "rev-parse", defaultBranch());
-    setGitHubMainForTests(() => ({ ok: true, value: main }));
-    try {
-      writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify([{ decisionId: "d-undo", files: [], culprits: [saved.mergeCommit], fingerprints: [], what: ["Not to go live."], tries: 0 }]));
-      await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
-    } finally {
-      setGitHubMainForTests(undefined);
-    }
-    expect(tip(repo)).not.toBe(saved.target);
-    expect(git(repo, "rev-parse", "refs/heads/rf/integration^")).toBe(saved.target);
-    expect(kept()[0].ended).toMatchObject({ why: "the app took its merge out of rf/integration again", no: true });
+    await undo(repo, saved.mergeCommit);
+    const undone = tip(repo);
+    expect(git(repo, "rev-parse", `${undone}^`)).toBe(saved.target);
+    // Not an end: whether the undo follows depends on the line judged.
+    expect(kept()[0].ended).toBeUndefined();
+    expect(await door(repo, undone)).toMatchObject({ allowed: true, reasons: [] });
+    // Brought back without the undo: refused.
     git(repo, "update-ref", "refs/heads/rf/integration", saved.target);
     expect((await door(repo, saved.target)).allowed).toBe(false);
-    // From the app's record of the undo alone, also where no end is written on the move.
-    writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify(kept().map(({ ended: _ended, ...entry }) => entry)));
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
+    expect(kept()[0].ended).toBeUndefined();
     expect((await door(repo, saved.target)).allowed).toBe(false);
     expect(getSessionById(id)!.integrationState!.status).toBe("escalated");
   });
 
-  it("ends a kept move after 30 days, when its session ended, or when its merge is on main; not by a graft; and never counts one that had not landed", async () => {
+  it("counts a merge that was kept out once the app's own undo of it follows it, the way out a no at the merge can take", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    expect((await door(repo, saved.target)).allowed).toBe(false);
+    await undo(repo, saved.mergeCommit);
+    expect(kept()[0].ended).toMatchObject({ no: true });
+    expect(await door(repo, tip(repo))).toMatchObject({ allowed: true, reasons: [] });
+    expect((await door(repo, saved.target)).allowed).toBe(false);
+  });
+
+  it("keeps an end another process wrote while the run read the list, and still raises its own notice beside an unrelated write", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    // Another process writes the end between this run's read of the list and its write.
+    const meanwhile = (at: IntegrationStop) => {
+      if (at === "before-kept-write") endKeptMoves(PROJECT, id, "its session waits for a person");
+    };
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: meanwhile }));
+    expect(kept()).toEqual([expect.objectContaining({ sessionId: id, ended: expect.objectContaining({ why: "its session waits for a person", no: true }) })]);
+    expect((await door(repo, saved.target)).allowed).toBe(false);
+    // The merge is on rf/integration and nobody told of it yet; another process meanwhile keeps a move of another session.
+    expect(notices(keptOut(id))).toEqual([]);
+    const unrelated = (at: IntegrationStop) => {
+      if (at === "before-kept-write") writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify([...kept(), { ...kept()[0], sessionId: "s-gone", target: saved.mergeCommit, ended: undefined }]));
+    };
+    writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify(kept().map((entry) => ({ ...entry, ended: { ...entry.ended!, told: undefined } }))));
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: unrelated }));
+    expect(notices(keptOut(id))).toHaveLength(1);
+    expect(kept()).toHaveLength(2);
+  });
+
+  it("raises no notice another process raised with its own write of the list meanwhile", async () => {
+    const { repo, id, saved } = await started("after-move");
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "escalated" } });
+    const stored = JSON.parse(intent()) as Record<string, unknown>;
+    // A kept move of a session that is gone, which this run ends, so that it has a change of its own to write.
+    const gone = (target: string) => ({ ...stored, sessionId: "s-gone", target, landed: true });
+    writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify([gone(saved.mergeCommit)]));
+    // The other process kept the same move first (and raised its notice with that write).
+    const first = (at: IntegrationStop) => {
+      if (at === "before-kept-write") writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify([gone(saved.mergeCommit), { ...stored, landed: true }]));
+    };
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: first }));
+    expect(kept()).toHaveLength(2);
+    expect(kept()[0].ended).toMatchObject({ why: "its session is gone or another project's" });
+    expect(notices(unrecorded)).toEqual([]);
+    // The other process told of a kept-out merge first.
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify([...kept(), gone(String(stored.before))]));
+    const told = (at: IntegrationStop) => {
+      if (at === "before-kept-write") writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify(kept().map((entry) => (entry.sessionId === id ? { ...entry, ended: { ...entry.ended!, told: true } } : entry))));
+    };
+    expect(tip(repo)).toBe(saved.target);
+    await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: told }));
+    expect(kept().find((entry) => entry.sessionId === id)!.ended).toMatchObject({ told: true });
+    expect(kept()[2].ended).toMatchObject({ why: "its session is gone or another project's" });
+    expect(notices(keptOut(id))).toEqual([]);
+  });
+
+  it("does not take a merge as landed through a graft or other merge overrides in the checkout", async () => {
+    const { repo, id, before, saved } = await started("after-move");
+    patchSession(id, { integrationState: { ...getSessionById(id)!.integrationState!, status: "escalated" } });
+    // rf/integration at an unrelated commit that a graft makes a child of the saved records commit.
+    const unrelated = git(repo, "commit-tree", `${before}^{tree}`, "-m", "unrelated");
+    git(repo, "update-ref", "refs/heads/rf/integration", unrelated);
+    const graft = join(git(repo, "rev-parse", "--absolute-git-dir"), "info", "grafts");
+    mkdirSync(dirname(graft), { recursive: true });
+    writeFileSync(graft, `${unrelated} ${saved.target}\n`);
+    try {
+      await runIntegration(PROJECT, deps({ runner: fakeRunner().runner, interrupt: stopAt("before-move") }));
+    } finally {
+      rmSync(graft);
+    }
+    expect(kept()).toEqual([expect.objectContaining({ sessionId: id, landed: false })]);
+    expect(notices(unrecorded)).toEqual([]);
+  });
+
+  it("ends a kept move after 30 days or when its session ended, not when the checkout's main reaches it, and never counts one that had not landed", async () => {
     const { repo, id, before, saved } = await started("before-move");
     const stored = JSON.parse(intent()) as Record<string, unknown>;
     writeMetadataValue(integrationIntentKey(PROJECT), "");
@@ -1300,21 +1385,12 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     // An ended move stays ended: the door does not count it, whatever its date says.
     writeMetadataValue(integrationKeptIntentsKey(PROJECT), JSON.stringify(kept().map((entry) => ({ ...entry, savedAt: new Date().toISOString() }))));
     expect((await door(repo, saved.target)).allowed).toBe(false);
-    // A graft that makes main a child of the saved merge does not end it: main at an unrelated commit, grafted onto it.
+    // The checkout's main, a ref the project's agents can move, ends nothing, also when it reaches the merge.
     git(repo, "update-ref", "refs/heads/rf/integration", before);
     keep();
-    const unrelated = git(repo, "commit-tree", `${before}^{tree}`, "-m", "unrelated");
-    git(repo, "update-ref", main, unrelated);
-    const graft = join(git(repo, "rev-parse", "--absolute-git-dir"), "info", "grafts");
-    mkdirSync(dirname(graft), { recursive: true });
-    writeFileSync(graft, `${unrelated} ${saved.mergeCommit}\n`);
-    await settle();
-    expect(ended()).toEqual([undefined]);
-    rmSync(graft);
-    // On main: ended.
     git(repo, "update-ref", main, saved.target);
     await settle();
-    expect(ended()).toEqual(["its merge is on main"]);
+    expect(ended()).toEqual([undefined]);
     git(repo, "update-ref", main, before);
     // Its session ended: the door no longer counts it, even before a run ends it.
     git(repo, "update-ref", "refs/heads/rf/integration", saved.target);

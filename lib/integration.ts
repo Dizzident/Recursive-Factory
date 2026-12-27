@@ -34,7 +34,7 @@ import { diffHardStopPaths } from "@/lib/playbooks/owner-review";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
 import { describeMustAsk, heldAgain, keptHolds, mustAskRule, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { applyRequestedReverts, endKeptMoves, hasRequestedReverts, keptMoveEnd } from "@/lib/must-ask/main-door";
+import { applyRequestedReverts, endKeptMoves, hasRequestedReverts, HELD, KEPT_OUT, keptMoveEnd } from "@/lib/must-ask/main-door";
 import type { KeptMove } from "@/lib/must-ask/main-door";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
@@ -156,7 +156,7 @@ function setState(session: Session, patch: Partial<IntegrationState> & Pick<Inte
   const now = new Date().toISOString();
   emitWorkflowSignal({ kind: "session_changed", projectId: session.projectId, sessionId: session.id });
   // Held for a person, kept out or sent back: a move of this session the app kept after a stop never counts again.
-  if (patch.personMustAccept === true || patch.reacceptanceRequired === true) endKeptMoves(session.projectId, { sessionId: session.id }, patch.reacceptanceRequired ? "a person kept its session out or sent it back" : "its session is held for a person");
+  if (patch.personMustAccept === true || patch.reacceptanceRequired === true) endKeptMoves(session.projectId, session.id, patch.reacceptanceRequired ? KEPT_OUT : HELD);
   return patchSession(session.id, {
     integrationState: {
       attempts: previous?.attempts ?? 0,
@@ -1183,7 +1183,7 @@ interface MergeIntent {
 }
 
 /** Where a test stands in for the app stopping, between saving what it is about to do and recording the session as merged. */
-export type IntegrationStop = "before-move" | "after-move" | "after-records" | "after-state" | "after-kept";
+export type IntegrationStop = "before-move" | "after-move" | "after-records" | "after-state" | "before-kept-write" | "after-kept";
 
 /**
  * Records the session as merged once rf/integration holds the intent's target, and then forgets the intent. `resumed`:
@@ -1278,15 +1278,15 @@ function noteUnrecordedMerge(projectId: string, session: Session, intent: MergeI
 }
 
 /**
- * Says that a merge of work somebody said no to (or that the app took out again) is still on rf/integration. Raised once
- * for each kept move, together with the write that records it (`told`), in one transaction.
+ * Says that a kept merge of work that waits for a person, or that somebody kept out, sent back or stopped, is still on
+ * rf/integration. Raised once for each kept move, together with the write that records it (`told`), in one transaction.
  */
 function noteKeptOutStillIn(projectId: string, intent: KeptIntent): void {
   createAttentionItem({
     projectId,
     severity: "warning",
-    title: `Work from ${intent.sessionId} that was kept out is still in ${INTEGRATION_BRANCH} (${intent.mergeCommit?.slice(0, 12)})`,
-    detail: `${INTEGRATION_BRANCH} is the shared version the app builds what goes live from. It still holds the app's merge of ${intent.sessionId} (${intent.mergeCommit?.slice(0, 12)}), and that work was not to go in: ${intent.ended?.why ?? "a person said no to it"}. Nothing from ${INTEGRATION_BRANCH} goes live until that merge is out of it again. No work is lost: the session's own branch is as it was, and nothing was taken out of ${INTEGRATION_BRANCH}.`,
+    title: `Work from ${intent.sessionId} that waits for a person or was kept out is still in ${INTEGRATION_BRANCH} (${intent.mergeCommit?.slice(0, 12)})`,
+    detail: `${INTEGRATION_BRANCH} is the shared version the app builds what goes live from. It still holds the app's merge of ${intent.sessionId} (${intent.mergeCommit?.slice(0, 12)}), made before the app stopped, and that work is not to go in as it is: ${intent.ended?.why ?? "a person said no to it"}. Nothing from ${INTEGRATION_BRANCH} goes live until that merge is out of it again, also after a later yes to that work. No work is lost: the session's own branch is as it was, and nothing was taken out of ${INTEGRATION_BRANCH}.`,
     link: `/projects/${projectId}/sessions/${intent.sessionId}`
   });
 }
@@ -1300,9 +1300,11 @@ function noteKeptOutStillIn(projectId: string, intent: KeptIntent): void {
  * by that move and not yet counted) and only when rf/integration is exactly at its target; finishing clears no hold.
  * Anything else changes nothing about the session: the move is kept, with whether its merge is on rf/integration's
  * first-parent line now (`landed`). Whether a kept move counts at the door to main is one function's answer
- * (`keptMoveEnd`, lib/must-ask/main-door.ts), which the door asks too; here its end is written on the move once seen,
- * and it never counts again. A kept move stays in the list; only an entry that cannot be read is left out. History is read with grafts and replacements
- * off, and nothing is read from it while the checkout has merge overrides (`findMergeOverrides`).
+ * (`keptMoveEnd`, lib/must-ask/main-door.ts), which the door asks too; here a lasting end is written on the move once
+ * seen, after which it counts only where the app's own undo of its merge follows it. A kept move stays in the list;
+ * only an entry that cannot be read is left out. The list is written in one transaction with a fresh read of it, so an
+ * end another process wrote meanwhile is kept. History is read with grafts and replacements off, and nothing is read
+ * from it while the checkout has merge overrides (`findMergeOverrides`).
  *
  * Notices, each raised in the same transaction as the write of the list that records it, so once: a kept move whose
  * merge landed (`noteUnrecordedMerge`), and a merge of work somebody said no to that is on rf/integration's first-parent
@@ -1387,7 +1389,7 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
   };
   const kept = readKeptIntents(projectId);
   // Raised with the write of the list below, in one transaction.
-  const notices: Array<() => void> = [];
+  const notices: Array<{ move: KeptIntent; told?: boolean; raise: () => void }> = [];
   const now = new Date().toISOString();
   if (pending) {
     const session = ofThisProject(pending)!;
@@ -1407,16 +1409,15 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
       if (!already) {
         const { unreadableSince: _since, unreadableToldAt: _told, ...move } = moved;
         kept.push({ ...move, savedAt: moved.savedAt ?? now, landed });
-        if (landed) notices.push(() => noteUnrecordedMerge(projectId, session, moved));
+        if (landed) notices.push({ move: kept.at(-1)!, raise: () => noteUnrecordedMerge(projectId, session, moved) });
       }
     }
   }
-  const main = getParentRepositoryByProjectId(projectId)?.defaultBranch;
-  const mainTip = main ? readCommit(`refs/remotes/origin/${main}`) : undefined;
   for (const intent of kept) {
     if (!intent.ended) {
-      const end = keptMoveEnd(projectId, intent, (commit) => onLine(commit, mainTip));
-      if (end) {
+      // Only a lasting end is written; the app's undo no longer following the merge depends on the line the door judges.
+      const end = keptMoveEnd(projectId, intent);
+      if (end?.lasting) {
         intent.ended = { at: now, why: end.why, ...(end.no ? { no: true } : {}) };
         logger.info("a kept move of the integration branch ended", { projectId, sessionId: intent.sessionId, target: intent.target, why: end.why });
       }
@@ -1424,17 +1425,34 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
     if (intent.ended?.no && !intent.ended.told && intent.mergeCommit && onLine(intent.mergeCommit, tip)) {
       intent.ended.told = true;
       const told = intent;
-      notices.push(() => noteKeptOutStillIn(projectId, told));
+      notices.push({ move: told, told: true, raise: () => noteKeptOutStillIn(projectId, told) });
     }
   }
-  // Written only when something changed (an entry that cannot be read is left out then); the notices only with it.
-  const next = kept.length ? JSON.stringify(kept) : "";
-  if (next !== (keptRaw ?? "")) {
-    inTransaction(() => {
-      writeMetadataValue(keptKey, next);
-      for (const note of notices) note();
-    });
-  }
+  // The list as it is now, in the same transaction as the write: an end, a told notice or a move another process wrote
+  // since it was read above is kept, and a notice it raised is not raised again. Written only when something changed (an
+  // entry that cannot be read is left out then); the notices only with it.
+  deps.interrupt?.("before-kept-write");
+  inTransaction(() => {
+    const nowRaw = readMetadataValue(keptKey);
+    const skip = new Set<(typeof notices)[number]>();
+    if (nowRaw !== keptRaw) {
+      for (const theirs of readKeptIntents(projectId)) {
+        const ours = kept.find((entry) => entry.sessionId === theirs.sessionId && entry.target === theirs.target);
+        if (!ours) {
+          kept.push(theirs);
+          continue;
+        }
+        if (theirs.ended && !ours.ended) ours.ended = theirs.ended;
+        if (theirs.ended?.told && ours.ended) ours.ended.told = true;
+        // Kept, or told, by the other process already, which raised that notice with its write.
+        for (const notice of notices) if (notice.move === ours && (notice.told ? Boolean(theirs.ended?.told) : true)) skip.add(notice);
+      }
+    }
+    const next = kept.length ? JSON.stringify(kept) : "";
+    if (next === (nowRaw ?? "")) return;
+    writeMetadataValue(keptKey, next);
+    for (const notice of notices) if (!skip.has(notice)) notice.raise();
+  });
   deps.interrupt?.("after-kept");
   if (pending) writeMetadataValue(key, "");
   return true;
