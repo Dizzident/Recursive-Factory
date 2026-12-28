@@ -2,6 +2,7 @@
  * Reads a change as the must-ask check needs it: every changed file, whole, before and after, by object id. No diff text:
  * a .gitattributes file, a diff driver or a replacement ref cannot hide anything from it.
  */
+import { createHash } from "node:crypto";
 import type { ChangedFile, FileVersion } from "./effects";
 import { serverScripts } from "./deploy-script";
 import { sharedNames } from "./modules";
@@ -63,6 +64,20 @@ function keepBlob(known: Remembered, id: string, text: string): void {
   }
 }
 
+/**
+ * Whether `text` is what the blob `id` holds. `git cat-file blob <id>` does not check a loose object against its id, and
+ * agents can write the object store: a forged object would be read, judged and remembered as the file. Blobs are read as
+ * `<id>^{blob}`, which git checks against its id first, but an object swapped between that check and the print would
+ * pass it, so the text is checked here again. Where git gave bytes that are not text, they came back as U+FFFD and cannot
+ * be checked here: undefined, and only git's own check stands for them (docs/security/known-gaps/op-rec-2.md).
+ */
+export function isBlobText(id: string, text: string): boolean | undefined {
+  if (!OBJECT_ID.test(id)) return false;
+  const bytes = Buffer.from(text, "utf8");
+  if (createHash(id.length === 40 ? "sha1" : "sha256").update(`blob ${bytes.length}\0`).update(bytes).digest("hex") === id) return true;
+  return text.includes("\uFFFD") ? undefined : false;
+}
+
 /** The change between two commits; undefined when the list of files could not be read in full. */
 export async function readChangedFiles(git: ReadGit, from: string, to: string): Promise<ChangedFile[] | undefined> {
   if (!OBJECT_ID.test(from) || !OBJECT_ID.test(to)) return undefined;
@@ -117,8 +132,12 @@ export async function readChangedFiles(git: ReadGit, from: string, to: string): 
   let total = 0;
   const version = async (mode: string, id: string): Promise<FileVersion | undefined> => {
     if (/^0+$/.test(id) && /^0+$/.test(mode)) return undefined;
-    const text = mode === SUBMODULE || total > MAX_CHANGE_BYTES ? undefined : (recall(known.blobs, id) ?? (await read(["cat-file", "blob", id])));
-    if (text !== undefined && OBJECT_ID.test(id)) keepBlob(known, id, text);
+    const kept = mode === SUBMODULE || total > MAX_CHANGE_BYTES ? undefined : recall(known.blobs, id);
+    let text = kept ?? (mode === SUBMODULE || total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "blob", `${id}^{blob}`]));
+    // One that is not what its id says is one that could not be read: it asks, and is neither remembered nor kept. One
+    // kept was checked when it was kept.
+    if (kept === undefined && text !== undefined && isBlobText(id, text) === false) text = undefined;
+    if (kept === undefined && text !== undefined) keepBlob(known, id, text);
     total += text?.length ?? 0;
     // A file that is too large is one that could not be read: it asks.
     return { mode, id, text: text !== undefined && text.length > MAX_FILE_BYTES ? undefined : text };

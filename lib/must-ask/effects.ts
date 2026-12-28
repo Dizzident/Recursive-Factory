@@ -158,7 +158,7 @@ function* effectsInSteps(files: readonly ChangedFile[], ownSecrets: readonly str
       try {
         limitWork();
         gone.push(...tokensOf(path, before.text));
-        goneIds.push([path, before.id ?? null]);
+        goneIds.push([path, textHash(before.text)]);
       } catch (error) {
         if (!(error instanceof FileTooBusy)) throw error;
         busy.add(path);
@@ -166,7 +166,7 @@ function* effectsInSteps(files: readonly ChangedFile[], ownSecrets: readonly str
     }
   });
   const secrets = ownSecrets.length ? createHash("sha256").update(JSON.stringify(ownSecrets)).digest("hex") : "";
-  const goneKey = goneIds.some((entry) => (entry as unknown[])[1] === null) ? undefined : JSON.stringify(goneIds);
+  const goneKey = JSON.stringify(goneIds);
   for (const file of files) {
     const found = busy.has(file.path) ? tooBusy(file) : counted(() => foundIn(file, files, ownSecrets, gone, secrets, goneKey));
     yield found.map(({ rule, item, about, what, detail, state, fingerprint, settle }) => {
@@ -180,7 +180,7 @@ function* effectsInSteps(files: readonly ChangedFile[], ownSecrets: readonly str
 }
 
 /** What one file was found to do, with its own allowance; a file that used it up is one that could not be read. */
-function foundIn(file: ChangedFile, files: readonly ChangedFile[], ownSecrets: readonly string[], gone: readonly Token[], secrets: string, goneKey: string | undefined): Found[] {
+function foundIn(file: ChangedFile, files: readonly ChangedFile[], ownSecrets: readonly string[], gone: readonly Token[], secrets: string, goneKey: string): Found[] {
   try {
     limitWork();
     const replaced = Boolean(file.isNew && replacesOne(file, files));
@@ -203,8 +203,11 @@ function foundIn(file: ChangedFile, files: readonly ChangedFile[], ownSecrets: r
   }
 }
 
+/** What a file that could not be read in its allowance is said to do. Reading it again gives the same: it is remembered. */
+export const TOO_BUSY_WHAT = "The app could not finish reading one of the changed files, so it cannot tell whether the change does something that needs you.";
+
 function tooBusy(file: ChangedFile): Found[] {
-  return [{ rule: "unread", item: "rules", what: "The app could not finish reading one of the changed files, so it cannot tell whether the change does something that needs you.", state: JSON.stringify(["too-busy", ...[file.before, file.after].map((version) => version && [version.mode, version.id ?? version.text])]) }];
+  return [{ rule: "unread", item: "rules", what: TOO_BUSY_WHAT, state: JSON.stringify(["too-busy", ...[file.before, file.after].map((version) => version && [version.mode, version.id ?? version.text])]) }];
 }
 
 /** What files were found to do, by `fileKey`; at most MAX_FOUND, the least recently used forgotten first. */
@@ -218,16 +221,20 @@ function remember(key: string | undefined, found: Found[]): void {
 }
 
 /**
- * Everything one file's checks are worked out from: its path, each version's mode, object id and whether its text was
- * read, whether it is new or went on from a file gone in the same change, the other files of the same name, whether a
- * deploy runs it, the app's own secrets (as a hash) and the files gone in the same change. Undefined where a version has
- * no object id (its text alone would have to be compared), so that nothing is remembered for it.
+ * Everything one file's checks are worked out from: its path, each version's mode, object id and the text that was read
+ * (as a hash; not the object id alone, since a forged object could be read once and its verdict kept for the real one),
+ * whether it is new or went on from a file gone in the same change, the other files of the same name, whether a deploy
+ * runs it, the app's own secrets (as a hash) and the texts of the files gone in the same change. Nothing else of a project
+ * is read, so one project's verdict is the same in another. Undefined where a version has no object id, so that nothing
+ * is remembered for it.
  */
-function fileKey(file: ChangedFile, replaced: boolean, secrets: string, goneKey: string | undefined): string | undefined {
+function fileKey(file: ChangedFile, replaced: boolean, secrets: string, goneKey: string): string | undefined {
   const versions = [file.before, file.after];
-  if (goneKey === undefined || versions.some((version) => version && !version.id)) return undefined;
-  return JSON.stringify([file.path, ...versions.map((version) => version && [version.mode, version.id, version.text !== undefined]), Boolean(file.isNew), replaced, file.sameName ?? null, Boolean(file.onServer), secrets, goneKey]);
+  if (versions.some((version) => version && !version.id)) return undefined;
+  return JSON.stringify([file.path, ...versions.map((version) => version && [version.mode, version.id, version.text === undefined ? null : textHash(version.text)]), Boolean(file.isNew), replaced, file.sameName ?? null, Boolean(file.onServer), secrets, goneKey]);
 }
+
+const textHash = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Whether a file that is gone in the same change went on as this one: at least half of the shorter one's lines are in the other. */
 function replacesOne(file: ChangedFile, files: readonly ChangedFile[]): boolean {

@@ -601,6 +601,20 @@ describe("ways round it", () => {
     expect(found([{ ...script, onServer: true }])).toEqual(deployed);
   });
 
+  it("remembers by the text it read, never by the object ids alone: a forged object read once leaves nothing for the real one", () => {
+    const ids: [string, string] = ["7".repeat(40), "8".repeat(40)];
+    const version = (text: string) => ({ path: "lib/forged.ts", before: { mode: "100644", id: ids[0], text: "" }, after: { mode: "100644", id: ids[1], text } });
+    // The same ids, first with a harmless text, then with what the object really holds.
+    expect(found([version("export const forged = 1;\n")])).toEqual([]);
+    expect(found([version("logger.info(process.env.SESSION_SECRET);\n")])).toEqual(["credentials print"]);
+    // The same for a file gone in the same change: what it held is compared by its text.
+    const old = 'create({ role: "admin" });\n';
+    const moved = { path: "lib/b2.ts", after: { mode: "100644", id: "9".repeat(40), text: old } };
+    const gone = (text: string) => ({ path: "lib/gone2.ts", before: { mode: "100644", id: "a".repeat(40), text } });
+    expect(found([gone(old), moved])).toEqual([]);
+    expect(found([gone("export const other = 1;\n"), moved])).toEqual(["access admin"]);
+  });
+
   it("still reads nothing of a change past the wide bound of all its files together, and a file gone in the same change that is too busy excuses nothing", () => {
     setWorkLimitsForTests({ file: 2_000_000, change: 5_000_000 });
     try {

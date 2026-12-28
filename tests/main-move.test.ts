@@ -26,11 +26,11 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
     getGithubAuthorization: () => (fake.connected ? { userId: "u-admin", githubOrg: "acme", accessToken: "tok-main-move-4711", scopes: [] } : undefined)
   };
 });
-const { COULD_NOT_JUDGE, HOLDS_REFUSED, UNREAD_CHANGE } = await import("@/lib/must-ask/main-door");
+const { COULD_NOT_JUDGE, HOLDS_REFUSED, OWNERS_WAIT_DAYS, UNREAD_CHANGE } = await import("@/lib/must-ask/main-door");
 
 const { applyPolicyChange } = await import("@/lib/autonomy/policy-store");
 const { autoUpdateDigestLines } = await import("@/lib/auto-update/digest");
-const { ciStateOf, inspectFailure, LONG_WAIT_MS, MAIN_MOVE_INTERVAL_MS, MAX_WHOLE_TRIES, moveMainIfReady, openMustAskQuestions, pushFailure, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
+const { ciStateOf, inspectFailure, LONG_WAIT_MS, MAIN_MOVE_INTERVAL_MS, MAX_WHOLE_TRIES, moveMainIfReady, openMustAskQuestions, pushFailure, readMainMoveRecord, UNASKED_WAIT, UNCHECKED_WAIT } = await import("@/lib/auto-update/main-move");
 const { GATE_CODE_FILES } = await import("@/lib/autonomy/policy");
 const { diffHardStopPaths } = await import("@/lib/playbooks/owner-review");
 const { createAttentionItem, createProject, resolveAttentionItem, createSession, deleteProjectWithOptions, listAttentionItems, listAutopilotAudit, mainMoveKey, mainMoveRecordedKey, patchSession, readMetadataValue, writeMetadataValue } = await import("@/lib/mock-db");
@@ -217,6 +217,54 @@ describe("when the app moves the default branch", () => {
     expect(pushes).toEqual([]);
   });
 
+  it("tells a person once when the door could not read or judge the newest work for a day, and closes it once main moved", async () => {
+    merged(C3);
+    doorAllows = new Set();
+    const told = () => listAttentionItems({ projectIds: [projectId] }).filter((item) => item.key === "main-move/unchecked-long");
+    try {
+      doorUnread = new Map([C1, C2, C3].map((commit) => [commit, [COULD_NOT_JUDGE]]));
+      const hours = Math.ceil(LONG_WAIT_MS / MAIN_MOVE_INTERVAL_MS);
+      for (let hour = 0; hour < hours; hour += 1) {
+        expect(await moveMainIfReady(projectId, deps({ now: () => NOW + hour * MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "waiting", reason: UNCHECKED_WAIT });
+        expect(told()).toEqual([]);
+      }
+      expect(await moveMainIfReady(projectId, deps({ now: () => NOW + hours * MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "waiting", reason: UNCHECKED_WAIT });
+      expect(told()).toEqual([expect.objectContaining({ status: "open", title: "Finished work has waited a day because the app could not check it", link: `/projects/${projectId}/autonomy` })]);
+      expect(told()[0]!.detail).not.toMatch(/commit|git|branch rf/);
+      // Once only, however long it goes on.
+      expect(await moveMainIfReady(projectId, deps({ now: () => NOW + (hours + 1) * MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "waiting", reason: UNCHECKED_WAIT });
+      expect(told()).toHaveLength(1);
+      doorUnread = new Map();
+      doorAllows = new Set([C1, C2, C3]);
+      expect(await moveMainIfReady(projectId, deps({ now: () => NOW + (hours + 2) * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "moved" });
+      expect(told()).toEqual([expect.objectContaining({ status: "cleared" })]);
+    } finally {
+      doorUnread = new Map();
+    }
+  });
+
+  it("says that no question is open where the door waits for a yes and none of its questions is, and tells a person once that lasted longer than the owners may take", async () => {
+    merged(C3);
+    doorAllows = new Set();
+    const told = () => listAttentionItems({ projectIds: [projectId] }).filter((item) => item.key === "main-move/unasked-long");
+    const after = (OWNERS_WAIT_DAYS + 1) * LONG_WAIT_MS;
+    const at = (ms: number) => deps({ now: () => NOW + ms });
+    expect(await moveMainIfReady(projectId, at(0))).toEqual({ state: "waiting", reason: UNASKED_WAIT });
+    expect(await moveMainIfReady(projectId, at(after - MAIN_MOVE_INTERVAL_MS))).toEqual({ state: "waiting", reason: UNASKED_WAIT });
+    expect(told()).toEqual([]);
+    expect(await moveMainIfReady(projectId, at(after))).toEqual({ state: "waiting", reason: UNASKED_WAIT });
+    expect(told()).toEqual([expect.objectContaining({ status: "open", title: "Finished work waits for an answer that no question asks" })]);
+    // A notice that is not the door's own question does not count as one.
+    createAttentionItem({ projectId, severity: "warning", title: "Something else", detail: "Not the door's question." });
+    expect(await moveMainIfReady(projectId, at(after + MAIN_MOVE_INTERVAL_MS))).toEqual({ state: "waiting", reason: UNASKED_WAIT });
+    expect(told()).toEqual([expect.objectContaining({ status: "open" })]);
+    // A question of the door comes: the move waits for its answer, and the notice is over.
+    openDoorQuestion();
+    expect(await moveMainIfReady(projectId, at(after + 2 * MAIN_MOVE_INTERVAL_MS))).toEqual({ state: "waiting", reason: expect.stringContaining("needs your answer to the daily question") });
+    expect(told()).toEqual([expect.objectContaining({ status: "cleared" })]);
+    expect(pushes).toEqual([]);
+  });
+
   it("tells a person once, in plain words, when the door holds the newest work for a reason no answer clears", async () => {
     merged(C3);
     doorAllows = new Set();
@@ -243,6 +291,7 @@ describe("when the app moves the default branch", () => {
     passing = new Set();
     expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: "none of the finished work waiting for the main branch has passed the tests on GitHub yet, among the results the app could read" });
     doorAllows = new Set();
+    openDoorQuestion();
     expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "waiting", reason: expect.stringContaining("needs your answer") });
     expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
     expect(pushes).toEqual([]);
@@ -324,6 +373,7 @@ describe("when the app moves the default branch", () => {
   it("names the open question that holds the newest work, wherever it is", async () => {
     merged(C3);
     doorAllows = new Set();
+    openDoorQuestion();
     expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: "the waiting work needs your answer to the daily question about it first (what it asks: a test effect)" });
     expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
   });
@@ -610,6 +660,7 @@ describe("the open must-ask questions guard", () => {
   it("moves nothing while the door allows nothing, and says it waits for the owner's answer", async () => {
     merged(C1);
     doorAllows = new Set();
+    openDoorQuestion();
     expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: expect.stringContaining("needs your answer") });
     expect(pushes).toEqual([]);
   });
@@ -620,6 +671,7 @@ describe("the open must-ask questions guard", () => {
     passing = new Set([C1]);
     // The door allows C2 (a later commit undid what C1 brought), but C1 alone still brings an open effect.
     doorAllows = new Set([C2]);
+    openDoorQuestion();
     expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: expect.stringContaining("needs your answer") });
     expect(doorAsked).toContainEqual({ kind: "check", commit: C1, main: MAIN });
     expect(pushes).toEqual([]);
@@ -749,6 +801,23 @@ function patchDecision(item: { id: string } | string): void {
   const row = getDb().prepare("SELECT json FROM records WHERE type = ? AND id = ?").get(ATTENTION, id) as { json: string };
   const value = JSON.parse(row.json) as Record<string, unknown>;
   getDb().prepare("UPDATE records SET json = ? WHERE type = ? AND id = ?").run(JSON.stringify({ ...value, kind: "decision" }), ATTENTION, id);
+}
+/** The door's own daily question, open and as the door writes it: a wait for a yes then waits for its answer. */
+function openDoorQuestion(): string {
+  const id = createAttentionItem({ projectId, severity: "warning", title: "Your yes is needed: a change waits before going live", detail: "A change does something only you may allow." }).item.id;
+  const { getDb } = requireDb();
+  const row = getDb().prepare("SELECT json FROM records WHERE type = ? AND id = ?").get(ATTENTION, id) as { json: string };
+  const decision = {
+    question: "Should it go ahead?",
+    options: [],
+    ruleId: "must_ask:money",
+    dedupeKey: "main-door:x",
+    batchId: "b",
+    action: { type: "record_only", topic: "main_door", main: MAIN, tip: C3, files: ["lib/a.ts"], culprits: [C3], groups: [{ files: ["lib/a.ts"], culprits: [C3], fingerprints: ["f-a"] }] },
+    mustAsk: [{ item: "rules", key: "rules:x", what: "A test effect", fingerprint: "f-a" }]
+  };
+  getDb().prepare("UPDATE records SET json = ? WHERE type = ? AND id = ?").run(JSON.stringify({ ...(JSON.parse(row.json) as object), kind: "decision", decision }), ATTENTION, id);
+  return id;
 }
 const dbModule = await import("@/lib/db/connection");
 const ATTENTION = "attention_item";
