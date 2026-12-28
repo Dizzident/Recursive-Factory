@@ -7492,3 +7492,15 @@ export function listSessionsAwaitingReflectionIn(projectIds: readonly string[]):
     .all(JSON.stringify(projectIds)) as Row[];
   return rows.map(parseJson<Session>);
 }
+
+/**
+ * Completed sessions of these projects whose push waits for the app's check or a person's yes, filtered in SQL: those
+ * the autopilot's pass looks at again (`retryRefusedPushes`, lib/autonomy/publish-check.ts).
+ */
+export function listSessionsWithHeldPushIn(projectIds: readonly string[]): Session[] {
+  if (!projectIds.length) return [];
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'session' AND ${field("projectId")} IN (SELECT value FROM json_each(?)) AND ${field("status")} = 'completed' AND ${field("branchPush.status")} = 'skipped' AND ${field("branchPush.reason")} IN ('unchecked', 'needs_yes') ORDER BY r.created_at, r.id`)
+    .all(JSON.stringify(projectIds)) as Row[];
+  return rows.map(parseJson<Session>);
+}

@@ -1170,3 +1170,34 @@ describe("the quiet sentence never hides work or waiting", () => {
     expect((await page()).panel).toBe(QUIET);
   });
 });
+
+describe("completed work not on GitHub yet, read from the stored records", () => {
+  beforeEach(() => signIn("power"));
+
+  const held = (id: string, push: Partial<NonNullable<Session["branchPush"]>>) =>
+    patchSession(id, { branchPush: { status: "skipped", reason: "unchecked", actorUserId: "u-power", message: "m", at: minutesAgo(5), ...push } });
+
+  it("says which completed work the app checks by itself, which waits for a yes with a link, and which it cannot check", async () => {
+    const unchecked = completed();
+    held(unchecked, {});
+    const asked = completed();
+    held(asked, { reason: "needs_yes" });
+    const stuck = completed();
+    held(stuck, { tries: 3 });
+    const { panel, html } = await page();
+    expect(panel).toContain(`The completed work of ${unchecked} is not on GitHub yet: the app has not checked it yet. It does so by itself on its next pass, then publishes it or asks a person first.`);
+    expect(panel).toContain(`The completed work of ${asked} waits for a person's yes before it is published on GitHub. The question is in "Needs your decision" below.`);
+    expect(html).toMatch(new RegExp(`<a[^>]*href="#decisions"[^>]*>[^<]*The completed work of ${asked} waits`));
+    expect(panel).toContain(`The completed work of ${stuck} is not on GitHub: the app cannot tell which version it would publish`);
+    expect(panel).not.toContain(`The completed work of ${stuck} is not on GitHub yet`);
+  });
+
+  it("says nothing of work kept unpublished by a person, a push nobody asked for, or a session still running", async () => {
+    held(completed(), { reason: "kept" });
+    held(completed(), { actorUserId: undefined });
+    const running = executing("working");
+    live.add(running);
+    held(running, {});
+    expect((await page()).panel).not.toContain("GitHub");
+  });
+});

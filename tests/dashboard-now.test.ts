@@ -360,6 +360,25 @@ describe("why waiting work waits", () => {
     expect(one({ keptOut: 1 }).text).not.toContain("waits");
   });
 
+  it("says completed work is not on GitHub yet because the app has not checked it, and that the app does that itself", () => {
+    const empty = { unchecked: [], cannotCheck: [], needsYes: [] };
+    const line = one({ publishing: { ...empty, unchecked: ["s-1"] } });
+    expect(line).toEqual({ tone: "waiting", text: "The completed work of s-1 is not on GitHub yet: the app has not checked it yet. It does so by itself on its next pass, then publishes it or asks a person first." });
+    expect(one({ publishing: { ...empty, unchecked: ["s-1", "s-2"] } }).text).toBe("The completed work of s-1 and s-2 are not on GitHub yet: the app has not checked them yet. It does so by itself on its next pass, then publishes them or asks a person first.");
+    // Where the app's passes cannot tell what to check, it does not say the app does it by itself.
+    const stuck = one({ publishing: { ...empty, cannotCheck: ["s-3"] } });
+    expect(stuck.tone).toBe("attention");
+    expect(stuck.text).toBe("The completed work of s-3 is not on GitHub: the app cannot tell which version it would publish, so it cannot check it. An administrator needs to look at the branch.");
+    expect(stuck.text).not.toContain("by itself");
+  });
+
+  it("says completed work waits for a person's yes before it is published, and links the question", () => {
+    const empty = { unchecked: [], cannotCheck: [], needsYes: [] };
+    expect(one({ publishing: { ...empty, needsYes: ["s-4"] } })).toEqual({ tone: "waiting", text: 'The completed work of s-4 waits for a person\'s yes before it is published on GitHub. The question is in "Needs your decision" below.', href: "#decisions" });
+    expect(one({ publishing: { ...empty, needsYes: ["s-4", "s-5"] } }).text).toContain("before they are published on GitHub");
+    expect(describeNow([facts({ publishing: empty })], NOW).quiet).toBe(NOTHING_HAPPENS);
+  });
+
   it("counts sessions that stopped mid-turn and sessions between turns", () => {
     expect(one({ interrupted: ["s-1"] }).text).toBe("s-1 stopped in the middle of its work and has not continued yet.");
     expect(one({ interrupted: ["s-1", "s-2"] }).text).toBe("s-1 and s-2 stopped in the middle of their work and have not continued yet.");

@@ -8,6 +8,7 @@
 import { GITHUB_UNREADABLE_REASON, NO_GITHUB_CONNECTION_REASON, NOTHING_NEW_REASON, NOTHING_TAKES_IT_OUT_REASON, readMainMoveRecord } from "@/lib/auto-update/main-move";
 import { getWaitingBatches, listBatchesBeingPlanned, SESSION_TASK_TYPES } from "@/lib/autonomy/dispatcher";
 import { resolvePolicy } from "@/lib/autonomy/policy";
+import { TRIES_BEFORE_NOTICE } from "@/lib/autonomy/publish-check";
 import { runningChecks } from "@/lib/check-activity";
 import { backgroundJobState } from "@/lib/claude/background-jobs";
 import { hasLiveRuntimeForAppSession } from "@/lib/claude/runtime-session-service";
@@ -33,6 +34,7 @@ import {
   listPlaybookRunsActiveOrSince,
   listSessionsAwaitingReflectionIn,
   listSessionsInIntegration,
+  listSessionsWithHeldPushIn,
   pageAttentionItems,
   pageImprovementTasks,
   pageInvestigations,
@@ -45,7 +47,7 @@ import { heldMergesForDashboard, refusedByPerson, unfinishedAnswersForDashboard,
 import { isSlotReserved, planningSlotsHeld, planWaitsForPerson, slotReservedSince } from "@/lib/parallel/capacity";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type { ImprovementTask, PlaybookRun, Project, Session } from "@/lib/types";
-import type { NowHeldForDay, NowMainMove, NowMerge, NowPlan, NowRun, NowServerUpdate, NowStart, NowTakingOut, NowTasks, NowUsageLimit, ProjectNowFacts } from "@/lib/dashboard/now";
+import type { NowHeldForDay, NowMainMove, NowMerge, NowPlan, NowPublishing, NowRun, NowServerUpdate, NowStart, NowTakingOut, NowTasks, NowUsageLimit, ProjectNowFacts } from "@/lib/dashboard/now";
 
 const logger = getLogger("dashboard-now");
 
@@ -336,8 +338,25 @@ interface SharedReads {
   integrating: Session[];
   runs: PlaybookRun[];
   reflecting: Session[];
+  /** Completed sessions whose push waits for the app's check or a person's yes (`listSessionsWithHeldPushIn`). */
+  heldPushes: Session[];
   usageLimit?: NowUsageLimit;
   serverUpdate: NowServerUpdate;
+}
+
+/**
+ * Completed work not on GitHub because its push waits, as the autopilot's pass sorts it (`retryRefusedPushes`,
+ * lib/autonomy/publish-check.ts): only pushes someone asked for (`actorUserId`) are tried again there.
+ */
+function publishingOf(sessions: readonly Session[]): { publishing: NowPublishing } | undefined {
+  const publishing: NowPublishing = { unchecked: [], cannotCheck: [], needsYes: [] };
+  for (const session of sessions) {
+    const push = session.branchPush;
+    if (session.status !== "completed" || push?.status !== "skipped" || !push.actorUserId) continue;
+    if (push.reason === "needs_yes") publishing.needsYes.push(session.id);
+    else if (push.reason === "unchecked") ((push.tries ?? 0) >= TRIES_BEFORE_NOTICE ? publishing.cannotCheck : publishing.unchecked).push(session.id);
+  }
+  return publishing.unchecked.length || publishing.cannotCheck.length || publishing.needsYes.length ? { publishing } : undefined;
 }
 
 function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, now: Date, shared: SharedReads): ProjectNowFacts {
@@ -494,6 +513,7 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
     keptOut,
     keptOutRedone: keptOutSessions.filter((session) => redoneWithoutRefused(session)).length,
     heldForDay,
+    ...(publishingOf(shared.heldPushes) ?? {}),
     waitsBehind: [...behind].map(([sessionId, waiting]) => ({ sessionId, waiting })),
     ...(takingOut ? { takingOut } : {}),
     ...(mainMove ? { mainMove } : {}),
@@ -557,11 +577,13 @@ export function readNow(projects: Array<Pick<Project, "id" | "name">>, viewer: N
     .sort()[0];
   let runs: PlaybookRun[];
   let reflecting: Session[];
+  let heldPushes: Session[];
   let usageLimit: NowUsageLimit | undefined;
   let serverUpdate: SharedReads["serverUpdate"];
   try {
     runs = listPlaybookRunsActiveOrSince(projects.map((project) => project.id), earliestMerge);
     reflecting = listSessionsAwaitingReflectionIn(projects.map((project) => project.id));
+    heldPushes = listSessionsWithHeldPushIn(projects.map((project) => project.id));
     serverUpdate = readServerUpdate(projects.map((project) => project.id), now);
     const until = usageLimitedUntil(now);
     usageLimit = until ? { until: until.toISOString() } : usageLimitUnreadable() ? { unreadable: true } : undefined;
@@ -572,7 +594,7 @@ export function readNow(projects: Array<Pick<Project, "id" | "name">>, viewer: N
     const sessions = integrating.get(project.id)!;
     if (!Array.isArray(sessions)) return failed(project, sessions.error);
     try {
-      const shared = { integrating: sessions, runs: runs.filter((run) => run.projectId === project.id), reflecting: reflecting.filter((session) => session.projectId === project.id), usageLimit, serverUpdate };
+      const shared = { integrating: sessions, runs: runs.filter((run) => run.projectId === project.id), reflecting: reflecting.filter((session) => session.projectId === project.id), heldPushes: heldPushes.filter((session) => session.projectId === project.id), usageLimit, serverUpdate };
       return readProject(project, viewer, now, shared);
     } catch (error) {
       return failed(project, error);

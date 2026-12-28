@@ -174,6 +174,18 @@ export interface NowHeldForDay {
   firstSince?: string;
 }
 
+/**
+ * Completed work that is not on GitHub because its push waits (lib/autonomy/publish-check.ts), by session.
+ */
+export interface NowPublishing {
+  /** The app has not checked the version it would publish yet; its next pass does, then pushes or asks. */
+  unchecked: string[];
+  /** The app's passes could not tell which version to check, three times or more in a row; a notice told the members. */
+  cannotCheck: string[];
+  /** It holds something only a person decides before it is published, asked in a question of its own. */
+  needsYes: string[];
+}
+
 /** The server's updates of the app (lib/host-updater): a request to start nothing new, and its last report. */
 export interface NowServerUpdate {
   /** The updater asked the app to start nothing new (`readQuiesceRequest`); holds for every project. */
@@ -232,6 +244,7 @@ export interface ProjectNowFacts {
    */
   keptOutRedone?: number;
   heldForDay?: NowHeldForDay;
+  publishing?: NowPublishing;
   /** Finished work held because it contains another session's work that still waits (`waitsFor`), by that session. */
   waitsBehind?: Array<{ sessionId: string; waiting: string[] }>;
   takingOut?: NowTakingOut;
@@ -586,6 +599,25 @@ function heldLines(facts: ProjectNowFacts, now: Date): NowLine[] {
   return lines;
 }
 
+/** Completed work not on GitHub yet, and why. */
+function publishingLines(publishing: NowPublishing | undefined): NowLine[] {
+  if (!publishing) return [];
+  const lines: NowLine[] = [];
+  const { unchecked, cannotCheck, needsYes } = publishing;
+  const it = (ids: readonly string[]) => (ids.length === 1 ? "it" : "them");
+  const is = (ids: readonly string[]) => (ids.length === 1 ? "is" : "are");
+  if (unchecked.length) {
+    lines.push({ tone: "waiting", text: `The completed work of ${names(unchecked)} ${is(unchecked)} not on GitHub yet: the app has not checked ${it(unchecked)} yet. It does so by itself on its next pass, then publishes ${it(unchecked)} or asks a person first.` });
+  }
+  if (needsYes.length) {
+    lines.push({ tone: "waiting", text: `The completed work of ${names(needsYes)} waits for a person's yes before ${needsYes.length === 1 ? "it is" : "they are"} published on GitHub. The question is in "Needs your decision" below.`, href: "#decisions" });
+  }
+  if (cannotCheck.length) {
+    lines.push({ tone: "attention", text: `The completed work of ${names(cannotCheck)} ${is(cannotCheck)} not on GitHub: the app cannot tell which version it would publish, so it cannot check ${it(cannotCheck)}. An administrator needs to look at the branch.` });
+  }
+  return lines;
+}
+
 /** The server's updates of the app. */
 function serverUpdateLines(update: NowServerUpdate | undefined, now: Date): NowLine[] {
   const lines: NowLine[] = [];
@@ -668,6 +700,7 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
     lines.push({ tone: "waiting", text: `${count(facts.mergeWaitsForPerson, "piece of accepted work waits", "pieces of accepted work wait")} for a person before ${facts.mergeWaitsForPerson === 1 ? "it is" : "they are"} added to the shared version.` });
   }
   lines.push(...heldLines(facts, now));
+  lines.push(...publishingLines(facts.publishing));
   if (facts.sentBackIdle?.length) {
     const one = facts.sentBackIdle.length === 1;
     lines.push({
