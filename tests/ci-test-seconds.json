@@ -1,5 +1,5 @@
 {
-  "about": "Seconds each test file took in GitHub CI (as root, files one at a time), from the log of run 52208373782 on commit e2c0afc5 (2026-12-28; the 104 files it finished in its first two hours). Used only to split the files into even parts (tests/shard-balance.ts); a file not listed is estimated from its size. Stale numbers only make the parts uneven.",
+  "about": "Seconds each test file took in GitHub CI (as root, files one at a time), from the log of run 52208373782 on commit e2c0afc5 (2026-12-28; the 104 files it finished in its first two hours). Used only to split the files into even parts (tests/shard-balance.ts); a file not listed is estimated from its size. Stale numbers only make the parts uneven. The files split out of tests/must-ask-main-door.test.ts and tests/integration-branch.test.ts on 2026-12-28 carry the sums of their tests' times in that run.",
   "seconds": {
     "tests/acceptance-carry-forward.test.ts": 78.8,
     "tests/account-kinds.test.tsx": 44.5,
@@ -48,7 +48,9 @@
     "tests/host-updater-state.test.ts": 6.4,
     "tests/host-updater-status.test.tsx": 9.4,
     "tests/host-updater.test.ts": 68.9,
-    "tests/integration-branch.test.ts": 1197.3,
+    "tests/integration-branch-after-merge.test.ts": 336.0,
+    "tests/integration-branch-merge-settings.test.ts": 543.0,
+    "tests/integration-branch.test.ts": 315.0,
     "tests/integration-handback.test.ts": 6.6,
     "tests/integration-review-shadow.test.ts": 34.8,
     "tests/integration-review-throws.test.ts": 41.6,
@@ -58,7 +60,9 @@
     "tests/maintenance.test.ts": 11.0,
     "tests/must-ask-effects.test.ts": 107.8,
     "tests/must-ask-gate.test.ts": 431.5,
-    "tests/must-ask-main-door.test.ts": 1890.5,
+    "tests/must-ask-main-door-asked.test.ts": 729.0,
+    "tests/must-ask-main-door-exact-undo.test.ts": 552.0,
+    "tests/must-ask-main-door.test.ts": 609.0,
     "tests/must-ask-settle.test.ts": 74.9,
     "tests/new-task-hold.test.ts": 7.4,
     "tests/notices.test.ts": 16.4,
