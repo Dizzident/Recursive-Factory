@@ -1596,6 +1596,14 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect((await door(repo, saved.target)).allowed).toBe(false);
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
     expect(kept()[0].no).toMatchObject({ why: "its session was stopped" });
+    // The app takes the merge out by itself, and its notice does not say that a person said no (the join's review of 2026-12-27).
+    const before = tip(repo);
+    await runWithMain(repo);
+    expect(tip(repo)).not.toBe(before);
+    expect(undoneNotice(id)).toEqual([]);
+    const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.title === "A change that must not go live was taken out" && item.detail.includes(`session ${id}`));
+    expect(told).toHaveLength(1);
+    expect(told[0]!.detail).toContain("The app took out again a merge of its own that must not go live.");
   });
 
   it("keeps what two processes write to the list at once: a no, and a move the other one kept, told of once", async () => {

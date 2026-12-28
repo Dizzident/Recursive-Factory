@@ -1572,6 +1572,86 @@ describe("a merge held because it would take hold at once", () => {
 });
 
 describe("undoing what the owner rejects", () => {
+  it("keeps a person's \"Undo it\" given while the checks of another undo run, and carries it out at the next run (the join's review of 2026-12-27)", async () => {
+    const bad = appMerge({ "lib/bad.ts": "export const bad = 1;\n" }, { asMerge: true });
+    appMerge({ "lib/bad.ts": "export const bad = 2;\n" }, { asMerge: true });
+    appMerge(cap(2000), { asMerge: true });
+    writeNo(PROJECT, { sessionId: bad.id, commit: bad.work, choice: "send_back", decisionId: "d-x", at: new Date().toISOString(), by: PERSON.id, asked: true });
+    endNo(PROJECT, bad.id, bad.work);
+    undoRefusedOnLine(PROJECT, "real");
+    await ask();
+    const [question] = mainDoorQuestions();
+    const reverts = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ decisionId: string }>;
+    let answered = false;
+    await applyRequestedReverts(PROJECT, {
+      mode: "real",
+      check: async () => {
+        if (!answered) {
+          answered = true;
+          expect((await answerDecision({ itemId: question!.id, user: PERSON, optionId: "revert" })).ok).toBe(true);
+          expect(reverts().some(({ decisionId }) => decisionId === question!.id)).toBe(true);
+        }
+        return true;
+      }
+    });
+    expect(answered).toBe(true);
+    // The person's answer is still there after the run, and the next run carries it out.
+    expect(reverts().some(({ decisionId }) => decisionId === question!.id)).toBe(true);
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async () => true });
+    expect(fileAt(integrationTip()!, CAPS)).toBe(fileAt(main(), CAPS));
+  });
+
+  it("does not take out a change a person let in while the checks of its undo ran (the join's review of 2026-12-27)", async () => {
+    const bad = appMerge({ "lib/bad.ts": "export const bad = 1;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: bad.id, commit: bad.work, choice: "send_back", decisionId: "d-x", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id, asked: true });
+    endNo(PROJECT, bad.id, bad.work);
+    undoRefusedOnLine(PROJECT, "real");
+    const tip = integrationTip()!;
+    let checked = 0;
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async () => {
+      checked += 1;
+      expect(yesEndsNoes(PROJECT, bad.id, bad.work, new Date().toISOString(), "real")).toHaveLength(1);
+      return true;
+    } });
+    expect(checked).toBe(1);
+    // The person's later yes stands: the change stays in, and nobody is told that it was taken out.
+    expect(integrationTip()).toBe(tip);
+    expect(fileAt(tip, "lib/bad.ts")).toBe("export const bad = 1;");
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title.includes("was taken out"))).toEqual([]);
+    expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]")).toEqual([]);
+  });
+
+  it("tells the app's own take-out of a change it kept out as the app's, not as a person's no (the join's review of 2026-12-27)", async () => {
+    const bad = appMerge({ "lib/bad.ts": "export const bad = 1;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: bad.id, commit: bad.work, choice: "send_back", decisionId: "d-x", at: new Date(Date.now() - 60_000).toISOString(), asked: true });
+    endNo(PROJECT, bad.id, bad.work);
+    undoRefusedOnLine(PROJECT, "real");
+    const tip = integrationTip()!;
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async () => true });
+    expect(integrationTip()).not.toBe(tip);
+    const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title.includes("was taken out"));
+    expect(told.map(({ title }) => title)).toEqual(["A change that must not go live was taken out"]);
+    expect(told[0]!.detail).toContain("A change that was kept out was taken out again. Nothing of it goes live.");
+    expect(told[0]!.detail).not.toContain("You said no");
+  });
+
+  it("keeps a request of the run's own that was changed while its checks ran as it is now", async () => {
+    const bad = appMerge({ "lib/bad.ts": "export const bad = 1;\n" }, { asMerge: true });
+    appMerge({ "lib/bad.ts": "export const bad = 2;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: bad.id, commit: bad.work, choice: "send_back", decisionId: "d-x", at: new Date().toISOString(), by: PERSON.id, asked: true });
+    endNo(PROJECT, bad.id, bad.work);
+    undoRefusedOnLine(PROJECT, "real");
+    const list = () => JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<Record<string, unknown>>;
+    const before = list();
+    expect(before).toHaveLength(1);
+    // Changed meanwhile (as a newer answer would): that version stays, whatever this run did with the one it read.
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async () => {
+      writeMetadataValue(mainDoorRevertsKey(PROJECT), JSON.stringify(list().map((entry) => ({ ...entry, what: ["Changed meanwhile."] }))));
+      return true;
+    } });
+    expect(list()).toEqual([{ ...before[0], what: ["Changed meanwhile."] }]);
+  });
+
   async function rejected(extra: () => void = () => undefined) {
     const raised = appMerge({ ...cap(2000), "lib/uses.ts": "export const use = 1;\n" });
     extra();
@@ -1993,6 +2073,11 @@ describe("undoing what the owner rejects", () => {
       expect(askUndo(PROJECT, `kept-move:k:${merged.commit}`, merged.commit, "Kept out.", merged.commit)).toBe(true);
       const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
       expect(undone).toMatch(/^[0-9a-f]{40}$/);
+      // The app asked for this undo itself: its notice does not say that a person said no (the join's review).
+      const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title.includes("was taken out"));
+      expect(told.map(({ title }) => title)).toEqual(["A change that must not go live was taken out"]);
+      expect(told[0]!.detail).toContain("The app took out again a merge of its own that must not go live.");
+      expect(told[0]!.detail).not.toContain("You said no");
       expect((await door(undone)).reasons).not.toContain(WAITS);
       expect(heldWorkIn(PROJECT, "s-other", undone, "real")).toBeUndefined();
       // Later work on top of the undo holds it too.
