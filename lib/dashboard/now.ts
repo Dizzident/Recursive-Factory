@@ -137,19 +137,20 @@ export interface NowMainMove {
 }
 
 /**
+ * Where the undo of a no stands, as the door stored it (`UndoStage`, `undoRequestsForDashboard`, lib/must-ask/main-door.ts):
+ * its question is open (`asked`); a person answered it (`answered`); an account that is not a person's answered it, which
+ * counts for nothing (`reask`); a person answered "Not now" (`later`); its checks wait until `at`, or the next run where
+ * that time cannot be read (`checks`); the app works on it.
+ */
+export type NowUndoStage = { kind: "asked"; decisionId: string } | { kind: "answered" } | { kind: "reask" } | { kind: "later" } | { kind: "checks"; at?: string } | { kind: "app" };
+
+/**
  * Refused work the app is taking out of the shared version again (decision 0066), from the undo requests waiting
  * (`undoRequestsForDashboard`, lib/must-ask/main-door.ts): those filed for a no to a session's work, with when the undo
  * was filed, else when the no was given, and whether that no was a person's (`readRefused`, `refusedByPerson`); how many
  * the app asked for itself (`only`); and how many name neither. A refusal whose undo stands (`undoneBy`) is done and is
  * not among them.
  */
-/**
- * Where the undo of a no stands, as the door stored it (`UndoStage`, `undoRequestsForDashboard`, lib/must-ask/main-door.ts):
- * its question is open (`asked`); a person's "stays out" waits for an agent's task (`agent`); its checks wait until `at`,
- * or the next run where that time cannot be read (`checks`); a person answered "Not now" (`later`); the app works on it.
- */
-export type NowUndoStage = { kind: "asked"; decisionId: string } | { kind: "agent" } | { kind: "checks"; at?: string } | { kind: "later" } | { kind: "app" };
-
 export interface NowTakingOut {
   /**
    * The noes being carried out, by session; while one is, no other finished work is added to the shared version
@@ -543,27 +544,32 @@ const refusedBy = (byPerson: boolean) => (byPerson ? "that a person said no to" 
 
 /** While a no is being carried out, the run adds no other finished work (`refusedUndoWaits`, lib/must-ask/main-door.ts). */
 const NOTHING_ADDED = "No other finished work is added to the shared version until then.";
-const NOBODY = "Nobody has to do anything.";
+/** True whether the run goes on or is stopped: what stops it raises a notice of its own (`noteUndoWaits`). */
+const BY_ITSELF = "The app does this by itself; if something stops it, a notice on this page says so.";
 
 /** One no being carried out, by where it stands, and whether a person has to do anything. */
 function undoLine(undo: NowTakingOut["undos"][number], now: Date): NowLine {
   const work = `Work of ${undo.sessionId} ${refusedBy(undo.byPerson)}`;
   const stage = undo.stage ?? { kind: "app" };
   if (stage.kind === "asked") {
-    return { tone: "waiting", text: `${work} waits for a person's answer to the question about it. ${NOTHING_ADDED} A person has to answer that question.`, href: `#decision-${encodeURIComponent(stage.decisionId)}` };
+    const id = encodeURIComponent(stage.decisionId);
+    return { tone: "waiting", text: `${work} waits for a person's answer to the question about it. ${NOTHING_ADDED} A person has to answer that question.`, href: `/dashboard?dec_q=${id}#decision-${id}` };
   }
-  if (stage.kind === "agent") {
-    return { tone: "waiting", text: `A person's answer that the work of ${undo.sessionId} ${refusedBy(undo.byPerson)} stays out waits until an agent's task that takes out later work on the same files is finished. ${NOTHING_ADDED} ${NOBODY}` };
+  if (stage.kind === "reask") {
+    return { tone: "waiting", text: `${work} waits for a person's answer: the question about it was answered by an account that is not a person's, which does not count, so the app asks a person again at its next run. ${NOTHING_ADDED}` };
   }
   if (stage.kind === "later") {
-    return { tone: "waiting", text: `${work} waits: a person answered "Not now" to the question about it, and the app asks again tomorrow. ${NOTHING_ADDED} Nobody has to do anything before then.` };
+    return { tone: "waiting", text: `${work} waits: a person answered "Not now" to the question about it, and the question comes back on a later day. No other finished work is added to the shared version until a person answers it otherwise or the change is out.` };
+  }
+  if (stage.kind === "answered") {
+    return { tone: "waiting", text: `A person answered the question about the work of ${undo.sessionId} ${refusedBy(undo.byPerson)}; the answer is saved, and the app carries it out at its next run. ${NOTHING_ADDED} ${BY_ITSELF}` };
   }
   const taking = `${work} is being taken out of the shared version again${since(undo.since, now)}`;
   if (stage.kind === "checks") {
     const at = formatWhen(stage.at, now);
-    return { tone: "waiting", text: `${taking}, but the project's checks did not pass on it or could not be run. The app tries again by itself ${at ? `after ${at}` : "at its next run"}. ${NOTHING_ADDED} ${NOBODY}` };
+    return { tone: "waiting", text: `${taking}, but the project's checks did not pass on it or could not be run. The app tries again ${at ? `after ${at}` : "at its next run"}. ${NOTHING_ADDED} ${BY_ITSELF}` };
   }
-  return { tone: "waiting", text: `${taking}. ${NOTHING_ADDED} ${NOBODY}` };
+  return { tone: "waiting", text: `${taking}. ${NOTHING_ADDED} ${BY_ITSELF}` };
 }
 
 function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | undefined, now: Date): NowLine[] {
@@ -574,7 +580,7 @@ function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | unde
     const asked = more.some((undo) => undo.stage?.kind === "asked");
     lines.push({
       tone: "waiting",
-      text: `Work of ${count(more.length, "more session", "more sessions")} ${refusedBy(more.every((undo) => undo.byPerson))} is being taken out again or waits for an answer. ${asked ? "Some of it waits for a person's answer in \"Needs your decision\" below." : NOBODY}`,
+      text: `Work of ${count(more.length, "more session", "more sessions")} ${refusedBy(more.every((undo) => undo.byPerson))} is being taken out again or waits for an answer. ${asked ? "Some of it waits for a person's answer in \"Needs your decision\" below." : BY_ITSELF}`,
       ...(asked ? { href: "#decisions" } : {})
     });
   }
@@ -763,7 +769,9 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   // While a usage limit with a readable end holds, it is why waiting work waits: older recorded reasons are not shown.
   if (facts.tasks) lines.push(...taskLines(limited ? { ...facts.tasks, recorded: [] } : facts.tasks, switchOn, now).map(link));
   lines.push(...takingOutLines(facts.takingOut, facts.tasks, now));
-  if (facts.mainMove) lines.push(link(mainMoveLine(facts.mainMove, now)));
+  // A stop recorded before a no's undo was filed would contradict the line about that undo: said without its old reason.
+  const takingOut = Boolean(facts.takingOut?.undos.length);
+  if (facts.mainMove) lines.push(link(mainMoveLine(takingOut && facts.mainMove.nothingTakesItOut ? { ...facts.mainMove, nothingTakesItOut: undefined, reason: undefined } : facts.mainMove, now)));
   lines.push(...serverUpdateLines(facts.serverUpdate, now).map(link));
   if (facts.mergeAttention) lines.push({ tone: "attention", text: "Something about the shared version needs a person.", quotes: [{ label: "The app's note", text: quoteStored(facts.mergeAttention) }] });
   if (facts.mergeQueue.count) {

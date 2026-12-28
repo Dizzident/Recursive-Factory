@@ -497,7 +497,7 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
         logger.warn("the door to main holds work a person said no to, and nothing takes it out any more", { projectId, commit: tip });
         return refuse(projectId, attempt, NOTHING_TAKES_IT_OUT_REASON, now, parent.defaultBranch);
       }
-      return finish(projectId, attempt, { state: "waiting", reason: refused ? "the newest finished work holds work a person said no to, which the app is taking out" : "the newest finished work holds work that is still asked about or reviewed" }, now);
+      return finish(projectId, attempt, { state: "waiting", reason: refused ? "the newest finished work holds work a person said no to, which is being taken out or waits for a person's answer about it" : "the newest finished work holds work that is still asked about or reviewed" }, now);
     }
     if (!tipVerdict.allowed && tipVerdict.open.length === 0) {
       logger.warn("the door to main holds work that no answer clears", { projectId, commit: tip, reasons: tipVerdict.reasons });

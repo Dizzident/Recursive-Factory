@@ -231,8 +231,11 @@ export async function runDecisionContinuation(
         return answerPublish(action.sessionId, option.id, user.id);
       }
       if (action.topic === "refused_undo") {
-        const { answerRefusedUndo } = await import("@/lib/must-ask/main-door");
-        return answerRefusedUndo(item, option.id, deps.gitMode);
+        const [{ answerRefusedUndo, LATER }, { scheduleIntegration }] = await Promise.all([import("@/lib/must-ask/main-door"), import("@/lib/integration")]);
+        const said = answerRefusedUndo(item, option.id, deps.gitMode);
+        // The next run carries the answer out; it is asked for now, as for the day's question, not left to the scan.
+        if (option.id !== LATER) scheduleIntegration(item.projectId);
+        return said;
       }
       if (item.decision!.ruleId === "must_ask:access") return option.id === "allow" ? "Allowed; the next update may go ahead." : "Not allowed; updates stay stopped until the setting is taken back.";
       return `Noted. The app does not ${action.topic === "merge" ? "merge" : "deploy"} yet, so nothing else happened.`;
