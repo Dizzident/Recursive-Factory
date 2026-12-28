@@ -125,7 +125,9 @@ describe("a push of completed work", () => {
     const work = completed(KEY);
     await retry();
     const [question] = publishQuestions(work.id);
-    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "keep" })).ok).toBe(true);
+    const answer = await answerDecision({ itemId: question.id, user: PERSON, optionId: "keep" });
+    expect(answer).toMatchObject({ ok: true, outcome: expect.stringMatching(/^Kept unpublished: nothing was pushed/) });
+    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "kept" });
     await retry();
     expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "kept" });
     expect(pushOf(work.id)!.message).toMatch(/chose to keep this work unpublished on \d{4}-\d{2}-\d{2}\. It stays unpublished\. To publish it later, press "Push branch"/);
@@ -275,6 +277,72 @@ describe("a push of completed work", () => {
     commit(work.folder, { "lib/b.ts": "export const b = 1;\n" });
     expect(await checkThenPush(work.id, PERSON.id, { runner: runner() })).toMatchObject({ status: "skipped", reason: "needs_yes" });
     expect(publishQuestions(work.id)).toHaveLength(2);
+  });
+
+  // Review of the join (publish-check.ts checkThenPush): only what a push publishes waits for it. A change on the rest of
+  // the must-ask list (a protected file, a check script) is asked about at the merge or the deploy, not before the push.
+  const ONLY_LATER: Record<string, string> = { "lib/autonomy/policy.ts": "export const MORE = true;\n", "package.json": '{"name":"x","scripts":{"test":"echo"}}\n' };
+  for (const [file, text] of Object.entries(ONLY_LATER)) {
+    it(`pushes a change to ${file} alone on the app's pass and raises no question about publishing it`, async () => {
+      const work = completed({ [file]: text });
+      await retry();
+      expect(publishQuestions(work.id)).toEqual([]);
+      expect(pushOf(work.id)).toMatchObject({ status: "pushed" });
+    });
+
+    it(`pushes a change to ${file} alone on "Push branch" and raises no question about publishing it`, async () => {
+      const work = finishedSession({ files: { [file]: text } });
+      transitionSession(work.id, "completed");
+      expect(await checkThenPush(work.id, PERSON.id, { runner: runner() })).toMatchObject({ status: "pushed" });
+      expect(publishQuestions(work.id)).toEqual([]);
+    });
+  }
+
+  it("still waits for a secret and for what it could not read, also beside a protected file, and asks only about those", async () => {
+    const lines = "some words of a document\n".repeat(400_000);
+    const work = finishedSession({ files: { ...KEY, "docs/huge.md": lines, ...ONLY_LATER } });
+    transitionSession(work.id, "completed");
+    expect(await checkThenPush(work.id, PERSON.id, { runner: runner() })).toMatchObject({ status: "skipped", reason: "needs_yes", message: WAITS_FOR_YES });
+    const [question] = publishQuestions(work.id);
+    expect(question.decision!.mustAsk!.map(({ key }) => key).sort()).toEqual(["secret:lib/config.ts", "unread:docs/huge.md"]);
+    await retry();
+    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "needs_yes" });
+    expect(publishQuestions(work.id)).toHaveLength(1);
+  });
+
+  it("says the truth when a person keeps it unpublished after its push got through: nothing is taken back and the push stays on record", async () => {
+    const work = completed(KEY);
+    await retry();
+    const [question] = publishQuestions(work.id);
+    // Pushed another way, at exactly the commit the app checked, before the person answers the question.
+    patchSession(work.id, { branchPush: { status: "pushed", branch: work.branch, commits: 1, message: `Pushed 1 commit to ${work.branch}.`, at: new Date(Date.now() + 1000).toISOString() } });
+    const pushed = pushOf(work.id)!;
+    const answer = await answerDecision({ itemId: question.id, user: PERSON, optionId: "keep" });
+    expect(answer.ok).toBe(true);
+    expect(JSON.stringify(answer)).toMatch(/Already on GitHub: this commit was pushed before your answer/);
+    expect(JSON.stringify(answer)).not.toMatch(/nothing was pushed/i);
+    expect(pushOf(work.id)).toEqual(pushed);
+    expect(listAutopilotAudit(PROJECT, 50).some(({ ruleId }) => ruleId === "publish_kept_after_push")).toBe(true);
+  });
+
+  it("still keeps a commit unpublished where the push that got through was of an earlier commit", async () => {
+    const work = completed(CLEAN);
+    await retry();
+    expect(pushOf(work.id)).toMatchObject({ status: "pushed" });
+    commit(work.folder, KEY);
+    expect(await checkThenPush(work.id, PERSON.id, { runner: runner() })).toMatchObject({ status: "skipped", reason: "needs_yes" });
+    const [question] = publishQuestions(work.id);
+    // A record of the earlier push left on the session (as when the push of the newer commit could not be recorded), or a
+    // check that moved on to another commit, says nothing about the commit asked about.
+    const check = getSessionById(work.id)!.publishCheck!;
+    patchSession(work.id, { branchPush: { status: "pushed", branch: work.branch, commits: 1, message: "Pushed 1 commit.", at: new Date(Date.parse(check.at) - 1000).toISOString() } });
+    expect(JSON.stringify(await answerDecision({ itemId: question.id, user: PERSON, optionId: "keep" }))).toMatch(/Kept unpublished/);
+    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "kept" });
+    expect(await checkThenPush(work.id, PERSON.id, { runner: runner(), again: true })).toMatchObject({ status: "skipped", reason: "needs_yes" });
+    const [again] = publishQuestions(work.id).filter(({ status }) => status === "open");
+    patchSession(work.id, { publishCheck: { ...check, commit: "c".repeat(40) }, branchPush: { status: "pushed", branch: work.branch, commits: 1, message: "Pushed 1 commit.", at: new Date(Date.parse(check.at) + 60_000).toISOString() } });
+    expect(JSON.stringify(await answerDecision({ itemId: again.id, user: PERSON, optionId: "keep" }))).toMatch(/Kept unpublished/);
+    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "kept" });
   });
 
   it("is checked before a person's Push branch too", async () => {

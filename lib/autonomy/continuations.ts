@@ -228,7 +228,7 @@ export async function runDecisionContinuation(
       }
       if (action.topic === "publish") {
         const { answerPublish } = await import("@/lib/autonomy/publish-check");
-        return answerPublish(action.sessionId, option.id, user.id);
+        return answerPublish(action.sessionId, option.id, user.id, action.commit);
       }
       if (action.topic === "refused_undo") {
         const [{ answerRefusedUndo, LATER }, { scheduleIntegration }] = await Promise.all([import("@/lib/must-ask/main-door"), import("@/lib/integration")]);

@@ -14,7 +14,7 @@ import { defaultSessionBranch } from "@/lib/git-worktrees";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
 import { createAttentionItem, getParentRepositoryByProjectId, getSessionById, getUserById, listAllProjects, listOpenPublishQuestionsIn, listSessionsForProject, patchSession, pushSessionWork, withdrawDecisionItem } from "@/lib/mock-db";
-import { describeMustAsk, mustAskOfChange, mustAskRule } from "@/lib/must-ask/gate";
+import { describeMustAsk, mustAskOfChange, mustAskRule, takesEffectWhenPushed } from "@/lib/must-ask/gate";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { CANNOT_CHECK, keptUnpublished, openAtPush, publishRefusal, recordPublishCheck, WAITS_FOR_YES } from "@/lib/must-ask/publish";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -74,7 +74,10 @@ export async function checkThenPush(sessionId: string, actorUserId: string, deps
     const version = await pushedVersion(session, runner);
     const git = (args: string[]) => runner({ projectId: session.projectId, cwd: session.worktreePath && existsSync(session.worktreePath) ? session.worktreePath : sharedCheckoutPath(session.projectId), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
     // A version git cannot name is checked as a change that cannot be read, which a person decides.
-    const { effects, open } = await mustAskOfChange(session, git, version, { personOnly: true });
+    const { effects, open: unanswered } = await mustAskOfChange(session, git, version, { personOnly: true });
+    // Only what a push publishes waits for it (a secret, or what could not be read); the rest of the must-ask list takes
+    // effect at the merge or the deploy, and is asked about there (lib/must-ask/when.ts).
+    const open = unanswered.filter((effect) => takesEffectWhenPushed(effect));
     if (version) {
       // Questions about an older commit of the branch go, also when "Push branch" is pressed before the app's next pass.
       withdrawOlderQuestions(session, version.to);
@@ -96,6 +99,8 @@ export async function checkThenPush(sessionId: string, actorUserId: string, deps
 
 /** The question before a push: what it would publish, for exactly this commit. Without a commit nothing can be allowed. */
 function askBeforePush(session: Session, commit: string | undefined, open: readonly MustAskEffect[], again = false): void {
+  // Both callers pass only what a push publishes (`takesEffectWhenPushed`): the filter in `checkThenPush`, and the stored
+  // check, which holds nothing else (`recordPublishCheck`).
   if (!commit || !open.length) return;
   const title = session.initialPrompt.split("\n")[0].slice(0, 80);
   (again ? requestDecisionAgain : requestDecision)({
@@ -115,14 +120,22 @@ function askBeforePush(session: Session, commit: string | undefined, open: reado
 
 /**
  * The answer to the question before a push: a person's yes pushes now, at exactly that commit; "Keep it unpublished"
- * pushes nothing and says so on the session, with how to publish it later. Only a person may give either.
+ * pushes nothing and says so on the session, with how to publish it later; where the push of exactly that commit got
+ * through before the answer, it says that instead and leaves the record of the push as it is. Only a person may give either.
  */
-export function answerPublish(sessionId: string, optionId: string, userId: string): string {
+export function answerPublish(sessionId: string, optionId: string, userId: string, commit?: string): string {
   const session = getSessionById(sessionId);
   if (!session) return "Nothing was pushed: the session is gone.";
   if (optionId !== "allow") {
     const name = getUserById(userId)?.username ?? "a person";
     const at = new Date().toISOString();
+    const pushed = alreadyPushed(session, commit);
+    if (pushed) {
+      // The push of exactly this commit got through before the answer (by another yes, for example): the record of that
+      // push stays on the session as it is, and the answer says that it cannot take it back.
+      recordAutopilotEvent({ projectId: session.projectId, ruleId: "publish_kept_after_push", kind: "recorded", summary: `${name} chose to keep commit ${pushed.slice(0, 12)} unpublished after it had already been pushed to GitHub; nothing was taken back.`, outcome: "recorded the answer", refs: { sessionId, commit: pushed } });
+      return `Already on GitHub: this commit was pushed before your answer (${session.branchPush!.message}). Keeping it unpublished cannot take it back; nothing more was pushed.`;
+    }
     patchSession(sessionId, { branchPush: { status: "skipped", reason: "kept", message: keptUnpublished(name, at), at } });
     return "Kept unpublished: nothing was pushed. The work stays completed in the app.";
   }
@@ -133,6 +146,17 @@ export function answerPublish(sessionId: string, optionId: string, userId: strin
   raiseSessionHeldFiles(sessionId, outcome);
   if (outcome?.reason === "no_github_connection") tellPerson(session, "This work is not on GitHub: no GitHub connection to push it", `${outcome.message} The yes to publish it stands; press "Push branch" on the session once an account with a GitHub connection can push it.`);
   return outcome?.message ?? "Nothing was pushed: the session is gone.";
+}
+
+/**
+ * The commit of the question when the session's latest push sent exactly it: a push sends only the commit the app
+ * checked, so a push recorded after the check of that commit is a push of that commit.
+ */
+function alreadyPushed(session: Session, commit: string | undefined): string | undefined {
+  const push = session.branchPush;
+  const check = session.publishCheck;
+  if (!commit || push?.status !== "pushed" || check?.commit !== commit || push.at < check.at) return undefined;
+  return commit;
 }
 
 /** A plain notice for the project's members, once while it is open, so that unpushed work never waits in silence. */
