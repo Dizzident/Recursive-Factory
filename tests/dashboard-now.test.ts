@@ -617,7 +617,7 @@ describe("what the second batch records (refused work, the day's question, main 
     // The app takes it out, or its checks wait until a time, or until the next run where that time cannot be read.
     expect(one(undo({ kind: "app" }))).toEqual({ tone: "waiting", text: "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes). No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so." });
     expect(one(undo({ kind: "checks", at: "2026-12-27T16:00:00.000Z" })).text).toBe(
-      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes), but the project's checks did not pass on it or could not be run. The app tries again after 16:00 UTC. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so."
+      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes), but the project's checks did not pass on it or could not be run. The app tries again after 16:00 UTC. No other finished work is added to the shared version until the change is out. The app does this by itself; if something stops it, a notice on this page says so."
     );
     expect(one(undo({ kind: "checks" })).text).toContain("The app tries again at its next run.");
     // Never "Nobody has to do anything": a notice may ask somebody to act.
@@ -631,7 +631,7 @@ describe("what the second batch records (refused work, the day's question, main 
     // A person answered: saved, carried out at the next run.
     expect(one(undo({ kind: "answered" })).text).toBe("A person answered the question about the work of s-12 that a person said no to; the answer is saved, and the app carries it out at its next run. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so.");
     expect(one(undo({ kind: "reask" })).text).toBe(
-      "Work of s-12 that a person said no to waits for a person's answer: the question about it was answered by an account that is not a person's, which does not count, so the app asks a person again at its next run. No other finished work is added to the shared version until then."
+      "Work of s-12 that a person said no to waits for a person's answer: the answer to the question about it could not be used (only a person's answer counts), so the app asks a person again at its next run. No other finished work is added to the shared version until then."
     );
     // "Not now": blocked until a person answers otherwise; no day that could pass.
     const later = one(undo({ kind: "later" })).text;
@@ -641,9 +641,16 @@ describe("what the second batch records (refused work, the day's question, main 
     const many = Array.from({ length: 7 }, (_, index) => ({ sessionId: `s-${index}`, byPerson: true, stage: index === 6 ? ({ kind: "asked", decisionId: "dec-6" } as const) : undefined }));
     expect(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW).at(-1)).toEqual({
       tone: "waiting",
-      text: 'Work of 2 more sessions that a person said no to is being taken out again or waits for an answer. Some of it waits for a person\'s answer in "Needs your decision" below.',
+      text: 'Work of 2 more sessions that a person said no to is being taken out again or waits for an answer. 1 of them waits for a person\'s answer in "Needs your decision" below.',
       href: "#decisions"
     });
+    // "Not now" and an answer that could not be used need a person too: never "The app does this by itself" (the review of 7e3b8320).
+    for (const kind of ["later", "reask"] as const) {
+      const waiting = Array.from({ length: 7 }, (_, index) => ({ sessionId: `s-${index}`, byPerson: true, stage: index >= 5 ? ({ kind } as const) : undefined }));
+      const line = describeProject(facts({ takingOut: { undos: waiting, appOwn: 0, other: 0 } }), NOW).at(-1)!;
+      expect(line, kind).toEqual({ tone: "waiting", text: 'Work of 2 more sessions that a person said no to is being taken out again or waits for an answer. All of it waits for a person\'s answer in "Needs your decision" below.', href: "#decisions" });
+      expect(line.text, kind).not.toContain("by itself");
+    }
   });
 
   it("does not say that nothing takes refused work out while a no's undo is under way", () => {

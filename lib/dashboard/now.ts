@@ -138,8 +138,8 @@ export interface NowMainMove {
 
 /**
  * Where the undo of a no stands, as the door stored it (`UndoStage`, `undoRequestsForDashboard`, lib/must-ask/main-door.ts):
- * its question is open (`asked`); a person answered it (`answered`); an account that is not a person's answered it, which
- * counts for nothing (`reask`); a person answered "Not now" (`later`); its checks wait until `at`, or the next run where
+ * its question is open (`asked`); a person answered it (`answered`); its answer could not be used (not a person's, or
+ * its time unreadable), which counts for nothing (`reask`); a person answered "Not now" (`later`); its checks wait until `at`, or the next run where
  * that time cannot be read (`checks`); the app works on it.
  */
 export type NowUndoStage = { kind: "asked"; decisionId: string } | { kind: "answered" } | { kind: "reask" } | { kind: "later" } | { kind: "checks"; at?: string } | { kind: "app" };
@@ -540,7 +540,7 @@ function undoLine(undo: NowTakingOut["undos"][number], now: Date): NowLine {
     return { tone: "waiting", text: `${work} waits for a person's answer to the question about it. ${NOTHING_ADDED} A person has to answer that question.`, href: `/dashboard?dec_q=${id}#decision-${id}` };
   }
   if (stage.kind === "reask") {
-    return { tone: "waiting", text: `${work} waits for a person's answer: the question about it was answered by an account that is not a person's, which does not count, so the app asks a person again at its next run. ${NOTHING_ADDED}` };
+    return { tone: "waiting", text: `${work} waits for a person's answer: the answer to the question about it could not be used (only a person's answer counts), so the app asks a person again at its next run. ${NOTHING_ADDED}` };
   }
   if (stage.kind === "later") {
     return { tone: "waiting", text: `${work} waits: a person answered "Not now" to the question about it, and the question comes back on a later day. No other finished work is added to the shared version until a person answers it otherwise or the change is out.` };
@@ -551,7 +551,7 @@ function undoLine(undo: NowTakingOut["undos"][number], now: Date): NowLine {
   const taking = `${work} is being taken out of the shared version again${since(undo.since, now)}`;
   if (stage.kind === "checks") {
     const at = formatWhen(stage.at, now);
-    return { tone: "waiting", text: `${taking}, but the project's checks did not pass on it or could not be run. The app tries again ${at ? `after ${at}` : "at its next run"}. ${NOTHING_ADDED} ${BY_ITSELF}` };
+    return { tone: "waiting", text: `${taking}, but the project's checks did not pass on it or could not be run. The app tries again ${at ? `after ${at}` : "at its next run"}. No other finished work is added to the shared version until the change is out. ${BY_ITSELF}` };
   }
   return { tone: "waiting", text: `${taking}. ${NOTHING_ADDED} ${BY_ITSELF}` };
 }
@@ -561,11 +561,13 @@ function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | unde
   for (const undo of (taking?.undos ?? []).slice(0, MAX_RUN_LINES)) lines.push(undoLine(undo, now));
   const more = (taking?.undos ?? []).slice(MAX_RUN_LINES);
   if (more.length) {
-    const asked = more.some((undo) => undo.stage?.kind === "asked");
+    // "The app does this by itself" only where none of them needs a person: an open question, "Not now", or an answer
+    // that could not be used (asked again) each does.
+    const people = more.filter((undo) => undo.stage?.kind === "asked" || undo.stage?.kind === "reask" || undo.stage?.kind === "later").length;
     lines.push({
       tone: "waiting",
-      text: `Work of ${count(more.length, "more session", "more sessions")} ${refusedBy(more.every((undo) => undo.byPerson))} is being taken out again or waits for an answer. ${asked ? "Some of it waits for a person's answer in \"Needs your decision\" below." : BY_ITSELF}`,
-      ...(asked ? { href: "#decisions" } : {})
+      text: `Work of ${count(more.length, "more session", "more sessions")} ${refusedBy(more.every((undo) => undo.byPerson))} is being taken out again or waits for an answer. ${people ? `${people === more.length ? (people === 1 ? "It waits" : "All of it waits") : `${people} of them ${people === 1 ? "waits" : "wait"}`} for a person's answer in "Needs your decision" below.` : BY_ITSELF}`,
+      ...(people ? { href: "#decisions" } : {})
     });
   }
   // Asked for by the app itself, as its own notice says it (`noteClash`, lib/must-ask/main-door.ts).

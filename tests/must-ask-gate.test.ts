@@ -1189,6 +1189,11 @@ describe("whose yes counts, and for what", () => {
         expect(JSON.stringify(task)).toContain("after it went live");
         expect(JSON.stringify(task)).toContain(getSessionById(work.id)!.integrationState!.mergedCommit!.slice(0, 12));
         expect(startAgent.mock.calls.some(([input]) => input.sessionId === work.id)).toBe(false);
+        // Later runs file it again and find the same task: one task, and the audit tells of it once.
+        undoRefusedOnLine(PROJECT, "real");
+        undoRefusedOnLine(PROJECT, "real");
+        expect(listImprovementTasks("all").filter((one) => one.labels?.includes("undo") && one.projectId === PROJECT)).toHaveLength(1);
+        expect(listAutopilotAudit(PROJECT, 200).filter((entry) => entry.summary === "Gave an agent the undo of work the owner rejected")).toHaveLength(1);
       });
 
       it("ends a no where the commit came in with a step the app did not make, which the door refuses", async () => {
