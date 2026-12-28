@@ -2350,6 +2350,11 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
     if (!ok) found = { kind: "none", why: NO_UNDO_WHY.checks };
   }
   request = { ...request, checked: checks };
+  // The checks can take many minutes: a person's later yes (`yesEndsNoes`), a newer no or an undo another way given
+  // meanwhile is read again after them, and nothing is taken out or asked on the old refusal; the run's end drops a
+  // request whose refusal ended, and the next run takes up a newer one (the join's review of 2026-12-27).
+  const still = readRefused(projectId).find((entry) => entry.sessionId === refusal.sessionId && entry.commit === refusal.commit);
+  if (!still || still.undoneBy || still.at !== refusal.at) return { left: request };
   if (found.kind === "wait") {
     noteUndoWaits(projectId, found.reason);
     return { left: request };
@@ -3349,10 +3354,13 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
     return undefined;
   }
   let head: string | undefined;
-  const left: RevertRequest[] = [];
+  // What this run leaves of each request it started with (`from`), so that only those are replaced at the end.
+  const left: Array<{ from: RevertRequest; to: RevertRequest }> = [];
   // Every file that takes effect at the merge, whatever is on the list for it: the same rule as the merge's hold.
   const guarded = (path: string) => takesEffectAtMerge({ path, key: `undo:${path}` });
-  for (let request of requests) {
+  for (const started of requests) {
+    let request = started;
+    const leave = (to: RevertRequest) => left.push({ from: started, to });
     // A kept merge's own undo that failed the project's checks is tried again by its own route once the wait after that
     // check is over (G1 of the review of fddc1633); its question stays until it lands. So is one that could not be made
     // because it would bring back another refused change, at each run. A clash or a version that was never there stays as
@@ -3367,12 +3375,12 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
     if (request.noOf) {
       const done = await undoRefusal(projectId, git, request, read.main, guarded, deps.check);
       head = done.commit ?? head;
-      if (done.left) left.push(done.left);
+      if (done.left) leave(done.left);
       continue;
     }
     // An agent is at it: nothing else is tried meanwhile, and what it undoes is not asked about again.
     if (agentAtWork(request, Date.now())) {
-      left.push(noteLongWait(projectId, request, Date.now()));
+      leave(noteLongWait(projectId, request, Date.now()));
       continue;
     }
     // The agent's work took it out: done. Not for the undo of a person's no, which only the app's own undo or a person's yes ends.
@@ -3384,7 +3392,7 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
     const kept = keptRefusal(projectId, git, request);
     // The wait after a check of a kept merge's undo that could not be run (G1 of the review of fddc1633): nothing is tried meanwhile.
     if (kept && checkWaits(request, Date.now())) {
-      left.push(request);
+      leave(request);
       continue;
     }
     const done = await revertOne(projectId, git, request, read.main, guarded, kept ? (deps.check ?? (async () => undefined)) : undefined);
@@ -3397,7 +3405,7 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
       continue;
     }
     if ("checksNotRun" in done && done.checksNotRun) {
-      left.push(checkTried(projectId, retried ?? request, Date.now(), true));
+      leave(checkTried(projectId, retried ?? request, Date.now(), true));
       continue;
     }
     // Taking it out, also with the refused step a "Yes, the change stays out" rests on, could not be made: never to an
@@ -3410,7 +3418,7 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
       const { asked: _old, ...fresh } = request;
       const asked = request.only ? keptNoUndo(projectId, git, again ? request : fresh, NO_UNDO_WHY.restsBoth) : undefined;
       if (asked) {
-        left.push(asked);
+        leave(asked);
         continue;
       }
       recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "blocked", summary: "Could not undo work the owner rejected", outcome: done.reason, refs: { decisionId: request.decisionId, ...(done.tip ? { tip: done.tip } : {}) } });
@@ -3419,35 +3427,35 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
     }
     // A retry that failed another way stays the no's, with its question, and waits again (the review of aedbc2cc).
     if (retried && !("failsChecks" in done && done.failsChecks)) {
-      left.push(checkTried(projectId, retried, Date.now(), false));
+      leave(checkTried(projectId, retried, Date.now(), false));
       continue;
     }
     // A kept merge a person said no to whose undo fails the project's checks: the person is asked (`keptNoUndo`), and its
     // undo is checked again once the wait after that check is over (`undoRefusal`).
     const failed = "failsChecks" in done && done.failsChecks ? keptNoUndo(projectId, git, checkTried(projectId, request, Date.now(), false), NO_UNDO_WHY.checks) : undefined;
     if (failed) {
-      left.push(failed);
+      leave(failed);
       continue;
     }
     if (!done.toAgent) {
       // Only a clash counts as a try; anything else in the way waits, said once, and the next run tries again.
       if (!done.clash) {
         noteUndoWaits(projectId, done.reason);
-        left.push(request);
+        leave(request);
         continue;
       }
       // Said once, at the first clash. Counted in total, on whatever tips: other merges moving the tip never put it off.
       if (!request.clashNoticed) noteClash(projectId, request);
       const tries = request.tries + 1;
       if (tries < MAX_REVERT_TRIES) {
-        left.push({ ...request, tries, clashNoticed: true, ...(done.tip ? { clashTip: done.tip } : {}) });
+        leave({ ...request, tries, clashNoticed: true, ...(done.tip ? { clashTip: done.tip } : {}) });
         continue;
       }
       if (request.only) {
         // A person's no to that merge's session: the person is asked instead, and it stays (`keptNoUndo`).
         const asked = keptNoUndo(projectId, git, { ...request, tries }, "taking out the app's merge of that work clashes with later work");
         if (asked) {
-          left.push(asked);
+          leave(asked);
           continue;
         }
         // Given up: not tried again on this tip; on a later one once more, with no new notice (askUndo). Not given to an
@@ -3460,23 +3468,41 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
     // A kept merge a person said no to is never given to an agent: the person is asked (`keptNoUndo`).
     const keptAsked = request.only ? keptNoUndo(projectId, git, request, NO_UNDO_WHY.unseen) : undefined;
     if (keptAsked) {
-      left.push(keptAsked);
+      leave(keptAsked);
       continue;
     }
     // Never a step for the person (decision 0066): the job goes to an agent, and after it failed twice the person is
     // asked again in the next day's question, which says that they said no before.
     const handed = handToAgent(projectId, request, done.reason);
-    if (handed) left.push(handed);
+    if (handed) leave(handed);
   }
   // A refusal whose step came out in another one's set this run (L1 of the review of fddc1633): its request and open
   // question go now, not at the next run.
   const out = readRefused(projectId);
-  const kept = left.filter((request) => {
+  const kept = left.filter(({ to: request }) => {
     if (!request.noOf || out.some((refusal) => refusal.sessionId === request.noOf!.sessionId && refusal.commit === request.noOf!.commit && !refusal.undoneBy)) return true;
     if (request.asked) withdrawOpen(projectId, request.asked.decisionId);
     return false;
   });
-  writeMetadataValue(revertsKey(projectId), JSON.stringify(kept));
+  // The checks of an undo can take many minutes, and a person may answer meanwhile (an "Undo it" in the day's question,
+  // a no filed anew): the list is read again and only the requests this run started with, still exactly as it read them,
+  // are replaced by what it left of them; one added or changed meanwhile stays as it is now, so the newer word wins, and
+  // one removed meanwhile stays removed (the join's review of 2026-12-27).
+  inWriteTransaction(() => {
+    const done = new Set<RevertRequest>();
+    const next: RevertRequest[] = [];
+    for (const entry of readReverts(projectId)) {
+      const text = JSON.stringify(entry);
+      const from = requests.find((one) => !done.has(one) && JSON.stringify(one) === text);
+      if (!from) {
+        next.push(entry);
+        continue;
+      }
+      done.add(from);
+      next.push(...kept.filter((one) => one.from === from).map(({ to }) => to));
+    }
+    writeMetadataValue(revertsKey(projectId), JSON.stringify(next));
+  });
   return head;
 }
 
@@ -3765,6 +3791,13 @@ async function revertOne(projectId: string, git: Git, request: RevertRequest, ma
       const passed = await gate(commit);
       if (passed === undefined) return { ok: false, checksNotRun: true, reason: "The project's checks could not be run on the undo." };
       if (!passed) return { ok: false, failsChecks: true, reason: NO_UNDO_WHY.checks };
+      // The checks can take many minutes: a kept merge whose no a person lifted meanwhile ("Let the change in after all",
+      // `markKeptLetIn`) is not taken out, and its request ends, as it would have before the checks (the join's review).
+      const move = request.only ? readKeptMoves(projectId).find((one) => one.mergeCommit === request.culprits[0]) : undefined;
+      if (request.only && !(move && keptNo(move))) {
+        logger.info("a kept merge's no was lifted while the checks of its undo ran; nothing was taken out", { projectId, decisionId: request.decisionId });
+        return { ok: true };
+      }
     }
     const landed = landUndo(projectId, git, tip, commit, undo.steps, request);
     if (landed === "rests") return both(NO_UNDO_WHY.restsBoth);
@@ -3913,11 +3946,17 @@ function landUndo(projectId: string, git: Git, tip: string, commit: string, step
   });
   // Plain words (decision 0066), and still whose work it was.
   const whose = sessions.length ? ` It was the work of ${sessions.length === 1 ? "session" : "sessions"} ${sessions.join(", ")}; what ${sessions.length === 1 ? "that session" : "those sessions"} did is kept and can be used again.` : "";
+  // A person's word only where a person gave it (the join's review of 2026-12-27): a no's own refusal by a person, an
+  // answer to the day's question, or a person's no to a merge the app kept after a stop (`askUndo`); never the app's own
+  // no to such a merge (its session was stopped) or a refusal the app kept.
+  const refusal = request.noOf ? readRefused(projectId).find((entry) => entry.sessionId === request.noOf!.sessionId && entry.commit === request.noOf!.commit) : undefined;
+  const move = request.only ? readKeptMoves(projectId).find((one) => request.decisionId === `kept-move:${one.sessionId}:${one.mergeCommit}`) : undefined;
+  const person = request.noOf ? Boolean(refusal && refusedByPerson(refusal)) : request.only ? Boolean(move && keptNo(move) && keptNo(move)!.why !== STOPPED) : true;
   createAttentionItem({
     projectId,
     severity: "info",
-    title: "A change you said no to was taken out",
-    detail: `You said no to a change, so the app took it out again. Nothing of it goes live. There is nothing for you to do.${whose}\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}`
+    title: person ? "A change you said no to was taken out" : "A change that must not go live was taken out",
+    detail: `${person ? "You said no to a change, so the app took it out again." : request.noOf ? "A change that was kept out was taken out again." : "The app took out again a merge of its own that must not go live."} Nothing of it goes live. There is nothing for you to do.${whose}\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}`
   });
   logger.info("work the owner rejected was undone", { projectId, decisionId: request.decisionId, undone: steps.length });
   return true;

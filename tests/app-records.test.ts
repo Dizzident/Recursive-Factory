@@ -1699,6 +1699,31 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect((await door(repo, tip(repo))).reasons).not.toContain(mainDoor.HOLDS_REFUSED);
   });
 
+  it("does not take out a kept merge whose change a person let in while the checks of its undo ran (the join's review of 2026-12-27)", async () => {
+    const { repo, id, saved } = await keptOnLine();
+    heldFor(id, "t-1");
+    await answerIntegrationReview(id, "t-1", "keep_out", deps());
+    const work = git(repo, "rev-parse", `${saved.mergeCommit}^2`);
+    let answered = 0;
+    const letIn = () => {
+      const refusal = readRefused(PROJECT).find((one) => one.sessionId === id);
+      if (answered || !refusal) return;
+      answered += 1;
+      const item = { id: "d-let-in", projectId: PROJECT, kind: "decision", decision: { action: { type: "record_only", topic: "refused_undo", sessionId: id, commit: refusal.commit, steps: [] }, answer: { optionId: "allow", answeredByUserId: "u-admin", answeredByKind: "person", answeredAt: new Date().toISOString() } } } as never;
+      expect(mainDoor.answerRefusedUndo(item, "allow", "real")).toContain("That change is no longer refused.");
+    };
+    const before = tip(repo);
+    await runWithMain(repo, { runner: fakeRunner(letIn).runner });
+    expect(answered).toBe(1);
+    // The person's "Let the change in after all" stands: the merge stays, and nobody is told that it was taken out.
+    expect(tip(repo)).toBe(before);
+    expect(git(repo, "merge-base", "--is-ancestor", work, tip(repo))).toBe("");
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.title.includes("was taken out"))).toEqual([]);
+    expect(reverts()).toEqual([]);
+    await runWithMain(repo);
+    expect(tip(repo)).toBe(before);
+  });
+
   it("counts a kept merge that changed nothing as cleared by its no: there is nothing to undo", async () => {
     const { repo, id, saved } = await keptOnLine();
     // A second kept move whose merge changed nothing against its first parent, with a no on it.
@@ -1836,6 +1861,14 @@ describe("a stop of the app while rf/integration moves", REAL_GIT, () => {
     expect((await door(repo, saved.target)).allowed).toBe(false);
     await runIntegration(PROJECT, deps({ runner: fakeRunner().runner }));
     expect(kept()[0].no).toMatchObject({ why: "its session was stopped" });
+    // The app takes the merge out by itself, and its notice does not say that a person said no (the join's review of 2026-12-27).
+    const before = tip(repo);
+    await runWithMain(repo);
+    expect(tip(repo)).not.toBe(before);
+    expect(undoneNotice(id)).toEqual([]);
+    const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.title === "A change that must not go live was taken out" && item.detail.includes(`session ${id}`));
+    expect(told).toHaveLength(1);
+    expect(told[0]!.detail).toContain("The app took out again a merge of its own that must not go live.");
   });
 
   it("keeps what two processes write to the list at once: a no, and a move the other one kept, told of once", async () => {
