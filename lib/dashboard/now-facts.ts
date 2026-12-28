@@ -35,6 +35,7 @@ import {
   listSessionsAwaitingReflectionIn,
   listSessionsInIntegration,
   listSessionsWithHeldPushIn,
+  listOpenPublishQuestionsIn,
   pageAttentionItems,
   pageImprovementTasks,
   pageInvestigations,
@@ -46,7 +47,7 @@ import type { RefusedCommit } from "@/lib/must-ask/held-noes";
 import { heldMergesForDashboard, refusedByPerson, unfinishedAnswersForDashboard, undoRequestsForDashboard } from "@/lib/must-ask/main-door";
 import { isSlotReserved, planningSlotsHeld, planWaitsForPerson, slotReservedSince } from "@/lib/parallel/capacity";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
-import type { ImprovementTask, PlaybookRun, Project, Session } from "@/lib/types";
+import type { AttentionItem, ImprovementTask, PlaybookRun, Project, Session } from "@/lib/types";
 import type { NowHeldForDay, NowMainMove, NowMerge, NowPlan, NowPublishing, NowRun, NowServerUpdate, NowStart, NowTakingOut, NowTasks, NowUndoStage, NowUsageLimit, ProjectNowFacts } from "@/lib/dashboard/now";
 
 const logger = getLogger("dashboard-now");
@@ -344,6 +345,8 @@ interface SharedReads {
   reflecting: Session[];
   /** Completed sessions whose push waits for the app's check or a person's yes (`listSessionsWithHeldPushIn`). */
   heldPushes: Session[];
+  /** Their open questions before a push (`listOpenPublishQuestionsIn`). */
+  publishQuestions: AttentionItem[];
   usageLimit?: NowUsageLimit;
   serverUpdate: NowServerUpdate;
 }
@@ -352,12 +355,21 @@ interface SharedReads {
  * Completed work not on GitHub because its push waits, as the autopilot's pass sorts it (`retryRefusedPushes`,
  * lib/autonomy/publish-check.ts): only pushes someone asked for (`actorUserId`) are tried again there.
  */
-function publishingOf(sessions: readonly Session[]): { publishing: NowPublishing } | undefined {
+function publishingOf(sessions: readonly Session[], questions: readonly AttentionItem[]): { publishing: NowPublishing } | undefined {
   const publishing: NowPublishing = { unchecked: [], cannotCheck: [], needsYes: [] };
+  // The question for the commit the app checked, else the session's newest one still open.
+  const questionOf = (session: Session) => {
+    const mine = questions.filter((item) => item.decision?.action.type === "record_only" && item.decision.action.topic === "publish" && item.decision.action.sessionId === session.id);
+    const exact = mine.filter((item) => item.decision!.action.type === "record_only" && item.decision!.action.topic === "publish" && item.decision!.action.commit === session.publishCheck?.commit);
+    return (exact.length ? exact : mine).at(-1);
+  };
   for (const session of sessions) {
     const push = session.branchPush;
     if (session.status !== "completed" || push?.status !== "skipped" || !push.actorUserId) continue;
-    if (push.reason === "needs_yes") publishing.needsYes.push(session.id);
+    if (push.reason === "needs_yes") {
+      const question = questionOf(session);
+      publishing.needsYes.push({ sessionId: session.id, ...(question ? { decisionId: question.id } : {}) });
+    }
     else if (push.reason === "unchecked") ((push.tries ?? 0) >= TRIES_BEFORE_NOTICE ? publishing.cannotCheck : publishing.unchecked).push(session.id);
   }
   return publishing.unchecked.length || publishing.cannotCheck.length || publishing.needsYes.length ? { publishing } : undefined;
@@ -517,7 +529,7 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
     keptOut,
     keptOutRedone: keptOutSessions.filter((session) => redoneWithoutRefused(session)).length,
     heldForDay,
-    ...(publishingOf(shared.heldPushes) ?? {}),
+    ...(publishingOf(shared.heldPushes, shared.publishQuestions) ?? {}),
     waitsBehind: [...behind].map(([sessionId, waiting]) => ({ sessionId, waiting })),
     ...(takingOut ? { takingOut } : {}),
     ...(mainMove ? { mainMove } : {}),
@@ -582,12 +594,14 @@ export function readNow(projects: Array<Pick<Project, "id" | "name">>, viewer: N
   let runs: PlaybookRun[];
   let reflecting: Session[];
   let heldPushes: Session[];
+  let publishQuestions: AttentionItem[];
   let usageLimit: NowUsageLimit | undefined;
   let serverUpdate: SharedReads["serverUpdate"];
   try {
     runs = listPlaybookRunsActiveOrSince(projects.map((project) => project.id), earliestMerge);
     reflecting = listSessionsAwaitingReflectionIn(projects.map((project) => project.id));
     heldPushes = listSessionsWithHeldPushIn(projects.map((project) => project.id));
+    publishQuestions = heldPushes.some((session) => session.branchPush?.reason === "needs_yes") ? listOpenPublishQuestionsIn(projects.map((project) => project.id)) : [];
     serverUpdate = readServerUpdate(projects.map((project) => project.id), now);
     const until = usageLimitedUntil(now);
     usageLimit = until ? { until: until.toISOString() } : usageLimitUnreadable() ? { unreadable: true } : undefined;
@@ -598,7 +612,7 @@ export function readNow(projects: Array<Pick<Project, "id" | "name">>, viewer: N
     const sessions = integrating.get(project.id)!;
     if (!Array.isArray(sessions)) return failed(project, sessions.error);
     try {
-      const shared = { integrating: sessions, runs: runs.filter((run) => run.projectId === project.id), reflecting: reflecting.filter((session) => session.projectId === project.id), heldPushes: heldPushes.filter((session) => session.projectId === project.id), usageLimit, serverUpdate };
+      const shared = { integrating: sessions, runs: runs.filter((run) => run.projectId === project.id), reflecting: reflecting.filter((session) => session.projectId === project.id), heldPushes: heldPushes.filter((session) => session.projectId === project.id), publishQuestions: publishQuestions.filter((item) => item.projectId === project.id), usageLimit, serverUpdate };
       return readProject(project, viewer, now, shared);
     } catch (error) {
       return failed(project, error);

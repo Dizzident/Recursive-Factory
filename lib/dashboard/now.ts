@@ -193,8 +193,11 @@ export interface NowPublishing {
   unchecked: string[];
   /** The app's passes could not tell which version to check, three times or more in a row; a notice told the members. */
   cannotCheck: string[];
-  /** It holds something only a person decides before it is published, asked in a question of its own. */
-  needsYes: string[];
+  /**
+   * It holds something only a person decides before it is published, asked in a question of its own: `decisionId`, that
+   * question while it is open; without one, no question about it is open and only "Push branch" asks again.
+   */
+  needsYes: Array<{ sessionId: string; decisionId?: string }>;
 }
 
 /** The server's updates of the app (lib/host-updater): a request to start nothing new, and its last report. */
@@ -641,20 +644,46 @@ function heldLines(facts: ProjectNowFacts, now: Date): NowLine[] {
 }
 
 /** Completed work not on GitHub yet, and why. */
+/** A link to one question in "Needs your decision" that finds it on any page of that list, as notices link (`dec_q`). */
+export function questionHref(decisionId: string): string {
+  return `/dashboard?dec_q=${encodeURIComponent(decisionId)}#decision-${encodeURIComponent(decisionId)}`;
+}
+
+/**
+ * Completed work not on GitHub yet, and why: what needs a person first (a question to answer, a branch an administrator
+ * looks at), then what the app does by itself. Each line says whether anyone has to act.
+ */
 function publishingLines(publishing: NowPublishing | undefined): NowLine[] {
   if (!publishing) return [];
   const lines: NowLine[] = [];
   const { unchecked, cannotCheck, needsYes } = publishing;
   const it = (ids: readonly string[]) => (ids.length === 1 ? "it" : "them");
   const is = (ids: readonly string[]) => (ids.length === 1 ? "is" : "are");
-  if (unchecked.length) {
-    lines.push({ tone: "waiting", text: `The completed work of ${names(unchecked)} ${is(unchecked)} not on GitHub yet: the app has not checked ${it(unchecked)} yet. It does so by itself on its next pass, then publishes ${it(unchecked)} or asks a person first.` });
+  const asked = needsYes.filter((one) => one.decisionId);
+  for (const one of asked.slice(0, MAX_RUN_LINES)) {
+    lines.push({ tone: "waiting", text: `The completed work of ${one.sessionId} waits for a person's yes before it is published on GitHub. A person has to answer the question about it.`, href: questionHref(one.decisionId!) });
   }
-  if (needsYes.length) {
-    lines.push({ tone: "waiting", text: `The completed work of ${names(needsYes)} waits for a person's yes before ${needsYes.length === 1 ? "it is" : "they are"} published on GitHub. The question is in "Needs your decision" below.`, href: "#decisions" });
+  if (asked.length > MAX_RUN_LINES) {
+    lines.push({ tone: "waiting", text: `The completed work of ${count(asked.length - MAX_RUN_LINES, "more session waits", "more sessions wait")} for a person's yes before it is published on GitHub. A person has to answer the questions about it in "Needs your decision" below.`, href: "#decisions" });
   }
   if (cannotCheck.length) {
     lines.push({ tone: "attention", text: `The completed work of ${names(cannotCheck)} ${is(cannotCheck)} not on GitHub: the app cannot tell which version it would publish, so it cannot check ${it(cannotCheck)}. An administrator needs to look at the branch.` });
+  }
+  // No open question: it was answered or closed without a yes that covers this version, and the app's pass does not ask
+  // the same question again (`requestDecision` finds the closed one); "Push branch" asks anew (`requestDecisionAgain`).
+  const closed = needsYes.filter((one) => !one.decisionId).map((one) => one.sessionId);
+  for (const sessionId of closed.slice(0, MAX_RUN_LINES)) {
+    lines.push({
+      tone: "attention",
+      text: `The completed work of ${sessionId} is not on GitHub: it holds something only a person decides before it is published, and no question about it is open. A person can press "Push branch" on its page to be asked again.`,
+      href: `/projects/{project}/sessions/${encodeURIComponent(sessionId)}`
+    });
+  }
+  if (closed.length > MAX_RUN_LINES) {
+    lines.push({ tone: "attention", text: `The completed work of ${count(closed.length - MAX_RUN_LINES, "more session is", "more sessions are")} not on GitHub, with no question about it open. A person can press "Push branch" on each session's page to be asked again.` });
+  }
+  if (unchecked.length) {
+    lines.push({ tone: "waiting", text: `The completed work of ${names(unchecked)} ${is(unchecked)} not on GitHub yet: the app has not checked ${it(unchecked)} yet. It does so by itself on its next pass, then publishes ${it(unchecked)} or asks a person first. Nobody has to do anything yet.` });
   }
   return lines;
 }
@@ -746,7 +775,7 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
     lines.push({ tone: "waiting", text: `${count(facts.mergeWaitsForPerson, "piece of accepted work waits", "pieces of accepted work wait")} for a person before ${facts.mergeWaitsForPerson === 1 ? "it is" : "they are"} added to the shared version.` });
   }
   lines.push(...heldLines(facts, now));
-  lines.push(...publishingLines(facts.publishing));
+  lines.push(...publishingLines(facts.publishing).map(link));
   if (facts.sentBackIdle?.length) {
     const one = facts.sentBackIdle.length === 1;
     lines.push({

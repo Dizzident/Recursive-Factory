@@ -7504,3 +7504,12 @@ export function listSessionsWithHeldPushIn(projectIds: readonly string[]): Sessi
     .all(JSON.stringify(projectIds)) as Row[];
   return rows.map(parseJson<Session>);
 }
+
+/** Open questions before a push of completed work (lib/autonomy/publish-check.ts) in these projects, oldest first. */
+export function listOpenPublishQuestionsIn(projectIds: readonly string[]): AttentionItem[] {
+  if (!projectIds.length) return [];
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'attention_item' AND ${field("projectId")} IN (SELECT value FROM json_each(?)) AND ${field("status")} = 'open' AND ${field("decision.action.type")} = 'record_only' AND ${field("decision.action.topic")} = 'publish' ORDER BY r.created_at, r.id`)
+    .all(JSON.stringify(projectIds)) as Row[];
+  return rows.map(parseJson<AttentionItem>);
+}
