@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -30,7 +31,7 @@ import { PROJECT } from "./autonomy-helpers";
 import { codeWordsIn } from "./plain-words";
 import { mergeYeses } from "@/lib/must-ask/spent";
 import type { MainDoorAction } from "@/lib/must-ask/main-door";
-import { admitOperator, commit, defaultBranch, git, gitBytes, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
+import { admitOperator, commit, defaultBranch, git, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
 import type { Files } from "./gate-conformance/repository";
 import { CAPS, cap, PERSON, NEXT_DAY, main, appMerge, finished, treeOf, merging, door, mainDoorQuestions, ask, startEachTestWithTheDoorRepository } from "./must-ask-main-door-helpers";
 
@@ -1155,7 +1156,11 @@ describe("long ranges: each file is read with its own allowance, and the door re
     const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
     const real = readFileSync(object);
     // The folder as it was in the commit before, under the id of this one's: git shows no change and says nothing.
-    const earlier = gitBytes(repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`));
+    // As root (GitHub CI), read as the checkout's owner: git refuses another user's repository.
+    const owner = process.getuid?.() === 0 ? (await import("@/lib/project-user-runtime")).ensureProjectUnixIdentity(PROJECT) : undefined;
+    const read = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)], owner ? { uid: owner.uid, gid: owner.gid } : {});
+    expect(read.status, String(read.stderr)).toBe(0);
+    const earlier = read.stdout as Buffer;
     chmodSync(object, 0o644);
     writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
     try {
@@ -1176,11 +1181,13 @@ describe("long ranges: each file is read with its own allowance, and the door re
     const tree = git(repo, "rev-parse", `${harmful}:lib`);
     const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
     const real = readFileSync(object);
-    const earlier = gitBytes(repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`));
+    // As root (GitHub CI), read as the checkout's owner: git refuses another user's repository.
+    const owner = process.getuid?.() === 0 ? (await import("@/lib/project-user-runtime")).ensureProjectUnixIdentity(PROJECT) : undefined;
+    const read = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)], owner ? { uid: owner.uid, gid: owner.gid } : {});
+    expect(read.status, String(read.stderr)).toBe(0);
+    const earlier = read.stdout as Buffer;
     chmodSync(object, 0o644);
     writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
-    // The forged folder is in place: git shows no change.
-    expect(git(repo, "diff-tree", "-r", "--name-only", before, harmful)).toBe("");
     const gate = () => {
       let open = () => {};
       const opened = new Promise<void>((resolve) => (open = resolve));

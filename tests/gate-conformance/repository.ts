@@ -59,24 +59,10 @@ export function handOver(): void {
 }
 
 export function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...asOwner() }).trim();
-}
-
-/**
- * Git's raw output as bytes, run as the repository's owner as `git` is (as root, git refuses a repository another user
- * owns and prints nothing); throws where git fails, and never returns empty bytes for an object.
- */
-export function gitBytes(cwd: string, ...args: string[]): Buffer {
-  const out = execFileSync("git", args, { cwd, stdio: ["ignore", "pipe", "pipe"], ...asOwner() });
-  if (!out.length) throw new Error(`git ${args.join(" ")} printed nothing`);
-  return out;
-}
-
-/** The project's user, where the tests run as root: the repositories are theirs (`handOver`). */
-function asOwner() {
   handOver();
   const identity = AS_ROOT ? ensureProjectUnixIdentity(PROJECT) : undefined;
-  return identity ? { uid: identity.uid, gid: identity.gid, env: { ...process.env, HOME: identity.homeDir } } : {};
+  const as = identity ? { uid: identity.uid, gid: identity.gid, env: { ...process.env, HOME: identity.homeDir } } : {};
+  return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...as }).trim();
 }
 
 export function write(folder: string, files: Files): void {
