@@ -1621,6 +1621,32 @@ describe("undoing what the owner rejects", () => {
     expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]")).toEqual([]);
   });
 
+  it("takes a newer no given while the checks of its undo ran up at the next run, never on the older one (the join's review of 2026-12-27)", async () => {
+    const bad = appMerge({ "lib/bad.ts": "export const bad = 1;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: bad.id, commit: bad.work, choice: "send_back", decisionId: "d-x", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id, asked: true });
+    endNo(PROJECT, bad.id, bad.work);
+    undoRefusedOnLine(PROJECT, "real");
+    const tip = integrationTip()!;
+    const newer = new Date().toISOString();
+    let checked = 0;
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async () => {
+      checked += 1;
+      if (checked === 1) expect(writeNo(PROJECT, { sessionId: bad.id, commit: bad.work, choice: "keep_out", decisionId: "d-newer", at: newer, by: PERSON.id, asked: true })).toBe(true);
+      return true;
+    } });
+    expect(checked).toBe(1);
+    // Nothing is taken out on the older no, and the request waits for the newer one.
+    expect(integrationTip()).toBe(tip);
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title.includes("was taken out"))).toEqual([]);
+    expect(JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]")).toEqual([expect.objectContaining({ noOf: { sessionId: bad.id, commit: bad.work } })]);
+    // The next run carries out the newer no, told once as the person's.
+    await applyRequestedReverts(PROJECT, { mode: "real", check: async () => true });
+    expect(integrationTip()).not.toBe(tip);
+    expect(fileAt(integrationTip()!, "lib/bad.ts")).toBeUndefined();
+    expect(readRefused(PROJECT).find((one) => one.sessionId === bad.id)).toMatchObject({ at: newer, decisionId: "d-newer", undoneBy: integrationTip() });
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "A change you said no to was taken out")).toHaveLength(1);
+  });
+
   it("tells the app's own take-out of a change it kept out as the app's, not as a person's no (the join's review of 2026-12-27)", async () => {
     const bad = appMerge({ "lib/bad.ts": "export const bad = 1;\n" }, { asMerge: true });
     writeNo(PROJECT, { sessionId: bad.id, commit: bad.work, choice: "send_back", decisionId: "d-x", at: new Date(Date.now() - 60_000).toISOString(), asked: true });

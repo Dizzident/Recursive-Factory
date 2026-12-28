@@ -3503,6 +3503,13 @@ async function revertOne(projectId: string, git: Git, request: RevertRequest, ma
       const passed = await gate(commit);
       if (passed === undefined) return { ok: false, checksNotRun: true, reason: "The project's checks could not be run on the undo." };
       if (!passed) return { ok: false, failsChecks: true, reason: NO_UNDO_WHY.checks };
+      // The checks can take many minutes: a kept merge whose no a person lifted meanwhile ("Let the change in after all",
+      // `markKeptLetIn`) is not taken out, and its request ends, as it would have before the checks (the join's review).
+      const move = request.only ? readKeptMoves(projectId).find((one) => one.mergeCommit === request.culprits[0]) : undefined;
+      if (request.only && !(move && keptNo(move))) {
+        logger.info("a kept merge's no was lifted while the checks of its undo ran; nothing was taken out", { projectId, decisionId: request.decisionId });
+        return { ok: true };
+      }
     }
     const landed = landUndo(projectId, git, tip, commit, undo.steps, request);
     if (landed === "rests") return both(NO_UNDO_WHY.restsBoth);
