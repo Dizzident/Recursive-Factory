@@ -1400,3 +1400,6 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-1036: finished sessions say which decision is pending (s-1614, 2026-12-28)
 
 - [x] it-1036: the sessions collector lists idle-after-success sessions as "Finished turn, not concluded" and notes on each row the open decisions that name the session, by id, type and age, without members-only ones (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The rule shared with recovery (it-1018) and the separate list (it-1019) were already there
+## it-1021: the drain test of the temp folder removal no longer waits a fixed time (s-1611, 2026-12-28)
+
+- [x] it-1021: the test that an ended session's folder stays while the host drains checks that the reconcile pass asks for no removal, instead of waiting 200 ms and looking for the folder (`tests/agent-host-temp-cleanup.test.ts`)
