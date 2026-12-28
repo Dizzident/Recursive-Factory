@@ -1646,7 +1646,7 @@ export type NoUndo = { filed: true; said: string; step?: string; carrier?: strin
 export const NO_UNDO_SAID = {
   undo: "It had been added meanwhile, so the app takes it out again, as with Undo; where later work changed the same files, you are asked first whether that work may come out with it. Nothing of it goes live meanwhile.",
   live: "This is live already. The app has asked an agent to take it out again.",
-  restsLive: "This is live already, and taking it out would bring back another refused change, so the app does not take it out by itself. You are asked whether to let it in after all. To keep it out, ask for a new change that takes it out without bringing the other one back; the operator is told.",
+  restsLive: "This is live already, and taking it out would bring back another refused change, so the app does not take it out by itself, and finished work keeps going live. You are asked once whether to let it in after all. To keep it out, ask for a new change that takes it out without bringing the other one back; the operator is told.",
   byHand: "Kept out. It had been added by a change the app did not make, and that change does not go live. You are asked whether to let it in after all."
 };
 
@@ -2162,15 +2162,18 @@ const noUndoNoticeKey = (refusal: Pick<RefusedCommit, "sessionId" | "commit">) =
 
 /**
  * Where the app cannot take a refused change out: the operator's notice, once, and the person's question with only "Let
- * the change in after all" and "Not now" (`askRefusedUndo`). The request stays, so that nothing is combined meanwhile.
+ * the change in after all" and "Not now" (`askRefusedUndo`). The request stays where the caller saves it, so that
+ * nothing is combined meanwhile. `live`: the change is live on main already and its request is not saved
+ * (`fileUndoForNo`), so finished work keeps going live and combining goes on, as both texts say (C12 of the review of
+ * 2d8752e2).
  */
-function askNoUndo(projectId: string, refusal: RefusedCommit, request: RevertRequest, why: string, tip: string, notCarried?: NotCarried, once?: true): RevertRequest {
+function askNoUndo(projectId: string, refusal: RefusedCommit, request: RevertRequest, why: string, tip: string, notCarried?: NotCarried, live?: true): RevertRequest {
   noteOnce(projectId, noUndoNoticeKey(refusal), {
     title: "Work that must not go live needs the operator to take it out",
-    detail: `${refusedByPerson(refusal) ? "A change a person said no to" : "A change that was kept out"} is still in the history of the shared version of the project, and the app cannot take it out by itself: ${why}. Until it is out, nothing finished since then goes live; no work is lost. The person is asked whether to let it in after all.\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}`,
+    detail: `${refusedByPerson(refusal) ? "A change a person said no to" : "A change that was kept out"} is still in the history of the shared version of the project${live ? ", and live already" : ""}, and the app cannot take it out by itself: ${why}. ${live ? "Finished work keeps going live meanwhile, and the change stays in until it is taken out" : "Until it is out, nothing finished since then goes live"}; no work is lost. The person is asked whether to let it in after all.\n\n${request.what.map((said) => `- ${redactText(said)}`).join("\n")}`,
     recommendation: "Ask the operator to take it out."
   });
-  const asked = askRefusedUndo(projectId, refusal, request, once ? { why, once } : { why }, notCarried);
+  const asked = askRefusedUndo(projectId, refusal, request, live ? { why, live } : { why }, notCarried);
   return { ...request, asked: { decisionId: asked, steps: [], tip } };
 }
 
@@ -2326,15 +2329,34 @@ function withdrawOpen(projectId: string, decisionId: string): void {
  * an open question for the same set is kept, one a person answered today waits for tomorrow, and an answer of the
  * operator or a delegate uses up nothing. Returns the question's id.
  */
-function askRefusedUndo(projectId: string, refusal: RefusedCommit, request: RevertRequest, plan: { steps: string[]; others: string[]; count: number; unowned: number; grown: boolean; rested: number } | { why: string; once?: true } | { back: string; both?: true; people?: boolean }, notCarried?: NotCarried): string {
+function askRefusedUndo(projectId: string, refusal: RefusedCommit, request: RevertRequest, plan: { steps: string[]; others: string[]; count: number; unowned: number; grown: boolean; rested: number } | { why: string; live?: true } | { back: string; both?: true; people?: boolean }, notCarried?: NotCarried): string {
   const steps = "steps" in plan ? plan.steps : [];
+  const both = "back" in plan && Boolean(plan.both);
+  const live = "why" in plan && Boolean(plan.live);
+  // A question about live work has a key of its own, so that it never gets back a question of the other kind, whose
+  // texts say that nothing goes live (the unanchored review of the C12 fix).
+  const dedupeKey = `refused-undo:${refusal.sessionId}:${refusal.commit}:${createHash("sha256").update(steps.join(",") || (both ? "both" : "back" in plan ? "back" : live ? "live" : "none")).digest("hex").slice(0, 16)}`;
+  // A request that is not saved (a no to live work, `fileUndoForNo`, which every run files anew) has no `asked`: its
+  // last question about live work is found by key and kept while open, and for good after a person's "Not now", so that
+  // it is asked once (C12 of the review of 2d8752e2: it was asked anew at every run). Any other answer does not keep it,
+  // nor does a question asked before this refusal was written: a new no after a yes ended an earlier one is asked anew.
+  const found = request.asked || !live ? undefined : latestQuestion(projectId, dedupeKey).latest;
+  const foundAnswer = found?.decision?.answer;
+  const afterNo = found !== undefined && Date.parse(found.createdAt) >= Date.parse(refusal.at);
+  const keptFound = found && afterNo && found.decision?.action.type === "record_only" && found.decision.action.topic === "refused_undo" && found.decision.action.live && (found.status === "open" || (foundAnswer && personAnswered(foundAnswer) && foundAnswer.optionId === LATER)) ? found : undefined;
+  if (keptFound) return keptFound.id;
   const earlier = request.asked ? getAttentionItem(request.asked.decisionId) : undefined;
   const action = earlier?.decision?.action;
-  const both = "back" in plan && Boolean(plan.both);
-  const same = action?.type === "record_only" && action.topic === "refused_undo" && sameSteps(action.steps, steps) && (action.back !== undefined) === "back" in plan && Boolean(action.both) === both;
+  const same = action?.type === "record_only" && action.topic === "refused_undo" && sameSteps(action.steps, steps) && (action.back !== undefined) === "back" in plan && Boolean(action.both) === both && Boolean(action.live) === live;
   const answer = earlier?.decision?.answer;
   if (earlier && same && (earlier.status === "open" || (answer && personAnswered(answer) && answer.answeredAt.slice(0, 10) >= new Date().toISOString().slice(0, 10)))) return earlier.id;
   if (earlier && !same) withdrawOpen(projectId, earlier.id);
+  // An open question about the same change as live work is withdrawn once another kind is asked (its undo was filed
+  // after all, and nothing is combined meanwhile): its texts would no longer be true, and one question is enough.
+  if (!live) {
+    const liveOne = latestQuestion(projectId, `refused-undo:${refusal.sessionId}:${refusal.commit}:${createHash("sha256").update("live").digest("hex").slice(0, 16)}`).latest;
+    if (liveOne) withdrawOpen(projectId, liveOne.id);
+  }
   const person = refusedByPerson(refusal);
   const change = person ? "The change you said no to" : "The change that was kept out";
   // An earlier "Yes, the change stays out" the run could not carry out, with why (T3 of the review of the S1 change).
@@ -2348,7 +2370,7 @@ function askRefusedUndo(projectId: string, refusal: RefusedCommit, request: Reve
     : "back" in plan
     ? ["Every file this change touched is back as it was before it. Until you answer, nothing finished since then goes live, and no other finished work is added."]
     : "why" in plan
-    ? [`${change} cannot be taken out by the app: ${plan.why}. The operator has been told. Until it is out, nothing finished since then goes live.`]
+    ? [live ? `${change} is live already and cannot be taken out by the app: ${plan.why}. The operator has been told. Finished work keeps going live meanwhile, and the change stays in until it is taken out. You are asked about this once.` : `${change} cannot be taken out by the app: ${plan.why}. The operator has been told. Until it is out, nothing finished since then goes live.`]
     : [
         `${change} cannot be taken out alone, because later work changed the same files. ${plan.rested ? `Taking out only that would bring back ${plan.rested === 1 ? "another change you said no to, which comes" : "other changes you said no to, which come"} out with it. ` : ""}${plan.grown ? "Taking out less did not pass the project's checks; this take-out passes them. " : ""}To take it out exactly, ${count === 1 ? "1 later change" : `${count} later changes`} would come out with it:`,
         ...listed,
@@ -2359,17 +2381,17 @@ function askRefusedUndo(projectId: string, refusal: RefusedCommit, request: Reve
   const { item } = requestDecisionAgain({
     projectId,
     ruleId: "owner_review",
-    dedupeKey: `refused-undo:${refusal.sessionId}:${refusal.commit}:${createHash("sha256").update(steps.join(",") || (both ? "both" : "back" in plan ? "back" : "none")).digest("hex").slice(0, 16)}`,
+    dedupeKey,
     title: both ? ("people" in plan && plan.people ? "Two changes you said no to leave nothing to take out" : "Two refused changes leave nothing to take out") : "back" in plan ? `${person ? "A change you said no to" : "A change that was kept out"} is no longer in the files` : "why" in plan ? `${person ? "A change you said no to" : "A change that was kept out"} cannot be taken out by the app` : `${person ? "A change you said no to" : "A change that was kept out"} cannot be taken out alone`,
     context: [...notDone, ...context, "", `${change}:`, ...what, "", `Details: session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}${steps.length ? `; the undo takes out ${steps.map((one) => one.slice(0, 12)).join(", ")}` : ""}${"back" in plan ? `; the files are back at ${plan.back.slice(0, 12)}` : ""}.`].join("\n"),
     question: "steps" in plan ? "Take that work out too?" : both ? "May the rest go live like this?" : "back" in plan ? "May the rest go live?" : "Let the change in after all?",
     options: [
       ...("steps" in plan ? [{ id: TAKE_OUT, label: "Take that work out too", description: "The change and that work come out; finished work among it is done again without the change." }] : []),
       ...(both ? [{ id: STAYS_OUT, label: "Yes, leave it like this", description: "Both changes stay refused, and the files stay as they were before both. Finished work since then may go live once nothing else holds it." }] : "back" in plan ? [{ id: STAYS_OUT, label: "Yes, the change stays out", description: "The change stays refused. Finished work since then may go live once nothing else holds it." }] : []),
-      ...(both ? [] : [{ id: LET_IN, label: "Let the change in after all", description: "The change is no longer refused; it goes live with the rest once nothing else holds it." }]),
-      { id: LATER, label: "Not now", description: "once" in plan && plan.once ? "Nothing changes: the change stays refused, and nothing finished since then goes live." : "Nothing finished since then goes live meanwhile. You are asked again tomorrow." }
+      ...(both ? [] : [{ id: LET_IN, label: "Let the change in after all", description: live ? "The change is no longer refused, and nobody is to take it out." : "The change is no longer refused; it goes live with the rest once nothing else holds it." }]),
+      { id: LATER, label: "Not now", description: live ? "Nothing changes: the change stays refused, and stays live until it is taken out. You are not asked about it again." : "Nothing finished since then goes live meanwhile. You are asked again tomorrow." }
     ],
-    action: { type: "record_only", topic: "refused_undo", sessionId: refusal.sessionId, commit: refusal.commit, steps, ...("back" in plan ? { back: plan.back } : {}), ...(both ? { both: true as const } : {}) }
+    action: { type: "record_only", topic: "refused_undo", sessionId: refusal.sessionId, commit: refusal.commit, steps, ...("back" in plan ? { back: plan.back } : {}), ...(both ? { both: true as const } : {}), ...(live ? { live: true as const } : {}) }
   });
   return item.id;
 }
@@ -2382,11 +2404,11 @@ function askRefusedUndo(projectId: string, refusal: RefusedCommit, request: Reve
 export function answerRefusedUndo(item: AttentionItem, optionId: string, mode?: GitRuntimeMode): string {
   const action = item.decision?.action;
   if (action?.type !== "record_only" || action.topic !== "refused_undo") return "Nothing was changed.";
-  if (optionId === LATER) return "Nothing changes: nothing finished since then goes live meanwhile, and you are asked again tomorrow.";
   const answer = item.decision!.answer;
   // Said as it is (the review of fddc1633): an answer whose time cannot be read counts for nothing, also a person's.
   if (answer && !Number.isFinite(Date.parse(answer.answeredAt))) return "The time of your answer could not be read, so nothing was changed. You are asked again.";
   if (!answer || !personAnswered(answer)) return "Only a person's answer counts here, so nothing was changed. The person is asked again.";
+  if (optionId === LATER) return action.live ? "Nothing changes: the change stays live until it is taken out, and finished work keeps going live. You are not asked about it again; the operator has been told." : "Nothing changes: nothing finished since then goes live meanwhile, and you are asked again tomorrow.";
   const refusal = readRefused(item.projectId).find((entry) => entry.sessionId === action.sessionId && entry.commit === action.commit);
   if (!refusal) return "Nothing waits for this any more.";
   // Taken out meanwhile, another way (the review of fddc1633): the answer changes nothing, and says so.
@@ -2403,7 +2425,7 @@ export function answerRefusedUndo(item: AttentionItem, optionId: string, mode?: 
     // Only the refusal ends: the door's own check of a step the app did not make stays, and the answer says so.
     return broughtByHand(item.projectId, refusal.commit, mode)
       ? "That change is no longer refused. It still does not go live: it came in with a change the app did not make, which the operator has to look at first."
-      : "That change is no longer refused. It goes live with the rest once nothing else holds it.";
+      : action.live ? "That change is no longer refused, and nobody is to take it out." : "That change is no longer refused. It goes live with the rest once nothing else holds it.";
   }
   if (optionId === TAKE_OUT) return "The app takes that work out together with the change, if it is still exactly the work named here (otherwise you are asked again), and that work is done again without the change.";
   return "Nothing was changed.";
