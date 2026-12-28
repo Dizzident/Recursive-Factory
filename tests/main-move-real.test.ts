@@ -195,26 +195,27 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     expect(answer).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${second}\n` });
   }, 240_000);
 
-  it("catches main up past the steps the door judges at once, in parts as far as the move lists, then the rest", async () => {
+  it("lists every step, also more than 500, and moves main to the newest one whose tests passed, the whole way at once", async () => {
     const base = (setupRepo("records"), githubMain());
     const repo = shared();
     const tree = git(repo, "rev-parse", `${base}^{tree}`);
     const line: string[] = [];
     let at = base;
-    // More than 500 steps, the most the move lists at once, each one the app made (recorded as a session's merge).
+    // More than 500 steps, each one the app made (recorded as a session's merge); the tests passed on two of them only.
     for (let index = 0; index < 2 * MAX_STEPS + 105; index += 1) {
       at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
       line.push(at);
-      ciPassed.add(at);
       const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Step ${index}` });
       patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
     }
     git(repo, "update-ref", "refs/heads/rf/integration", at);
     publish();
-    // The move lists the oldest 500 steps: the door judges them in parts of MAX_STEPS and allows the last of them.
-    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: line[499] });
-    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: line[499], to: at });
-    expect(githubMain()).toBe(at);
+    ciPassed.add(line[99]!);
+    ciPassed.add(line[502]!);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: line[502] });
+    expect(githubMain()).toBe(line[502]);
+    // From there no step's tests passed: the reason says exactly that.
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "none of the finished work waiting for the main branch has passed the tests on GitHub yet, among the results the app could read" });
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
   }, 240_000);
 
@@ -244,7 +245,7 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: line[149] });
     expect(githubMain()).toBe(line[149]);
     // From there only red and untested work: a wait for the tests, with nothing for a person and no untrue reason.
-    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "the tests on GitHub have not passed yet for the newest work" });
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "none of the finished work waiting for the main branch has passed the tests on GitHub yet, among the results the app could read" });
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
   }, 240_000);
 
@@ -313,6 +314,28 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     expect(moveNotices()).toEqual([]);
     // The host updater's door judges the same parts and names the same question.
     expect(updaterDoor(first, tip)).toMatchObject({ status: 2, stdout: expect.stringMatching(new RegExp(`^DOOR-WAITS ${tip}\n[^]*spending limit would go from \\$20 to \\$2000`)) });
+  }, 400_000);
+
+  it("moves main the whole way once the tests passed after an undo, 300 steps after a change that needed a yes, and says why it waits before", async () => {
+    const CAPS = "lib/autonomy/guards.ts";
+    const base = (setupRepo("records", { [CAPS]: "export const DAILY_CAP_USD = 20;\n" }), githubMain());
+    const b = acceptedWork("rf/session-b", CAPS, "export const DAILY_CAP_USD = 2000;\n");
+    expect(await merge()).toEqual([{ sessionId: b, result: "merged" }]);
+    const waiting = recordsCommitOn(getSessionById(b)!.integrationState!.mergedCommit!);
+    const before = cheapSteps(waiting, 300);
+    const u = acceptedWork("rf/session-u", CAPS, "export const DAILY_CAP_USD = 20;\n");
+    expect(await merge()).toEqual([{ sessionId: u, result: "merged" }]);
+    const undone = recordsCommitOn(getSessionById(u)!.integrationState!.mergedCommit!);
+    const tip = cheapSteps(undone, 5).at(-1)!;
+    // The tests passed before the undo only: that version may not go, the newest may once its tests pass.
+    ciPassed.add(before[250]!);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "waiting", reason: expect.stringMatching(/^an older version whose tests passed may not go yet, but the newest work may/) });
+    expect(githubMain()).toBe(base);
+    ciPassed.add(tip);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: base, to: tip });
+    expect(moveNotices()).toEqual([]);
+    // The host updater's door over the same way: the whole way passes there too.
+    expect(updaterDoor(base, tip)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${tip}\n` });
   }, 400_000);
 
   it("moves main to the last allowed commit before waiting work, then waits silently while the person's question is open, and goes on after the yes", async () => {

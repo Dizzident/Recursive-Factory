@@ -217,7 +217,7 @@ describe("when the app moves the default branch", () => {
 
   it("says nothing to anyone while it only waits for the tests on GitHub, or for an answer to the door's daily question", async () => {
     passing = new Set();
-    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: "the tests on GitHub have not passed yet for the newest work" });
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: "none of the finished work waiting for the main branch has passed the tests on GitHub yet, among the results the app could read" });
     doorAllows = new Set();
     expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "waiting", reason: expect.stringContaining("needs your answer") });
     expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
@@ -351,6 +351,62 @@ describe("when the app moves the default branch", () => {
     expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/waiting-long")).toEqual([]);
   });
 
+  it("closes the day's notice about GitHub once the move waits for something else", async () => {
+    merged(C3);
+    const push: Deps["push"] = () => ({ ok: false, error: "git_failure", errorDescription: "fatal: unable to access 'x': Could not resolve host: github.com" });
+    const hours = Math.ceil(LONG_WAIT_MS / MAIN_MOVE_INTERVAL_MS);
+    for (let hour = 0; hour <= hours; hour += 1) await moveMainIfReady(projectId, deps({ push, now: () => NOW + hour * MAIN_MOVE_INTERVAL_MS }));
+    const open = () => listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/waiting-long");
+    expect(open()).toHaveLength(1);
+    // GitHub answers again, and the tests on GitHub now fail: a wait, but no longer on GitHub.
+    passing = new Set();
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + (hours + 1) * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting", reason: expect.stringContaining("tests on GitHub") });
+    expect(open()).toEqual([]);
+  });
+
+  it("asks about a commit after the newest one the door allows in parts, whose tests passed, since the whole way from main may let it go", async () => {
+    merged(C1);
+    merged(C2);
+    merged(C3);
+    // The door's walk in parts stops at C1 (a change at an early step that later work took out again); the whole way
+    // from main allows C3.
+    doorAllows = new Set([C1, C3]);
+    const door = { ...fakeDoor, newest: async (_projectId: string, main: string) => (doorAsked.push({ kind: "newest", main }), verdict(C1, true)) };
+    expect(await moveMainIfReady(projectId, deps({ door }))).toEqual({ state: "moved", from: MAIN, to: C3 });
+  });
+
+  it("asks about at most three commits after the newest one the door allows in parts, each with tests that passed in the listed runs", async () => {
+    chain = [2, 3, 4, 5, 6, 7].map(sha);
+    for (const commit of chain) merged(commit);
+    passing = new Set(chain);
+    doorAllows = new Set([chain[0]!, chain[1]!]);
+    const door = { ...fakeDoor, newest: async (_projectId: string, main: string) => (doorAsked.push({ kind: "newest", main }), verdict(chain[0]!, true)) };
+    expect(await moveMainIfReady(projectId, deps({ door }))).toEqual({ state: "moved", from: MAIN, to: chain[0] });
+    expect(doorAsked.filter(({ kind }) => kind === "check").map(({ commit }) => commit)).toEqual([chain[5], chain[4], chain[3], chain[0]]);
+    // Not looked up one by one there: only the listed runs count.
+    doorAsked = [];
+    ciAsked = [];
+    pushes = [];
+    // The list holds the oldest commit's run only; a lookup by commit would find every one passed.
+    const listedNone: Deps["runs"] = async ({ headSha, branch }) => {
+      ciAsked.push(headSha ?? `branch:${branch}`);
+      return { ok: true, runs: [run(headSha ?? chain[0]!)] } as Run;
+    };
+    doorAllows = new Set([chain[0]!, chain[5]!]);
+    expect(await moveMainIfReady(projectId, deps({ door, runs: listedNone, now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "moved", from: MAIN, to: chain[0] });
+    expect(ciAsked).toEqual([`branch:rf/integration`]);
+  });
+
+  it("says that the main branch waits for tests on a newer version when an older one whose tests passed may not go, but the newest work may", async () => {
+    merged(C1);
+    merged(C2);
+    merged(C3);
+    passing = new Set([C2]);
+    doorAllows = new Set([C3]);
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: expect.stringMatching(/^an older version whose tests passed may not go yet, but the newest work may, .* waits until the tests on GitHub pass for a newer version$/) });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
+  });
+
   it("tells a person at once when main on GitHub moved to where the finished work is no plain step forward from it", async () => {
     merged(C3);
     const inspect: Deps["inspect"] = () => ({ ok: false, error: "git_failure", errorDescription: "main is not on the first-parent history of rf/integration." });
@@ -452,8 +508,10 @@ describe("the open must-ask questions guard", () => {
     // An open effect in C3: the door allows only up to C2.
     doorAllows = new Set([C1, C2]);
     expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C2 });
+    // C3, after the newest commit the door allows, is asked about too: only the whole way from main could let it go.
     expect(doorAsked).toEqual([
       { kind: "newest", main: MAIN },
+      { kind: "check", commit: C3, main: MAIN },
       { kind: "check", commit: C2, main: MAIN }
     ]);
     expect(pushes).toEqual([expect.objectContaining({ target: C2, expectedTip: MAIN })]);

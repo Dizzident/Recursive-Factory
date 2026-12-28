@@ -52,6 +52,12 @@ export const CI_WORKFLOW = ".github/workflows/ci.yml";
  * own lookup found a failed run or none at all (`ciNever`), so each attempt goes further back.
  */
 const MAX_CI_LOOKUPS = 5;
+/**
+ * Commits after the newest one the door lets go in parts (`newestForMain`) that are asked about per attempt, newest first,
+ * each with tests that passed in the listed runs: past that commit only the whole way from main can pass (`mayGoToMain`),
+ * as where later work took out again what holds an early part.
+ */
+const MAX_WHOLE_TRIES = 3;
 const CI_LISTED = 100;
 const MAX_CI_NEVER_KEPT = 1000;
 const MAX_MOVES_KEPT = 20;
@@ -222,8 +228,14 @@ export function ciStateOf(runs: readonly GithubWorkflowRunSummary[], commit: str
   return "success";
 }
 
-function finish(projectId: string, record: MainMoveRecord, result: MainMoveResult, now: number): MainMoveResult {
+function finish(projectId: string, record: MainMoveRecord, result: MainMoveResult, now: number, onGitHub = false): MainMoveResult {
   const at = new Date(now).toISOString();
+  // The day's notice about a wait on GitHub is over once the move no longer waits on GitHub (`waitOnGitHub`).
+  if (!onGitHub && result.state !== "skipped" && result.state !== "moved") {
+    for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
+      if (item.key === "main-move/waiting-long") noteOver(item.id, "The finished work no longer waits for GitHub to answer; what it waits for now is shown on the Autonomy page.", new Date(now), true);
+    }
+  }
   if (result.state === "moved") {
     const moves = [...(record.moves ?? []), { from: result.from, to: result.to, at }].slice(-MAX_MOVES_KEPT);
     saveRecord(projectId, { ...record, phase: "moved", from: result.from, to: result.to, reason: undefined, at, moves, waitingSince: undefined });
@@ -307,7 +319,7 @@ export function inspectFailure(description: string): { state: "waiting" | "refus
  * told once in plain words: what waits, that nothing is lost, and what to do.
  */
 function waitOnGitHub(projectId: string, record: MainMoveRecord, reason: string, now: number, defaultBranch: string): MainMoveResult {
-  const result = finish(projectId, record, { state: "waiting", reason }, now);
+  const result = finish(projectId, record, { state: "waiting", reason }, now, true);
   const saved = readMainMoveRecord(projectId);
   const since = saved.waitingSince ? Date.parse(saved.waitingSince) : Number.NaN;
   if (Number.isFinite(since) && now - since >= LONG_WAIT_MS && saved.longWaitTold !== saved.waitingSince) {
@@ -365,8 +377,8 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     return finish(projectId, attempt, { state: "waiting", reason: `${INTEGRATION_BRANCH} holds nothing new` }, now);
   }
 
-  // The door to main: nothing after the newest commit it allows is looked at, and each commit whose CI passed is asked
-  // about again, since what it allows for a later commit need not hold for an earlier one. A refusal, a failure or no
+  // The door to main: up to the newest commit it allows, and a few after it (`MAX_WHOLE_TRIES`), each commit whose CI
+  // passed is asked about again, since what it allows for a later commit need not hold for an earlier one. A refusal, a failure or no
   // answer moves nothing; the owner is asked about what waits by the door's own daily question.
   const door = deps.door ?? realDoor(deps.mode);
   let newest: MainDoorVerdict | undefined;
@@ -377,24 +389,31 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     noteDoorUnavailable(projectId, "newestForMain threw");
     return finish(projectId, attempt, { state: "waiting", reason: "the app could not check whether the waiting work needs your answer first" }, now);
   }
-  // The project's checkout can be ahead of GitHub: then every commit GitHub has is a candidate, each asked about below.
-  const bound = newest ? chain.indexOf(newest.commit) : -1;
-  const candidates = newest && bound !== -1 ? chain.slice(0, bound + 1) : newest ? chain : [];
+  // Up to the newest commit the door allows; the project's checkout can be ahead of GitHub: then every commit GitHub has.
+  // Past that commit, a few whose tests passed are asked about too (`MAX_WHOLE_TRIES`): only the whole way from main can
+  // let one of them go.
+  const found = newest ? chain.indexOf(newest.commit) : -1;
+  const bound = newest ? (found === -1 ? chain.length - 1 : found) : -1;
+  const candidates = chain;
   let target: string | undefined;
   let held: MainDoorVerdict | undefined;
   let lookups = 0;
+  let wholeTries = 0;
+  let passed = false;
   const readRuns = deps.runs ?? fetchGithubWorkflowRuns;
   const ask = { accessToken: authorization.accessToken, owner: parent.githubOrg, name: parent.githubRepoName, event: "push" as const, limit: CI_LISTED };
   // One request for the newest push runs of the branch: the app pushes once per merge run, so CI ran on some commits only.
   const listed = candidates.length ? await readRuns({ ...ask, branch: INTEGRATION_BRANCH }) : { ok: true as const, runs: [] };
   if (!listed.ok) return waitOnGitHub(projectId, attempt, "GitHub's CI results could not be read; the app tries again within the hour", now, parent.defaultBranch);
   const never = new Set((attempt.ciNever ?? []).filter((commit) => chain.includes(commit)));
-  for (const commit of [...candidates].reverse()) {
+  for (const [index, commit] of [...candidates.entries()].reverse()) {
+    const beyond = index > bound;
+    if (beyond && wholeTries >= MAX_WHOLE_TRIES) continue;
     let state = ciRunsOf(listed.runs, commit, repository).length ? ciStateOf(listed.runs, commit, repository) : undefined;
     // Not in that list: looked up by itself, a few each attempt, and not again once it failed or never ran (CI never
     // runs later on a commit that was not the branch's tip when it was pushed). The tip may only not have started yet.
     if (!state) {
-      if (never.has(commit) || lookups >= MAX_CI_LOOKUPS) continue;
+      if (beyond || never.has(commit) || lookups >= MAX_CI_LOOKUPS) continue;
       lookups += 1;
       const own = await readRuns({ ...ask, headSha: commit });
       if (!own.ok) return waitOnGitHub(projectId, attempt, "GitHub's CI results could not be read; the app tries again within the hour", now, parent.defaultBranch);
@@ -402,6 +421,8 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
       if (state === "failed" || (!ciRunsOf(own.runs, commit, repository).length && commit !== chain.at(-1))) never.add(commit);
     }
     if (state !== "success") continue;
+    passed = true;
+    if (beyond) wholeTries += 1;
     let verdict: MainDoorVerdict;
     try {
       verdict = await door.check({ projectId, commit, main: defaultTip });
@@ -450,10 +471,19 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
       return refuse(projectId, attempt, "the shared branch of finished work holds a change that the app did not make itself, or that it could not read, so nothing after that change goes to the main branch", now, parent.defaultBranch);
     }
     if (!tipVerdict.allowed || !newest) {
-      // Named, also where it comes many steps before the newest work: the first part that may not go answers for all.
+      // Named, also where it comes many steps before the newest work: what holds the first part that may not go, unless
+      // it is out again at the newest work (`mayGoToMain`).
       const asked = [...new Set((tipVerdict.allowed ? [] : tipVerdict.open).map(({ what }) => redactText(what).replace(/\.$/, "")))];
       const named = asked.length ? ` (what it asks: ${asked.slice(0, 3).join("; ")}${asked.length > 3 ? `; and ${asked.length - 3} more` : ""})` : "";
       return finish(projectId, attempt, { state: "waiting", reason: `the waiting work needs your answer to the daily question about it first${named}` }, now);
+    }
+    // A commit whose tests passed is held for what the newest work no longer holds (taken out again by later work, or
+    // answered for it): main goes on once the tests pass for a version after that.
+    if (held && !held.allowed) {
+      return finish(projectId, attempt, { state: "waiting", reason: "an older version whose tests passed may not go yet, but the newest work may, since later work took out again what held it or an answer covers it, so the main branch waits until the tests on GitHub pass for a newer version" }, now);
+    }
+    if (!passed) {
+      return finish(projectId, attempt, { state: "waiting", reason: "none of the finished work waiting for the main branch has passed the tests on GitHub yet, among the results the app could read" }, now);
     }
     return finish(projectId, attempt, { state: "waiting", reason: "the tests on GitHub have not passed yet for the newest work" }, now);
   }
