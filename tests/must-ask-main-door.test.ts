@@ -2907,7 +2907,11 @@ describe("long ranges: each file is read with its own allowance, and the door re
     const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
     const real = readFileSync(object);
     // The folder as it was in the commit before, under the id of this one's: git shows no change and says nothing.
-    const earlier = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)]).stdout as Buffer;
+    // As root (GitHub CI), read as the checkout's owner: git refuses another user's repository.
+    const owner = process.getuid?.() === 0 ? (await import("@/lib/project-user-runtime")).ensureProjectUnixIdentity(PROJECT) : undefined;
+    const read = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)], owner ? { uid: owner.uid, gid: owner.gid } : {});
+    expect(read.status, String(read.stderr)).toBe(0);
+    const earlier = read.stdout as Buffer;
     chmodSync(object, 0o644);
     writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
     try {
@@ -2928,7 +2932,11 @@ describe("long ranges: each file is read with its own allowance, and the door re
     const tree = git(repo, "rev-parse", `${harmful}:lib`);
     const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
     const real = readFileSync(object);
-    const earlier = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)]).stdout as Buffer;
+    // As root (GitHub CI), read as the checkout's owner: git refuses another user's repository.
+    const owner = process.getuid?.() === 0 ? (await import("@/lib/project-user-runtime")).ensureProjectUnixIdentity(PROJECT) : undefined;
+    const read = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)], owner ? { uid: owner.uid, gid: owner.gid } : {});
+    expect(read.status, String(read.stderr)).toBe(0);
+    const earlier = read.stdout as Buffer;
     chmodSync(object, 0o644);
     writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
     const gate = () => {
