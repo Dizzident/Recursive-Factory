@@ -279,6 +279,26 @@ describe("when the app moves the default branch", () => {
     expect(`${items[0]!.title} ${items[0]!.detail} ${items[0]!.recommendation}`).not.toMatch(/[0-9a-f]{12}|commit|git |rf\/integration|terminal|docker|CI\b/i);
   });
 
+  it.each([
+    ["borrowed objects", "The project's checkout borrows objects from another store, which the app did not write.", "takes part of its history from somewhere else"],
+    ["a main commit missing from the checkout", "The commit main is at could not be read in the project's checkout.", "do not fit together as the app expects"],
+    ["a commit not on the shared branch", "The commit is not on rf/integration.", "do not fit together as the app expects"]
+  ])("says what is true where the door holds the newest work for a reason no answer clears other than a step the app did not make: %s (the last look at 68f567bb)", async (_name, reason, said) => {
+    merged(C3);
+    doorAllows = new Set();
+    doorUnread = new Map([C1, C2, C3].map((commit) => [commit, [reason]]));
+    try {
+      const result = await moveMainIfReady(projectId, deps());
+      expect(result).toMatchObject({ state: "refused", reason: expect.stringContaining(said) });
+      expect(result).not.toMatchObject({ reason: expect.stringContaining("did not make itself") });
+      const [item] = listAttentionItems({ projectIds: [projectId], status: "open" }).filter((entry) => entry.key === "main-move/refused");
+      expect(`${item!.title} ${item!.detail} ${item!.recommendation}`).not.toMatch(/[0-9a-f]{12}|commit|git |rf\/integration|terminal|docker|CI\b/i);
+    } finally {
+      doorUnread = new Map();
+    }
+    expect(pushes).toEqual([]);
+  });
+
   it("tells a person too when older work could go but waits for its tests, while the newest is held for good", async () => {
     doorAllows = new Set([C1]);
     doorStrange = new Set([C2, C3]);

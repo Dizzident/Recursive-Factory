@@ -1431,6 +1431,8 @@ export type DecisionAction =
         held?: { sessionId: string; tree: string; commit?: string; base?: string };
         /** A held merge the app could not check: no answer lets it in, only "undo-<n>" or "revert" act on it (decision 0066). */
         unchecked?: true;
+        /** For a group of combined work: whether the question offered to undo it. Only such a group is undone by "revert" or "undo-<n>"; absent in questions of older code (then not where an effect could not be read as a whole). */
+        undoable?: boolean;
       }>;
     }
   /**
