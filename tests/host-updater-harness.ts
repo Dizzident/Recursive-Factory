@@ -109,7 +109,10 @@ export function gitIn(repo: string, ...args: string[]): string {
     GIT_COMMITTER_NAME: "t",
     GIT_COMMITTER_EMAIL: "t@example.invalid"
   } as unknown as NodeJS.ProcessEnv;
-  const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env });
+  // As root, as the repository's owner: once a run gave the files to the updater's user (`give`), git refuses a
+  // repository of another user, as it should.
+  const owner = isRoot ? { uid: lstatSync(repo).uid, gid: lstatSync(repo).gid } : {};
+  const result = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8", env, ...owner });
   expect(result.status, `git ${args.join(" ")}: ${result.stderr}`).toBe(0);
   return result.stdout.trim();
 }
