@@ -697,6 +697,59 @@ describe("ways round it", () => {
     expect(found([{ ...script, onServer: true }])).toEqual(deployed);
   });
 
+  // The join of 5ea5df87 with the comparison across files (review of e50a1872): one file's allowance for the comparison,
+  // the files that could not be read left out of it, and the same answer when a judgement is made again.
+  it("compares the files with each other with one file's allowance: a comparison that uses it up asks as a change that could not be read as a whole", () => {
+    const filler = (tag: string) => Array.from({ length: 3000 }, (_, n) => `// ${tag} note ${n}`).join("\n");
+    const action = (name: string, check: string, tag: string) => `"use server";\nexport async function ${name}() {\n  ${check};\n  go();\n}\n${filler(tag)}\n`;
+    const files: ChangedFile[] = Array.from({ length: 30 }, (_, at) => [
+      { path: `app/admin/old${at}.ts`, before: { mode: "100644", text: action(`wipe${at}`, 'await requireRole(["admin"])', `old${at}`) } },
+      { path: `app/admin/new${at}.ts`, after: { mode: "100644", text: action(`list${at}`, "await requireSessionUser()", `new${at}`) } }
+    ]).flat();
+    try {
+      // Each file fits its own allowance; the comparison of 30 gone actions with 30 new ones beside them does not.
+      setWorkLimitsForTests({ file: 1_600_000, change: 1e12 });
+      expect(mustAskEffects(files).map(({ key }) => key)).toEqual(["unread:change#across-files"]);
+      setWorkLimitsForTests({ file: 12_800_000, change: 1e12 });
+      expect(mustAskEffects(files).map(({ key }) => key)).toEqual(Array.from({ length: 30 }, (_, at) => `access-moved:app/admin/new${at}.ts#list${at}`));
+    } finally {
+      setWorkLimitsForTests(undefined);
+    }
+  }, 120_000);
+
+  it("leaves a file that could not be read out of the comparison, which then reads the others as usual", () => {
+    const big = file("lib/big.ts", "", "const a = b(c, d);\n".repeat(200_000));
+    setWorkLimitsForTests({ file: 2_000_000, change: 1e12 });
+    try {
+      expect(mustAskEffects([big, file("lib/b.ts", "const DAILY_LIMIT_USD = 20;", "const DAILY_LIMIT_USD = 21;")]).map(({ key }) => key)).toEqual(["unread:lib/big.ts", "limit:lib/b.ts#DAILY_LIMIT_USD"]);
+      // Remembered from a reading with more room, it is read again for the comparison: where that uses up its allowance
+      // now, it is a file that could not be read.
+      const kept: ChangedFile = { path: "lib/kept.ts", before: { mode: "100644", id: "7".repeat(40), text: "" }, after: { mode: "100644", id: "8".repeat(40), text: big.after!.text } };
+      setWorkLimitsForTests({ file: 1e12, change: 1e12 });
+      expect(mustAskEffects([kept])).toEqual([]);
+      setWorkLimitsForTests({ file: 2_000_000, change: 1e12 });
+      expect(mustAskEffects([kept]).map(({ key }) => key)).toEqual(["unread:lib/kept.ts"]);
+    } finally {
+      setWorkLimitsForTests(undefined);
+    }
+  }, 120_000);
+
+  it("asks the same when a change is judged again from what was remembered of its files", () => {
+    const files: ChangedFile[] = Array.from({ length: 8 }, (_, at) => ({
+      path: `lib/q${at}.ts`,
+      before: { mode: "100644", id: `${at}a`.repeat(20), text: `export const A${at} = 1;\n` },
+      after: { mode: "100644", id: `${at}c`.repeat(20), text: `export const A${at} = 1;\n${Array.from({ length: 3000 }, (_, n) => `export function f${n}(a) { return g(a, ${n}); }`).join("\n")}\n` }
+    }));
+    setWorkLimitsForTests({ file: 3_200_000, change: 1e12 });
+    try {
+      expect(mustAskEffects(files)).toEqual([]);
+      // Remembered now: only the comparison reads the files again, each with its own allowance as at first.
+      expect(mustAskEffects(files)).toEqual([]);
+    } finally {
+      setWorkLimitsForTests(undefined);
+    }
+  }, 120_000);
+
   it("still reads nothing of a change past the wide bound of all its files together, and a file gone in the same change that is too busy excuses nothing", () => {
     setWorkLimitsForTests({ file: 2_000_000, change: 5_000_000 });
     try {

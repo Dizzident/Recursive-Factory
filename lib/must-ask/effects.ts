@@ -177,15 +177,24 @@ function* effectsInSteps(files: readonly ChangedFile[], ownSecrets: readonly str
   for (const file of files) {
     const found = busy.has(file.path) ? tooBusy(file) : counted(() => foundIn(file, files, ownSecrets, gone, secrets, goneKey));
     if (found.some(({ rule }) => rule === "unread")) unread.add(file.path);
-    const effects = found.map(({ rule, item, about, what, detail, state, fingerprint, settle }) => {
-      const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
-      // A check that names no place in the file says only what was added: the whole file stands for where it was added,
-      // so that a yes does not count for the same lines put elsewhere in it (decision 0062).
-      const where = about ? [] : [file.after?.id ?? file.after?.text ?? null];
-      return { item, key, what, ...(detail ? { detail } : {}), fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state, ...where])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
-    });
+    const effects = shaped(file, found);
     each.push(...effects);
     yield effects;
+  }
+  // Each compared file's tokens first, with its own allowance as in its own check, so that the comparison below costs the
+  // same whether a file was read now or remembered (`FOUND`): a judgement made again never asks where the first did not.
+  for (const file of files) {
+    if (unread.has(file.path) || !SCRIPT.test(file.path) || TEST.test(file.path)) continue;
+    try {
+      counted(() => {
+        limitWork();
+        for (const version of [file.before, file.after]) if (version?.text !== undefined) tokensOf(file.path, version.text);
+      });
+    } catch (error) {
+      if (!(error instanceof FileTooBusy)) throw error;
+      unread.add(file.path);
+      yield shaped(file, tooBusy(file));
+    }
   }
   // Across files (review of e50a1872), with one file's allowance for the whole comparison, leaving out the files that
   // could not be read, which ask already. A comparison that uses it up is a change that could not be read as a whole.
@@ -197,6 +206,17 @@ function* effectsInSteps(files: readonly ChangedFile[], ownSecrets: readonly str
       if (!(error instanceof FileTooBusy)) throw error;
       return [{ item: "rules" as const, key: "unread:change#across-files", what: "The app could not finish comparing the changed files with each other, so it cannot tell whether the change does something that needs you.", fingerprint: createHash("sha256").update(JSON.stringify(["across-files", files.map(({ path, before, after }) => [path, before?.id ?? before?.text ?? null, after?.id ?? after?.text ?? null])])).digest("hex").slice(0, 32) }];
     }
+  });
+}
+
+/** What a file was found to do, as effects on the must-ask list. */
+function shaped(file: ChangedFile, found: readonly Found[]): MustAskEffect[] {
+  return found.map(({ rule, item, about, what, detail, state, fingerprint, settle }) => {
+    const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
+    // A check that names no place in the file says only what was added: the whole file stands for where it was added,
+    // so that a yes does not count for the same lines put elsewhere in it (decision 0062).
+    const where = about ? [] : [file.after?.id ?? file.after?.text ?? null];
+    return { item, key, what, ...(detail ? { detail } : {}), fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state, ...where])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
   });
 }
 
