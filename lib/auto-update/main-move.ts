@@ -275,17 +275,43 @@ function refuse(projectId: string, record: MainMoveRecord, reason: string, now: 
   return finish(projectId, record, { state: "refused", reason }, now);
 }
 
-const NETWORK_TROUBLE = /could not resolve host|unable to access|failed to connect|connection (?:refused|reset|timed out)|operation timed out|temporary failure in name resolution|network is unreachable|early eof/i;
+/**
+ * git's own words (never a `remote:` line, which is the server's text) for an answer of GitHub that refuses the app's
+ * rights or does not show it the repository: 401 (git then asks for a user name, which it may not), 403, 404. Such an
+ * answer does not change by itself.
+ */
+const GITHUB_REFUSES_ACCESS = [
+  /^fatal: unable to access '[^'\n]*': The requested URL returned error: (?:401|403|404)$/m,
+  /^fatal: could not read Username for '[^'\n]*': terminal prompts disabled$/m,
+  /^fatal: Authentication failed for '[^'\n]*'$/m,
+  /^fatal: repository '[^'\n]*' not found$/m
+];
+/**
+ * GitHub out of reach: no HTTP answer at all (no address, no connection, a timeout, TLS), or GitHub's own trouble (5xx,
+ * too many requests). Any other HTTP answer is not a wait.
+ */
+const NETWORK_TROUBLE = [
+  /^fatal: unable to access '[^'\n]*': (?!The requested URL returned error: )/m,
+  /^fatal: unable to access '[^'\n]*': The requested URL returned error: (?:5\d\d|429)$/m,
+  /could not resolve host|failed to connect|connection (?:refused|reset|timed out)|operation timed out|temporary failure in name resolution|network is unreachable|early eof/i
+];
+/** Only git's own lines: what GitHub sent back (`remote:`) never decides. */
+const gitsOwn = (description: string) => description.split("\n").filter((line) => !/^remote:/.test(line)).join("\n");
+const refusesAccess = (description: string) => GITHUB_REFUSES_ACCESS.some((pattern) => pattern.test(gitsOwn(description)));
+const outOfReach = (description: string) => NETWORK_TROUBLE.some((pattern) => pattern.test(gitsOwn(description)));
 const GITHUB_UNREACHABLE = "GitHub could not be reached; the app tries again within the hour";
+/** What a person can do when GitHub refuses the app's rights. */
+export const CHECK_GITHUB_CONNECTION = "Somebody has to look at the project's GitHub connection: ask the person who connected the project to GitHub to check that the app may still use it. Until then, finished work stays where it is.";
 
 /**
  * Why a push of the default branch did not happen, in true words: the app's own last checks before the push
- * (`fastForwardDefault`, lib/git-network.ts, whose refusals start with "Refusing to move"), GitHub out of reach, or GitHub
- * itself refusing. A branch that moved meanwhile, or GitHub out of reach, is a wait, tried again within the hour without
- * a notice until it has lasted a day (`waitOnGitHub`); anything else is a refusal the person is told about. A main branch
+ * (`fastForwardDefault`, lib/git-network.ts, whose refusals start with "Refusing to move"), GitHub out of reach (no
+ * answer, or its own trouble), GitHub refusing the app's rights (`GITHUB_REFUSES_ACCESS`, told at once with what to do),
+ * or GitHub refusing the change. A branch that moved meanwhile, or GitHub out of reach, is a wait, tried again within the
+ * hour without a notice until it has lasted a day (`waitOnGitHub`); anything else is a refusal the person is told about. A main branch
  * that moved to where the work is no plain step forward from it is refused at the next attempt (`inspectFailure`).
  */
-export function pushFailure(description: string): { state: "waiting" | "refused"; reason: string } {
+export function pushFailure(description: string): { state: "waiting" | "refused"; reason: string; todo?: string } {
   if (/^Refusing to move [^:]*: it moved on GitHub since it was checked\./.test(description)) {
     return { state: "waiting", reason: "the main branch changed on GitHub while the app was checking it; the app looks again within the hour" };
   }
@@ -295,7 +321,10 @@ export function pushFailure(description: string): { state: "waiting" | "refused"
   if (/^Refusing to move /.test(description)) {
     return { state: "refused", reason: "the app's own last check before sending the change found that it was not a plain step forward from the main branch, so it sent nothing" };
   }
-  if (NETWORK_TROUBLE.test(description)) {
+  if (refusesAccess(description)) {
+    return { state: "refused", reason: "GitHub does not let the app write to the project: it refused the app's rights, or does not show it the project at all, and that does not change by itself", todo: CHECK_GITHUB_CONNECTION };
+  }
+  if (outOfReach(description)) {
     return { state: "waiting", reason: GITHUB_UNREACHABLE };
   }
   return { state: "refused", reason: "GitHub did not accept the change" };
@@ -304,14 +333,18 @@ export function pushFailure(description: string): { state: "waiting" | "refused"
 /**
  * Why GitHub's branches could not be compared (`inspectMainMove`, whose refusal of a main branch off rf/integration's
  * first-parent line says "is not on the first-parent history"): such a main branch never becomes a plain step back from
- * the finished work by itself, so a person is told at once; anything else is a wait, in words that stay the same while it
- * lasts (the details go to the log).
+ * the finished work by itself, so a person is told at once, as when GitHub refuses the app's rights to read
+ * (`GITHUB_REFUSES_ACCESS`); anything else is a wait, in words that stay the same while it lasts (the details go to the
+ * log).
  */
-export function inspectFailure(description: string): { state: "waiting" | "refused"; reason: string } {
+export function inspectFailure(description: string): { state: "waiting" | "refused"; reason: string; todo?: string } {
+  if (refusesAccess(description)) {
+    return { state: "refused", reason: "GitHub does not let the app read the project: it refused the app's rights, or does not show it the project at all, and that does not change by itself", todo: CHECK_GITHUB_CONNECTION };
+  }
   if (/ is not on the first-parent history of /.test(description)) {
     return { state: "refused", reason: "the main branch on GitHub was changed outside the app, so the finished work is no plain step forward from it any more, and the app never overwrites the main branch" };
   }
-  return { state: "waiting", reason: NETWORK_TROUBLE.test(description) ? GITHUB_UNREACHABLE : "GitHub could not be read; the app tries again within the hour" };
+  return { state: "waiting", reason: outOfReach(description) ? GITHUB_UNREACHABLE : "GitHub could not be read; the app tries again within the hour" };
 }
 
 /**
@@ -370,7 +403,7 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     logger.warn("GitHub's branches could not be compared", { projectId, error: inspected.errorDescription ?? inspected.error });
     const why = inspectFailure(inspected.errorDescription ?? "");
     if (why.state === "waiting") return waitOnGitHub(projectId, attempt, why.reason, now, parent.defaultBranch);
-    return refuse(projectId, attempt, why.reason, now, parent.defaultBranch);
+    return refuse(projectId, attempt, why.reason, now, parent.defaultBranch, why.todo);
   }
   const { defaultTip, chain } = inspected.value;
   if (!chain.length) {
@@ -508,7 +541,7 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     logger.warn("the push of the default branch was refused", { projectId, error: pushed.errorDescription ?? pushed.error });
     const why = pushFailure(pushed.errorDescription ?? "");
     if (why.state === "waiting") return waitOnGitHub(projectId, { ...attempt }, why.reason, now, parent.defaultBranch);
-    return refuse(projectId, { ...attempt }, why.reason, now, parent.defaultBranch);
+    return refuse(projectId, { ...attempt }, why.reason, now, parent.defaultBranch, why.todo);
   }
   logger.info("default branch moved", { projectId, from: defaultTip, to: target, sessions: sessionIds.length });
   recordAutopilotEvent({

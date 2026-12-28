@@ -4,7 +4,8 @@
  * is shown without a network. The git side (lib/git-network.ts) is tested with real git against a local bare
  * repository further down.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -464,6 +465,71 @@ describe("when the app moves the default branch", () => {
     expect(readMainMoveRecord(projectId)).toMatchObject({ phase: "waiting" });
     expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toEqual([]);
   });
+
+  it("refuses at once, with what to do and none of git's text, when GitHub refuses the app's rights, and waits only without an answer or for GitHub's own trouble", async () => {
+    // git's real words, from a local server that answers as GitHub does; git runs as the app runs it (no credential
+    // helper, no prompt, the key in a header).
+    const dir = makeTempDir("rf-main-move-http-");
+    const env = { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" } as unknown as NodeJS.ProcessEnv;
+    execFileSync("git", ["init", "-q", "-b", "main", dir], { env });
+    execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], { env });
+    let status = 403;
+    const server = createServer((_request, response) => {
+      response.writeHead(status, { "Content-Type": "text/plain" });
+      // The server's text never decides: a 403 that says "connection refused", a 502 that says "denied".
+      response.end(status === 403 ? "Permission to acme/factory.git denied to someone. Connection refused.\n" : status === 404 ? "Repository not found.\n" : "Permission to acme/factory.git denied.\n");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const push = (url: string) =>
+      new Promise<string>((resolve) => {
+        const child = spawn("git", ["-C", dir, "-c", "credential.helper=", "-c", `http.${url.split("/acme")[0]}/.extraheader=AUTHORIZATION: basic bm90LWEta2V5`, "push", url, "HEAD:refs/heads/main"], { env });
+        let text = "";
+        child.stderr.on("data", (chunk) => (text += chunk));
+        child.on("close", () => resolve(text.trim()));
+      });
+    const http = `http://127.0.0.1:${port}/acme/factory.git`;
+    const said: Record<string, string> = {};
+    try {
+      for (const answer of [401, 403, 404, 429, 500, 502, 503]) {
+        status = answer;
+        said[answer] = await push(http);
+      }
+      said.tls = await push(`https://127.0.0.1:${port}/acme/factory.git`);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    said.refused = await push(http);
+    expect(said[403]).toMatch(/The requested URL returned error: 403/);
+    expect(said[401]).toMatch(/could not read Username/);
+    expect(said[404]).toMatch(/repository '.*' not found/);
+    for (const answer of ["401", "403", "404"]) {
+      expect(pushFailure(said[answer]!)).toEqual({ state: "refused", reason: expect.stringContaining("GitHub does not let the app write to the project"), todo: expect.stringContaining("GitHub connection") });
+      expect(inspectFailure(said[answer]!)).toMatchObject({ state: "refused", reason: expect.stringContaining("GitHub does not let the app read the project") });
+    }
+    for (const answer of ["429", "500", "502", "503", "tls", "refused"]) {
+      expect(pushFailure(said[answer]!)).toEqual({ state: "waiting", reason: "GitHub could not be reached; the app tries again within the hour" });
+      expect(inspectFailure(said[answer]!)).toEqual({ state: "waiting", reason: "GitHub could not be reached; the app tries again within the hour" });
+    }
+    // git's words where it had a login to send and GitHub refused it (remote-curl.c, "Authentication failed for '%s'").
+    expect(pushFailure("fatal: Authentication failed for 'https://github.com/acme/factory.git/'")).toMatchObject({ state: "refused", todo: expect.stringContaining("GitHub connection") });
+    // Another answer is no wait either: GitHub did not accept the change.
+    expect(pushFailure(said[403]!.replace("error: 403", "error: 400"))).toEqual({ state: "refused", reason: "GitHub did not accept the change" });
+
+    // The notice, when reading and when writing: at once, with what to do, and nothing of git's text (no address, no login).
+    merged(C1);
+    const notices = () => listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused");
+    const plain = (notice: ReturnType<typeof listAttentionItems>[number]) => {
+      expect(notice.recommendation).toContain("GitHub connection");
+      expect(`${notice.title} ${notice.detail} ${notice.recommendation}`).not.toMatch(/127\.0\.0\.1|acme|someone|Username|40[134]|requested URL|fatal|http/i);
+    };
+    expect(await moveMainIfReady(projectId, deps({ inspect: () => ({ ok: false, error: "git_failure", errorDescription: said[404]! }) }))).toMatchObject({ state: "refused", reason: expect.stringContaining("read the project") });
+    plain(notices()[0]!);
+    resolveAttentionItem(notices()[0]!.id, "dismissed", "u-admin");
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS, push: () => ({ ok: false, error: "git_failure", errorDescription: said[403]! }) }))).toMatchObject({ state: "refused", reason: expect.stringContaining("write to the project") });
+    plain(notices()[0]!);
+    removeTempDirs();
+  }, 60_000);
 
   it("writes its intent before the push", async () => {
     merged(C1);
