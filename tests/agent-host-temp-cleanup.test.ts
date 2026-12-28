@@ -527,14 +527,18 @@ describe("reconcile", () => {
 
   it("removes an ended session's folder, but not while the host drains", async () => {
     const session = executingSession();
-    const { host, path } = await endedConversation({}, { appSessionId: session.id });
+    const { host, runtimeSessionId, path } = await endedConversation({}, { appSessionId: session.id });
     transitionSessionStatus(session.id, "completed");
     await host.client.request({ op: "drain" });
-    await reconcileHost({ client: host.client });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    const removeTemp = vi.spyOn(host.client, "removeTemp");
+    const draining = await reconcileHost({ client: host.client });
+    expect(draining).toMatchObject({ reachable: true, host: { draining: true } });
+    // The pass awaits each removal request, so one it made is recorded by now: nothing to wait for.
+    expect(removeTemp).not.toHaveBeenCalled();
     expect(existsSync(path)).toBe(true);
     await host.client.request({ op: "undrain" });
     await reconcileHost({ client: host.client });
+    expect(removeTemp.mock.calls).toEqual([[runtimeSessionId, PROJECT]]);
     await forgotten(host);
     expect(existsSync(path)).toBe(false);
   });

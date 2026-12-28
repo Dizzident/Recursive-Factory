@@ -1396,3 +1396,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 
 - [x] it-1019: the sessions collector lists executing sessions with no live process whose last turn finished successfully in their own section, longest wait first, with the time since that turn ended (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The stalled count is unchanged since it-1018
+
+## it-1021: the drain test of the temp folder removal no longer waits a fixed time (s-1611, 2026-12-28)
+
+- [x] it-1021: the test that an ended session's folder stays while the host drains checks that the reconcile pass asks for no removal, instead of waiting 200 ms and looking for the folder (`tests/agent-host-temp-cleanup.test.ts`)
