@@ -237,7 +237,6 @@ const INTEGRATION_CHECKS: ReadonlyArray<{ label: string; script: string; args: s
  * afterwards.
  */
 async function checkUndo(projectId: string, defaultBranch: string, commit: string, deps: IntegrationDeps): Promise<boolean | undefined> {
-  // The panel's list of running checks (whileCheckRuns, lib/check-activity.ts, which comes with the dashboard) wraps this.
   const prepared = await prepareIntegrationWorktree(projectId, defaultBranch, deps);
   if (!prepared.ok) return undefined;
   const mode = resolveGitMode(deps.mode);
@@ -255,7 +254,8 @@ async function checkUndo(projectId: string, defaultBranch: string, commit: strin
     if ((lockChanges || !existsSync(join(prepared.path, "node_modules"))) && !(await install())) return undefined;
     for (const check of INTEGRATION_CHECKS) {
       if (!hasScript(prepared.path, check.script, deps)) continue;
-      const result = await runner({ projectId, cwd: prepared.path, command: "npm", args: check.args, timeoutMs: check.timeoutMs });
+      // Listed on the Dashboard while it runs (lib/check-activity.ts); nothing reads that list to decide anything.
+      const result = await whileCheckRuns({ projectId, check: (check.script === "test" ? "tests" : check.script) as CheckName, of: "undo" }, () => runner({ projectId, cwd: prepared.path, command: "npm", args: check.args, timeoutMs: check.timeoutMs }));
       logger.info("checks of an undo finished", { projectId, check: check.label, exitStatus: result.status, timedOut: result.timedOut });
       // A timeout, a killed process or cut output gave no result: could not be run, never "failed".
       if (result.timedOut || result.status === null || result.overflowed) return undefined;
