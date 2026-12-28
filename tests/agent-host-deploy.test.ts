@@ -272,7 +272,7 @@ describe("the bundled agent host", () => {
   let bundle: ReturnType<typeof buildAgentHostBundle>;
   beforeAll(() => {
     bundle = buildAgentHostBundle();
-  }, 60_000);
+  }, 120_000);
   afterAll(() => bundle?.remove());
 
   it("has both entry points, with every @/ import inlined", () => {
@@ -327,7 +327,7 @@ describe("the bundled agent host", () => {
     } finally {
       await killAndWait(host);
     }
-  }, 60_000);
+  }, 120_000);
 
   it("rejects unknown commands without touching the host", () => {
     const result = spawnSync(

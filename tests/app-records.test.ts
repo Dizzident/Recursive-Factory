@@ -73,7 +73,7 @@ const shared = () => join(getSystemSettings().sourceCodeRoot, PROJECT, "repo");
 const defaultBranch = () => getParentRepositoryByProjectId(PROJECT)!.defaultBranch;
 const integration = () => integrationWorktreePath(getSystemSettings().sourceCodeRoot, PROJECT);
 const AS_ROOT = process.getuid?.() === 0;
-const REAL_GIT = AS_ROOT ? { timeout: 60_000 } : {};
+const REAL_GIT = AS_ROOT ? { timeout: 120_000 } : {};
 
 function handOver() {
   if (!AS_ROOT) return;

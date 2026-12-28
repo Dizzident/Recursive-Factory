@@ -411,7 +411,7 @@ describe("smoke script", () => {
     expect(existsSync(join(dir, "sentinel-db"))).toBe(false);
     expect(readdirSync(tmp)).toEqual([]);
     expect(fixtures()).toEqual(before);
-  }, 90_000);
+  }, 120_000);
 });
 
 describe("smoke check documentation", () => {

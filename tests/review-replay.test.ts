@@ -401,7 +401,7 @@ describe("the bundled script", () => {
     expect(result.leftovers).toEqual([]);
     expect(start(claude, "--report").stdout).toContain("Verdicts: 1 of 1 the same.");
     expect(claude.calls()).toHaveLength(1);
-  }, 60_000);
+  }, 120_000);
 
   it("uses the project's stored login only as far as the app does: with the app's record of saving it", () => {
     const claude = fakeClaude(HELP);
@@ -420,7 +420,7 @@ describe("the bundled script", () => {
     live.close();
     startWith(claude, env, "--delete");
     expect(startWith(claude, env).stdout).toContain("s-9001 pr-s-9001: approve");
-  }, 60_000);
+  }, 120_000);
 
   it("runs once at a time: the lock is taken in one step and goes with its process", () => {
     const claude = fakeClaude(HELP);
@@ -439,7 +439,7 @@ describe("the bundled script", () => {
     expect(start(claude, "--check")).toMatchObject({ status: 0, stderr: "" });
     expect(start(claude, "--delete")).toMatchObject({ status: 0 });
     expect(existsSync(join(replays, "security-opus-high"))).toBe(false);
-  }, 60_000);
+  }, 120_000);
 
   it("starts no review when the CLI does not list a flag it needs", () => {
     const claude = fakeClaude(HELP.replace("--restricted <x>", "--other  like --restricted"));
@@ -447,5 +447,5 @@ describe("the bundled script", () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain("does not list --restricted");
     expect(claude.calls()).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 });

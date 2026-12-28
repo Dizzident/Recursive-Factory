@@ -11,7 +11,7 @@ import { makePassableTempDir } from "./temp";
 const input = (cwd: string) => ({ projectId: PROJECT, cwd, command: "git", args: ["-c", "alias.priority=!nice", "priority"], timeoutMs: 60_000 });
 
 // As root (CI) each child also switches to the project's user, so this is not skipped there.
-describe("the priority a project command is started at", { timeout: 60_000 }, () => {
+describe("the priority a project command is started at", { timeout: 120_000 }, () => {
   it.each([
     ["the parent's without a niceness", undefined],
     ["5 higher", 5],

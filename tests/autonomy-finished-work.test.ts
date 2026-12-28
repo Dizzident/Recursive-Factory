@@ -451,7 +451,7 @@ describe("finished work that changes the policy engine", () => {
   const decisionFor = (sessionId: string) => listAttentionItems({ status: "open" }).find((item) => item.decision?.action?.type === "accept_work" && "sessionId" in item.decision.action && item.decision.action.sessionId === sessionId);
 
   // The person's yes is asked in the day's one question, from the files of the merge itself, whoever reviewed them
-  // (decision 0066; tests/must-ask-main-door.test.ts, tests/gate-conformance/finished.scenarios.ts).
+  // (decision 0066; tests/must-ask-main-door-asked.test.ts, tests/gate-conformance/finished.scenarios.ts).
   it("asks nobody about it here, even when no owner reviewed it", async () => {
     setPolicy("autonomous");
     const session = executingSession();

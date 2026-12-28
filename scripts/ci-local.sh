@@ -101,6 +101,8 @@ docker rm --force "$web_name" >/dev/null
 step "Lint in container"
 timeout 300 docker run --rm "$test_tag" npm run lint
 
+# CI runs the same files in parts side by side (`--shard`, one job each); here they all run in one container, one at a
+# time as root. Logs of passing tests are left out, as in CI.
 step "Run unit tests in container (as root)"
 docker run --rm \
   -e NODE_ENV=test \
@@ -110,6 +112,6 @@ docker run --rm \
   -e RF_RUNTIME_DATA_ROOT=/srv/recursive-factory/data \
   -e RF_SOURCE_CODE_ROOT=/srv/recursive-factory/code \
   -e RF_USER_HOME_ROOT=/srv/recursive-factory/homes \
-  "$test_tag" npm test
+  "$test_tag" npm test -- --silent=passed-only
 
 step "All CI steps passed for $(git rev-parse --short HEAD)$(git diff --quiet HEAD -- . && echo '' || echo ' (with uncommitted changes)')"

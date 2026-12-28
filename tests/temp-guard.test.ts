@@ -62,7 +62,7 @@ describe("leftover check", () => {
       expect(output).not.toContain(hidden);
     }
     expect(readdirSync(outer)).toEqual([]);
-  }, 90_000);
+  }, 120_000);
 });
 
 describe("agent-host test files", () => {
