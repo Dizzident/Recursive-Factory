@@ -260,13 +260,15 @@ function plansBeingWritten(projectId: string, refining: Session[], runs: Playboo
   return { plans, covered };
 }
 
+/** Of several noes of one session, the stage shown: the one that needs a person first, then what waits longest. */
+const STAGE_ORDER: Record<NowUndoStage["kind"], number> = { asked: 0, reask: 1, later: 2, answered: 3, checks: 4, app: 5 };
+
 /**
  * Refused work being taken out again, from the undo requests waiting: by session, with the earliest time known for each
  * and whether every no behind it was a person's; and how many the app asked for itself or name no session. A refusal
- * that is done says nothing.
+ * that is done says nothing, nor one that is gone (a person's "Let the change in after all" ended it; the next run drops
+ * its request).
  */
-/** Of several noes of one session, the stage shown: the one that needs a person first, then what waits longest. */
-const STAGE_ORDER: Record<NowUndoStage["kind"], number> = { asked: 0, agent: 1, checks: 2, later: 3, app: 4 };
 
 function readTakingOut(projectId: string, now: Date): NowTakingOut | undefined {
   const refused = readRefused(projectId);
@@ -281,12 +283,12 @@ function readTakingOut(projectId: string, now: Date): NowTakingOut | undefined {
     }
     const { sessionId, commit } = request.noOf;
     const refusal = refused.find((entry) => entry.sessionId === sessionId && entry.commit === commit);
-    if (refusal && refusalDone(refusal)) continue;
-    const at = refusal?.undoFiled?.at ?? refusal?.at;
+    if (!refusal || refusalDone(refusal)) continue;
+    const at = refusal.undoFiled?.at ?? refusal.at;
     const before = bySession.get(sessionId);
     const since = [before?.since, at].filter((time): time is string => Boolean(time)).sort()[0];
     const stage = [before?.stage, request.stage].filter((one): one is NowUndoStage => Boolean(one)).sort((one, other) => STAGE_ORDER[one.kind] - STAGE_ORDER[other.kind])[0];
-    bySession.set(sessionId, { ...(since ? { since } : {}), byPerson: (before?.byPerson ?? true) && Boolean(refusal) && refusedByPerson(refusal!), ...(stage ? { stage } : {}) });
+    bySession.set(sessionId, { ...(since ? { since } : {}), byPerson: (before?.byPerson ?? true) && refusedByPerson(refusal), ...(stage ? { stage } : {}) });
   }
   const undos = [...bySession].map(([sessionId, value]) => ({ sessionId, ...value }));
   return undos.length || appOwn || other ? { undos, appOwn, other } : undefined;

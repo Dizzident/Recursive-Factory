@@ -813,10 +813,12 @@ describe("what the second batch records, read from the stored records", () => {
     expect(panel).not.toContain("that was refused is being taken out");
   });
 
-  it("says that no other finished work is added while a no is carried out, and that nobody has to do anything while the app takes it out", async () => {
+  it("says that no other finished work is added while a no is carried out, and that the app does it by itself unless a notice says otherwise", async () => {
     const refused = completed();
     undoFiled(refused, 90);
-    expect((await page()).panel).toMatch(new RegExp(`Work of ${refused} that a person said no to is being taken out of the shared version again since [^.]*\\. No other finished work is added to the shared version until then\\. Nobody has to do anything\\.`));
+    const { panel } = await page();
+    expect(panel).toMatch(new RegExp(`Work of ${refused} that a person said no to is being taken out of the shared version again since [^.]*\\. No other finished work is added to the shared version until then\\. The app does this by itself; if something stops it, a notice on this page says so\\.`));
+    expect(panel).not.toContain("Nobody has to do anything");
   });
 
   it("says when the app tries the checks of an undo again, or at its next run where that time cannot be read", async () => {
@@ -828,11 +830,11 @@ describe("what the second batch records, read from the stored records", () => {
     const retry = new Date(at.getTime() + 3_600_000);
     const hhmm = `${String(retry.getUTCHours()).padStart(2, "0")}:${String(retry.getUTCMinutes()).padStart(2, "0")} UTC`;
     let { panel } = await page();
-    expect(panel).toContain("but the project's checks did not pass on it or could not be run. The app tries again by itself after");
-    expect(panel).toContain(`${hhmm}. No other finished work is added to the shared version until then. Nobody has to do anything.`);
+    expect(panel).toContain("but the project's checks did not pass on it or could not be run. The app tries again after");
+    expect(panel).toContain(`${hhmm}. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so.`);
     writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify(requests.map((request) => ({ ...request, checkTries: { count: 1, at: "not a time" } }))));
     ({ panel } = await page());
-    expect(panel).toContain("The app tries again by itself at its next run.");
+    expect(panel).toContain("The app tries again at its next run.");
     // Once the wait is over, the app takes it out again by itself.
     writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify(requests.map((request) => ({ ...request, checkTries: { count: 1, at: minutesAgo(61) } }))));
     ({ panel } = await page());
@@ -847,27 +849,40 @@ describe("what the second batch records, read from the stored records", () => {
     const { panel, html } = await page();
     expect(panel).toContain(`Work of ${refused} that a person said no to waits for a person's answer to the question about it. No other finished work is added to the shared version until then. A person has to answer that question.`);
     expect(panel).not.toContain("is being taken out");
-    expect(html).toContain(`href="#decision-${id}"`);
+    expect(html).toContain(`href="/dashboard?dec_q=${id}#decision-${id}"`);
     // The question itself carries that anchor.
     expect(html).toContain(`id="decision-${id}"`);
   });
 
-  it("says a person's \"stays out\" waits for an agent's task while the run's notice of it is open, and a person's \"Not now\"", async () => {
+  it("says a person's answer is saved and carried out at the next run, before any wait of its checks; nothing after \"Let the change in after all\"; and \"Not now\" without a day", async () => {
     const refused = completed();
     undoFiled(refused, 90);
-    const id = refusedUndoAsked(refused, true);
-    answerDecisionItem(id, { optionId: "stays_out", answeredByUserId: "u-power", answeredAt: minutesAgo(5) });
-    // Without the run's notice it is the app's own work at its next run.
-    expect((await page()).panel).toContain("is being taken out of the shared version again");
-    createAttentionItem({ projectId: CORE, severity: "info", key: `stays-out-waits/${refused}/${COMMIT}`, title: "Your answer waits for an agent's work", detail: "d" });
-    let { panel } = await page();
-    expect(panel).toContain(`A person's answer that the work of ${refused} that a person said no to stays out waits until an agent's task that takes out later work on the same files is finished. No other finished work is added to the shared version until then. Nobody has to do anything.`);
-    expect(panel).not.toContain("is being taken out");
+    // The narrow undo failed its checks before the person was asked.
+    const requests = JSON.parse(mockDb.readMetadataValue(mainDoorRevertsKey(CORE))!) as Array<Record<string, unknown>>;
+    writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify(requests.map((request) => ({ ...request, checkTries: { count: 1, at: minutesAgo(10) } }))));
+    for (const [option, back] of [["stays_out", true], ["take_out", false]] as const) {
+      const id = refusedUndoAsked(refused, back);
+      answerDecisionItem(id, { optionId: option, answeredByUserId: "u-power", answeredAt: minutesAgo(5) });
+      const { panel } = await page();
+      expect(panel).toContain(`A person answered the question about the work of ${refused} that a person said no to; the answer is saved, and the app carries it out at its next run. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so.`);
+      expect(panel).not.toContain("is being taken out");
+      expect(panel).not.toContain("tries again");
+    }
+    // Let in: the refusal is gone, its request waits for the next run, which drops it; no line.
+    writeMetadataValue(refusedCommitsKey(CORE), "[]");
+    expect((await page()).panel).not.toContain(`Work of ${refused}`);
+    expect((await page()).panel).not.toContain(`the work of ${refused}`);
+    // An account that is not a person's answered: asked again.
+    const operator = completed();
+    undoFiled(operator, 90);
+    answerDecisionItem(refusedUndoAsked(operator), { optionId: "take_out", answeredByUserId: "u-operator", answeredAt: minutesAgo(5) });
+    expect((await page()).panel).toContain("was answered by an account that is not a person's, which does not count, so the app asks a person again at its next run.");
     const later = completed();
     undoFiled(later, 90);
-    answerDecisionItem(refusedUndoAsked(later), { optionId: "later", answeredByUserId: "u-power", answeredAt: minutesAgo(5) });
-    ({ panel } = await page());
-    expect(panel).toContain(`Work of ${later} that a person said no to waits: a person answered "Not now" to the question about it, and the app asks again tomorrow.`);
+    answerDecisionItem(refusedUndoAsked(later), { optionId: "later", answeredByUserId: "u-power", answeredAt: minutesAgo(60 * 30) });
+    const { panel } = await page();
+    expect(panel).toContain(`Work of ${later} that a person said no to waits: a person answered "Not now" to the question about it, and the question comes back on a later day. No other finished work is added to the shared version until a person answers it otherwise or the change is out.`);
+    expect(panel).not.toContain("tomorrow");
   });
 
   it("says \"that was refused\", not \"a person said no to\", where the no was not a person's", async () => {

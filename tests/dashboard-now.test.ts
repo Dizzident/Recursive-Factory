@@ -584,8 +584,8 @@ describe("Claude's usage limit (review 2, point 6)", () => {
 describe("what the second batch records (refused work, the day's question, main and the server's updates)", () => {
   it("says refused work is being taken out again, for how long, and that there is a task for an agent, with \"a person said no to\" only for a person's no and otherwise \"that was refused\"", () => {
     expect(texts(describeProject(facts({ takingOut: { undos: [{ sessionId: "s-12", since: ago(125), byPerson: true }, { sessionId: "s-13", byPerson: false }], appOwn: 0, other: 0 } }), NOW))).toEqual([
-      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes). No other finished work is added to the shared version until then. Nobody has to do anything.",
-      "Work of s-13 that was refused is being taken out of the shared version again. No other finished work is added to the shared version until then. Nobody has to do anything."
+      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes). No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so.",
+      "Work of s-13 that was refused is being taken out of the shared version again. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so."
     ]);
     expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(30), byPerson: true }] }) }), NOW))).toEqual(["There is a task for an agent to take out a change a person said no to, since 14:30 UTC (30 minutes)."]);
     expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(30), byPerson: false }] }) }), NOW))).toEqual(["There is a task for an agent to take out a change that was refused, since 14:30 UTC (30 minutes)."]);
@@ -600,39 +600,43 @@ describe("what the second batch records (refused work, the day's question, main 
       "There is at least one task for an agent to take out a change a person said no to, the first since 14:40 UTC (20 minutes)."
     ]);
     const many = Array.from({ length: 7 }, (_, index) => ({ sessionId: `s-${index}`, byPerson: index !== 6 }));
-    expect(texts(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW)).at(-1)).toBe("Work of 2 more sessions that was refused is being taken out again or waits for an answer. Nobody has to do anything.");
+    expect(texts(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW)).at(-1)).toBe("Work of 2 more sessions that was refused is being taken out again or waits for an answer. The app does this by itself; if something stops it, a notice on this page says so.");
   });
 
   it("says an undo the app asked for itself as its own notice does, and names undos without a session beside others", () => {
     expect(texts(describeProject(facts({ takingOut: { undos: [{ sessionId: "s-12", byPerson: true }], appOwn: 1, other: 2 } }), NOW))).toEqual([
-      "Work of s-12 that a person said no to is being taken out of the shared version again. No other finished work is added to the shared version until then. Nobody has to do anything.",
+      "Work of s-12 that a person said no to is being taken out of the shared version again. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so.",
       "Work that must not go live is being taken out of the shared version again.",
       "2 changes that were refused are being taken out of the shared version again."
     ]);
     expect(one({ takingOut: { undos: [], appOwn: 0, other: 1 } }).text).toBe("A change that was refused is being taken out of the shared version again.");
   });
 
-  it("says where a no being carried out stands, that no other finished work is added meanwhile, and whether a person has to do anything", () => {
+  it("says where a no being carried out stands, the person's answer first, that no other finished work is added meanwhile, and whether a person has to do anything", () => {
     const undo = (stage: NowUndoStage) => ({ takingOut: { undos: [{ sessionId: "s-12", since: ago(125), byPerson: true, stage }], appOwn: 0, other: 0 } });
-    // (1) The app takes it out, or its checks wait until a time, or until the next run where that time cannot be read.
-    expect(one(undo({ kind: "app" }))).toEqual({ tone: "waiting", text: "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes). No other finished work is added to the shared version until then. Nobody has to do anything." });
+    // The app takes it out, or its checks wait until a time, or until the next run where that time cannot be read.
+    expect(one(undo({ kind: "app" }))).toEqual({ tone: "waiting", text: "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes). No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so." });
     expect(one(undo({ kind: "checks", at: "2026-12-27T16:00:00.000Z" })).text).toBe(
-      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes), but the project's checks did not pass on it or could not be run. The app tries again by itself after 16:00 UTC. No other finished work is added to the shared version until then. Nobody has to do anything."
+      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes), but the project's checks did not pass on it or could not be run. The app tries again after 16:00 UTC. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so."
     );
-    expect(one(undo({ kind: "checks" })).text).toContain("The app tries again by itself at its next run.");
-    // (2) Its question is open: a person has to answer it, and the line links to it.
+    expect(one(undo({ kind: "checks" })).text).toContain("The app tries again at its next run.");
+    // Never "Nobody has to do anything": a notice may ask somebody to act.
+    expect(JSON.stringify(describeProject(facts(undo({ kind: "app" })), NOW))).not.toContain("Nobody has to do anything");
+    // Its question is open: a person has to answer it, and the line links to it even on another page of the questions.
     expect(one(undo({ kind: "asked", decisionId: "dec-1" }))).toEqual({
       tone: "waiting",
       text: "Work of s-12 that a person said no to waits for a person's answer to the question about it. No other finished work is added to the shared version until then. A person has to answer that question.",
-      href: "#decision-dec-1"
+      href: "/dashboard?dec_q=dec-1#decision-dec-1"
     });
-    // (3) A person's "stays out" waits for an agent's task.
-    expect(one(undo({ kind: "agent" })).text).toBe(
-      "A person's answer that the work of s-12 that a person said no to stays out waits until an agent's task that takes out later work on the same files is finished. No other finished work is added to the shared version until then. Nobody has to do anything."
+    // A person answered: saved, carried out at the next run.
+    expect(one(undo({ kind: "answered" })).text).toBe("A person answered the question about the work of s-12 that a person said no to; the answer is saved, and the app carries it out at its next run. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so.");
+    expect(one(undo({ kind: "reask" })).text).toBe(
+      "Work of s-12 that a person said no to waits for a person's answer: the question about it was answered by an account that is not a person's, which does not count, so the app asks a person again at its next run. No other finished work is added to the shared version until then."
     );
-    expect(one(undo({ kind: "later" })).text).toBe(
-      'Work of s-12 that a person said no to waits: a person answered "Not now" to the question about it, and the app asks again tomorrow. No other finished work is added to the shared version until then. Nobody has to do anything before then.'
-    );
+    // "Not now": blocked until a person answers otherwise; no day that could pass.
+    const later = one(undo({ kind: "later" })).text;
+    expect(later).toBe('Work of s-12 that a person said no to waits: a person answered "Not now" to the question about it, and the question comes back on a later day. No other finished work is added to the shared version until a person answers it otherwise or the change is out.');
+    expect(later).not.toContain("tomorrow");
     // Past the named ones, a person's question is pointed to.
     const many = Array.from({ length: 7 }, (_, index) => ({ sessionId: `s-${index}`, byPerson: true, stage: index === 6 ? ({ kind: "asked", decisionId: "dec-6" } as const) : undefined }));
     expect(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW).at(-1)).toEqual({
@@ -640,6 +644,13 @@ describe("what the second batch records (refused work, the day's question, main 
       text: 'Work of 2 more sessions that a person said no to is being taken out again or waits for an answer. Some of it waits for a person\'s answer in "Needs your decision" below.',
       href: "#decisions"
     });
+  });
+
+  it("does not say that nothing takes refused work out while a no's undo is under way", () => {
+    const stopped = { phase: "refused" as const, at: ago(30), reason: "the shared branch of finished work holds work a person said no to, and nothing is under way to take it out", nothingTakesItOut: true as const, noticeId: "att-1" };
+    const lines = describeProject(facts({ mainMove: stopped, takingOut: { undos: [{ sessionId: "s-12", byPerson: true }], appOwn: 0, other: 0 } }), NOW);
+    expect(JSON.stringify(lines)).not.toContain("nothing is under way");
+    expect(lines.at(-1)).toEqual({ tone: "attention", text: "Finished work did not go to the main branch: the app stopped at 14:30 UTC and left a notice that says why.", href: "/dashboard?att_q=att-1#attention" });
   });
 
   it("names the checks of an undo running now as such", () => {

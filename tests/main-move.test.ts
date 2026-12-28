@@ -165,7 +165,7 @@ describe("when the app moves the default branch", () => {
     doorAllows = new Set();
     doorRefused = new Set([C1, C2, C3]);
     try {
-      expect(await moveMainIfReady(projectId, deps({ door: { ...fakeDoor, refusalOpen: () => true } }))).toMatchObject({ state: "waiting", reason: expect.stringContaining("work a person said no to, which the app is taking out") });
+      expect(await moveMainIfReady(projectId, deps({ door: { ...fakeDoor, refusalOpen: () => true } }))).toMatchObject({ state: "waiting", reason: expect.stringContaining("work a person said no to, which is being taken out or waits for a person's answer about it") });
       expect(pushes).toEqual([]);
       expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toEqual([]);
     } finally {

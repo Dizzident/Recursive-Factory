@@ -2992,9 +2992,8 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       expect(agentTasks()).toBe(tasks);
     });
 
-    it("does not carry out \"Yes, the change stays out\" while an agent's undo of later work on the same files is still open (U2)", async () => {
-      // The refused file, later work that takes it out and adds another, and work after that takes the other out: all
-      // the files are back as before the refused change.
+    /** The refused file; later work that takes it out and adds another; work after that takes the other out; a person's "stays out" asked. */
+    async function backWithAgentUndo() {
       const refused = appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
       const back = appMerge({ [REFUSED]: null, [X_FILE]: "export const x = 1;\n" }, { asMerge: true });
       appMerge({ [X_FILE]: null }, { asMerge: true });
@@ -3005,22 +3004,42 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       const [question] = questions();
       expect(question!.decision!.options.map(({ id }) => id)).toContain("stays_out");
       // Before the answer, an owner's undo of the middle work goes to an agent (later work changed its other file).
-      const tasks = agentTasks();
+      const before = new Set(listTasks("all").map(({ id }) => id));
       undoOf(back.commit);
       await applyRequestedReverts(PROJECT, passing);
-      expect(agentTasks()).toBe(tasks + 1);
-      await staysOut(question!.id);
+      const task = listTasks("all").find(({ id }) => !before.has(id))!;
+      expect(task.status).toBe("queued");
+      return { refused, back, question: question!, task };
+    }
+
+    it("carries out \"Yes, the change stays out\" at once and closes an agent's undo of the work it rests on that no agent has started, with the reason (the review of 27a1fd21)", async () => {
+      const { refused, question, task } = await backWithAgentUndo();
+      await staysOut(question.id);
       await applyRequestedReverts(PROJECT, passing);
+      const entry = readRefused(PROJECT).find(({ commit }) => commit === refused.work)!;
+      expect(entry.restsOn).toEqual({ from: expect.any(String), to: tip() });
+      expect(listTasks("all").find(({ id }) => id === task.id)!.status).toBe("rejected");
+      const closed = listAutopilotAudit(PROJECT, 50).find(({ summary }) => summary === "An agent's undo task was closed: a refused change rests on the work it would take out")!;
+      expect(closed.outcome).toContain("taking that later work out would bring the refused change back");
+      expect(closed.outcome).toContain(task.id);
+      expect((await door(tip())).reasons).not.toContain(HOLDS_REFUSED);
+      expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).some(({ title }) => title === "Your answer waits for an agent's work")).toBe(false);
+    });
+
+    it("keeps an agent's undo already at work, and its later revert of the work the answer rests on never reaches main: the refusal lives again", async () => {
+      const { refused, question, task } = await backWithAgentUndo();
+      updateImprovementTaskStatus(task.id, "testing");
+      await staysOut(question.id);
+      await applyRequestedReverts(PROJECT, passing);
+      expect(readRefused(PROJECT).find(({ commit }) => commit === refused.work)!.restsOn).toBeDefined();
+      expect(listTasks("all").find(({ id }) => id === task.id)!.status).toBe("testing");
+      // The agent's work takes the middle work out, which brings the refused file back exactly.
+      appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+      expect((await door(tip())).reasons).toContain(HOLDS_REFUSED);
+      undoRefusedOnLine(PROJECT, "real");
       const entry = readRefused(PROJECT).find(({ commit }) => commit === refused.work)!;
       expect(entry.undoneBy).toBeUndefined();
       expect(entry.restsOn).toBeUndefined();
-      // Told once while it lasts, in its own words.
-      await applyRequestedReverts(PROJECT, passing);
-      const told = listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ detail }) => detail.includes("an agent is still taking out later work that changed the same files"));
-      expect(told.map(({ title }) => title)).toEqual(["Your answer waits for an agent's work"]);
-      expect(told[0]!.detail).not.toContain("could not make an undo");
-      expect(readRefused(PROJECT).find(({ commit }) => commit === refused.work)!.restsOn).toBeUndefined();
-      expect((await door(tip())).reasons).toContain(HOLDS_REFUSED);
     });
 
     it("carries out only a person's answer", async () => {

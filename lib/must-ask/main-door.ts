@@ -1993,14 +1993,8 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
     if (undoOnLine(projectId, git, tip, refusal.commit)) return {};
     const back = filesBack(git, tip, step);
     if (back === true) {
-      const agent = agentUndoTouches(projectId, git, tip, step);
-      if (agent !== false) {
-        if (agent) noteAgentUndoOpen(projectId, refusal);
-        else noteUndoWaits(projectId, AGENT_UNDO_UNREAD);
-        return { left: request };
-      }
-      closeKeyedAlert(projectId, staysOutWaitsKey(refusal));
       updateRefused(projectId, refusal, { undoneBy: tip, restsOn: { from: step, to: tip }, ...(refusal.undoFiled ? { undoFiled: { step: refusal.undoFiled.step, at: refusal.undoFiled.at } } : {}) });
+      closeAgentUndosOnRest(projectId, git, tip, step, refusal);
       closeKeyedAlert(projectId, noUndoNoticeKey(refusal));
       recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "A refused change stays out on a person's answer, its files being back as before it", outcome: `Session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}, files back at ${tip.slice(0, 12)}.`, refs: { decisionId: request.asked!.decisionId, commit: tip } });
       return {};
@@ -2089,14 +2083,8 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
     // asked; their "Yes, leave it like this" is carried out here, looked at again, and rests on this change's own step.
     if (found.rested.length) {
       if (answered === "both") {
-        const agent = agentUndoTouches(projectId, git, tip, step);
-        if (agent !== false) {
-          if (agent) noteAgentUndoOpen(projectId, refusal);
-          else noteUndoWaits(projectId, AGENT_UNDO_UNREAD);
-          return { left: request };
-        }
-        closeKeyedAlert(projectId, staysOutWaitsKey(refusal));
         updateRefused(projectId, refusal, { undoneBy: tip, restsOn: { from: step, to: tip } });
+        closeAgentUndosOnRest(projectId, git, tip, step, refusal);
         closeKeyedAlert(projectId, noUndoNoticeKey(refusal));
         recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "Two refused changes leave nothing to take out, and a person said to leave it like this", outcome: `Session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}, files as before both at ${tip.slice(0, 12)}.`, refs: { decisionId: request.asked!.decisionId, commit: tip } });
         return {};
@@ -2222,42 +2210,60 @@ function restBack(git: Git, commit: string, rest: { from: string; to: string }):
 }
 
 /**
- * Whether an agent's undo that is still at work (`agentAtWork`: its task open, or its work not merged yet) takes out a
- * step after `from` up to `tip` that changed one of `from`'s files: then a "Yes, the change stays out" resting on that
- * work waits (U2 of the review of dbd3165b). Undefined where git cannot tell.
+ * The undo requests whose agent is still at it (`agentAtWork`) and whose undo takes out a step after `from` up to `tip`
+ * that changed one of `from`'s files. Undefined where git cannot tell.
  */
-function agentUndoTouches(projectId: string, git: Git, tip: string, from: string): boolean | undefined {
+function agentUndosTouching(projectId: string, git: Git, tip: string, from: string): RevertRequest[] | undefined {
   const open = readReverts(projectId).filter((request) => agentAtWork(request, Date.now()));
-  if (!open.length) return false;
+  if (!open.length) return [];
   const own = git.text(["diff-tree", "-r", "-z", "--no-renames", "--name-only", "--ignore-submodules=none", `${from}^1`, from]);
   if (own === undefined) return undefined;
   const ownFiles = new Set(own.split("\0").filter(Boolean));
-  for (const step of [...new Set(open.flatMap((request) => request.culprits))]) {
-    const after = step !== from && isAncestor(git, from, step);
-    const upTo = after && isAncestor(git, step, tip);
-    if (after === undefined || upTo === undefined) return undefined;
-    if (!upTo) continue;
-    const changed = filesOfSteps(git, [step])?.get(step);
-    if (!changed) return undefined;
-    if (changed.some((file) => ownFiles.has(file))) return true;
+  const touching: RevertRequest[] = [];
+  for (const request of open) {
+    for (const step of request.culprits) {
+      const after = step !== from && isAncestor(git, from, step);
+      const upTo = after && isAncestor(git, step, tip);
+      if (after === undefined || upTo === undefined) return undefined;
+      if (!upTo) continue;
+      const changed = filesOfSteps(git, [step])?.get(step);
+      if (!changed) return undefined;
+      if (changed.some((file) => ownFiles.has(file))) {
+        touching.push(request);
+        break;
+      }
+    }
   }
-  return false;
+  return touching;
 }
 
-/** Says that a person's answer that the change stays out waits for an agent's undo of later work, in plain words. */
-const AGENT_UNDO_OPEN = "Your answer that the change stays out waits: an agent is still taking out later work that changed the same files. The app carries out your answer once that work is merged or closed, after looking at the files again.";
-
-/** The key of the notice that a person's "stays out" waits for an agent's undo (`noteAgentUndoOpen`). */
-const staysOutWaitsKey = (refusal: Pick<RefusedCommit, "sessionId" | "commit">) => `stays-out-waits/${refusal.sessionId}/${refusal.commit}`;
+/** Why an agent's undo task is closed once a person's "stays out" rests on the work it would take out (stored in the audit log). */
+const AGENT_UNDO_CLOSED = "A change a person refused stays out because later work put its files back; taking that later work out would bring the refused change back.";
 
 /**
- * Says once while it lasts that a person's answer waits for an agent's undo (`AGENT_UNDO_OPEN`): one open item per key
- * (`createAttentionItem`), closed once the answer is carried out.
+ * Once a person's "stays out" rests on later work (`restsOn`), an agent's undo of that work would bring the refused change
+ * back (the lead operator session's decision on the review of 27a1fd21, which replaced the wait for it): the tasks of such
+ * undos that no agent has started (queued, no session, no plan being written) are closed, each with the reason in the
+ * audit log. A task already at work is left: should its work bring the refused content back, the door refuses every commit
+ * that holds it (`restBack` in `holdsRefused`), and the next run makes the refusal live again and asks the person
+ * (`undoRefusedOnLine`). Where git cannot tell which undos touch those files, none is closed, said in the log.
  */
-function noteAgentUndoOpen(projectId: string, refusal: Pick<RefusedCommit, "sessionId" | "commit">): void {
-  createAttentionItem({ projectId, severity: "info", key: staysOutWaitsKey(refusal), title: "Your answer waits for an agent's work", detail: AGENT_UNDO_OPEN });
+function closeAgentUndosOnRest(projectId: string, git: Git, tip: string, from: string, refusal: Pick<RefusedCommit, "sessionId" | "commit">): void {
+  const touching = agentUndosTouching(projectId, git, tip, from);
+  if (!touching) {
+    logger.warn("could not tell which agent undos touch the files a person's answer rests on; none is closed", { projectId, sessionId: refusal.sessionId, commit: refusal.commit });
+    return;
+  }
+  for (const request of touching) {
+    for (const id of request.agentTasks ?? []) {
+      const task = getImprovementTask(id);
+      if (!task || task.status !== "queued" || task.dispatchSessionId || task.dispatchState === "planning") continue;
+      updateImprovementTaskStatus(id, "rejected");
+      recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "An agent's undo task was closed: a refused change rests on the work it would take out", outcome: `${AGENT_UNDO_CLOSED} Task ${id}; session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}.`, refs: { decisionId: request.decisionId, taskId: id } });
+      logger.info("an agent's undo task was closed because a refused change rests on the work it would take out", { projectId, taskId: id, sessionId: refusal.sessionId });
+    }
+  }
 }
-const AGENT_UNDO_UNREAD = "Whether an agent's undo of later work changes the same files as a refused change could not be read.";
 
 /**
  * Whether the request's question is "May the rest go live?" answered "Yes, the change stays out" by a person ("back"), or
@@ -3678,22 +3684,25 @@ function rebuild(git: Git, tree: string | undefined, prefix: string, changes: Re
 }
 
 /**
- * Where the undo of a no stands, for the Dashboard, read from what the runs stored (no git, nothing decided here): its
- * question still open (`asked`, with its id); a person's "stays out" waiting for an agent's undo, while the run's notice
- * of that is open (`noteAgentUndoOpen`); the checks of its undo waiting until a time (`checkTries`, `checkWaits`; `at` is
- * absent where that time cannot be read); a person's "Not now" (asked again the next day); otherwise the app's own work.
+ * Where the undo of a no stands, for the Dashboard, read from what the runs and answers stored (no git, nothing decided
+ * here), the person's answer first: its question still open (`asked`, with its id); answered by a person, other than
+ * "Not now" (`answered`: the next run goes on from that answer, `answerRefusedUndo`); answered by an account that is not a
+ * person's, which counts for nothing (`reask`: the next run asks a person again); a person's "Not now" (`later`); the
+ * checks of its undo waiting until a time (`checkTries`, `checkWaits`; `at` absent where that time cannot be read);
+ * otherwise the app's own work.
  */
-export type UndoStage = { kind: "asked"; decisionId: string } | { kind: "agent" } | { kind: "checks"; at?: string } | { kind: "later" } | { kind: "app" };
+export type UndoStage = { kind: "asked"; decisionId: string } | { kind: "answered" } | { kind: "reask" } | { kind: "later" } | { kind: "checks"; at?: string } | { kind: "app" };
 
-function undoStage(projectId: string, request: RevertRequest, now: number): UndoStage {
+function undoStage(request: RevertRequest, now: number): UndoStage {
   const item = request.asked ? getAttentionItem(request.asked.decisionId) : undefined;
   if (item?.status === "open") return { kind: "asked", decisionId: item.id };
-  if (request.noOf && staysOutAnswered(request) && listAttentionItems({ projectIds: [projectId], status: "open" }).some((open) => open.key === staysOutWaitsKey(request.noOf!))) return { kind: "agent" };
+  const answer = item?.decision?.answer;
+  if (answer && !personAnswered(answer)) return { kind: "reask" };
+  if (answer?.optionId === LATER) return { kind: "later" };
+  if (answer) return { kind: "answered" };
   const retry = checkRetryAt(request);
   if (retry !== undefined && Number.isNaN(retry)) return { kind: "checks" };
   if (retry !== undefined && checkWaits(request, now)) return { kind: "checks", at: new Date(retry).toISOString() };
-  const answer = item?.decision?.answer;
-  if (answer?.optionId === LATER && personAnswered(answer)) return { kind: "later" };
   return { kind: "app" };
 }
 
@@ -3704,7 +3713,7 @@ function undoStage(projectId: string, request: RevertRequest, now: number): Undo
  * the run combines no work (`refusedUndoWaits`).
  */
 export function undoRequestsForDashboard(projectId: string, now: Date = new Date()): Array<{ decisionId: string; group: number; noOf?: { sessionId: string; commit: string }; only: boolean; stage?: UndoStage }> {
-  return readReverts(projectId).map((request) => ({ decisionId: request.decisionId, group: request.group ?? 0, ...(request.noOf ? { noOf: { sessionId: request.noOf.sessionId, commit: request.noOf.commit }, stage: undoStage(projectId, request, now.getTime()) } : {}), only: request.only === true }));
+  return readReverts(projectId).map((request) => ({ decisionId: request.decisionId, group: request.group ?? 0, ...(request.noOf ? { noOf: { sessionId: request.noOf.sessionId, commit: request.noOf.commit }, stage: undoStage(request, now.getTime()) } : {}), only: request.only === true }));
 }
 
 /** For the Dashboard, read only: the parts of answers to the day's question still to be carried out that still stand and were not given up (`readUnfinished`, `stillStands`). */
