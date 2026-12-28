@@ -1,4 +1,5 @@
 import { PLAYBOOK_COLLECTOR_IDS } from "@/lib/types";
+import type { DecisionAction } from "@/lib/types";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,11 +14,15 @@ import { COLLECTORS, runCollectors } from "@/lib/playbooks/collectors";
 import { collectPlaybookRuns } from "@/lib/playbooks/collectors/playbook-runs";
 import { collectSessions } from "@/lib/playbooks/collectors/sessions";
 import { COLLECTOR_MAX_CHARS } from "@/lib/playbooks/collectors/types";
+import { requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { findInterruptedSessions } from "@/lib/autonomy/recovery";
 import { updateRuntimeSession, upsertRuntimeSessionByComposite } from "@/lib/claude/runtime-session-repo";
 import { releaseInterruptedPlans, releaseRejectedSession, replanAfterOwnerReview } from "@/lib/autonomy/dispatcher";
 import { capText, oneLine, redactText } from "@/lib/playbooks/text";
+import { saveRun } from "@/lib/workflows/store";
+import type { WorkflowRun } from "@/lib/workflows/types";
 import {
+  answerDecisionItem,
   connectGithubForUserOrg,
   createAttentionItem,
   createImprovementTaskFromPlaybook,
@@ -601,10 +606,11 @@ describe("sessions collector: executing sessions without a live process", () => 
   /** Id and label of every listed session, in order. */
   const listed = (output: string) => [...output.matchAll(/^ {2}- (\S+) since \S+ \[([^\]]+)\]: Add a toggle$/gm)].map((match) => [match[1], match[2]]);
   const others = (held: number, idle: number, quiet: number) =>
-    `left alone on purpose (not stalled): held by the agent host (paused for a host update)=${held}, idle after a successful turn=${idle}, went quiet moments ago=${quiet}`;
-  const FINISHED = "Executing sessions with a finished turn and no live Claude process (finished work, not stalled; longest wait first)";
+    `left alone on purpose (not stalled): held by the agent host (paused for a host update)=${held}, finished turn, not concluded=${idle}, went quiet moments ago=${quiet}`;
+  const FINISHED = "Finished turn, not concluded (executing sessions with no live Claude process, not stalled; longest wait first; members-only questions are not shown)";
+  const NO_DECISION = "no pending decision found";
   /** Id, time and wait of every session listed with a finished turn, in order. */
-  const finished = (output: string) => [...output.matchAll(/^ {2}- (\S+) turn finished at (.+), waiting (.+): Add a toggle$/gm)].map((match) => [match[1], match[2], match[3]]);
+  const finished = (output: string) => [...output.matchAll(/^ {2}- (\S+) turn finished at (.+), waiting (.+), no pending decision found: Add a toggle$/gm)].map((match) => [match[1], match[2], match[3]]);
   const success = (endedAt?: string) => ({ state: "idle" as const, subtype: "success", endedAt });
   const minutesBefore = (now: Date, minutes: number) => new Date(now.getTime() - minutes * 60_000).toISOString();
 
@@ -628,7 +634,7 @@ describe("sessions collector: executing sessions without a live process", () => 
     expect(output).toContain(`${STALLED}: 0`);
     expect(output).toContain(others(0, 1, 0));
     expect(listed(output)).toEqual([]);
-    expect(output).toContain(`${FINISHED}: 1\n  - ${id} turn finished at ${endedAt}, waiting 3h 20m: Add a toggle`);
+    expect(output).toContain(`${FINISHED}: 1\n  - ${id} turn finished at ${endedAt}, waiting 3h 20m, ${NO_DECISION}: Add a toggle`);
   });
 
   it.each([undefined, "not a date"])("measures the wait from the turn's updatedAt when endedAt is %s", (endedAt) => {
@@ -669,7 +675,7 @@ describe("sessions collector: executing sessions without a live process", () => 
     expect(getSessionById(unknown)!.agentTurn!.updatedAt).toBe("not a date");
     const known = executing(factory.id, success(minutesBefore(now, 1)));
     const output = collect(factory, now);
-    expect(output).toContain(`${FINISHED}: 2\n  - ${known} turn finished at ${minutesBefore(now, 1)}, waiting 1m: Add a toggle\n  - ${unknown} turn finished at an unknown time, waiting time unknown: Add a toggle`);
+    expect(output).toContain(`${FINISHED}: 2\n  - ${known} turn finished at ${minutesBefore(now, 1)}, waiting 1m, ${NO_DECISION}: Add a toggle\n  - ${unknown} turn finished at an unknown time, waiting time unknown, ${NO_DECISION}: Add a toggle`);
   });
 
   it("limits the finished sessions on their own, so they never push out an interrupted one", () => {
@@ -765,6 +771,128 @@ describe("sessions collector: executing sessions without a live process", () => 
       expect(finished(output).map(([id]) => id)).toEqual([idle]);
       expect(labelled.map(([id]) => id)).not.toContain(running);
     }
+  });
+
+  describe("pending decisions of a finished turn", () => {
+    let asked = 0;
+    /** Asks a question `minutes` before `now` and returns its id. */
+    function ask(projectId: string, action: DecisionAction, now: Date, minutes = 5, extra: { membersOnly?: boolean; title?: string; question?: string; context?: string } = {}) {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      try {
+        vi.setSystemTime(new Date(now.getTime() - minutes * 60_000));
+        const options = [{ id: "accept", label: "Accept", description: "Accept it." }];
+        const { item, created } = requestDecision({ projectId, dedupeKey: `ask:${(asked += 1)}`, title: "T", question: "Q", context: "C", options, ruleId: "work_acceptance", action, ...extra });
+        expect(created).toBe(true);
+        return item.id;
+      } finally {
+        vi.useRealTimers();
+      }
+    }
+    /** The finished session's row, without its id, time and prompt: what it says about decisions. */
+    const noteOf = (output: string, id: string) => output.match(new RegExp(`^ {2}- ${id} turn finished at \\S+, waiting [^,]+, (.+): Add a toggle$`, "m"))?.[1];
+    function setup() {
+      const factory = makeFactoryProject();
+      const now = later();
+      const finishedSession = () => executing(factory.id, success(minutesBefore(now, 200)));
+      return { factory, now, finishedSession, id: finishedSession(), other: finishedSession() };
+    }
+
+    it.each(["accept_work", "agent_question"] as const)("notes an open %s with its id, type and age on its own session only", (type) => {
+      const { factory, now, id, other } = setup();
+      const decision = ask(factory.id, { type, sessionId: id }, now, 125);
+      const output = collect(factory, now);
+      expect(noteOf(output, id)).toBe(`pending decision ${decision} (${type}, open 2h 5m)`);
+      expect(noteOf(output, other)).toBe(NO_DECISION);
+    });
+
+    it("finds the session of a workflow question through its run, and none when the run is gone", () => {
+      const { factory, now, id, other } = setup();
+      const { id: runId } = saveRun({ id: "wr-finished", projectId: factory.id, subject: { sessionId: id } } as WorkflowRun);
+      const decision = ask(factory.id, { type: "workflow_step", runId, stepId: "merge" }, now);
+      const gone = ask(factory.id, { type: "workflow_step", runId: "wr-gone", stepId: "merge" }, now);
+      const output = collect(factory, now);
+      expect(noteOf(output, id)).toBe(`pending decision ${decision} (workflow_step, open 5m)`);
+      expect(noteOf(output, other)).toBe(NO_DECISION);
+      expect(output).not.toContain(gone);
+    });
+
+    it("notes no answered or withdrawn decision", () => {
+      const { factory, now, id, other } = setup();
+      const answered = ask(factory.id, { type: "accept_work", sessionId: id }, now);
+      expect(answerDecisionItem(answered, { optionId: "accept", answeredByUserId: "u-admin", answeredAt: now.toISOString() })?.status).toBe("answered");
+      const withdrawn = ask(factory.id, { type: "agent_question", sessionId: other }, now);
+      withdrawDecision(factory.id, `ask:${asked}`);
+      const output = collect(factory, now);
+      expect([noteOf(output, id), noteOf(output, other)]).toEqual([NO_DECISION, NO_DECISION]);
+      expect(output).not.toContain(answered);
+      expect(output).not.toContain(withdrawn);
+    });
+
+    it("notes no decision of another project, even one that names this session", () => {
+      const { factory, now, id } = setup();
+      const foreign = ask("p-recursive-core", { type: "accept_work", sessionId: id }, now);
+      const output = collect(factory, now);
+      expect(noteOf(output, id)).toBe(NO_DECISION);
+      expect(output).not.toContain(foreign);
+    });
+
+    it("leaves out a members-only decision whole, beside one that is shown, and says such questions are not shown", () => {
+      const { factory, now, id, other } = setup();
+      const hidden = [id, other].map((sessionId) =>
+        ask(factory.id, { type: "tool_permission", sessionId, runtimeSessionId: "rt-1", toolUseId: "tu-1", attempt: 1 }, now, 60, { membersOnly: true, title: "Hidden title" })
+      );
+      const shown = ask(factory.id, { type: "accept_work", sessionId: other }, now);
+      const output = collect(factory, now);
+      expect(output).toContain(`${FINISHED}: 2`);
+      expect(noteOf(output, id)).toBe(NO_DECISION);
+      expect(noteOf(output, other)).toBe(`pending decision ${shown} (accept_work, open 5m)`);
+      for (const text of [...hidden, "tool_permission", "Hidden title"]) expect(output).not.toContain(text);
+    });
+
+    it("never repeats the words of a question or of the agent's request", () => {
+      const { factory, now, id } = setup();
+      const words = { title: "Zebra title", question: "Walrus question?", context: "Ocelot context" };
+      const decision = ask(factory.id, { type: "agent_question", sessionId: id, request: "Lemur request" }, now, 5, words);
+      const accept = ask(factory.id, { type: "accept_work", sessionId: id, otherReason: "Badger reason", request: "Heron request" }, now, 4, words);
+      const output = collect(factory, now);
+      expect(noteOf(output, id)).toBe(`pending decisions ${decision} (agent_question, open 5m), ${accept} (accept_work, open 4m)`);
+      expect(output).not.toMatch(/zebra|walrus|ocelot|lemur|badger|heron/i);
+    });
+
+    it("shows the two oldest decisions and how many more there are", () => {
+      const { factory, now, id } = setup();
+      const [third, first, , second] = [10, 90, 1, 30].map((minutes) => ask(factory.id, { type: "agent_question", sessionId: id }, now, minutes));
+      const output = collect(factory, now);
+      expect(noteOf(output, id)).toBe(`pending decisions ${first} (agent_question, open 1h 30m), ${second} (agent_question, open 30m) and 2 more`);
+      expect(output).not.toContain(third);
+    });
+
+    it("says the age is unknown when the decision's time cannot be read, and lists it last", () => {
+      const { factory, now, id } = setup();
+      const spy = vi.spyOn(Date.prototype, "toISOString").mockReturnValue("not a date");
+      let unknown: string;
+      try {
+        unknown = requestDecision({ projectId: factory.id, dedupeKey: "unreadable", title: "T", question: "Q", context: "C", options: [], ruleId: "work_acceptance", action: { type: "accept_work", sessionId: id } }).item.id;
+      } finally {
+        spy.mockRestore();
+      }
+      const known = ask(factory.id, { type: "agent_question", sessionId: id }, now);
+      expect(noteOf(collect(factory, now), id)).toBe(`pending decisions ${known} (agent_question, open 5m), ${unknown} (accept_work, open time unknown)`);
+    });
+
+    it("changes neither the stalled count nor what recovery finds", () => {
+      const { factory, now, id } = setup();
+      const interrupted = executing(factory.id, { state: "working" });
+      const state = () => {
+        const output = collect(factory, now);
+        return { stalled: output.includes(`${STALLED}: 1`), others: output.includes(others(0, 2, 0)), listed: listed(output), recovered: findInterruptedSessions(now).filter((session) => session.projectId === factory.id).map((session) => session.id) };
+      };
+      const before = state();
+      expect(before).toEqual({ stalled: true, others: true, listed: [[interrupted, "interrupted"]], recovered: [interrupted] });
+      for (const sessionId of [id, interrupted]) ask(factory.id, { type: "agent_question", sessionId }, now);
+      expect(noteOf(collect(factory, now), id)).toContain("pending decision dec-");
+      expect(state()).toEqual(before);
+    });
   });
 });
 

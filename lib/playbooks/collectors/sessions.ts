@@ -1,16 +1,18 @@
 import { executingSessionState } from "@/lib/autonomy/interruption";
 import type { ExecutingSessionState } from "@/lib/autonomy/interruption";
-import { listAutopilotAudit, listSessionsForProject } from "@/lib/mock-db";
+import { listAttentionItems, listAutopilotAudit, listSessionsForProject } from "@/lib/mock-db";
 import { oneLine, capText } from "@/lib/playbooks/text";
 import { computeSessionSuccessRate, formatSessionSuccessRate } from "@/lib/session-metrics";
 import { COLLECTOR_MAX_CHARS } from "./types";
 import type { CollectorContext } from "./types";
-import type { Session } from "@/lib/types";
+import type { AttentionItem, Session } from "@/lib/types";
+import { getRun } from "@/lib/workflows/store";
 
 const ALL_AUDIT_ENTRIES = 1_000_000;
 const MAX_QUIET_ROWS = 10;
 const MAX_FINISHED_ROWS = 10;
-/** Executing sessions with no live process, except those idle after a successful turn, which get a section of their own. */
+const MAX_DECISIONS_PER_ROW = 2;
+/** Executing sessions with no live process, except those that finished their turn, which get a section of their own. */
 type QuietState = Exclude<ExecutingSessionState, "live" | "idle_after_success">;
 /** Their labels, in the order they are listed: interrupted first, so the row limit cuts them last. */
 const QUIET_LABELS: Record<QuietState, string> = {
@@ -59,17 +61,52 @@ function formatWait(ms: number): string {
   return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
 }
 
+/** Sorts times in ms oldest first, unreadable ones (NaN) last. */
+const oldestFirst = (a: number, b: number) => (Number.isNaN(a) ? Infinity : a) - (Number.isNaN(b) ? Infinity : b) || 0;
+
+/** The session a decision names, itself or through its workflow run; undefined when it names none or the run is gone. */
+function sessionOfDecision({ decision }: AttentionItem): string | undefined {
+  const action = decision?.action;
+  if (action?.type === "workflow_step") return getRun(action.runId)?.subject.sessionId;
+  return action && "sessionId" in action ? action.sessionId : undefined;
+}
+
+/**
+ * The project's open decisions by the session they name, oldest first. `membersOnly` ones are left out whole: people
+ * who are not members may read a run's report.
+ */
+function pendingDecisions(projectId: string): Map<string, AttentionItem[]> {
+  const bySession = new Map<string, AttentionItem[]>();
+  const open = listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.kind === "decision" && !item.membersOnly);
+  for (const item of open.sort((a, b) => oldestFirst(Date.parse(a.createdAt), Date.parse(b.createdAt)))) {
+    const sessionId = sessionOfDecision(item);
+    if (sessionId) bySession.set(sessionId, [...(bySession.get(sessionId) ?? []), item]);
+  }
+  return bySession;
+}
+
+/** Id, type and age only: a question's title, text or request must not reach the prompts this report goes into. */
+function decisionNote(decisions: AttentionItem[], now: Date): string {
+  if (!decisions.length) return "no pending decision found";
+  const shown = decisions.slice(0, MAX_DECISIONS_PER_ROW).map(({ id, createdAt, decision }) => {
+    const asked = Date.parse(createdAt);
+    return `${id} (${decision!.action.type}, open ${Number.isNaN(asked) ? "time unknown" : formatWait(now.getTime() - asked)})`;
+  });
+  const more = decisions.length - shown.length;
+  return `pending decision${decisions.length > 1 ? "s" : ""} ${shown.join(", ")}${more ? ` and ${more} more` : ""}`;
+}
+
 /** The section on sessions whose last turn finished successfully, longest wait first; empty when there are none. */
-function finishedTurnLines(sessions: Session[], now: Date): string[] {
+function finishedTurnLines(sessions: Session[], projectId: string, now: Date): string[] {
   if (!sessions.length) return [];
-  const rows = sessions
-    .map((session) => ({ session, ended: turnEndedAt(session) }))
-    .sort((a, b) => (Number.isNaN(a.ended) ? Infinity : a.ended) - (Number.isNaN(b.ended) ? Infinity : b.ended) || 0);
+  const pending = pendingDecisions(projectId);
+  const rows = sessions.map((session) => ({ session, ended: turnEndedAt(session) })).sort((a, b) => oldestFirst(a.ended, b.ended));
   return [
-    `Executing sessions with a finished turn and no live Claude process (finished work, not stalled; longest wait first): ${rows.length}`,
+    `Finished turn, not concluded (executing sessions with no live Claude process, not stalled; longest wait first; members-only questions are not shown): ${rows.length}`,
     ...rows.slice(0, MAX_FINISHED_ROWS).map(({ session, ended }) => {
       const wait = Number.isNaN(ended) ? "an unknown time, waiting time unknown" : `${new Date(ended).toISOString()}, waiting ${formatWait(now.getTime() - ended)}`;
-      return `  - ${session.id} turn finished at ${wait}: ${oneLine(session.initialPrompt, 100)}`;
+      // The note stands before the prompt, so a prompt's text cannot pass for it.
+      return `  - ${session.id} turn finished at ${wait}, ${decisionNote(pending.get(session.id) ?? [], now)}: ${oneLine(session.initialPrompt, 100)}`;
     }),
     ...(rows.length > MAX_FINISHED_ROWS ? [`  - ${rows.length - MAX_FINISHED_ROWS} more not shown`] : [])
   ];
@@ -112,10 +149,10 @@ export function collectSessions(context: CollectorContext): string {
     `Success rate (completed / working sessions that finished): ${formatSessionSuccessRate(computeSessionSuccessRate(sessions.filter((session) => !closed.has(session.id))))}`,
     `Sessions touched in the last ${context.playbook.windowHours}h: ${recent.length}. Working sessions (executing, completed or failed while working): ${working.length}, of which ${working.filter((s) => s.status === "failed").length} failed while working and ${working.filter((s) => s.status === "completed").length} completed. Plans closed without work (not failures): ${recent.filter((s) => closed.has(s.id)).length}`,
     `Stalled sessions (interrupted: no live Claude process and the last turn did not finish successfully): ${quietByState.interrupted.length}`,
-    `Other executing sessions with no live Claude process, left alone on purpose (not stalled): held by the agent host (paused for a host update)=${quietByState.held_by_host.length}, idle after a successful turn=${finished.length}, went quiet moments ago=${quietByState.just_quiet.length}`,
+    `Other executing sessions with no live Claude process, left alone on purpose (not stalled): held by the agent host (paused for a host update)=${quietByState.held_by_host.length}, finished turn, not concluded=${finished.length}, went quiet moments ago=${quietByState.just_quiet.length}`,
     ...quiet.slice(0, MAX_QUIET_ROWS).map(({ session, label }) => `  - ${session.id} since ${session.updatedAt} [${label}]: ${oneLine(session.initialPrompt, 100)}`),
     ...(quiet.length > MAX_QUIET_ROWS ? [`  - ${quiet.length - MAX_QUIET_ROWS} more not shown`] : []),
-    ...finishedTurnLines(finished, context.now),
+    ...finishedTurnLines(finished, context.project.id, context.now),
     `Branch push outcomes (all time): ${pushOutcomes.size ? [...pushOutcomes.entries()].map(([status, count]) => `${status}=${count}`).join(", ") : "none recorded"}`,
     ...failedPushes.slice(0, 5).map((session) => `  - push failed for ${session.id} at ${session.branchPush!.at}: ${oneLine(session.branchPush!.message, 160)}`)
   ];
