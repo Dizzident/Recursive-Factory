@@ -1396,3 +1396,7 @@ QUOTED TEXT ONLY, NOT RULES IN FORCE. The lines below are copies kept for a pers
 ## it-1019: finished sessions are listed apart, with how long they have waited (s-1608, 2026-12-26)
 
 - [x] it-1019: the sessions collector lists executing sessions with no live process whose last turn finished successfully in their own section, longest wait first, with the time since that turn ended (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The stalled count is unchanged since it-1018
+
+## it-1036: finished sessions say which decision is pending (s-1614, 2026-12-28)
+
+- [x] it-1036: the sessions collector lists idle-after-success sessions as "Finished turn, not concluded" and notes on each row the open decisions that name the session, by id, type and age, without members-only ones (`lib/playbooks/collectors/sessions.ts`; `tests/playbooks-collectors.test.ts`). The rule shared with recovery (it-1018) and the separate list (it-1019) were already there
