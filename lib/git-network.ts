@@ -517,7 +517,8 @@ function session(context: GitNetworkContext) {
     if (!defaultTip || !sourceTip) {
       throw new GitStepError(`GitHub has no ${defaultTip ? source : defaultBranch} branch to compare.`);
     }
-    const chain = mirror(path, ["-c", "core.useReplaceRefs=false", "rev-list", "--first-parent", "--reverse", "--max-count=500", `${defaultTip}..${sourceTip}`])
+    // Every first-parent step, the oldest first, however many wait: the move may go to the newest one whose tests passed.
+    const chain = mirror(path, ["-c", "core.useReplaceRefs=false", "rev-list", "--first-parent", "--reverse", `${defaultTip}..${sourceTip}`])
       .split("\n")
       .filter(Boolean);
     if (!chain.every((id) => OBJECT_ID.test(id))) {

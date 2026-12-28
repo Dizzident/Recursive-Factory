@@ -7,9 +7,10 @@
  * keeps its entries there only, and an entry that could not be committed is written with the next one.
  */
 
-import { addAppLogNote, createAttentionItem, getSessionById, listAppLogEntries, listAppLogNotes, listSessionsForProject, markAppLogNotes, releaseAppLogNotes, saveAppLogEntry } from "@/lib/mock-db";
+import { getLogger } from "@/lib/logging/logger";
+import { addAppLogNote, createAttentionItem, getSessionById, listAppLogEntries, listAppLogNotes, listSessionsForProject, markAppLogNotes, readMetadataValue, releaseAppLogNotes, saveAppLogEntry, writeMetadataValue } from "@/lib/mock-db";
 import type { AppLogEntryRecord, AppLogNoteRecord } from "@/lib/mock-db";
-import { APP_LOG, FROZEN_CHANGE_LOG, PLAN_FILE } from "@/lib/records/app-written";
+import { APP_LOG, FROZEN_CHANGE_LOG, logPart, logPartNumber, PLAN_FILE, RECORDS_DIR } from "@/lib/records/app-written";
 import { buildEntry, entryId, sessionFields } from "@/lib/records/entry";
 import { generatedIndexes } from "@/lib/records/indexes";
 import { projectTasks, renderStatus, withStatus } from "@/lib/records/plan-status";
@@ -19,6 +20,8 @@ import type { Field } from "@/lib/records/format";
 import { redactText } from "@/lib/playbooks/text";
 import type { Session } from "@/lib/types";
 
+const logger = getLogger("records.write");
+
 /** git as the record writer uses it: stdout, or undefined when git failed. */
 export type RecordGit = (args: string[], input?: string) => string | undefined;
 
@@ -26,6 +29,8 @@ const SHA = /^[0-9a-f]{40,64}$/;
 const BUILDER_INSTRUCTIONS = /^docs\/[^/]+\/builder-instructions\.md$/i;
 const MAX_OUTSIDE_COMMITS = 50;
 const MAX_SUBJECT = 300;
+/** A part of the log that passed this size is closed; the next entries start a new part (decision 0060). */
+export const LOG_PART_BYTES = 500 * 1024;
 
 /** The start of the app's log, when the app creates the file. */
 export const LOG_PRELUDE = filePrelude("Change log", [
@@ -55,7 +60,7 @@ export interface PreparedRecords {
   /** Notes a landed entry already wrote, with that entry, whose mark another merge took or cleared. */
   relinked: Array<{ noteId: string; entryId: string }>;
   /** What a person should look at: the log file lost or changed entries, holds others, or could not be read. */
-  problems: string[];
+  problems: LogProblem[];
   /** Why no record commit was made, when one should have been. */
   failure?: string;
   /** The record commit holds the log with the new entries (not only the generated files). */
@@ -136,7 +141,8 @@ const subjectOf = (git: RecordGit, commit: string) => redactText(git(["--no-repl
 /** The session whose merge a commit is, by the app's records or by the branch the commit merged. */
 function sessionOfMerge(git: RecordGit, projectId: string, commit: string, second: string | undefined): { session: Session; byBranch: boolean } | undefined {
   const sessions = listSessionsForProject(projectId);
-  const recorded = sessions.find((session) => session.integrationState?.mergedCommit === commit);
+  // The app's own record of the session names this merge (also one it made earlier and recorded as such).
+  const recorded = sessions.find((session) => session.integrationState?.mergedCommit === commit || session.integrationState?.earlierMerges?.includes(commit));
   if (recorded) return { session: recorded, byBranch: false };
   if (!second) return undefined;
   const branches = git(["for-each-ref", "--format=%(refname)", "--points-at", second, "refs/heads/rf/"])?.split("\n").map((line) => line.trim()) ?? [];
@@ -178,13 +184,20 @@ function outsideEntries(git: RecordGit, projectId: string, before: string, basel
     const found = second ? sessionOfMerge(git, projectId, commit, second) : undefined;
     if (found) {
       const { session } = found;
-      const fields = sessionFields(session, { kind: "outside", mergeCommit: commit, branchTip: second }, []);
+      // Named by the session's own record: an earlier version of the app made it (one that wrote no entries, before a
+      // switch back and forward again), unless the record says the work was found in rf/integration already
+      // (`acceptedCommit`, `mergeMadeByApp` false) or a person said it was merged by hand. Found only by a branch, an
+      // agent can have made it. Both of those are steps the app did not make.
+      const state = session.integrationState;
+      const byHand = state?.mergedCommit === commit && (state.acceptedCommit !== undefined || state.mergeMadeByApp === false || state.mergedByHand?.commit === commit);
+      const earlier = !found.byBranch && (Boolean(state?.earlierMerges?.includes(commit)) || !byHand);
+      const fields = sessionFields(session, { kind: earlier ? "earlier" : "outside", mergeCommit: commit, branchTip: second }, []);
       make(session.id, session.id, found.byBranch ? [...fields, { label: "Session found", value: { plain: BY_BRANCH } }] : fields, commit);
     } else direct.push(`${commit} ${second ? "(a merge)" : "(a commit)"}: ${subjectOf(git, commit)}`);
   }
   if (direct.length || commits.length > MAX_OUTSIDE_COMMITS) {
     make("outside", undefined, [
-      { label: "What", value: { plain: "commits that reached rf/integration outside the app's merges, and that no session's record names" } },
+      { label: "What", value: { plain: "commits that reached rf/integration outside the app's merges as its data records them, and that no session's record names" } },
       { label: "Commits", value: { list: direct.map((line) => ({ value: { text: line } })) } },
       ...(commits.length > MAX_OUTSIDE_COMMITS ? [{ label: "Not listed", value: { plain: `${commits.length - MAX_OUTSIDE_COMMITS} more commits` } }] : [])
     ]);
@@ -194,28 +207,49 @@ function outsideEntries(git: RecordGit, projectId: string, before: string, basel
 const lines = (text: string) => text.split("\n").filter((line) => line !== "").join("\n");
 
 /**
- * Compares the log file at `before` with the entries the database says it holds. An entry it lacks or holds changed is
- * written again; one the app wrote and confirmed is also named for a person, as are entries the app did not write and lines
- * that are none of its forms. Nothing is removed.
+ * One thing wrong in the log, with a key that stays the same while it lasts (the part and line, or the entry id), so that
+ * it is reported once and not at every merge (`reportProblems`).
  */
-function checkFile(content: string, held: readonly AppLogEntryRecord[]): { present: string[]; restore: AppLogEntryRecord[]; problems: string[] } {
-  const parsed = parseLog(content);
-  const inFile = new Map(parsed.entries.map((entry) => [entry.id, lines(entry.text)]));
-  // An id twice would let a changed copy hide behind an exact one (the map keeps the last).
+export interface LogProblem {
+  kind: "form" | "doubled" | "lost" | "unknown";
+  key: string;
+  /** The entry id, or for `form` where in the log and what. */
+  what: string;
+}
+
+/**
+ * Compares the log's parts at `before` with the entries the database says it holds. An entry no part holds, or holds
+ * changed, is written again; one the app wrote and confirmed is also named for a person, as are entries the database has
+ * no record of and lines that are none of its forms. Nothing is removed.
+ */
+function checkFile(parts: readonly LogPartFile[], held: readonly AppLogEntryRecord[]): { present: string[]; restore: AppLogEntryRecord[]; problems: LogProblem[] } {
+  const inFile = new Map<string, string>();
   const counts = new Map<string, number>();
-  for (const entry of parsed.entries) counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
+  const all: Array<{ id: string }> = [];
+  const formProblems: LogProblem[] = [];
+  for (const part of parts) {
+    const parsed = parseLog(part.content);
+    formProblems.push(...parsed.problems.slice(0, 5).map((problem) => ({ kind: "form" as const, key: `form:${part.number}:${problem}`, what: `part ${part.number}, ${problem}` })));
+    for (const entry of parsed.entries) {
+      // An id twice would let a changed copy hide behind an exact one (the map keeps the last, in part order): it is named.
+      inFile.set(entry.id, lines(entry.text));
+      counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1);
+      all.push(entry);
+    }
+  }
   const doubled = [...counts].filter(([, count]) => count > 1).map(([entryId]) => entryId);
   const known = new Set(listedIds(held));
   const restore = held.filter((entry) => inFile.get(entry.id) !== lines(entry.rendered));
   const lost = restore.filter((entry) => entry.status === "written");
+  const unknown = [...new Set(all.filter((entry) => !known.has(entry.id)).map((entry) => entry.id))];
   return {
     present: held.filter((entry) => !restore.includes(entry)).map((entry) => entry.id),
     restore,
     problems: [
-      ...parsed.problems.slice(0, 5).map((problem) => `the log file has ${problem}`),
-      ...(doubled.length ? [`the log file holds ${doubled.length} entr${doubled.length === 1 ? "y" : "ies"} more than once (${doubled.slice(0, 5).map((entryId) => (isPlain(entryId) ? entryId : "(an unreadable id)")).join(", ")})`] : []),
-      ...(lost.length ? [`the log file lost or changed ${lost.length} entr${lost.length === 1 ? "y" : "ies"} the app wrote (${lost.slice(0, 5).map((entry) => entry.id).join(", ")}); the app writes them again`] : []),
-      ...parsed.entries.filter((entry) => !known.has(entry.id)).slice(0, 5).map((entry) => `the log file holds an entry the app did not write: ${isPlain(entry.id) ? entry.id : "(an unreadable id)"}`)
+      ...formProblems.slice(0, 5),
+      ...doubled.map((entryId) => ({ kind: "doubled" as const, key: `doubled:${entryId}`, what: entryId })),
+      ...lost.map((entry) => ({ kind: "lost" as const, key: `lost:${entry.id}`, what: entry.id })),
+      ...unknown.map((entryId) => ({ kind: "unknown" as const, key: `unknown:${entryId}`, what: entryId }))
     ]
   };
 }
@@ -321,38 +355,75 @@ export function prepareRecords(input: RecordInput): PreparedRecords {
     return result;
   };
 
-  // The file, where the project keeps one at `before`.
-  const file = blobAt(git, before, APP_LOG);
-  if (file === undefined) {
-    result.failure = `git could not read ${APP_LOG}`;
+  // The log, where the project keeps one at `before`: its parts, the last of which gets the new entries.
+  const parts = logParts(git, before);
+  // Without the log the indexes and the plan's status are still written; the entries wait in the database.
+  const withoutLog = (why: string) => {
+    commitOnly(generated);
+    result.failure = result.failure ? `${why}, and ${result.failure}` : why;
     return result;
-  }
-  if (!file.exists) {
+  };
+  if (parts === undefined) return withoutLog(`git could not read ${APP_LOG}`);
+  if (typeof parts === "string") return withoutLog(parts);
+  if (!parts.length) {
     // A project that kept the security change log, which agents wrote, gets the app's log in its place.
     const older = blobAt(git, before, FROZEN_CHANGE_LOG);
-    if (older === undefined) {
-      result.failure = `git could not read ${FROZEN_CHANGE_LOG}`;
-      return result;
-    }
+    if (older === undefined) return withoutLog(`git could not read ${FROZEN_CHANGE_LOG}`);
     if (!older.exists) return commitOnly(generated);
-    file.content = LOG_PRELUDE;
-  }
-  if (file.content === undefined) {
-    result.failure = `${APP_LOG} is not an ordinary file`;
-    return result;
+    parts.push({ number: 1, path: APP_LOG, content: LOG_PRELUDE });
   }
   const held = landedOrKept.filter((entry) => entry.status === "written" || entry.status === "pending");
-  const checked = checkFile(file.content, held);
+  const checked = checkFile(parts, held);
   result.problems.push(...checked.problems);
   result.rewritten = checked.restore.map((entry) => entry.id);
   result.landed = checked.present.filter((entryId) => pending.some((entry) => entry.id === entryId));
-  const content = `${file.content.replace(/\n*$/, "\n\n")}${checked.restore.map((entry) => entry.rendered).join("")}${result.entries.map((entry) => entry.rendered).join("")}`;
-  commitOnly([{ path: APP_LOG, content }, ...generated]);
+  // A part that passed LOG_PART_BYTES is closed: new entries, and entries an earlier part lost, start the next one.
+  const newest = parts[parts.length - 1]!;
+  const target = Buffer.byteLength(newest.content) < LOG_PART_BYTES ? newest : { number: newest.number + 1, path: logPart(newest.number + 1), content: partPrelude(newest.number + 1) };
+  const content = `${target.content.replace(/\n*$/, "\n\n")}${checked.restore.map((entry) => entry.rendered).join("")}${result.entries.map((entry) => entry.rendered).join("")}`;
+  commitOnly([{ path: target.path, content }, ...generated]);
   if (result.commit) {
     result.logWritten = true;
     for (const entry of result.entries) entry.recordCommit = result.commit;
   }
   return result;
+}
+
+/** One part of the app's change log as it is at a commit. */
+interface LogPartFile {
+  number: number;
+  path: string;
+  content: string;
+}
+
+/**
+ * The parts of the app's change log at `commit`, by number (`logPartNumber`), read as stored objects; undefined when git
+ * could not say, the reason when one is not an ordinary file.
+ */
+function logParts(git: RecordGit, commit: string): LogPartFile[] | string | undefined {
+  const listed = git(["--no-replace-objects", "ls-tree", "-z", commit, "--", `${RECORDS_DIR}/`]);
+  if (listed === undefined) return undefined;
+  const parts: LogPartFile[] = [];
+  for (const line of listed.split("\0").filter(Boolean)) {
+    const tab = line.indexOf("\t");
+    const path = line.slice(tab + 1);
+    const number = path.startsWith(`${RECORDS_DIR}/`) ? logPartNumber(path.slice(RECORDS_DIR.length + 1)) : undefined;
+    if (number === undefined) continue;
+    const [mode, type, blob] = line.slice(0, tab).split(" ");
+    if (type !== "blob" || mode !== "100644" || !SHA.test(blob ?? "")) return `${path} is not an ordinary file`;
+    const content = git(["--no-replace-objects", "cat-file", "blob", blob!]);
+    if (content === undefined) return undefined;
+    parts.push({ number, path, content });
+  }
+  return parts.sort((one, other) => one.number - other.number);
+}
+
+/** The start of part `n` of the log, which the app creates when part `n - 1` passed LOG_PART_BYTES. */
+export function partPrelude(n: number): string {
+  return filePrelude(`Change log, part ${n}`, [
+    `Written by the app only (decision 0060), after ${logPart(n - 1)}: one entry for each merge into rf/integration, made from the app's records, and one for anything that reached rf/integration outside its merges.`,
+    `A part that passed ${LOG_PART_BYTES / 1024} KB is closed: the app adds nothing to it and never writes it again, and an entry it lost or holds changed is written again in the newest part. Every value a person, an owner or an agent wrote is quoted as a JSON string. The app refuses any merge that changes a part.`
+  ]);
 }
 
 /** The plan with its status part written from the task records, where the merged plan has the app's markers. */
@@ -413,27 +484,19 @@ export function startRecords(input: RecordInput): StartedRecords {
         if (saved) saveAppLogEntry({ ...saved, status: saved.status === "written" ? "written" : done, ...(prepared.logWritten ? { recordCommit: prepared.commit } : {}) });
       }
       if (prepared.failure) {
+        // The reason, which can name files and git, goes to the server log; the notice says it in plain words.
+        logger.warn("the change log entry of a merge was not written", { projectId: input.projectId, sessionId: input.session.id, why: prepared.failure });
         createAttentionItem({
           projectId: input.projectId,
           severity: "warning",
           title: "The app could not write its change log",
-          detail: `${prepared.failure}. The merge of ${isPlain(input.session.id) ? input.session.id : "a session"} landed without its entry; the entry is kept in the app's records and is written with the next merge.`,
-          recommendation: `Look at ${APP_LOG} on rf/integration in the project's shared checkout.`,
+          detail: `The app combined a session's work, but could not add its entry to the project's change log. Nothing is lost: the entry is kept in the app and is written with a later merge, and the work goes on as usual.`,
+          recommendation: "Nothing to do now. If this notice keeps coming back, tell the person who looks after the server: something in the project's copy of the code stops the app from writing the log.",
           link,
           key: "records/log-not-written"
         });
       }
-      if (prepared.problems.length) {
-        createAttentionItem({
-          projectId: input.projectId,
-          severity: "warning",
-          title: "The app's change log on rf/integration differs from its records",
-          detail: `${prepared.problems.join("; ")}. Only the app writes this file, and it refuses any merge that changes it, so a change came from outside its merges. Nothing was removed; the records in the app are complete.`,
-          recommendation: `Compare ${APP_LOG} with its history on rf/integration.`,
-          link,
-          key: "records/log-differs"
-        });
-      }
+      reportProblems(input.projectId, prepared.problems, link, Boolean(prepared.logWritten));
     }
   };
 }
@@ -451,4 +514,60 @@ export function changedFiles(git: RecordGit, before: string, merged: string): st
 /** A fact for the next entry about a session, in the app's own sentences. */
 export function noteForLog(projectId: string, sessionId: string | undefined, text: string): void {
   addAppLogNote({ projectId, sessionId, text });
+}
+
+/** The keys of the log problems already reported, per project: each is reported once while it lasts. */
+export const reportedProblemsKey = (projectId: string) => `records_reported_problems:${projectId}`;
+const MAX_REPORTED_PROBLEMS = 5000;
+const named = (ids: readonly string[]) => {
+  const shown = ids.slice(0, 5).map((entryId) => (isPlain(entryId) ? entryId : "(an unreadable id)")).join(", ");
+  return ids.length > 5 ? `${shown} and ${ids.length - 5} more` : shown;
+};
+const entryCount = (count: number) => `${count} entr${count === 1 ? "y" : "ies"}`;
+
+/**
+ * Tells a person, once, about each problem in the log that was not there at the last merge, in words that hold however it
+ * came about: a change outside the app's merges, or the app's data put back to an earlier copy (which forgets entries the
+ * log still holds). A problem that went away and comes back is told again. The stored keys are the current problems.
+ */
+function reportProblems(projectId: string, problems: readonly LogProblem[], link: string, logWritten: boolean): void {
+  let reported: string[] = [];
+  try {
+    const stored = JSON.parse(readMetadataValue(reportedProblemsKey(projectId)) ?? "[]") as unknown;
+    if (Array.isArray(stored)) reported = stored.filter((key): key is string => typeof key === "string");
+  } catch {
+    reported = [];
+  }
+  const fresh = problems.filter((problem) => !reported.includes(problem.key));
+  const keys = problems.map((problem) => problem.key).slice(0, MAX_REPORTED_PROBLEMS);
+  // Marked as told only after the notice: a notice that failed is tried again at the next merge.
+  const remember = () => {
+    if (keys.length !== reported.length || keys.some((key, index) => key !== reported[index])) writeMetadataValue(reportedProblemsKey(projectId), JSON.stringify(keys));
+  };
+  if (!fresh.length) return remember();
+  const of = (kind: LogProblem["kind"]) => fresh.filter((problem) => problem.kind === kind).map((problem) => problem.what);
+  const unknown = of("unknown");
+  const doubled = of("doubled");
+  const lost = of("lost");
+  const form = of("form");
+  const said = [
+    ...(unknown.length
+      ? [`It holds ${entryCount(unknown.length)} that the app's own data does not have (${named(unknown)}). That happens when the app's data was put back to an earlier copy, which forgets what the app recorded after it, or when someone changed the log outside the app. The entries stay in the log, and the app adds nothing in their place.`]
+      : []),
+    ...(doubled.length ? [`It holds ${entryCount(doubled.length)} more than once (${named(doubled)}). The app reads the last copy of each and removes none.`] : []),
+    ...(lost.length
+      ? [`${entryCount(lost.length)} the app wrote ${lost.length === 1 ? "is" : "are"} missing or changed (${named(lost)}). ${logWritten ? `The app wrote ${lost.length === 1 ? "it" : "them"} again at the end of the log, from its own data.` : `The app writes ${lost.length === 1 ? "it" : "them"} again at the end of the log with a later merge, from its own data.`}`]
+      : []),
+    ...(form.length ? [`Some lines are not in the form the app writes (${form.slice(0, 5).join("; ")}). The app leaves them as they are.`] : [])
+  ];
+  createAttentionItem({
+    projectId,
+    severity: "warning",
+    title: "The project's change log does not match the app's records",
+    detail: `${said.join(" ")} Each of these is told once; the log is checked again at every merge.`,
+    recommendation: "If the app's data was put back to an earlier copy, nothing needs doing. Otherwise tell the person who looks after the server, so that they find out who changed the log.",
+    link,
+    key: "records/log-differs"
+  });
+  remember();
 }

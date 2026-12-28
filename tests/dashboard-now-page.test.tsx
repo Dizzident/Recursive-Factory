@@ -36,7 +36,7 @@ vi.mock("@/lib/claude/runtime-session-service", async (original) => ({
 }));
 
 import DashboardPage from "@/app/(workspace)/dashboard/page";
-import { NOTHING_NEW_REASON, NOTHING_TAKES_IT_OUT_REASON } from "@/lib/auto-update/main-move";
+import { inspectFailure, NOTHING_NEW_REASON, NOTHING_TAKES_IT_OUT_REASON } from "@/lib/auto-update/main-move";
 import type { MainMoveRecord } from "@/lib/auto-update/main-move";
 import { applyPolicyChange } from "@/lib/autonomy/policy-store";
 import { requestDecision } from "@/lib/autonomy/decisions";
@@ -967,7 +967,8 @@ describe("what the second batch records, read from the stored records", () => {
     expect(panel).toContain("the tests on GitHub have not passed yet for the newest work");
     mainMove({ phase: "waiting", at: minutesAgo(5), reason: NOTHING_NEW_REASON });
     expect((await page()).panel).not.toContain("main branch");
-    for (const reason of ["no GitHub connection for the project's organisation", "GitHub could not be read: The network is down."]) {
+    // The reason as records-fixes' `inspectFailure` (lib/auto-update/main-move.ts) writes it, and as earlier code wrote it.
+    for (const reason of ["no GitHub connection for the project's organisation", inspectFailure("fatal: unexpected answer").reason, "GitHub could not be read: The network is down."]) {
       mainMove({ phase: "waiting", at: minutesAgo(5), reason });
       ({ panel } = await page());
       expect(panel).toContain("The app could not check whether finished work can go to the main branch. It recorded why at");

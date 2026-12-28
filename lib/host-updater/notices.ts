@@ -6,7 +6,9 @@
 import { FAILURE_TEXT, readUpdaterHistory, readUpdaterStatus } from "@/lib/host-updater/status";
 import type { UpdateRecord, UpdaterOutcome } from "@/lib/host-updater/status";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { createAttentionItem, getProjectById, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { areNewTasksHeld } from "@/lib/dispatch/pause";
+import { createAttentionItem, getProjectById, listAllProjects, listAttentionItems, readMetadataValue, writeMetadataValue } from "@/lib/mock-db";
+import { noteOver, noteUnsure } from "@/lib/notices/store";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 
 const logger = getLogger("host-updater.notices");
@@ -23,6 +25,12 @@ const minute = (time: string) => `${time.slice(0, 16).replace("T", " ")} UTC`;
  * server", and docs/HOST_UPDATER.md tells that person how.
  */
 const SERVER_PERSON = "Tell the person who looks after the server";
+
+/** The condition key of each notice, so that it can close by itself once settled (`settleNotices`). */
+const KEY_PREFIX = "host-update/";
+const failureKey = (record: UpdateRecord) => `${KEY_PREFIX}failure/${record.id.toLowerCase()}`;
+const WAIT_KEY_NAMES: Partial<Record<UpdaterOutcome, string>> = { needs_person: "needs-person", stopped_after_failures: "stopped" };
+const waitKey = (outcome: UpdaterOutcome, candidate: string) => `${KEY_PREFIX}${WAIT_KEY_NAMES[outcome]}/${candidate.slice(0, 12).toLowerCase()}`;
 
 function readNoticed(): string[] {
   try {
@@ -89,6 +97,13 @@ export function raiseHostUpdateNotices(now: number = Date.now()): number {
     const status = readUpdaterStatus(now);
     const report = status.state === "report" && !status.stale ? status.report : undefined;
     const stopId = report?.outcome === "stopped_after_failures" && report.candidate ? `stopped_after_failures:${report.candidate}` : undefined;
+    // A wait closed as over is forgotten, so that it is raised again if it comes back.
+    const over = settleNotices(history.state === "history" ? history.updates : undefined, report, now);
+    if (over.length) {
+      const kept = noticed.filter((id) => !over.some((prefix) => id.startsWith(prefix)));
+      noticed.splice(0, noticed.length, ...kept);
+      writeMetadataValue(NOTICED_KEY, JSON.stringify(noticed));
+    }
     for (const record of failed.reverse()) {
       if (noticed.includes(record.id)) continue;
       const notice = failureNotice(record);
@@ -98,7 +113,7 @@ export function raiseHostUpdateNotices(now: number = Date.now()): number {
         notice.detail += " It was the third failed update in a row, so automatic updates stopped until the person who looks after the server starts them again.";
         raised.push(stopId);
       }
-      createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...notice });
+      createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, key: failureKey(record), ...notice });
       raised.push(record.id);
       items++;
     }
@@ -106,7 +121,10 @@ export function raiseHostUpdateNotices(now: number = Date.now()): number {
       const notice = WAIT_NOTICES[report.outcome];
       const id = `${report.outcome}:${report.candidate}`;
       if (notice && !noticed.includes(id) && !raised.includes(id)) {
-        createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, ...notice() });
+        const key = waitKey(report.outcome, report.candidate);
+        // A wait the app closed as over that came back opens its notice again.
+        const closed = listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID] }).find((item) => item.key === key && item.status === "cleared");
+        createAttentionItem({ projectId: TEMPLATE_PROJECT_ID, link: `/projects/${TEMPLATE_PROJECT_ID}`, key, ...(closed ? { reopenItemId: closed.id } : {}), ...notice() });
         raised.push(id);
         items++;
       }
@@ -117,4 +135,46 @@ export function raiseHostUpdateNotices(now: number = Date.now()): number {
     logger.warn("host update notices could not be raised", { error: serializeError(error) });
     return 0;
   }
+}
+
+const FAILURE_SETTLED =
+  "A later update went live, no project holds new tasks any more, and automatic updates run: what this notice asked for is done.";
+const NEEDS_PERSON_SETTLED = "The new version no longer waits for a person: it went live, or the server moved on to another version.";
+const STOPPED_SETTLED = "Automatic updates run again.";
+
+/**
+ * Closes the updater's notices whose cause is over, with the reason on each, and returns the start of the noticed id of
+ * each wait it closed (`<outcome>:<first 12 digits of the version>`), so that a wait that comes back is raised again. A failure is over once a later update went live, no project holds new
+ * tasks and updates neither stopped nor left nothing running; a wait once a fresh report shows another state in two
+ * tests at least eight minutes apart (lib/notices/store.ts), or its version went live. Without a readable history or a
+ * fresh report nothing closes, and a closing under way starts again.
+ */
+function settleNotices(updates: UpdateRecord[] | undefined, report: { outcome: UpdaterOutcome; candidate: string | null } | undefined, now: number): string[] {
+  const open = listAttentionItems({ projectIds: [TEMPLATE_PROJECT_ID], status: "open" }).filter((item) => item.key?.startsWith(KEY_PREFIX) && item.kind !== "decision");
+  if (!open.length) return [];
+  const at = new Date(now);
+  const over: string[] = [];
+  let anyHeld: boolean | undefined;
+  const held = () => (anyHeld ??= listAllProjects().some((project) => areNewTasksHeld(project.id)));
+  for (const item of open) {
+    const key = item.key!;
+    const record = updates?.find((entry) => failureKey(entry) === key);
+    if (key.startsWith(`${KEY_PREFIX}failure/`)) {
+      const later = record && updates!.some((entry) => entry.result === "deployed" && entry.startedAt > record.startedAt);
+      const running = report && report.outcome !== "stopped_after_failures" && report.outcome !== "nothing_running";
+      if (later && running && !held()) noteOver(item.id, FAILURE_SETTLED, at, true);
+      else noteUnsure(item.id);
+      continue;
+    }
+    const outcome = (Object.keys(WAIT_KEY_NAMES) as UpdaterOutcome[]).find((name) => key.startsWith(`${KEY_PREFIX}${WAIT_KEY_NAMES[name]}/`));
+    if (!outcome) continue;
+    const candidate = key.slice(key.lastIndexOf("/") + 1);
+    const wentLive = updates?.some((entry) => entry.result === "deployed" && entry.to.startsWith(candidate));
+    const still = report?.outcome === outcome && report.candidate?.startsWith(candidate);
+    if (wentLive || (report && !still)) {
+      const result = noteOver(item.id, outcome === "needs_person" ? NEEDS_PERSON_SETTLED : STOPPED_SETTLED, at, Boolean(wentLive));
+      if (result === "closed") over.push(`${outcome}:${candidate}`);
+    } else noteUnsure(item.id);
+  }
+  return over;
 }

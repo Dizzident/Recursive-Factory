@@ -24,7 +24,7 @@ import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/auto
 import { redactText } from "@/lib/playbooks/text";
 import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, HOLDS_REFUSED, undoForNo, OWNERS_WAIT_DAYS, answerMainDoor, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, yesEndsNoes, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, HOLDS_REFUSED, undoForNo, OWNERS_WAIT_DAYS, answerMainDoor, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, yesEndsNoes, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, MAX_STEPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
 import { recordsGit, runIntegration } from "@/lib/integration";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
 import { integrationWorktreePath } from "@/lib/git-worktrees";
@@ -670,6 +670,223 @@ describe("which commit may go to main", () => {
     settled(work.id, "Merge", merge);
     expect((await door(work.commit)).allowed).toBe(true);
   });
+
+  it("judges more than MAX_STEPS steps in parts of MAX_STEPS, so main can go to the newest, and no reason speaks of too many steps", async () => {
+    // MAX_STEPS + 5 steps the app made, each recorded as a session's merge, built cheaply on one tree.
+    const repo = shared();
+    let at = main();
+    const tree = treeOf(at);
+    const line: string[] = [];
+    for (let index = 0; index < MAX_STEPS + 5; index += 1) {
+      at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+      line.push(at);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+    }
+    git(repo, "update-ref", "refs/heads/rf/integration", at);
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))).toMatchObject({ allowed: true, commit: at, main: main() });
+    expect(await door(line[MAX_STEPS - 1]!)).toMatchObject({ allowed: true, reasons: [] });
+    expect(await door(at)).toMatchObject({ allowed: true, reasons: [], commit: at, main: main() });
+    // Main on another line is still told as such.
+    const elsewhere = git(repo, "commit-tree", tree, "-m", "unrelated");
+    git(repo, "update-ref", "refs/heads/rf/integration", git(repo, "commit-tree", tree, "-p", elsewhere, "-m", "on top"));
+    expect((await door(integrationTip()!)).reasons.join(" ")).toContain("not on the first-parent line");
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toBeUndefined();
+  }, 120_000);
+
+  it("holds a commit more than MAX_STEPS steps after main for an effect without a yes at an early step, and names it", async () => {
+    const repo = shared();
+    /** `count` steps the app made on rf/integration, each recorded as a session's merge, on one tree. */
+    const steps = (count: number) => {
+      let at = integrationTip() ?? main();
+      const tree = treeOf(at);
+      for (let index = 0; index < count; index += 1) {
+        at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+        const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+        patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+      }
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      return at;
+    };
+    // An effect without a yes at the third step: the first part holds it, and the commit names it however far it is.
+    steps(2);
+    appMerge(cap(2000));
+    const early = steps(MAX_STEPS + 10);
+    const heldEarly = await door(early);
+    expect(heldEarly).toMatchObject({ allowed: false, commit: early, main: main() });
+    expect(heldEarly.open.map(({ key }) => key)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+    expect(heldEarly.reasons.join(" ")).toContain("Waits for the owner's yes");
+    expect(heldEarly.reasons.join(" ")).not.toMatch(/steps after main/);
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ commit: git(repo, "rev-parse", `${early}~${MAX_STEPS + 11}`) });
+  }, 240_000);
+
+  it("holds a commit more than MAX_STEPS steps after main for a step the app did not make, or an effect without a yes, in a later part", async () => {
+    const repo = shared();
+    const steps = (count: number) => {
+      let at = integrationTip() ?? main();
+      const tree = treeOf(at);
+      for (let index = 0; index < count; index += 1) {
+        at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+        const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+        patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+      }
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      return at;
+    };
+    const beforeLate = steps(MAX_STEPS + 20);
+    // A step nobody recorded, in the second part.
+    const byHand = git(repo, "commit-tree", treeOf(beforeLate), "-p", beforeLate, "-m", "by hand");
+    git(repo, "update-ref", "refs/heads/rf/integration", byHand);
+    const strangeTip = steps(3);
+    expect((await door(strangeTip)).reasons.join(" ")).toMatch(/not a merge, revert or records commit the app recorded/);
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ commit: beforeLate, main: main() });
+    // An effect without a yes in the second part, after the step by hand is gone.
+    git(repo, "update-ref", "refs/heads/rf/integration", beforeLate);
+    const raised = appMerge(cap(2000));
+    const lateTip = steps(3);
+    const late = await door(lateTip);
+    expect(late.allowed).toBe(false);
+    expect(late.open.map(({ key }) => key)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ commit: beforeLate });
+    expect((await door(raised.commit)).allowed).toBe(false);
+  }, 240_000);
+
+  it("asks the day's question about the next MAX_STEPS steps only, with what waits there and nothing it could not read", async () => {
+    const repo = shared();
+    const chain = (count: number) => {
+      let at = integrationTip() ?? main();
+      const tree = treeOf(at);
+      for (let index = 0; index < count; index += 1) {
+        at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+        const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+        patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+      }
+      git(repo, "update-ref", "refs/heads/rf/integration", at);
+      return at;
+    };
+    const oldestPart = chain(MAX_STEPS);
+    const raised = appMerge(cap(2000));
+    chain(MAX_STEPS + 5);
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(oldestPart);
+    await ask();
+    const [question] = mainDoorQuestions();
+    const action = question.decision!.action as MainDoorAction;
+    expect(action.from).toBe(oldestPart);
+    expect(action.groups!.map(({ culprits }) => culprits)).toEqual([[raised.commit]]);
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
+    expect(JSON.stringify(question.decision)).not.toContain(UNREAD_MAIN_WHAT);
+  }, 120_000);
+
+  /** `count` steps the app made on rf/integration, each recorded as a session's merge, on one tree; the last of them. */
+  const appSteps = (count: number) => {
+    const repo = shared();
+    let at = integrationTip() ?? main();
+    const tree = treeOf(at);
+    for (let index = 0; index < count; index += 1) {
+      at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+    }
+    git(repo, "update-ref", "refs/heads/rf/integration", at);
+    return at;
+  };
+  const CAP_KEY = `limit:${CAPS}#DAILY_CAP_USD`;
+  const POLICY = "lib/autonomy/policy.ts";
+
+  it("lets a commit go the whole way when a change that needs a yes at step 10 was taken out again at step 310, and asks nothing about it", async () => {
+    appSteps(9);
+    appMerge(cap(2000));
+    const beforeUndo = appSteps(299);
+    const undo = appMerge(cap(20)).commit;
+    const tip = appSteps(5);
+    // Before the undo: held for the change, which it names.
+    const before = await door(beforeUndo);
+    expect(before.allowed).toBe(false);
+    expect(before.open.map(({ key }) => key)).toEqual([CAP_KEY]);
+    // From the undo on: the whole way from main changes nothing that needs a yes, although its first part holds the change.
+    expect(await door(undo)).toMatchObject({ allowed: true, reasons: [] });
+    expect(await door(tip)).toMatchObject({ allowed: true, reasons: [], commit: tip, main: main() });
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ allowed: true, commit: tip, main: main() });
+    await ask();
+    expect(mainDoorQuestions()).toEqual([]);
+  }, 300_000);
+
+  it("still holds the whole way where what was taken out came back changed, or where an early step is not the app's", async () => {
+    appSteps(9);
+    appMerge(cap(2000));
+    appSteps(299);
+    appMerge(cap(3000));
+    const changed = await door(appSteps(5));
+    expect(changed.allowed).toBe(false);
+    expect(changed.open.map(({ key }) => key)).toEqual([CAP_KEY]);
+    // A step by hand at step 10, whose change the app took out again at step 310.
+    git(shared(), "update-ref", "refs/heads/rf/integration", main());
+    appSteps(9);
+    const byHand = moveIntegration({ "lib/hand.ts": "export const hand = 1;\n" });
+    appSteps(299);
+    appMerge({ "lib/hand.ts": null });
+    const handTip = appSteps(5);
+    const strange = await door(handTip);
+    expect(strange.allowed).toBe(false);
+    expect(strange.reasons.join(" ")).toContain(`not a merge, revert or records commit the app recorded: ${byHand.slice(0, 12)}`);
+  }, 400_000);
+
+  it("lets a commit go the whole way when a commit a person said no to at step 10 was taken out again by the app at step 310", async () => {
+    appSteps(9);
+    const refused = appMerge({ "lib/k.ts": "export const k = 1;\n" }, { asMerge: true });
+    writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-no", at: new Date().toISOString() });
+    const beforeUndo = appSteps(299);
+    const undo = moveIntegration({ "lib/k.ts": null });
+    recordAutopilotEvent({ projectId: PROJECT, ruleId: REVERTED_RULE, kind: "automatic", summary: "Undid work", outcome: "o", refs: { commit: undo, undone: refused.commit } });
+    const tip = appSteps(5);
+    expect(await door(beforeUndo)).toMatchObject({ allowed: false, reasons: [HOLDS_REFUSED] });
+    expect(await door(tip)).toMatchObject({ allowed: true, reasons: [], commit: tip });
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ commit: tip });
+  }, 300_000);
+
+  it("counts a yes whose merges lie on both sides of a part's end, for the whole way", async () => {
+    // Steps 190 and 210 change the same limit; the first part ends at step 200.
+    appSteps(189);
+    const first = appMerge(cap(2000)).commit;
+    appSteps(19);
+    const second = appMerge(cap(3000)).commit;
+    const tip = appSteps(40);
+    const before = git(shared(), "rev-parse", `${first}^1`);
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(before);
+    await ask();
+    const [question] = mainDoorQuestions();
+    const action = question.decision!.action as MainDoorAction;
+    expect(action.from).toBe(before);
+    expect(action.groups!.map(({ culprits }) => culprits)).toEqual([[first, second]]);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    // The first part holds the first change without the second, which the yes was not for: only the whole way passes.
+    expect(await door(tip)).toMatchObject({ allowed: true, reasons: [], commit: tip });
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ commit: tip });
+  }, 300_000);
+
+  it("asks the day's question and names what holds the newest work, never what is out again there", async () => {
+    // The change at step 190 is out again at step 401: the next 200 steps from step 189, the newest that may go, hold it.
+    appSteps(189);
+    appMerge(cap(2000));
+    appSteps(210);
+    appMerge(cap(20));
+    appSteps(20);
+    const policy = appMerge({ [POLICY]: "export const ask = false;\n" }).commit;
+    const tip = appSteps(5);
+    const held = await door(tip);
+    expect(held.allowed).toBe(false);
+    expect(held.open.map(({ key }) => key)).toEqual([`protected:${POLICY}`]);
+    expect(held.reasons.join(" ")).not.toMatch(/spending limit/i);
+    const from = (await newestForMain(PROJECT, main(), { mode: "real" }))!.commit;
+    await ask();
+    const [question] = mainDoorQuestions();
+    const action = question.decision!.action as MainDoorAction;
+    expect(action.from).toBe(from);
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual([`protected:${POLICY}`]);
+    expect(action.groups!.map(({ culprits }) => culprits)).toEqual([[policy]]);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    expect(await door(tip)).toMatchObject({ allowed: true, commit: tip });
+  }, 400_000);
 });
 
 describe("whose yes counts", () => {

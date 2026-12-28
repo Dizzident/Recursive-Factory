@@ -29,7 +29,7 @@ import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
 import { MAIN_MOVE_INTERVAL_MS, moveMainIfReady } from "@/lib/auto-update/main-move";
 import type { MainMoveDeps } from "@/lib/auto-update/main-move";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
-import { mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
+import { MAX_STEPS, mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
 import { enqueueIntegration, integrationWorktreePath, recordsGit, runIntegration } from "@/lib/integration";
 import {
   createSession,
@@ -61,6 +61,8 @@ const githubMain = () => git(github(), "rev-parse", `refs/heads/${defaultBranch(
 const integrationTip = () => git(shared(), "rev-parse", "refs/heads/rf/integration");
 /** Commits GitHub's CI passed on (push runs on rf/integration); nothing else passed. */
 let ciPassed: Set<string>;
+/** Commits GitHub's CI failed on. */
+let ciFailed: Set<string>;
 let bundle: ReturnType<typeof buildAgentHostBundle>;
 
 /** A shared checkout whose default branch is on GitHub; "records": the project keeps the app's log, "none": no log at all. */
@@ -115,14 +117,15 @@ const push = ((input: { expectedCommit?: string }) => {
 const merge = async () => runIntegration(PROJECT, { mode: "real", hasScript: () => true, runner, push, startAgent: (async () => ({ ok: true, runtimeSessionId: "rs", alreadyRunning: false })) as never });
 const publish = () => git(shared(), "push", "-q", "-f", github(), "refs/heads/rf/integration:refs/heads/rf/integration");
 
-function ciRun(commit: string) {
+function ciRun(commit: string, conclusion = "success") {
   const parent = getParentRepositoryByProjectId(PROJECT)!;
-  return { id: 1, workflowId: 1, name: "CI", status: "completed", conclusion: "success", branch: "rf/integration", headSha: commit, headRepository: `${parent.githubOrg}/${parent.githubRepoName}`, event: "push", createdAt: "", url: "", attempt: 1, path: ".github/workflows/ci.yml" };
+  return { id: 1, workflowId: 1, name: "CI", status: "completed", conclusion, branch: "rf/integration", headSha: commit, headRepository: `${parent.githubOrg}/${parent.githubRepoName}`, event: "push", createdAt: "", url: "", attempt: 1, path: ".github/workflows/ci.yml" };
 }
 const deps = (hours = 0): MainMoveDeps => ({
   now: () => NOW + hours * MAIN_MOVE_INTERVAL_MS,
   mode: "real",
-  runs: (async ({ headSha }: { headSha?: string }) => ({ ok: true, runs: headSha && ciPassed.has(headSha) ? [ciRun(headSha)] : [] })) as never
+  // By commit, or the branch's newest runs in one list, as GitHub answers both.
+  runs: (async ({ headSha }: { headSha?: string }) => ({ ok: true, runs: headSha ? (ciPassed.has(headSha) ? [ciRun(headSha)] : ciFailed.has(headSha) ? [ciRun(headSha, "failure")] : []) : [...[...ciPassed].map((commit) => ciRun(commit)), ...[...ciFailed].map((commit) => ciRun(commit, "failure"))] })) as never
 });
 
 /** The host updater's question, with the real bundled script outside test mode, as in the container. */
@@ -161,6 +164,7 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     setProjectMaxParallelSessions(PROJECT, 2);
     applyPolicyChange(PROJECT, { preset: "autonomous", overrides: {} }, "u-admin");
     ciPassed = new Set();
+    ciFailed = new Set();
   });
   afterEach(() => {
     setGitRemoteUrlForTests(undefined);
@@ -189,6 +193,60 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     // The host updater's door over the whole range from what would run before to the new main: the app's own steps.
     const answer = updaterDoor(base, second);
     expect(answer).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${second}\n` });
+  }, 240_000);
+
+  it("lists every step, also more than 500, and moves main to the newest one whose tests passed, the whole way at once", async () => {
+    const base = (setupRepo("records"), githubMain());
+    const repo = shared();
+    const tree = git(repo, "rev-parse", `${base}^{tree}`);
+    const line: string[] = [];
+    let at = base;
+    // More than 500 steps, each one the app made (recorded as a session's merge); the tests passed on two of them only.
+    for (let index = 0; index < 2 * MAX_STEPS + 105; index += 1) {
+      at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+      line.push(at);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Step ${index}` });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+    }
+    git(repo, "update-ref", "refs/heads/rf/integration", at);
+    publish();
+    ciPassed.add(line[99]!);
+    ciPassed.add(line[502]!);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: line[502] });
+    expect(githubMain()).toBe(line[502]);
+    // From there no step's tests passed: the reason says exactly that.
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "none of the finished work waiting for the main branch has passed the tests on GitHub yet, among the results the app could read" });
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
+  }, 240_000);
+
+  /** `count` steps on rf/integration after `from`, each one the app made (recorded as a session's merge), on one tree. */
+  function cheapSteps(from: string, count: number): string[] {
+    const repo = shared();
+    const tree = git(repo, "rev-parse", `${from}^{tree}`);
+    const line: string[] = [];
+    let at = from;
+    for (let index = 0; index < count; index += 1) {
+      at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+      line.push(at);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: `Step ${index}` });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+    }
+    git(repo, "update-ref", "refs/heads/rf/integration", at);
+    publish();
+    return line;
+  }
+
+  it("goes to the newest commit whose tests passed when only the pushed tips ran them, also behind a red stretch longer than the door judges at once", async () => {
+    const base = (setupRepo("records"), githubMain());
+    // The app pushes once per merge run: CI ran on a few tips only, and failed on every one of the last 300 steps.
+    const line = cheapSteps(base, 450);
+    for (const at of [49, 149]) ciPassed.add(line[at]!);
+    for (const at of [249, 349, 449]) ciFailed.add(line[at]!);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: line[149] });
+    expect(githubMain()).toBe(line[149]);
+    // From there only red and untested work: a wait for the tests, with nothing for a person and no untrue reason.
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "none of the finished work waiting for the main branch has passed the tests on GitHub yet, among the results the app could read" });
+    expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
   }, 240_000);
 
   it("moves main over held work that was in rf/integration already: its records commit sits on main's own tip", async () => {
@@ -238,6 +296,48 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
   const doorQuestions = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.decision?.action.type === "record_only" && item.decision.action.topic === "main_door");
   const ownerAllows = async () => expect((await answerDecision({ itemId: doorQuestions()[0]!.id, user: { id: "u-admin" }, optionId: "allow" })).ok).toBe(true);
 
+  it("names the open question at an early step when more steps wait after it than the door judges at once, with no notice", async () => {
+    const CAPS = "lib/autonomy/guards.ts";
+    const base = (setupRepo("records", { [CAPS]: "export const DAILY_CAP_USD = 20;\n" }), githubMain());
+    const a = acceptedWork("rf/session-a", "a.txt");
+    await merge();
+    const first = recordsCommitOn(getSessionById(a)!.integrationState!.mergedCommit!);
+    ciPassed.add(first);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: first });
+    const b = acceptedWork("rf/session-b", CAPS, "export const DAILY_CAP_USD = 2000;\n");
+    expect(await merge()).toEqual([{ sessionId: b, result: "merged" }]);
+    const waiting = recordsCommitOn(getSessionById(b)!.integrationState!.mergedCommit!);
+    const tip = cheapSteps(waiting, MAX_STEPS + 50).at(-1)!;
+    ciPassed.add(tip);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: expect.stringMatching(/^the waiting work needs your answer to the daily question about it first \(what it asks: A spending limit would go from \$20 to \$2000\)$/) });
+    expect(githubMain()).toBe(first);
+    expect(moveNotices()).toEqual([]);
+    // The host updater's door judges the same parts and names the same question.
+    expect(updaterDoor(first, tip)).toMatchObject({ status: 2, stdout: expect.stringMatching(new RegExp(`^DOOR-WAITS ${tip}\n[^]*spending limit would go from \\$20 to \\$2000`)) });
+  }, 400_000);
+
+  it("moves main the whole way once the tests passed after an undo, 300 steps after a change that needed a yes, and says why it waits before", async () => {
+    const CAPS = "lib/autonomy/guards.ts";
+    const base = (setupRepo("records", { [CAPS]: "export const DAILY_CAP_USD = 20;\n" }), githubMain());
+    const b = acceptedWork("rf/session-b", CAPS, "export const DAILY_CAP_USD = 2000;\n");
+    expect(await merge()).toEqual([{ sessionId: b, result: "merged" }]);
+    const waiting = recordsCommitOn(getSessionById(b)!.integrationState!.mergedCommit!);
+    const before = cheapSteps(waiting, 300);
+    const u = acceptedWork("rf/session-u", CAPS, "export const DAILY_CAP_USD = 20;\n");
+    expect(await merge()).toEqual([{ sessionId: u, result: "merged" }]);
+    const undone = recordsCommitOn(getSessionById(u)!.integrationState!.mergedCommit!);
+    const tip = cheapSteps(undone, 5).at(-1)!;
+    // The tests passed before the undo only: that version may not go, the newest may once its tests pass.
+    ciPassed.add(before[250]!);
+    expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "waiting", reason: expect.stringMatching(/^an older version whose tests passed may not go yet, but the newest work may/) });
+    expect(githubMain()).toBe(base);
+    ciPassed.add(tip);
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: base, to: tip });
+    expect(moveNotices()).toEqual([]);
+    // The host updater's door over the same way: the whole way passes there too.
+    expect(updaterDoor(base, tip)).toMatchObject({ status: 0, stdout: `DOOR-ALLOWED ${tip}\n` });
+  }, 400_000);
+
   it("moves main to the last allowed commit before waiting work, then waits silently while the person's question is open, and goes on after the yes", async () => {
     const { base, first, waiting } = await cleanThenWaiting();
     expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: first });
@@ -245,7 +345,7 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     await raiseMainDoorQuestions(new Date(NOW), { mode: "real" });
     expect(doorQuestions()).toHaveLength(1);
     // The day's question already tells the person; the move adds no notice of its own.
-    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "the waiting work needs your answer to the daily question about it first" });
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: expect.stringMatching(/^the waiting work needs your answer to the daily question about it first \(what it asks: A spending limit would go from \$20 to \$2000\)$/) });
     expect(githubMain()).toBe(first);
     expect(moveNotices()).toEqual([]);
     await ownerAllows();
@@ -261,7 +361,7 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     expect(doorQuestions()[0]!.detail).toContain("A spending limit would go from $20 to $2000");
     expect(await moveMainIfReady(PROJECT, deps())).toEqual({ state: "moved", from: base, to: first });
     expect(githubMain()).toBe(first);
-    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: "the waiting work needs your answer to the daily question about it first" });
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: expect.stringMatching(/^the waiting work needs your answer to the daily question about it first \(what it asks: A spending limit would go from \$20 to \$2000\)$/) });
     expect(githubMain()).toBe(first);
     // One thing for the person: the question that B waits for an answer; the move adds no notice of its own.
     expect(moveNotices()).toEqual([]);

@@ -948,11 +948,16 @@ desktop_notice() { # <title> <text>
 # the earlier version's own image writes the holds into the database before it starts; the earlier app starts; the
 # earlier agent host comes back if the new one may have replaced it; the network check runs. When the earlier version
 # cannot run, the newer one starts again on hold, so that one of them runs.
+# Every switch of versions, back or forward, has the step "main equals rf/integration in every project" (docs/HOST_UPDATER.md,
+# "Every switch of versions"). The updater cannot read the projects' branches, so it checks nothing: it says it in its log.
+SWITCH_STEP="step of every switch: main must equal rf/integration in every project; the updater does not check it, the operator does (docs/HOST_UPDATER.md, \"Every switch of versions\")"
+
 rollback() { # <reason>
   local db_version id state
   if [[ "$P_phase" != rollback ]]; then
     P_reason="$1"
     save_phase rollback
+    log "going back from ${P_to:0:12} to ${P_from:0:12}: $SWITCH_STEP"
   fi
   report updating
   APP_IMAGE="$(tag_of "$P_oldapp")"
@@ -1089,6 +1094,7 @@ finish_record() {
   put deployed "$P_to $P_new $host"
   put good_backup "$P_backup"
   docker_ 60 tag "$P_new" "$IMAGE_REPO:local" >/dev/null || log "$IMAGE_REPO:local could not be moved to the new image"
+  log "went forward from ${P_from:0:12} to ${P_to:0:12}: $SWITCH_STEP"
   end_update deployed "" 0 ""
 }
 

@@ -14,15 +14,16 @@ import type { AttentionItem } from "@/lib/types";
 const MAX_LISTED = 10;
 const DAY_MS = 24 * 60 * 60_000;
 
-const OLD_KEY = "Or give the app back the APP_ENCRYPTION_KEY it had before.";
+const OLD_KEY = "Or ask the person who looks after the server to give the app back the key it had before.";
 /** Fixed text, by the start of the app's key. The notice itself names the setting or the account, never a value. */
 const USER_INSTRUCTIONS: ReadonlyArray<readonly [string, string]> = [
+  // The field names as the Projects page labels them, so that the person finds them there.
   ["secret/github-app-settings", `On the Projects page, enter the GitHub app settings again (GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET and the callback URL). ${OLD_KEY}`],
   ["secret/setting-", `Enter the setting named in the notice again. ${OLD_KEY}`],
   ["secret/github-", `Sign in as the account named in the notice and connect GitHub again on the Projects page. ${OLD_KEY}`],
-  ["claude/login", "Open the project's page and sign it in to Claude again. If the server gives all projects one login, renew the setting CLAUDE_CODE_OAUTH_TOKEN there."],
+  ["claude/login", "Open the project's page and sign it in to Claude again. If the server gives all projects one login, ask the person who looks after the server to renew it."],
   // Only once the app's own cleanup has nothing left to free (`needsPerson`).
-  [DISK_KEY_PREFIX, "On the server, free space on the disk that holds the volumes named in the notice, or make it bigger. The app's own cleanup, node_modules of sessions finished more than a day ago, freed nothing there in its last run."]
+  [DISK_KEY_PREFIX, "On the server, free space on the disk that holds the volumes named in the notice, or make it bigger. The app's own cleanup, which removes the downloaded libraries of sessions finished more than a day ago, freed nothing there in its last run."]
 ];
 
 /** What the user has to do about this notice, or undefined when it is not one of the app's own that only they can settle. */

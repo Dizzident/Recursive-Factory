@@ -311,7 +311,7 @@ function readMainMove(projectId: string): NowMainMove | undefined {
     if (record.reason === NOTHING_TAKES_IT_OUT_REASON) return { phase: "refused", ...at, nothingTakesItOut: true, ...linked };
     return { phase: "refused", ...at, ...(record.reason ? { reason: record.reason } : {}), ...linked };
   }
-  const notChecked = record.phase === "waiting" && (record.reason === NO_GITHUB_CONNECTION_REASON || (record.reason ?? "").startsWith(`${GITHUB_UNREADABLE_REASON}:`));
+  const notChecked = record.phase === "waiting" && (record.reason === NO_GITHUB_CONNECTION_REASON || (record.reason ?? "").startsWith(GITHUB_UNREADABLE_REASON));
   return { phase: record.phase, ...at, ...(record.reason ? { reason: record.reason } : {}), ...(notChecked ? { notChecked: true as const } : {}) };
 }
 

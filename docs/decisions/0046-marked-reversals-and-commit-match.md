@@ -16,9 +16,9 @@ Amends 0005 (owner review by area) and 0016 (cheaper owner review rounds).
 
 **Not built.**
 
-- Merging identical requests of several owners into one line. It would show later reviewers, the developer and the person fewer lines. No person accepted it; each owner keeps their own line (`lib/playbooks/owner-review.ts:443-444`).
+- Merging identical requests of several owners into one line. It would show later reviewers, the developer and the person fewer lines. No person accepted it; each owner keeps their own line (`lib/playbooks/owner-review.ts:444-445`).
 - Carrying another owner's request for a person into the hand-back. It was not accepted then; it was built on 2026-12-26 (below).
-- Narrowing a re-review to earlier points and new changes. Reviewers would ask for less. A re-review keeps the whole change (`lib/playbooks/owner-review.ts:1284-1308`).
+- Narrowing a re-review to earlier points and new changes. Reviewers would ask for less. A re-review keeps the whole change (`lib/playbooks/owner-review.ts:1285-1309`).
 - Finding contradictions that no reviewer marked. It would take a paid model call that could drop a point; the only detection is the words check (`lib/playbooks/owner-run.ts:314-322`).
 
 **What the project owner accepted on 2026-12-26 at 13:31 UTC**, a person, in chat, of what concerns reviews and merges (their words to the operator's numbered questions: "2) yes 3) yes 4) yes"; the operator, an AI, reports it, and there is no decision id in the app): (2) whose yes counts at a merge, as `0053-account-kinds.md` says; (3) a loosening may be settled by the owners when Security says that it is not exploitable and no owner disagrees; (4) requests go back to the agent before another owner's question reaches a person, unchanged work is not reviewed twice, and owners add at most five smaller tasks a day. Nothing else in this record was named to them.

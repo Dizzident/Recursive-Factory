@@ -4,7 +4,8 @@
  * is shown without a network. The git side (lib/git-network.ts) is tested with real git against a local bare
  * repository further down.
  */
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createServer } from "node:http";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 
@@ -29,10 +30,10 @@ const { HOLDS_REFUSED } = await import("@/lib/must-ask/main-door");
 
 const { applyPolicyChange } = await import("@/lib/autonomy/policy-store");
 const { autoUpdateDigestLines } = await import("@/lib/auto-update/digest");
-const { ciStateOf, MAIN_MOVE_INTERVAL_MS, moveMainIfReady, openMustAskQuestions, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
+const { ciStateOf, inspectFailure, LONG_WAIT_MS, MAIN_MOVE_INTERVAL_MS, moveMainIfReady, openMustAskQuestions, pushFailure, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
 const { GATE_CODE_FILES } = await import("@/lib/autonomy/policy");
 const { diffHardStopPaths } = await import("@/lib/playbooks/owner-review");
-const { createAttentionItem, createProject, createSession, deleteProjectWithOptions, listAttentionItems, listAutopilotAudit, mainMoveKey, mainMoveRecordedKey, patchSession, readMetadataValue, writeMetadataValue } = await import("@/lib/mock-db");
+const { createAttentionItem, createProject, resolveAttentionItem, createSession, deleteProjectWithOptions, listAttentionItems, listAutopilotAudit, mainMoveKey, mainMoveRecordedKey, patchSession, readMetadataValue, writeMetadataValue } = await import("@/lib/mock-db");
 const { fastForwardMain, inspectMainMove } = await import("@/lib/git-runtime");
 const { setGitRemoteUrlForTests } = await import("@/lib/git-network");
 const { makeTempDir, removeTempDirs } = await import("./temp");
@@ -57,6 +58,8 @@ let doorStrange: Set<string>;
 /** The commits it holds because they hold work a person said no to, which the app takes out by itself. */
 let doorRefused = new Set<string>();
 let doorAsked: { kind: "newest" | "check"; commit?: string; main: string }[];
+/** What the CI fake was asked: a commit, or `branch:<name>` for the list of the branch's newest runs. */
+let ciAsked: string[];
 
 const verdict = (commit: string, allowed: boolean) =>
   allowed
@@ -97,7 +100,11 @@ function deps(extra: Partial<Deps> = {}): Deps {
       pushes.push(input);
       return { ok: true, value: null };
     },
-    runs: async ({ headSha }) => ({ ok: true, runs: passing.has(headSha!) ? [run(headSha!), run(headSha!, { branch: "main" })] : [] }) as Run,
+    // By commit, or the branch's newest runs in one list, as GitHub answers both.
+    runs: async ({ headSha, branch }) => {
+      ciAsked.push(headSha ?? `branch:${branch}`);
+      return { ok: true, runs: headSha ? (passing.has(headSha) ? [run(headSha), run(headSha, { branch: "main" })] : []) : [...passing].map((commit) => run(commit)) } as Run;
+    },
     door: fakeDoor,
     ...extra
   };
@@ -114,6 +121,7 @@ beforeEach(() => {
   doorAllows = new Set([C1, C2, C3]);
   doorStrange = new Set();
   doorAsked = [];
+  ciAsked = [];
 });
 
 describe("when the app moves the default branch", () => {
@@ -210,7 +218,7 @@ describe("when the app moves the default branch", () => {
 
   it("says nothing to anyone while it only waits for the tests on GitHub, or for an answer to the door's daily question", async () => {
     passing = new Set();
-    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: "the tests on GitHub have not passed yet for the newest work" });
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: "none of the finished work waiting for the main branch has passed the tests on GitHub yet, among the results the app could read" });
     doorAllows = new Set();
     expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "waiting", reason: expect.stringContaining("needs your answer") });
     expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
@@ -253,6 +261,165 @@ describe("when the app moves the default branch", () => {
     expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C2 });
   });
 
+  it("finds the newest commit whose tests passed in one list of the branch's runs, however far back it is", async () => {
+    chain = Array.from({ length: 40 }, (_, index) => sha(100 + index));
+    doorAllows = new Set(chain);
+    // Only one pushed tip, far back, ran the tests; none of the commits after it did.
+    passing = new Set([chain[3]!]);
+    const listed = (await moveMainIfReady(projectId, deps({ runs: async ({ headSha, branch }) => (ciAsked.push(headSha ?? `branch:${branch}`), { ok: true, runs: headSha ? [] : [run(chain[3]!)] }) as Run })));
+    expect(listed).toEqual({ state: "moved", from: MAIN, to: chain[3] });
+    expect(ciAsked[0]).toBe("branch:rf/integration");
+    expect(ciAsked.length).toBeLessThanOrEqual(6);
+  });
+
+  it("goes further back each attempt for commits the list does not show, never asking again about one that failed or never ran", async () => {
+    chain = Array.from({ length: 12 }, (_, index) => sha(200 + index));
+    doorAllows = new Set(chain);
+    const pending = chain[9]!;
+    // The list of the branch's newest runs shows none of them: each is looked up by itself, five an attempt.
+    const runs: Deps["runs"] = async ({ headSha, branch }) => {
+      ciAsked.push(headSha ?? `branch:${branch}`);
+      if (!headSha) return { ok: true, runs: [] } as Run;
+      if (headSha === chain[1]) return { ok: true, runs: [run(headSha)] } as Run;
+      if (headSha === chain[8]) return { ok: true, runs: [run(headSha, { conclusion: "failure" })] } as Run;
+      if (headSha === pending) return { ok: true, runs: [run(headSha, { status: "in_progress", conclusion: null })] } as Run;
+      return { ok: true, runs: [] } as Run;
+    };
+    const asked = () => ciAsked.filter((one) => !one.startsWith("branch:"));
+    expect(await moveMainIfReady(projectId, deps({ runs }))).toMatchObject({ state: "waiting" });
+    expect(asked()).toEqual([chain[11], chain[10], chain[9], chain[8], chain[7]]);
+    ciAsked = [];
+    // The tip may only not have started yet, and a run still going is asked about again; the rest are not.
+    expect(await moveMainIfReady(projectId, deps({ runs, now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting" });
+    expect(asked()).toEqual([chain[11], pending, chain[6], chain[5], chain[4]]);
+    ciAsked = [];
+    expect(await moveMainIfReady(projectId, deps({ runs, now: () => NOW + 2 * MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "moved", from: MAIN, to: chain[1] });
+    expect(asked()).toEqual([chain[11], pending, chain[3], chain[2], chain[1]]);
+    expect(pushes).toEqual([expect.objectContaining({ target: chain[1] })]);
+  });
+
+  it("names the open question that holds the newest work, wherever it is", async () => {
+    merged(C3);
+    doorAllows = new Set();
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: "the waiting work needs your answer to the daily question about it first (what it asks: a test effect)" });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
+  });
+
+  it("tells a person once, in plain words, when a push of main has waited for GitHub for a day, and closes it once main moved", async () => {
+    merged(C3);
+    let down = true;
+    const push: Deps["push"] = (input) => {
+      if (down) return { ok: false, error: "git_failure", errorDescription: "fatal: unable to access 'https://github.com/acme/factory.git/': Could not resolve host: github.com" };
+      pushes.push(input);
+      return { ok: true, value: null };
+    };
+    const longWaits = () => listAttentionItems({ projectIds: [projectId] }).filter((item) => item.key === "main-move/waiting-long");
+    const hours = Math.ceil(LONG_WAIT_MS / MAIN_MOVE_INTERVAL_MS);
+    for (let hour = 0; hour < hours; hour += 1) {
+      expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + hour * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting", reason: expect.stringContaining("could not be reached") });
+      expect(longWaits()).toEqual([]);
+    }
+    expect(readMainMoveRecord(projectId)).toMatchObject({ phase: "waiting", waitingSince: new Date(NOW).toISOString() });
+    // A day after the first try: told once.
+    for (let hour = hours; hour < hours + 3; hour += 1) {
+      expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + hour * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting" });
+    }
+    const [told] = longWaits();
+    expect(longWaits()).toHaveLength(1);
+    expect(told!.detail).toContain("Nothing is lost");
+    expect(told!.recommendation).toContain("Nothing to do for you now");
+    // Plain words for a person who does not program.
+    expect(`${told!.title} ${told!.detail} ${told!.recommendation}`).not.toMatch(/[0-9a-f]{12}|commit|git |rf\/integration|terminal|docker|CI\b|resolve host/i);
+    // Dismissed, it does not come back while the same wait goes on.
+    resolveAttentionItem(told!.id, "dismissed", "u-admin");
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + (hours + 3) * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting" });
+    expect(longWaits().filter((item) => item.status === "open")).toEqual([]);
+    down = false;
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + (hours + 4) * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "moved", to: C3 });
+    expect(longWaits().filter((item) => item.status === "open")).toEqual([]);
+  });
+
+  it("starts the day again when the reason for waiting changes", async () => {
+    merged(C3);
+    passing = new Set();
+    // Waiting for the tests first, then for GitHub: the day counts from the first wait for GitHub.
+    expect(await moveMainIfReady(projectId, deps())).toMatchObject({ state: "waiting", reason: expect.stringContaining("tests on GitHub") });
+    passing = new Set([C3]);
+    const push: Deps["push"] = () => ({ ok: false, error: "git_failure", errorDescription: "fatal: unable to access 'x': Failed to connect to github.com" });
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting" });
+    expect(readMainMoveRecord(projectId).waitingSince).toBe(new Date(NOW + MAIN_MOVE_INTERVAL_MS).toISOString());
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + LONG_WAIT_MS }))).toMatchObject({ state: "waiting" });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/waiting-long")).toEqual([]);
+  });
+
+  it("closes the day's notice about GitHub once the move waits for something else", async () => {
+    merged(C3);
+    const push: Deps["push"] = () => ({ ok: false, error: "git_failure", errorDescription: "fatal: unable to access 'x': Could not resolve host: github.com" });
+    const hours = Math.ceil(LONG_WAIT_MS / MAIN_MOVE_INTERVAL_MS);
+    for (let hour = 0; hour <= hours; hour += 1) await moveMainIfReady(projectId, deps({ push, now: () => NOW + hour * MAIN_MOVE_INTERVAL_MS }));
+    const open = () => listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/waiting-long");
+    expect(open()).toHaveLength(1);
+    // GitHub answers again, and the tests on GitHub now fail: a wait, but no longer on GitHub.
+    passing = new Set();
+    expect(await moveMainIfReady(projectId, deps({ push, now: () => NOW + (hours + 1) * MAIN_MOVE_INTERVAL_MS }))).toMatchObject({ state: "waiting", reason: expect.stringContaining("tests on GitHub") });
+    expect(open()).toEqual([]);
+  });
+
+  it("asks about a commit after the newest one the door allows in parts, whose tests passed, since the whole way from main may let it go", async () => {
+    merged(C1);
+    merged(C2);
+    merged(C3);
+    // The door's walk in parts stops at C1 (a change at an early step that later work took out again); the whole way
+    // from main allows C3.
+    doorAllows = new Set([C1, C3]);
+    const door = { ...fakeDoor, newest: async (_projectId: string, main: string) => (doorAsked.push({ kind: "newest", main }), verdict(C1, true)) };
+    expect(await moveMainIfReady(projectId, deps({ door }))).toEqual({ state: "moved", from: MAIN, to: C3 });
+  });
+
+  it("asks about at most three commits after the newest one the door allows in parts, each with tests that passed in the listed runs", async () => {
+    chain = [2, 3, 4, 5, 6, 7].map(sha);
+    for (const commit of chain) merged(commit);
+    passing = new Set(chain);
+    doorAllows = new Set([chain[0]!, chain[1]!]);
+    const door = { ...fakeDoor, newest: async (_projectId: string, main: string) => (doorAsked.push({ kind: "newest", main }), verdict(chain[0]!, true)) };
+    expect(await moveMainIfReady(projectId, deps({ door }))).toEqual({ state: "moved", from: MAIN, to: chain[0] });
+    expect(doorAsked.filter(({ kind }) => kind === "check").map(({ commit }) => commit)).toEqual([chain[5], chain[4], chain[3], chain[0]]);
+    // Not looked up one by one there: only the listed runs count.
+    doorAsked = [];
+    ciAsked = [];
+    pushes = [];
+    // The list holds the oldest commit's run only; a lookup by commit would find every one passed.
+    const listedNone: Deps["runs"] = async ({ headSha, branch }) => {
+      ciAsked.push(headSha ?? `branch:${branch}`);
+      return { ok: true, runs: [run(headSha ?? chain[0]!)] } as Run;
+    };
+    doorAllows = new Set([chain[0]!, chain[5]!]);
+    expect(await moveMainIfReady(projectId, deps({ door, runs: listedNone, now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "moved", from: MAIN, to: chain[0] });
+    expect(ciAsked).toEqual([`branch:rf/integration`]);
+  });
+
+  it("says that the main branch waits for tests on a newer version when an older one whose tests passed may not go, but the newest work may", async () => {
+    merged(C1);
+    merged(C2);
+    merged(C3);
+    passing = new Set([C2]);
+    doorAllows = new Set([C3]);
+    expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "waiting", reason: expect.stringMatching(/^an older version whose tests passed may not go yet, but the newest work may, .* waits until the tests on GitHub pass for a newer version$/) });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key?.startsWith("main-move/"))).toEqual([]);
+  });
+
+  it("tells a person at once when main on GitHub moved to where the finished work is no plain step forward from it", async () => {
+    merged(C3);
+    const inspect: Deps["inspect"] = () => ({ ok: false, error: "git_failure", errorDescription: "main is not on the first-parent history of rf/integration." });
+    expect(await moveMainIfReady(projectId, deps({ inspect }))).toEqual({ state: "refused", reason: expect.stringContaining("changed outside the app") });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toHaveLength(1);
+    // GitHub out of reach while comparing is a wait, in the same words each time.
+    for (const text of ["fatal: unable to access 'x': Could not resolve host: github.com", "fatal: unable to access 'y': Could not resolve host: github.com"]) {
+      expect(inspectFailure(text)).toEqual({ state: "waiting", reason: "GitHub could not be reached; the app tries again within the hour" });
+    }
+    expect(inspectFailure("GitHub has no main branch to compare.")).toEqual({ state: "waiting", reason: "GitHub could not be read; the app tries again within the hour" });
+  });
+
   it("refuses on any finding of a must-ask guard, and when a guard fails", async () => {
     merged(C1);
     chain = [C1];
@@ -272,12 +439,97 @@ describe("when the app moves the default branch", () => {
 
   it("refuses when GitHub refuses the push, and leaves no move recorded", async () => {
     merged(C1);
-    expect(await moveMainIfReady(projectId, deps({ push: () => ({ ok: false, error: "git_failure", errorDescription: "Refusing to move main: it moved on GitHub since it was checked." }) }))).toMatchObject({
+    expect(await moveMainIfReady(projectId, deps({ push: () => ({ ok: false, error: "git_failure", errorDescription: "To https://github.com/o/r.git\n ! [remote rejected] refs/rf-push/main -> main (protected branch hook declined)" }) }))).toMatchObject({
       state: "refused",
       reason: "GitHub did not accept the change"
     });
     expect(readMainMoveRecord(projectId).moves ?? []).toEqual([]);
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toHaveLength(1);
   });
+
+  it("says truly why a push did not happen: the app's own refusal, a branch that moved, GitHub out of reach", async () => {
+    const said = (errorDescription: string) => pushFailure(errorDescription);
+    // The app's own checks before the push: never "GitHub did not accept".
+    expect(said("Refusing to move main: it would change files under .github or CODEOWNERS, which a person must apply.")).toEqual({ state: "refused", reason: expect.stringContaining("settings on GitHub") });
+    expect(said("Refusing to move main: 0123456789ab does not contain its tip.")).toEqual({ state: "refused", reason: expect.stringContaining("the app's own last check") });
+    expect(said("Refusing to move main: the mirror does not hold 0123456789ab.")).toMatchObject({ state: "refused" });
+    // Waits, tried again without a notice.
+    expect(said("Refusing to move main: it moved on GitHub since it was checked.")).toMatchObject({ state: "waiting" });
+    expect(said("fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com")).toEqual({ state: "waiting", reason: expect.stringContaining("could not be reached") });
+    // Anything else stays a refusal by GitHub.
+    expect(said("")).toEqual({ state: "refused", reason: "GitHub did not accept the change" });
+    expect(said("x Refusing to move main: it moved on GitHub since it was checked.")).toEqual({ state: "refused", reason: "GitHub did not accept the change" });
+
+    merged(C1);
+    expect(await moveMainIfReady(projectId, deps({ push: () => ({ ok: false, error: "git_failure", errorDescription: "Refusing to move main: it moved on GitHub since it was checked." }) }))).toMatchObject({ state: "waiting" });
+    expect(readMainMoveRecord(projectId)).toMatchObject({ phase: "waiting" });
+    expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toEqual([]);
+  });
+
+  it("refuses at once, with what to do and none of git's text, when GitHub refuses the app's rights, and waits only without an answer or for GitHub's own trouble", async () => {
+    // git's real words, from a local server that answers as GitHub does; git runs as the app runs it (no credential
+    // helper, no prompt, the key in a header).
+    const dir = makeTempDir("rf-main-move-http-");
+    const env = { PATH: process.env.PATH ?? "", HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" } as unknown as NodeJS.ProcessEnv;
+    execFileSync("git", ["init", "-q", "-b", "main", dir], { env });
+    execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "x"], { env });
+    let status = 403;
+    const server = createServer((_request, response) => {
+      response.writeHead(status, { "Content-Type": "text/plain" });
+      // The server's text never decides: a 403 that says "connection refused", a 502 that says "denied".
+      response.end(status === 403 ? "Permission to acme/factory.git denied to someone. Connection refused.\n" : status === 404 ? "Repository not found.\n" : "Permission to acme/factory.git denied.\n");
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const push = (url: string) =>
+      new Promise<string>((resolve) => {
+        const child = spawn("git", ["-C", dir, "-c", "credential.helper=", "-c", `http.${url.split("/acme")[0]}/.extraheader=AUTHORIZATION: basic bm90LWEta2V5`, "push", url, "HEAD:refs/heads/main"], { env });
+        let text = "";
+        child.stderr.on("data", (chunk) => (text += chunk));
+        child.on("close", () => resolve(text.trim()));
+      });
+    const http = `http://127.0.0.1:${port}/acme/factory.git`;
+    const said: Record<string, string> = {};
+    try {
+      for (const answer of [401, 403, 404, 429, 500, 502, 503]) {
+        status = answer;
+        said[answer] = await push(http);
+      }
+      said.tls = await push(`https://127.0.0.1:${port}/acme/factory.git`);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+    said.refused = await push(http);
+    expect(said[403]).toMatch(/The requested URL returned error: 403/);
+    expect(said[401]).toMatch(/could not read Username/);
+    expect(said[404]).toMatch(/repository '.*' not found/);
+    for (const answer of ["401", "403", "404"]) {
+      expect(pushFailure(said[answer]!)).toEqual({ state: "refused", reason: expect.stringContaining("GitHub does not let the app write to the project"), todo: expect.stringContaining("GitHub connection") });
+      expect(inspectFailure(said[answer]!)).toMatchObject({ state: "refused", reason: expect.stringContaining("GitHub does not let the app read the project") });
+    }
+    for (const answer of ["429", "500", "502", "503", "tls", "refused"]) {
+      expect(pushFailure(said[answer]!)).toEqual({ state: "waiting", reason: "GitHub could not be reached; the app tries again within the hour" });
+      expect(inspectFailure(said[answer]!)).toEqual({ state: "waiting", reason: "GitHub could not be reached; the app tries again within the hour" });
+    }
+    // git's words where it had a login to send and GitHub refused it (remote-curl.c, "Authentication failed for '%s'").
+    expect(pushFailure("fatal: Authentication failed for 'https://github.com/acme/factory.git/'")).toMatchObject({ state: "refused", todo: expect.stringContaining("GitHub connection") });
+    // Another answer is no wait either: GitHub did not accept the change.
+    expect(pushFailure(said[403]!.replace("error: 403", "error: 400"))).toEqual({ state: "refused", reason: "GitHub did not accept the change" });
+
+    // The notice, when reading and when writing: at once, with what to do, and nothing of git's text (no address, no login).
+    merged(C1);
+    const notices = () => listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused");
+    const plain = (notice: ReturnType<typeof listAttentionItems>[number]) => {
+      expect(notice.recommendation).toContain("GitHub connection");
+      expect(`${notice.title} ${notice.detail} ${notice.recommendation}`).not.toMatch(/127\.0\.0\.1|acme|someone|Username|40[134]|requested URL|fatal|http/i);
+    };
+    expect(await moveMainIfReady(projectId, deps({ inspect: () => ({ ok: false, error: "git_failure", errorDescription: said[404]! }) }))).toMatchObject({ state: "refused", reason: expect.stringContaining("read the project") });
+    plain(notices()[0]!);
+    resolveAttentionItem(notices()[0]!.id, "dismissed", "u-admin");
+    expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS, push: () => ({ ok: false, error: "git_failure", errorDescription: said[403]! }) }))).toMatchObject({ state: "refused", reason: expect.stringContaining("write to the project") });
+    plain(notices()[0]!);
+    removeTempDirs();
+  }, 60_000);
 
   it("writes its intent before the push", async () => {
     merged(C1);
@@ -322,8 +574,10 @@ describe("the open must-ask questions guard", () => {
     // An open effect in C3: the door allows only up to C2.
     doorAllows = new Set([C1, C2]);
     expect(await moveMainIfReady(projectId, deps())).toEqual({ state: "moved", from: MAIN, to: C2 });
+    // C3, after the newest commit the door allows, is asked about too: only the whole way from main could let it go.
     expect(doorAsked).toEqual([
       { kind: "newest", main: MAIN },
+      { kind: "check", commit: C3, main: MAIN },
       { kind: "check", commit: C2, main: MAIN }
     ]);
     expect(pushes).toEqual([expect.objectContaining({ target: C2, expectedTip: MAIN })]);
@@ -568,5 +822,7 @@ describe.skipIf(process.getuid?.() === 0)("the git side", () => {
     pushIntegration();
     const inspected = inspectMainMove({ ...connection, source: "rf/integration" });
     expect(inspected).toMatchObject({ ok: false, errorDescription: expect.stringContaining("first-parent") });
+    // In the move's words: refused at once, since such a main branch never becomes a plain step back by itself.
+    expect(inspectFailure((inspected as { errorDescription: string }).errorDescription)).toEqual({ state: "refused", reason: expect.stringContaining("changed outside the app") });
   });
 });

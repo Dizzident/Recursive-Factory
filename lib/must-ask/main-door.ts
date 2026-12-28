@@ -82,7 +82,12 @@ const logger = getLogger("must-ask.main-door");
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const GIT_TIMEOUT_MS = 60_000;
-/** First-parent steps looked at between `main` and a commit; more cannot be judged, which means no. */
+/**
+ * First-parent steps judged in one part between `main` and a commit: a commit further from main may go when the whole way
+ * passes, or else when each part of MAX_STEPS from main passes, as if main were at the end of the part before
+ * (`mayGoToMain`, `newestForMain`); the day's question asks about the next MAX_STEPS after the newest commit that may go,
+ * or about the whole way from there where something in those steps is out again at the newest commit.
+ */
 export const MAX_STEPS = 200;
 /** A task to take out a change a person said no to after it went live comes before ordinary work (as CI fixes do). */
 const LIVE_UNDO_PRIORITY = 95;
@@ -212,12 +217,15 @@ function noteUnreadMain(projectId: string, what: string, reason: string): void {
   });
 }
 
-/** The first-parent line from `commit` back to `main`, oldest first; undefined when `main` is not on it within MAX_STEPS. */
-function firstParentSteps(git: Git, main: string, commit: string): string[] | undefined {
-  const listed = git.text(["rev-list", "--first-parent", `--max-count=${MAX_STEPS + 1}`, `${main}..${commit}`]);
+/**
+ * The whole first-parent line from `commit` back to `main`, oldest first, however long; undefined when `main` is not on
+ * it or it cannot be read. Main catches up along it in parts of MAX_STEPS (`newestForMain`).
+ */
+function wholeLine(git: Git, main: string, commit: string): string[] | undefined {
+  const listed = git.text(["rev-list", "--first-parent", `${main}..${commit}`]);
   if (listed === undefined) return undefined;
   const steps = listed.split("\n").filter(Boolean);
-  if (steps.length > MAX_STEPS || !steps.every((step) => OBJECT_ID.test(step))) return undefined;
+  if (!steps.every((step) => OBJECT_ID.test(step))) return undefined;
   const oldest = steps.at(-1);
   return !oldest || objectId(git, `${oldest}^1`) === main ? steps.reverse() : undefined;
 }
@@ -374,7 +382,8 @@ async function openEffects(projectId: string, git: Git, from: string, to: string
     // or carried (below), so that several merges allowed together, each covered by its own yes, may change one file.
     const byKey = (effect: MustAskEffect) => yeses.filter((yes) => yes.carry?.shown.some(({ key }) => key === effect.key));
     if (!effects.some((effect) => matching(effect).length || byKey(effect).length)) return effects;
-    const steps = firstParentSteps(git, from, to);
+    // Every step, however many: a yes counts for exactly the merges it was given for, also over a long way.
+    const steps = wholeLine(git, from, to);
     const changed = steps && filesOfSteps(git, steps);
     if (!steps || !changed) return effects;
     const seen = new Map<string, ReturnType<typeof mergeOf>>();
@@ -740,14 +749,19 @@ function samePlanBesideStatus(git: Git, step: string): boolean {
  * Whether `main` may be moved to `commit`, for the updates builder (B11), and why not. `main` is the commit main is at on
  * GitHub, as the caller read it from GitHub itself: the shared checkout's `origin/<default>` is a ref the project's agents
  * can write, and a later one there would take steps out of what is judged. All of these must hold: the commit is a full
- * id that exists, on rf/integration, with `main` on its first-parent line within MAX_STEPS (so the move is a fast-forward
- * and never forced); the checkout borrows no objects from another store (its reads ignore grafts and shallow lists,
+ * id that exists, on rf/integration, with `main` on its first-parent line (so the move is a fast-forward and never
+ * forced; a line longer than MAX_STEPS is judged whole, or else in parts, below); the checkout borrows no objects from another store (its reads ignore grafts and shallow lists,
  * `NO_GRAFTS`); every step on that line is a merge the app made, a revert it made or a commit it wrote for its own
  * records (`recordCommits`); and every effect on the must-ask list of the change from `main` to it has a yes
  * for exactly the merges that brought it in (`judgeInParts`). Anything that cannot be read or judged means no. It does
  * not look at the checks or GitHub's CI: the caller does. It changes no yes.
  */
 export async function mayGoToMain(input: { projectId: string; commit: string; main: string }, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict> {
+  return judgeMove(input, deps, true);
+}
+
+/** `mayGoToMain`; `wholeFirst` false: a line longer than MAX_STEPS is judged in parts only (the rest after a first part). */
+async function judgeMove(input: { projectId: string; commit: string; main: string }, deps: { mode?: GitRuntimeMode; git?: Git }, wholeFirst: boolean): Promise<MainDoorVerdict> {
   const { projectId, commit } = input;
   const no = (reason: string, main?: string): MainDoorVerdict => ({ allowed: false, reasons: [reason], open: [], commit, ...(main ? { main } : {}) });
   try {
@@ -772,21 +786,54 @@ export async function mayGoToMain(input: { projectId: string; commit: string; ma
     // that main has already: holding main back cannot take it out, and an agent has the task to (`undoRefusedOnLine`).
     const holding = waiting.filter((work) => !(work.refused && work.commit && containsSurely(git, main, work.commit)) && holdsWork(projectId, git, commit, work));
     if (holding.length) return no(holding.some((work) => !work.no) ? HOLDS_WAITING : HOLDS_REFUSED, main);
-    const steps = firstParentSteps(git, main, commit);
-    if (!steps) return no(`Main is not on the first-parent line of the commit within ${MAX_STEPS} steps, so moving it would not be a plain fast-forward of combined work.`, main);
-    const made = madeByApp(projectId, git, steps);
-    const records = recordCommits(projectId, git, main, steps, made);
-    const strange = steps.filter((step) => !made.has(step) && !records.has(step));
-    const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge, revert or records commit the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
-    const judged = await judgeInParts(projectId, git, main, commit, steps);
-    if (judged.allowed) return { allowed: reasons.length === 0, reasons, open: [], commit, main };
-    if (!judged.open) return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
-    reasons.push(...[...new Set(judged.open.map(({ what }) => redactText(what)))].map((what) => `Waits for the owner's yes: ${what}`));
-    return { allowed: false, reasons, open: judged.open, commit, main };
+    const line = wholeLine(git, main, commit);
+    if (!line) return no("Main is not on the first-parent line of the commit, so moving it would not be a plain fast-forward of combined work.", main);
+    if (line.length <= MAX_STEPS) return await judgeLine(projectId, git, main, commit, line);
+    // Longer: the whole way at once, the one judgement over every step; or else in parts of MAX_STEPS from main, each as
+    // if main were at the end of the part before, as `newestForMain` walks them, all of which must go. So a change at an
+    // early step that later work took out again stops nothing (the whole way), and a yes for an early part still lets main
+    // catch up (the parts). Neither lets in what main could not reach by the whole judgement or by moves part by part.
+    const whole = wholeFirst ? await judgeLine(projectId, git, main, commit, line) : undefined;
+    if (whole?.allowed) return whole;
+    const end = line[MAX_STEPS - 1]!;
+    const first = await judgeMove({ projectId, commit: end, main }, { ...deps, git }, false);
+    const parts = first.allowed ? await judgeMove({ projectId, commit, main: end }, { ...deps, git }, false) : first;
+    if (parts.allowed) return { ...parts, commit, main };
+    // Why not: the first part that may not go, unless what holds it there is out again at `commit` (`outAgain`): then
+    // what still holds the whole way.
+    return whole && outAgain(parts, whole) ? whole : { ...parts, commit, main };
   } catch (error) {
     logger.error("the door to main could not judge a commit", { projectId, error: serializeError(error) });
     return no("The app could not judge the commit.");
   }
+}
+
+/**
+ * The one judgement of every step from `main` to `commit` (`steps`, the first-parent line, oldest first): each a merge,
+ * revert or records commit the app made, and every effect of the change with a yes (`judgeInParts`).
+ */
+async function judgeLine(projectId: string, git: Git, main: string, commit: string, steps: readonly string[]): Promise<MainDoorVerdict> {
+  const made = madeByApp(projectId, git, steps);
+  const records = recordCommits(projectId, git, main, steps, made);
+  const strange = steps.filter((step) => !made.has(step) && !records.has(step));
+  const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge, revert or records commit the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
+  const judged = await judgeInParts(projectId, git, main, commit, steps);
+  if (judged.allowed) return { allowed: reasons.length === 0, reasons, open: [], commit, main };
+  if (!judged.open) return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
+  reasons.push(...[...new Set(judged.open.map(({ what }) => redactText(what)))].map((what) => `${WAITS_FOR_YES}${what}`));
+  return { allowed: false, reasons, open: judged.open, commit, main };
+}
+
+/**
+ * Whether what holds a commit in parts (`parts`) is out again in the whole change to it (`whole`): only work held or
+ * effects without a yes, none of them left in the whole change. Work held in a part is out where the commit holds none
+ * (checked before the line is judged); an effect is out where the whole change has none with its key and file.
+ */
+function outAgain(parts: MainDoorVerdict, whole: MainDoorVerdict): boolean {
+  const held = (reason: string) => reason === HOLDS_REFUSED || reason === HOLDS_WAITING;
+  if (!parts.reasons.length || !parts.reasons.every((reason) => held(reason) || reason.startsWith(WAITS_FOR_YES))) return false;
+  if (parts.reasons.some((reason) => reason.startsWith(WAITS_FOR_YES)) && !parts.open.length) return false;
+  return parts.open.every((effect) => !whole.open.some((other) => other.key === effect.key && other.path === effect.path));
 }
 
 /**
@@ -835,12 +882,33 @@ export async function mayGoToMainNow(projectId: string, commit?: string, deps: {
 export async function newestForMain(projectId: string, main: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
   const git = deps.git ?? gitFor(projectId, deps.mode);
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-  const steps = main && tip ? firstParentSteps(git, main, tip) : undefined;
-  for (const step of [...(steps ?? [])].reverse()) {
-    const verdict = await mayGoToMain({ projectId, commit: step, main }, { ...deps, git });
-    if (verdict.allowed) return verdict;
+  const line = main && tip ? wholeLine(git, main, tip) : undefined;
+  // A longer line: first the tip, judged the whole way or else in parts (`mayGoToMain`), so that an early part that does
+  // not go to its end, because of a change later work took out again, does not end the search.
+  if (tip && line && line.length > MAX_STEPS) {
+    const atTip = await mayGoToMain({ projectId, commit: tip, main }, { ...deps, git });
+    if (atTip.allowed) return atTip;
   }
-  return undefined;
+  // The whole line in parts of MAX_STEPS, as `mayGoToMain` judges a longer one: the next part only when the end of this
+  // one may go, judged from there; within the first part that does not go to its end, its newest step that may go.
+  let from = main;
+  let newest: MainDoorVerdict | undefined;
+  for (let start = 0; line && start < line.length; start += MAX_STEPS) {
+    const part = line.slice(start, start + MAX_STEPS);
+    let found: MainDoorVerdict | undefined;
+    for (const step of [...part].reverse()) {
+      const verdict = await mayGoToMain({ projectId, commit: step, main: from }, { ...deps, git });
+      if (verdict.allowed) {
+        found = verdict;
+        break;
+      }
+    }
+    if (!found) break;
+    newest = { ...found, main };
+    if (found.commit !== part.at(-1)) break;
+    from = found.commit;
+  }
+  return newest;
 }
 
 /** The files each first-parent step changed against its first parent; undefined when one could not be read. */
@@ -990,20 +1058,32 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   if ("reason" in read) return noteUnreadMain(projectId, "Today's question about work that waits before main", read.reason);
   const { main } = read;
   // No rf/integration yet: only held merges wait.
-  const tip = combined ?? main;
+  const whole = combined ?? main;
   writeMetadataValue(dayKey(projectId), day);
   // Only what the door does not let go to main yet is asked about (decision 0066): from the newest commit that may go there.
-  const from = tip === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
-  const steps = tip === from ? [] : firstParentSteps(git, from, tip);
+  const from = whole === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
+  // Up to MAX_STEPS steps from there; later ones are asked about once main caught up (`newestForMain`). But never about
+  // what is out again at the newest commit: main gets past that only by the whole way (`mayGoToMain`), so then the whole
+  // way from there is asked about, and a yes to it counts for exactly the merges it names, however far apart.
+  const ahead = whole === from ? [] : wholeLine(git, from, whole);
+  let tip = ahead && ahead.length > MAX_STEPS ? ahead[MAX_STEPS - 1]! : whole;
+  let open = tip === from ? [] : await openEffects(projectId, git, from, tip);
+  if (tip !== whole && open?.length) {
+    const atNewest = await openEffects(projectId, git, from, whole);
+    if (atNewest && open.some((effect) => !atNewest.some((other) => other.key === effect.key && other.path === effect.path))) {
+      tip = whole;
+      open = atNewest;
+    }
+  }
+  const steps = tip === from ? [] : wholeLine(git, from, tip);
   const files = steps && filesOfSteps(git, steps);
-  const open = tip === from ? [] : await openEffects(projectId, git, from, tip);
   const unread = !steps || !files || !open;
   const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[]; held?: { sessionId: string; tree: string; commit?: string }; unchecked?: true }>();
   if (unread) {
     // Which merge brought it in is not known: an undo takes out all of them.
     groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: "unread:main", what: UNREAD_MAIN_WHAT, detail: `${INTEGRATION_BRANCH} from ${from.slice(0, 12)} up to ${tip.slice(0, 12)}`, fingerprint: unreadFingerprint(from, tip) }] });
   } else {
-    for (const effect of open) {
+    for (const effect of open ?? []) {
       const culprits = steps.filter((step) => (effect.path ? files.get(step)!.includes(effect.path) : true));
       const key = culprits.join(",");
       const group = groups.get(key) ?? { effects: [], culprits };
@@ -1948,7 +2028,8 @@ function sessionOfStep(projectId: string, step: string): string | undefined {
 async function undoRefusal(projectId: string, git: Git, request: RevertRequest, main: string, guarded: (path: string) => boolean, check?: (commit: string) => Promise<boolean | undefined>): Promise<{ left?: RevertRequest; commit?: string }> {
   const refusal = readRefused(projectId).find((entry) => entry.sessionId === request.noOf!.sessionId && entry.commit === request.noOf!.commit);
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
-  const line = tip ? (tip === main ? [] : firstParentSteps(git, main, tip)) : undefined;
+  // The whole line since main, also past MAX_STEPS, as `revertOne` reads it: the refused change can be anywhere on it.
+  const line = tip ? (tip === main ? [] : wholeLine(git, main, tip)) : undefined;
   const files = line && filesOfSteps(git, line);
   if (!tip || !line || !files) {
     noteUndoWaits(projectId, `The steps of ${INTEGRATION_BRANCH} since main could not be read.`);
@@ -2748,6 +2829,8 @@ function branchTip(git: Git, sessionId: string): string[] | undefined {
   return OBJECT_ID.test(tip) ? [tip] : undefined;
 }
 
+/** How the door's reason for an effect without a yes begins. */
+const WAITS_FOR_YES = "Waits for the owner's yes: ";
 /** Why the door refuses a commit that holds work still asked about or reviewed. */
 export const HOLDS_WAITING = "It holds work that is still asked about or reviewed.";
 /** Why the door refuses a commit that holds work a person said no to. */
@@ -3348,7 +3431,8 @@ function noteUndoWaits(projectId: string, reason: string): void {
 async function revertOne(projectId: string, git: Git, request: RevertRequest, main: string, guarded: (path: string) => boolean, gate?: (commit: string) => Promise<boolean | undefined>): Promise<{ ok: true; commit?: string } | (RevertFailure & { toAgent?: true; failsChecks?: true; checksNotRun?: true; rests?: true })> {
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   if (!tip) return { ok: false, reason: "The integration branch could not be read." };
-  const line = tip === main ? [] : firstParentSteps(git, main, tip);
+  // The whole line since main, also past MAX_STEPS: what an undo takes out can be anywhere on it.
+  const line = tip === main ? [] : wholeLine(git, main, tip);
   const files = line && filesOfSteps(git, line);
   if (!line || !files) return { ok: false, reason: `The steps of ${INTEGRATION_BRANCH} since main could not be read.` };
   // What came before the commit its question judged from was allowed: it stays, and the files go back to that commit.

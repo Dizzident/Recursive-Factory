@@ -114,10 +114,12 @@ const TRUE_HISTORY_CONFIG = onCommandLine([
  * The git the app's record writer reads and writes with (lib/records/write.ts): the integration checkout's git without
  * replace refs, commit-graph or grafts (`GIT_GRAFT_FILE=/dev/null`), so which entries landed and what came in by hand are
  * read from the commits themselves. A shallow file has no such switch; the merge looks for one again before writing.
+ * Every command may print up to `MAX_READ_BYTES` (Node's own limit of 1 MiB stopped the log from being read once it grew
+ * past it); a log part stays far below that (`LOG_PART_BYTES`).
  */
 export function recordsGit(projectId: string, cwd: string, mode?: GitRuntimeMode): (args: string[], input?: string) => string | undefined {
   return (args, input) => {
-    const result = runGit({ projectId, cwd, args: [...TRUE_HISTORY_CONFIG, ...args], input, mode, env: { GIT_GRAFT_FILE: "/dev/null" } });
+    const result = runGit({ projectId, cwd, args: [...TRUE_HISTORY_CONFIG, ...args], input, mode, env: { GIT_GRAFT_FILE: "/dev/null" }, maxOutputBytes: MAX_READ_BYTES });
     return result.ok ? result.value.stdout : undefined;
   };
 }
@@ -817,7 +819,8 @@ function resolveSharedLogConflicts(input: { projectId: string; path: string; fil
   if (!files.length || !files.every(additionsOnlyFile) || !onlyContentConflicts(input.mergeOutput, files)) {
     return false;
   }
-  const git = (args: string[], stdin?: string) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], input: stdin, mode });
+  // A union-merged file can pass Node's own limit of 1 MiB; the versions are read whole, as the must-ask check reads them.
+  const git = (args: string[], stdin?: string) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], input: stdin, mode, maxOutputBytes: MAX_READ_BYTES });
   const run = (args: string[], stdin?: string) => {
     const result = git(args, stdin);
     return result.ok ? result.value.stdout : undefined;
@@ -1037,8 +1040,9 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   const mode = resolveGitMode(deps.mode);
   const runner = deps.runner ?? defaultCheckoutRunner;
   const git = (args: string[], input?: string) => runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode, ...(input !== undefined ? { input } : {}) });
+  // For the check of the app's files, which reads the plan whole: up to MAX_READ_BYTES, as the record writer reads it.
   const readGit = (args: string[], input?: string) => {
-    const result = git(args, input);
+    const result = runGit({ projectId, cwd: path, args: [...TRUE_HISTORY_CONFIG, ...args], mode, maxOutputBytes: MAX_READ_BYTES, ...(input !== undefined ? { input } : {}) });
     return result.ok ? result.value.stdout : undefined;
   };
   const context = { projectId, sessionId: session.id, branch };
@@ -1472,12 +1476,13 @@ const DAY_MS = 24 * 60 * 60_000;
  * `resumeInterruptedMerge`), also after a person closed it, and it says since when it lasts.
  */
 function noteUnreadableAfterMove(projectId: string, intent: MergeIntent, since: string): void {
+  // Plain words for a person who does not program; the step's short id keeps one notice for each move.
   createAttentionItem({
     projectId,
     severity: "warning",
-    title: `Combining accepted work is paused: ${INTEGRATION_BRANCH} cannot be read (move to ${intent.target?.slice(0, 12)})`,
-    detail: `The app was moving ${INTEGRATION_BRANCH} to ${intent.target?.slice(0, 12)} to combine ${intent.sessionId}, and it stopped before it recorded that. Since ${since} it cannot read ${INTEGRATION_BRANCH} in the project's checkout, so it cannot tell whether the move landed, and it could not create the branch again at that commit. Nothing is lost: what it was about to record is kept, and it looks again at each run. Until then it combines nothing more, and nothing from ${INTEGRATION_BRANCH} goes to main. While this lasts, this notice comes back at most once a day.`,
-    recommendation: `Someone with access to the server checks that ${INTEGRATION_BRANCH} in the project's shared checkout exists and points to a commit. Once it can be read, the app finishes the record by itself if the branch is still at that commit and the session still at that try; otherwise it keeps the move and changes nothing about the session.`,
+    title: `Combining accepted work is paused: the app cannot read the combined work (step ${intent.target?.slice(0, 12)})`,
+    detail: `The app was adding the work of ${intent.sessionId} to the combined work, where accepted work waits before it goes live, and it stopped before it recorded that. Since ${since} it cannot read the combined work in the project's copy of the code, so it cannot tell whether that step landed, and it could not put the step back by itself. Nothing is lost: what it was about to record is kept, and it looks again at each run. Until then it combines nothing more, and nothing of the combined work goes live. While this lasts, this notice comes back at most once a day.`,
+    recommendation: "Tell the person who looks after the server: the combined work in the project's copy of the code is missing or broken. Once the app can read it again, it finishes by itself and changes nothing it cannot check.",
     link: `/projects/${projectId}`
   });
 }
@@ -1495,8 +1500,8 @@ function noteUnrecordedMerge(projectId: string, session: Session, intent: MergeI
   createAttentionItem({
     projectId,
     severity: "info",
-    title: `The app's merge of ${session.id} (${intent.mergeCommit?.slice(0, 12)}) was not recorded as the session's`,
-    detail: `The app combined ${session.id} into ${INTEGRATION_BRANCH} (${intent.mergeCommit?.slice(0, 12)}) and stopped before it recorded that. When it looked again, ${INTEGRATION_BRANCH} or the session had changed since, so it changed nothing about ${session.id}, which is ${session.integrationState?.status ?? "not queued"}. The door to main counts that merge as the app's own, as it counts a recorded one. If a person later keeps that work out or sends it back, or the session is stopped, the app takes the merge out of ${INTEGRATION_BRANCH} with an undo of its own, and nothing after it goes to main before that. A session that still waits to be combined is combined again as usual.`,
+    title: `The app's merge of ${session.id} was not recorded as the session's`,
+    detail: `The app added the work of ${session.id} to the combined work, where accepted work waits before it goes live, and stopped before it recorded that. When it looked again, the combined work or the session had changed since, so it changed nothing about ${session.id}. The app still counts that step as its own when it decides what may go live. If a person later keeps that work out or sends it back, or the session is stopped, the app takes the step out of the combined work by itself, and nothing after it goes live before that. A session that still waits to be combined is combined again as usual. Nothing to do.`,
     link: `/projects/${projectId}/sessions/${session.id}`
   });
 }
@@ -1560,8 +1565,8 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
       createAttentionItem({
         projectId,
         severity: "info",
-        title: `The app created ${INTEGRATION_BRANCH} again`,
-        detail: `${INTEGRATION_BRANCH} was missing from the project's checkout. The app had moved it to ${pending.target!.slice(0, 12)} to combine ${pending.sessionId}, a commit it had reviewed and checked, and stopped before it recorded that. It created the branch again at that commit.`,
+        title: "The app put back the combined work",
+        detail: `The combined work, where accepted work waits before it goes live, was missing from the project's copy of the code. The app had just added the work of ${pending.sessionId}, which it had reviewed and checked, and stopped before it recorded that. It put the combined work back as it was after that step. Nothing to do.`,
         link: `/projects/${projectId}`
       });
     }
@@ -2625,9 +2630,24 @@ export function resumeIntegrations(): string[] {
     requeueOldHolds(project.id);
     requeueHoldsWithoutCommit(project.id);
     releaseWaiting(project.id, undefined, new Set());
-    if ((dueSessions(project.id).length || hasRequestedReverts(project.id) || hasUnfinishedAnswers(project.id) || readHeldNoes(project.id).length > 0) && scheduleIntegration(project.id)) {
+    if (integrationDue(project.id) && scheduleIntegration(project.id)) {
       resumed.push(project.id);
     }
   }
   return resumed;
+}
+
+/**
+ * Whether the integration worker has something to do: queued work, an undo or an answer to carry out, a person's no, or
+ * a move of rf/integration the app made and did not finish recording before it stopped, which the next run records and
+ * pushes also when nothing else is queued.
+ */
+export function integrationDue(projectId: string): boolean {
+  return Boolean(
+    dueSessions(projectId).length ||
+      hasRequestedReverts(projectId) ||
+      hasUnfinishedAnswers(projectId) ||
+      readHeldNoes(projectId).length > 0 ||
+      readMetadataValue(integrationIntentKey(projectId))
+  );
 }

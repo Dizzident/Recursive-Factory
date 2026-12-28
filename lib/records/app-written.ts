@@ -7,8 +7,21 @@
  */
 
 export const RECORDS_DIR = "docs/records";
-/** The app's change log: one entry per merge, from the records. */
+/** The app's change log: one entry per merge, from the records. Its first part; later parts are `logPart(n)`. */
 export const APP_LOG = `${RECORDS_DIR}/change-log.md`;
+/**
+ * Part `n` of the app's change log: the first is `APP_LOG`, then `change-log-2.md` and on. A part that passed
+ * `LOG_PART_BYTES` (lib/records/write.ts) is closed: the app adds nothing to it and never writes it again.
+ */
+export function logPart(n: number): string {
+  return n <= 1 ? APP_LOG : `${RECORDS_DIR}/change-log-${n}.md`;
+}
+/** A part's number from its name in the records folder; undefined for any other name. */
+export function logPartNumber(name: string): number | undefined {
+  if (name === "change-log.md") return 1;
+  const match = /^change-log-([2-9]|[1-9][0-9]{1,5})\.md$/.exec(name);
+  return match ? Number(match[1]) : undefined;
+}
 /** History, frozen on 2026-12-26: no one adds to it any more, the app included. */
 export const FROZEN_CHANGE_LOG = "docs/security/change-log.md";
 export const GAPS_DIR = "docs/security/known-gaps";
@@ -96,7 +109,36 @@ function appPart(text: string | undefined): string | null {
 }
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/;
-const STATUS_HEADING = /^ {0,3}#{1,6}\s.*status/i;
+const HEADING = /^ {0,3}#{1,6}[ \t]+(.*?)[ \t#]*$/;
+
+/** How a refused status heading is named in the list of what a branch changed (`appWrittenChanges`, `appWrittenHandBack`). */
+const STATUS_HEADING_ADDED = " (a status heading added outside the app's status part)";
+
+/** Words after "status" that make it the heading's subject ("Status report", "Status of the plan"), not a feature's name. */
+const STATUS_SECTION_NEXT = new Set(["report", "reports", "summary", "overview", "update", "updates", "board", "check", "now", "today"]);
+
+/**
+ * Whether a line is a heading that reads as a status part. It does when "status" or "statuses" is its first or last
+ * word ("Status", "Current status"), stands before punctuation ("Overall status: 3 open", "Project status (live)"), or
+ * before a word that makes it the subject ("Status report", "Plan status overview", "The status of the plan"). Read with
+ * compatibility forms taken apart, invisible characters and marks dropped, and a line end of another system (CR, a line
+ * or paragraph separator) taken as a space. A heading that names a feature ("Real status readouts in the page frame",
+ * "Dashboard status line", "How the statuses of sessions are shown") is a session's own.
+ */
+export function isStatusHeading(line: string): boolean {
+  const text = HEADING.exec(line.normalize("NFKD").replace(/[\r\u0085\u2028\u2029]/g, " ").replace(/[\p{Cf}\p{M}]/gu, ""))?.[1]?.toLowerCase();
+  if (text === undefined) return false;
+  const words = [...text.matchAll(/[\p{L}\p{N}]+/gu)];
+  return words.some((match, index) => {
+    const word = match[0];
+    if (word !== "status" && word !== "statuses") return false;
+    const next = words[index + 1];
+    if (index === 0 || !next) return true;
+    // Anything but blanks between it and the next word: punctuation follows it.
+    if (text.slice(match.index + word.length, next.index).trim() !== "") return true;
+    return STATUS_SECTION_NEXT.has(next[0]) || (word === "status" && next[0] === "of");
+  });
+}
 
 /**
  * Whether the text above the status block leaves it inside a code fence or an HTML comment, where a reader would see it
@@ -117,7 +159,7 @@ function statusHidden(text: string): boolean {
 
 /** Status headings outside the app's block: a forged one would be read first. */
 function statusHeadingsOutside(text: string, block: string): number {
-  return text.replace(block, "").split("\n").filter((line) => STATUS_HEADING.test(line)).length;
+  return text.replace(block, "").split("\n").filter(isStatusHeading).length;
 }
 
 export type AppWrittenCheck = { ok: true } | { ok: false; paths: string[] } | { ok: false; unreadable: string };
@@ -143,16 +185,25 @@ export function appWrittenChanges(git: ReadGit, before: string, merged: string):
     const hiddenNow = statusHidden(planAfter.text) && !(planBefore && statusHidden(planBefore.text));
     const forged = statusHeadingsOutside(planAfter.text, block) > (planBefore ? statusHeadingsOutside(planBefore.text, block) : 0);
     if (hiddenNow) paths.push(`${PLAN_FILE} (a code fence or comment above the app's status part hides it)`);
-    if (forged) paths.push(`${PLAN_FILE} (a status heading added outside the app's status part)`);
+    if (forged) paths.push(`${PLAN_FILE}${STATUS_HEADING_ADDED}`);
   }
   return paths.length ? { ok: false, paths: [...new Set(paths)] } : { ok: true };
 }
 
 /** What the hand-back tells the session; names come from the branch and are cleaned by the caller. */
 export function appWrittenHandBack(paths: readonly string[]): string {
+  // An honest heading can read as a status heading: the agent keeps its plan changes and only renames the heading.
+  const heading = paths.some((path) => path.includes(STATUS_HEADING_ADDED.trim()));
+  const others = paths.filter((path) => !path.includes(STATUS_HEADING_ADDED.trim()));
   return [
     "Your branch changes files that only the app writes, so it was not merged:",
     ...paths.map((path) => `- ${path}`),
-    `Undo those changes: restore each file to its version on rf/integration (\`git checkout rf/integration -- <path>\`, or remove a file you added) and commit, then merge rf/integration again. The app writes ${APP_LOG}, the indexes ${GAPS_INDEX} and ${DECISIONS_INDEX}, and the status part of ${PLAN_FILE} itself (nothing above it may hide it in a code fence or comment, and no other status heading may be added), from its records, at each merge. ${FROZEN_CHANGE_LOG} is history and is frozen: name each loosening under \`Loosenings:\` in your final report instead of writing a change-log line.`
+    ...(heading
+      ? [`A heading you added to ${PLAN_FILE} reads as a status heading. Keep your other changes and only rename that heading: choose a heading without the word "status", for example "Dashboard line" instead of "Status of the dashboard".`]
+      : []),
+    others.length
+      ? `Undo those changes${heading ? " to the other files" : ""}: restore each ${heading ? "of the other files" : "file"} to its version on rf/integration (\`git checkout rf/integration -- <path>\`, or remove a file you added) and commit, then merge rf/integration again.`
+      : "Commit the renamed heading, then merge rf/integration again.",
+    `The app writes ${APP_LOG}, the indexes ${GAPS_INDEX} and ${DECISIONS_INDEX}, and the status part of ${PLAN_FILE} itself (nothing above it may hide it in a code fence or comment, and no other status heading may be added), from its records, at each merge. ${FROZEN_CHANGE_LOG} is history and is frozen: name each loosening under \`Loosenings:\` in your final report instead of writing a change-log line.`
   ].join("\n");
 }
