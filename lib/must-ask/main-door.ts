@@ -2238,8 +2238,13 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
   return { left: { ...request, tries } };
 }
 
-/** The key of the operator's notice that a refused change needs the operator (`askNoUndo`); closed once its undo stands. */
-const noUndoNoticeKey = (refusal: Pick<RefusedCommit, "sessionId" | "commit">) => `refused-no-undo/${refusal.sessionId}/${refusal.commit}`;
+/**
+ * The key of the operator's notice that a refused change needs the operator (`askNoUndo`); closed once its undo stands.
+ * It carries the time of the no, so that a new no to the same change after a yes ended the first is told anew.
+ */
+// A notice key holds lower-case letters, digits and dashes in at most 64 characters (`createAttentionItem`), so the time
+// is a short hash and the commit its first 12 characters.
+const noUndoNoticeKey = (refusal: Pick<RefusedCommit, "sessionId" | "commit" | "at">) => `refused-no-undo/${refusal.sessionId}/${refusal.commit.slice(0, 12)}-${createHash("sha256").update(refusal.at).digest("hex").slice(0, 8)}`;
 
 /**
  * Where the app cannot take a refused change out: the operator's notice, once, and the person's question with only "Let
@@ -2469,7 +2474,7 @@ function askRefusedUndo(projectId: string, refusal: RefusedCommit, request: Reve
     options: [
       ...("steps" in plan ? [{ id: TAKE_OUT, label: "Take that work out too", description: "The change and that work come out; finished work among it is done again without the change." }] : []),
       ...(both ? [{ id: STAYS_OUT, label: "Yes, leave it like this", description: "Both changes stay refused, and the files stay as they were before both. Finished work since then may go live once nothing else holds it." }] : "back" in plan ? [{ id: STAYS_OUT, label: "Yes, the change stays out", description: "The change stays refused. Finished work since then may go live once nothing else holds it." }] : []),
-      ...(both ? [] : [{ id: LET_IN, label: "Let the change in after all", description: live ? "The change is no longer refused, and nobody is to take it out." : "The change is no longer refused; it goes live with the rest once nothing else holds it." }]),
+      ...(both ? [] : [{ id: LET_IN, label: "Let the change in after all", description: live ? "The change is no longer refused. It is live already and stays." : "The change is no longer refused; it goes live with the rest once nothing else holds it." }]),
       { id: LATER, label: "Not now", description: live ? "Nothing changes: the change stays refused, and stays live until it is taken out. You are not asked about it again." : "Nothing finished since then goes live meanwhile. You are asked again tomorrow." }
     ],
     action: { type: "record_only", topic: "refused_undo", sessionId: refusal.sessionId, commit: refusal.commit, steps, ...("back" in plan ? { back: plan.back } : {}), ...(both ? { both: true as const } : {}), ...(live ? { live: true as const } : {}) }
@@ -2506,7 +2511,7 @@ export function answerRefusedUndo(item: AttentionItem, optionId: string, mode?: 
     // Only the refusal ends: the door's own check of a step the app did not make stays, and the answer says so.
     return broughtByHand(item.projectId, refusal.commit, mode)
       ? "That change is no longer refused. It still does not go live: it came in with a change the app did not make, which the operator has to look at first."
-      : action.live ? "That change is no longer refused, and nobody is to take it out." : "That change is no longer refused. It goes live with the rest once nothing else holds it.";
+      : action.live ? "That change is no longer refused. It is live already and stays." : "That change is no longer refused. It goes live with the rest once nothing else holds it.";
   }
   if (optionId === TAKE_OUT) return "The app takes that work out together with the change, if it is still exactly the work named here (otherwise you are asked again), and that work is done again without the change.";
   return "Nothing was changed.";
@@ -3182,7 +3187,9 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
     if (done.ok) {
       head = done.commit ?? head;
       if (request.asked) withdrawOpen(projectId, request.asked.decisionId);
-      if (retried?.noOf) closeKeyedAlert(projectId, noUndoNoticeKey(retried.noOf));
+      const noOf = retried?.noOf;
+      const refusedOne = noOf ? readRefused(projectId).find((entry) => entry.sessionId === noOf.sessionId && entry.commit === noOf.commit) : undefined;
+      if (refusedOne) closeKeyedAlert(projectId, noUndoNoticeKey(refusedOne));
       continue;
     }
     if ("checksNotRun" in done && done.checksNotRun) {
@@ -3317,6 +3324,7 @@ function handToAgent(projectId: string, request: RevertRequest, reason: string, 
     return undefined;
   }
   const sessions = sessionsOf(projectId, request.culprits);
+  const asked = new Date().toISOString();
   const task = createImprovementTaskFromPlaybook({
     projectId,
     title: `Take out a change the project's owner said no to: ${redactText(request.what[0] ?? "see the details").slice(0, 160)}`,
@@ -3335,8 +3343,9 @@ function handToAgent(projectId: string, request: RevertRequest, reason: string, 
     sourceSessionId: "app"
   });
   if (!task) return { ...request, tries: 0 };
-  recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "Gave an agent the undo of work the owner rejected", outcome: redactText(reason), refs: { decisionId: request.decisionId, taskId: task.id } });
-  logger.info("an undo the app could not make went to an agent", { projectId, decisionId: request.decisionId, taskId: task.id });
+  // Only a new task is told: a no to live work files its undo at every run, and the review key finds the same task.
+  if (task.createdAt >= asked) recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "Gave an agent the undo of work the owner rejected", outcome: redactText(reason), refs: { decisionId: request.decisionId, taskId: task.id } });
+  if (task.createdAt >= asked) logger.info("an undo the app could not make went to an agent", { projectId, decisionId: request.decisionId, taskId: task.id });
   return { ...request, tries: 0, agentTasks: [...tasks, task.id], agentSince: new Date().toISOString() };
 }
 
@@ -3792,8 +3801,9 @@ function rebuild(git: Git, tree: string | undefined, prefix: string, changes: Re
 /**
  * Where the undo of a no stands, for the Dashboard, read from what the runs and answers stored (no git, nothing decided
  * here), the person's answer first: its question still open (`asked`, with its id); answered by a person, other than
- * "Not now" (`answered`: the next run goes on from that answer, `answerRefusedUndo`); answered by an account that is not a
- * person's, which counts for nothing (`reask`: the next run asks a person again); a person's "Not now" (`later`); the
+ * "Not now", and newer than the last check of its undo (`answered`: the next run goes on from that answer,
+ * `answerRefusedUndo`); an answer that cannot be used (an account that is not a person's, or a time that cannot be read),
+ * which counts for nothing (`reask`: the next run asks a person again); a person's "Not now" (`later`); the
  * checks of its undo waiting until a time (`checkTries`, `checkWaits`; `at` absent where that time cannot be read);
  * otherwise the app's own work.
  */
@@ -3805,7 +3815,9 @@ function undoStage(request: RevertRequest, now: number): UndoStage {
   const answer = item?.decision?.answer;
   if (answer && !personAnswered(answer)) return { kind: "reask" };
   if (answer?.optionId === LATER) return { kind: "later" };
-  if (answer) return { kind: "answered" };
+  // An answer older than the last check of the undo was taken up already: the wait of the checks is what stands (the
+  // review of 7e3b8320); a newer answer is carried out at the next run.
+  if (answer && !(request.checkTries && Date.parse(request.checkTries.at) > Date.parse(answer.answeredAt))) return { kind: "answered" };
   const retry = checkRetryAt(request);
   if (retry !== undefined && Number.isNaN(retry)) return { kind: "checks" };
   if (retry !== undefined && checkWaits(request, now)) return { kind: "checks", at: new Date(retry).toISOString() };

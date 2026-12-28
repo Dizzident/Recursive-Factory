@@ -832,7 +832,7 @@ describe("what the second batch records, read from the stored records", () => {
     const hhmm = `${String(retry.getUTCHours()).padStart(2, "0")}:${String(retry.getUTCMinutes()).padStart(2, "0")} UTC`;
     let { panel } = await page();
     expect(panel).toContain("but the project's checks did not pass on it or could not be run. The app tries again after");
-    expect(panel).toContain(`${hhmm}. No other finished work is added to the shared version until then. The app does this by itself; if something stops it, a notice on this page says so.`);
+    expect(panel).toContain(`${hhmm}. No other finished work is added to the shared version until the change is out. The app does this by itself; if something stops it, a notice on this page says so.`);
     writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify(requests.map((request) => ({ ...request, checkTries: { count: 1, at: "not a time" } }))));
     ({ panel } = await page());
     expect(panel).toContain("The app tries again at its next run.");
@@ -841,6 +841,23 @@ describe("what the second batch records, read from the stored records", () => {
     ({ panel } = await page());
     expect(panel).not.toContain("tries again");
     expect(panel).toContain("is being taken out of the shared version again since");
+  });
+
+  it("says the checks' wait, not \"carries it out at its next run\", where the undo was checked again after the person's answer (the review of 7e3b8320)", async () => {
+    const refused = completed();
+    undoFiled(refused, 90);
+    const id = refusedUndoAsked(refused);
+    answerDecisionItem(id, { optionId: "take_out", answeredByUserId: "u-power", answeredAt: minutesAgo(30) });
+    const requests = JSON.parse(mockDb.readMetadataValue(mainDoorRevertsKey(CORE))!) as Array<Record<string, unknown>>;
+    // A check after the answer could not be run: its wait stands.
+    writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify(requests.map((request) => ({ ...request, checkTries: { count: 2, at: minutesAgo(10) } }))));
+    let { panel } = await page();
+    expect(panel).toContain("but the project's checks did not pass on it or could not be run. The app tries again after");
+    expect(panel).not.toContain("carries it out at its next run");
+    // A check before the answer: the answer is carried out at the next run.
+    writeMetadataValue(mainDoorRevertsKey(CORE), JSON.stringify(requests.map((request) => ({ ...request, checkTries: { count: 2, at: minutesAgo(40) } }))));
+    ({ panel } = await page());
+    expect(panel).toContain("the answer is saved, and the app carries it out at its next run");
   });
 
   it("says a no waits for a person's answer, links to that question, and says a person has to answer it", async () => {
@@ -877,7 +894,7 @@ describe("what the second batch records, read from the stored records", () => {
     const operator = completed();
     undoFiled(operator, 90);
     answerDecisionItem(refusedUndoAsked(operator), { optionId: "take_out", answeredByUserId: "u-operator", answeredAt: minutesAgo(5) });
-    expect((await page()).panel).toContain("was answered by an account that is not a person's, which does not count, so the app asks a person again at its next run.");
+    expect((await page()).panel).toContain("the answer to the question about it could not be used (only a person's answer counts), so the app asks a person again at its next run.");
     const later = completed();
     undoFiled(later, 90);
     answerDecisionItem(refusedUndoAsked(later), { optionId: "later", answeredByUserId: "u-power", answeredAt: minutesAgo(60 * 30) });

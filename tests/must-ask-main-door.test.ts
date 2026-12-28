@@ -3268,10 +3268,12 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       endNo(PROJECT, back.id, back.work);
       undoRefusedOnLine(PROJECT, "real");
       expect(live()).toHaveLength(3);
+      // The operator is told of the new no as well: the notice's key carries the time of the no.
+      expect(operatorNotices()).toHaveLength(2);
       const again = live().find(({ status }) => status === "open")!;
-      // "Let the change in after all" says nothing about going live: the change is live already.
+      // "Let the change in after all" says that the change is live already and stays.
       answerDecisionItem(again.id, { optionId: "allow", answeredByUserId: PERSON.id, answeredAt: new Date().toISOString() });
-      expect(answerRefusedUndo(getAttentionItem(again.id)!, "allow", "real")).toBe("That change is no longer refused, and nobody is to take it out.");
+      expect(answerRefusedUndo(getAttentionItem(again.id)!, "allow", "real")).toBe("That change is no longer refused. It is live already and stays.");
       appMerge({ "lib/other.ts": "export const other = 1;\n" }, { asMerge: true });
       expect(await door(tip())).toMatchObject({ allowed: true, reasons: [] });
     });
