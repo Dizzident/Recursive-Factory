@@ -1456,7 +1456,8 @@ describe("whose yes counts, and for what", () => {
         // Filed anew from its goal, as it had no task of its own (E4).
         const redo = listImprovementTasks("all").find(({ id }) => id === getSessionById(d.id)!.integrationState!.takenOut!.taskId)!;
         expect(redo.description).toContain("Make the tests say more");
-        expect(listAttentionItems({ projectIds: [PROJECT] }).find(({ title }) => title === "Other work came out with work you said no to" && title)!.detail).toContain("changed the same files as work you said no to");
+        // Two notices carry this title (B's and D's), and both may be made in the same millisecond: the order says nothing.
+        expect(listAttentionItems({ projectIds: [PROJECT] }).filter(({ title }) => title === "Other work came out with work you said no to").map(({ detail }) => detail)).toContainEqual(expect.stringContaining("changed the same files as work you said no to"));
       });
 
       it("goes on once the person lets the change in after all, and the door lets the tip pass (E2, E3)", async () => {
