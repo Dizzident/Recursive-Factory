@@ -4,9 +4,12 @@ import { join, resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+// @ts-expect-error -- plain JavaScript on purpose: it runs in the test image as a step of its own.
+import { partsProblems as untypedPartsProblems } from "../scripts/check-test-parts.mjs";
 import { balancedShard, SECONDS_PER_BYTE, testFileWeights } from "./shard-balance";
 import { makeTempDir } from "./temp";
 
+const partsProblems = untypedPartsProblems as (whole: readonly string[], parts: readonly (readonly string[])[]) => string[];
 const files = Array.from({ length: 53 }, (_, index) => `tests/f${String(index).padStart(2, "0")}.test.ts`);
 const weight = (path: string) => (path === "tests/f07.test.ts" ? 900 : path === "tests/f31.test.ts" ? 600 : 1 + (Number(path.slice(7, 9)) % 7) * 10);
 const parts = (list: readonly string[], count: number, of = weight) => Array.from({ length: count }, (_, index) => balancedShard(list, (path) => path, of, index + 1, count));
@@ -43,6 +46,47 @@ describe("the split of the test files into parts", () => {
     [1.5, 10]
   ])("refuses part %s of %s", (index, count) => {
     expect(() => balancedShard(files, (path) => path, weight, index, count)).toThrow("Not a part");
+  });
+});
+
+describe("a missing, broken or odd weight", () => {
+  it.each([
+    ["no file of measured times", undefined],
+    ["a file that is no JSON", "{ not json"],
+    ["a list of the wrong kind", JSON.stringify({ seconds: ["tests/f01.test.ts"] })],
+    ["times that are no numbers", JSON.stringify({ seconds: { "tests/f01.test.ts": "many", "tests/f02.test.ts": null } })]
+  ])("never drops or repeats a file, only makes the parts uneven: %s", (_name, contents) => {
+    const root = makeTempDir("rf-shard-");
+    mkdirSync(join(root, "tests"));
+    if (contents !== undefined) writeFileSync(join(root, "tests", "ci-test-seconds.json"), contents);
+    const of = testFileWeights(root);
+    for (const count of [1, 3, 8]) expect(partsProblems(files, parts(files, count, of))).toEqual([]);
+  });
+
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -5, 0])("counts a weight of %s as one second and keeps every file once", (odd) => {
+    const of = (path: string) => (path === "tests/f03.test.ts" || path === "tests/f40.test.ts" ? odd : weight(path));
+    const split = parts(files, 8, of);
+    expect(partsProblems(files, split)).toEqual([]);
+    expect(split.map((part) => [...part].sort())).toEqual(parts([...files].reverse(), 8, of).map((part) => [...part].sort()));
+  });
+});
+
+describe("the check that the parts run every file once (scripts/check-test-parts.mjs)", () => {
+  it("finds nothing wrong with a split that runs each file once", () => {
+    expect(partsProblems(["a.test.ts", "b.test.ts", "c.test.ts"], [["b.test.ts"], ["c.test.ts", "a.test.ts"]])).toEqual([]);
+  });
+
+  it.each([
+    ["a file left out", [["a.test.ts"], ["c.test.ts"]], ["b.test.ts is in no part"]],
+    ["a file twice", [["a.test.ts", "b.test.ts"], ["b.test.ts", "c.test.ts"]], ["b.test.ts is in parts 1, 2"]],
+    ["a file not in the whole list", [["a.test.ts", "b.test.ts"], ["c.test.ts", "d.test.ts"]], ["d.test.ts is in a part but not in the whole list"]],
+    ["no part at all", [], ["a.test.ts is in no part", "b.test.ts is in no part", "c.test.ts is in no part"]]
+  ])("names %s", (_name, split, problems) => {
+    expect(partsProblems(["a.test.ts", "b.test.ts", "c.test.ts"], split as string[][])).toEqual(problems);
+  });
+
+  it("refuses an empty whole list, so that a run that found no files never passes", () => {
+    expect(partsProblems([], [[], []])).toEqual(["the whole list is empty"]);
   });
 });
 

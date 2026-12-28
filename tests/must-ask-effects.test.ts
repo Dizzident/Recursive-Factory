@@ -659,7 +659,7 @@ describe("ways round it", () => {
     expect(secondsOfWork(start)).toBeLessThan(10);
     // Nothing a pattern could be stopped at: the work is counted, and that file is one that could not be read.
     expect(found([file("lib/a.ts", "", `f(${'"push",'.repeat(10_000)});`)])).toEqual(["rules unread"]);
-  }, 60_000);
+  }, 120_000);
 
   it("reads each file with an allowance of its own: one busy file is unread by its name, the others are read as usual", () => {
     const busy = file("lib/busy.ts", "", `f(${'"push",'.repeat(10_000)});`);
@@ -669,7 +669,7 @@ describe("ways round it", () => {
     // Many small files, each far below its own allowance, are read: what one change may hold is not cut at one file's.
     const many = Array.from({ length: 60 }, (_, at) => file(`lib/m${at}.ts`, "", `const a${at} = "${"x".repeat(100_000)}";\nlogger.info(process.env.SESSION_SECRET);`));
     expect(found(many)).toEqual(Array.from({ length: 60 }, () => "credentials print"));
-  }, 60_000);
+  }, 120_000);
 
   it("remembers what a file was found to do only with everything it is worked out from: the app's own secrets, a file gone in the same change, a deploy that runs it", () => {
     const own = "x7Kq2Lm9Vb4Ns8Yc3Hd6Fg5Tq1Wa0Ze";

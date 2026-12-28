@@ -214,6 +214,11 @@ describe("the unit tests in parts, and the one result of the run", () => {
     expect(parts).toContain("PARTS: ${{ strategy.job-total }}\n");
     expect(parts).toContain('--shard="$((PART + 1))/$PARTS"');
     expect(parts).toContain("run: docker build --target test --tag recursive-factory:ci-test .\n");
+    // Before its tests, each part checks that the parts together run every test file once.
+    const checked = parts.indexOf('recursive-factory:ci-test node scripts/check-test-parts.mjs "$PARTS"');
+    expect(checked).toBeGreaterThan(parts.indexOf("docker build --target test"));
+    expect(checked).toBeLessThan(parts.indexOf("npm test -- --shard="));
+    expect(parts.match(/PARTS: \$\{\{ strategy\.job-total \}\}\n/g)).toHaveLength(2);
   });
 
   const result = jobOf("ci-result");
