@@ -112,10 +112,11 @@ describe.skipIf(process.getuid?.() === 0)("the updater and the real door to main
     work({ "lib/feature.ts": "export const x = 2;\n" }, false);
     work({ "lib/other.ts": "export const y = 1;\n" });
     const tip = publish();
-    expect(pass()).toBe("door_waiting");
+    // No answer of a person ends this: the updater says it could not check, and sends nobody to a question.
+    expect(pass()).toBe("door_unchecked");
     const [run] = doorRuns();
-    expect(run.status).toBe(2);
-    expect(run.stdout.split("\n")[0]).toBe(`DOOR-WAITS ${tip}`);
+    expect(run.status).toBe(3);
+    expect(run.stdout.split("\n")[0]).toBe(`DOOR-UNCHECKED ${tip}`);
     expect(run.stdout).toContain("A step since main is not a merge, revert or records commit the app recorded");
     expect(docker().ups ?? []).toEqual([]);
     expect(deployedRecord().split(" ")[0]).toBe(deployedSha);

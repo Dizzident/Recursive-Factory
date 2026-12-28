@@ -276,8 +276,22 @@ describe("before an update", () => {
     expect(pass()).toBe("up_to_date");
   });
 
+  it("installs nothing when the door could not check all of the new version, and says so without sending the person to a question", () => {
+    install();
+    newer();
+    setDocker((state) => (state.door = "unchecked"));
+    expect(pass()).toBe("door_unchecked");
+    const state = docker();
+    expect(state.backups).toEqual([]);
+    expect(state.ups ?? []).toEqual([]);
+    expect(existsSync(quiesceFile())).toBe(false);
+    expect(logText()).toContain("the door to main could not check all of");
+    expect(deployedRecord().split(" ")[0]).toBe(deployedSha);
+  });
+
   it.each([
     ["fails", "fail"],
+    ["says it could not check, but ends with the code of a wait", "unchecked-as-two"],
     ["is an older app without the door", "old"],
     ["answers about another commit", "other"],
     ["says allowed but ends with an error", "allowed-but-failed"],

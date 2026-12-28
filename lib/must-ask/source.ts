@@ -23,15 +23,48 @@ const BEFORE_VALUE = new Set(["return", "typeof", "case", "in", "of", "delete", 
 const BEFORE_CONDITION = new Set(["if", "while", "for", "with"]);
 
 let steps = 0;
-const MAX_STEPS = 60_000_000;
+/** Work allowed for one file: a file made to keep the check busy ends its own reading, and is then one that could not be read. */
+export const MAX_STEPS = 60_000_000;
+/**
+ * Work allowed for one change, all files together, only as a wide upper bound (`MAX_STEPS` per file decides): past it the
+ * whole change is one that could not be read. Counted only while a change is read (`startChange`).
+ */
+export const MAX_CHANGE_STEPS = 40 * MAX_STEPS;
+let changeSteps: number | undefined;
+let limits = { file: MAX_STEPS, change: MAX_CHANGE_STEPS };
+
+/** Smaller limits in tests, so that one over the whole change needs no minutes of work; undefined: the real ones. */
+export function setWorkLimitsForTests(next: { file: number; change: number } | undefined): void {
+  limits = next ?? { file: MAX_STEPS, change: MAX_CHANGE_STEPS };
+}
+
+/** Thrown when one file used up its allowance: that file could not be read. */
+export class FileTooBusy extends Error {
+  constructor() {
+    super("reading this file takes too long");
+  }
+}
 
 /** The check runs inside the app, so a file made to keep it busy ends it, and is then one that could not be read. */
 export function limitWork(): void {
   steps = 0;
 }
 
+/** Counts the work of a whole change (`MAX_CHANGE_STEPS`) on from `done`, until `endChange`, which returns the count. */
+export function startChange(done = 0): void {
+  changeSteps = done;
+}
+
+export function endChange(): number {
+  const done = changeSteps ?? 0;
+  changeSteps = undefined;
+  return done;
+}
+
 export function worked(count: number): void {
-  if ((steps += count) > MAX_STEPS) throw new Error("reading this change takes too long");
+  // The file's own allowance first: a file that is too busy is unread by its name, and its work stops there.
+  if ((steps += count) > limits.file) throw new FileTooBusy();
+  if (changeSteps !== undefined && (changeSteps += count) > limits.change) throw new Error("reading this change takes too long");
 }
 
 /** `pages`: the file may hold tags (`.tsx`, `.jsx`, `.js`). Where they cannot be followed it is read again without them. */

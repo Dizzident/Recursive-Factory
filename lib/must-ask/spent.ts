@@ -30,6 +30,8 @@ export interface DoorYes {
   carry?: { shown: Array<{ key: string; fingerprint: string }>; until: number; item: AttentionItem };
   /** The commit its question judged from, where the door judges from as well. */
   from?: string;
+  /** The commit its question judged up to: a yes to what could not be read counts for exactly `from` to `to`. */
+  to?: string;
 }
 
 /**
@@ -243,7 +245,7 @@ export function doorYeses(projectId: string): DoorYes[] {
       return [{ fingerprint, merge: { commit: group.held.commit, tree: group.held.tree }, from, carry: { shown, until, item } }];
     }
     // A question of older code, without groups, names no merges; one about what could not be read names its range in the fingerprint.
-    return [{ fingerprint, steps: group?.culprits ?? [], from }];
+    return [{ fingerprint, steps: group?.culprits ?? [], from, ...(action.tip ? { to: action.tip } : {}) }];
   });
   return [...asked, ...settled(projectId).map(({ fingerprint, commit, tree }) => ({ fingerprint, merge: { commit, tree } }))];
 }

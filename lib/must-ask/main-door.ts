@@ -60,7 +60,7 @@ import { isWrittenByApp, PLAN_FILE, statusBlock } from "@/lib/records/app-writte
 import { withStatus } from "@/lib/records/plan-status";
 import type { AttentionItem, DecisionAction, MergeOwners, Session } from "@/lib/types";
 
-import { mustAskEffects } from "./effects";
+import { mustAskEffects, mustAskEffectsInTurns } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { mustAskRule, ownSecrets } from "./gate";
 import { answeredByNoYes, carriesRefused, HOLD_KEY, HOLD_RISKS, holdReasonKind, isHoldReason, isUnchecked, NOT_COMBINED, ownerMissing, refusedCarried, UNCHECKED_ASK_AFTER } from "./hold-reasons";
@@ -132,12 +132,72 @@ interface Git {
   read: ReadGit;
 }
 
+/** One reader per checkout, so that what it remembers (`FIXED`, and lib/must-ask/read.ts) serves the next judgement too. */
+const GITS = new Map<string, Git>();
+const MAX_GITS = 16;
+/**
+ * Answers git gave about full object ids only, per reader: at most MAX_FIXED of them and MAX_FIXED_CHARS in all, the least
+ * recently used forgotten first; a longer answer is not kept.
+ */
+const MAX_FIXED = 50_000;
+const MAX_FIXED_CHARS = 32 * 1024 * 1024;
+const MAX_FIXED_ANSWER = 1024 * 1024;
+/** Git commands whose answer about full object ids never changes: grafts, shallow lists and replace refs are off (`NO_GRAFTS`). */
+const FIXED_COMMANDS: ReadonlySet<string> = new Set(["diff-tree", "ls-tree", "cat-file", "show", "rev-parse", "rev-list"]);
+const FIXED_REVISION = /^[0-9a-f]{40}(?:[0-9a-f]{24})?(?:\^[12])?(?:\^\{tree\}|\^\{commit\}|:.+)?$/;
+
+/**
+ * Whether git's answer to `args` depends on nothing but object ids: a command of FIXED_COMMANDS, and every argument
+ * either an option, a path after `--`, or a full commit id with at most a parent, its tree or one path; never a branch
+ * or other name, whose commit can change. `rev-list` only for one commit's parents (`--parents --max-count=1`).
+ */
+export function fixedAnswer(args: readonly string[]): boolean {
+  const command = args.find((arg) => !arg.startsWith("-"));
+  if (!command || !FIXED_COMMANDS.has(command)) return false;
+  if (command === "rev-list" && !(args.includes("--parents") && args.includes("--max-count=1"))) return false;
+  const rest = args.slice(args.indexOf(command) + 1);
+  const paths = rest.indexOf("--");
+  const revisions = (paths < 0 ? rest : rest.slice(0, paths)).filter((arg) => !arg.startsWith("-"));
+  if (command === "cat-file" && revisions[0] === "blob") revisions.shift();
+  return revisions.length > 0 && revisions.every((revision) => FIXED_REVISION.test(revision));
+}
+
 function gitFor(projectId: string, mode?: GitRuntimeMode): Git {
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
+  const id = JSON.stringify([projectId, cwd, mode ?? null]);
+  const known = GITS.get(id);
+  if (known) return known;
+  const made = newGit(projectId, cwd, mode);
+  GITS.set(id, made);
+  while (GITS.size > MAX_GITS) GITS.delete(GITS.keys().next().value!);
+  return made;
+}
+
+function newGit(projectId: string, cwd: string, mode?: GitRuntimeMode): Git {
   const run = (args: string[], input?: string) => runGit({ projectId, cwd, args: [...TRUE_HISTORY, "--no-replace-objects", ...args], mode, env: NO_GRAFTS, timeoutMs: GIT_TIMEOUT_MS, maxOutputBytes: MAX_READ_BYTES, ...(input === undefined ? {} : { input }) });
+  const fixed = new Map<string, string>();
+  let chars = 0;
   const text = (args: string[], input?: string) => {
+    const key = input === undefined && fixedAnswer(args) ? JSON.stringify(args) : undefined;
+    const remembered = key === undefined ? undefined : fixed.get(key);
+    if (remembered !== undefined) {
+      fixed.delete(key!);
+      fixed.set(key!, remembered);
+      return remembered;
+    }
     const result = run(args, input);
-    return result.ok ? result.value.stdout : undefined;
+    if (!result.ok) return undefined;
+    // Only an answer git gave in full: a failed read is tried again next time.
+    if (key !== undefined && result.value.stdout.length <= MAX_FIXED_ANSWER) {
+      fixed.set(key, result.value.stdout);
+      chars += result.value.stdout.length;
+      while (fixed.size > MAX_FIXED || chars > MAX_FIXED_CHARS) {
+        const [oldest, value] = fixed.entries().next().value!;
+        fixed.delete(oldest);
+        chars -= value.length;
+      }
+    }
+    return result.value.stdout;
   };
   return {
     text,
@@ -374,7 +434,8 @@ async function openEffects(projectId: string, git: Git, from: string, to: string
   try {
     const files = await readChangedFiles(git.read, from, to);
     if (!files) return undefined;
-    const effects = [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())];
+    // Other work of the app runs between files: the door reads long changes.
+    const effects = [...(await mustAskEffectsInTurns(files, ownSecrets())), ...protectedEffects(files, await loadProtectedList())];
     const yeses = doorYeses(projectId);
     const matching = (effect: MustAskEffect) => yeses.filter(({ fingerprint }) => fingerprint === effect.fingerprint);
     // A held merge's yes also answers its effect's key where the step it covers is the merge it was given for, exactly
@@ -447,6 +508,9 @@ function noteRewrites(projectId: string, found: { stops: string } | { notice: st
 
 /** What a yes to a change from `main` to `tip` that could not be read is for: exactly that range. */
 /** What the day's question says when the app could not read what waits before main. */
+const UNREAD_MAIN_KEY = "unread:main";
+/** What the day's question recommends where the app could not read something: never to undo it for that. */
+export const UNREAD_RECOMMENDED = "Not now. The app could not read all of it, so it cannot tell what it does, and it tries again by itself. If this stays so, an owner or the administrator can look at the work.";
 export const UNREAD_MAIN_WHAT = "The app could not read all of the combined work that waits before going live, so it cannot tell whether it does something that needs you.";
 
 export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
@@ -764,7 +828,7 @@ async function judgeMove(input: { projectId: string; commit: string; main: strin
     if (!line) return no("Main is not on the first-parent line of the commit, so moving it would not be a plain fast-forward of combined work.", main);
     if (line.length <= MAX_STEPS) return await judgeLine(projectId, git, main, commit, line);
     // Longer: the whole way at once, the one judgement over every step; or else in parts of MAX_STEPS from main, each as
-    // if main were at the end of the part before, as `newestForMain` walks them, all of which must go. So a change at an
+    // if main were at the end of the part before, as main catches up part by part, all of which must go. So a change at an
     // early step that later work took out again stops nothing (the whole way), and a yes for an early part still lets main
     // catch up (the parts). Neither lets in what main could not reach by the whole judgement or by moves part by part.
     const whole = wholeFirst ? await judgeLine(projectId, git, main, commit, line) : undefined;
@@ -778,7 +842,7 @@ async function judgeMove(input: { projectId: string; commit: string; main: strin
     return whole && outAgain(parts, whole) ? whole : { ...parts, commit, main };
   } catch (error) {
     logger.error("the door to main could not judge a commit", { projectId, error: serializeError(error) });
-    return no("The app could not judge the commit.");
+    return no(COULD_NOT_JUDGE);
   }
 }
 
@@ -793,7 +857,7 @@ async function judgeLine(projectId: string, git: Git, main: string, commit: stri
   const reasons = strange.length ? [`${strange.length === 1 ? "A step" : `${strange.length} steps`} since main ${strange.length === 1 ? "is" : "are"} not a merge, revert or records commit the app recorded: ${strange.slice(0, 5).map((step) => step.slice(0, 12)).join(", ")}${strange.length > 5 ? ", …" : ""}.`] : [];
   const judged = await judgeInParts(projectId, git, main, commit, steps);
   if (judged.allowed) return { allowed: reasons.length === 0, reasons, open: [], commit, main };
-  if (!judged.open) return { allowed: false, reasons: [...reasons, "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner."], open: [], commit, main };
+  if (!judged.open) return { allowed: false, reasons: [...reasons, UNREAD_CHANGE], open: [], commit, main };
   reasons.push(...[...new Set(judged.open.map(({ what }) => redactText(what)))].map((what) => `${WAITS_FOR_YES}${what}`));
   return { allowed: false, reasons, open: judged.open, commit, main };
 }
@@ -820,7 +884,10 @@ function outAgain(parts: MainDoorVerdict, whole: MainDoorVerdict): boolean {
 async function judgeInParts(projectId: string, git: Git, main: string, commit: string, steps: readonly string[]): Promise<{ allowed: boolean; open?: MustAskEffect[] }> {
   const yeses = doorYeses(projectId);
   const unreadAllowed = new Set(yeses.map(({ fingerprint }) => fingerprint));
-  const froms = [...new Set(yeses.flatMap(({ from }) => (from && from !== commit && steps.includes(from) ? [from] : [])))].sort((one, other) => steps.indexOf(one) - steps.indexOf(other));
+  // Also the end of a range a person allowed although it could not be read: such a yes counts for exactly that range, so
+  // the door reaches its end by it and judges what came after from there.
+  const ends = yeses.flatMap(({ fingerprint, from, to }) => (from && to && unreadFingerprint(from, to) === fingerprint ? [to] : []));
+  const froms = [...new Set([...yeses.flatMap(({ from }) => (from ? [from] : [])), ...ends])].filter((at) => at !== commit && steps.includes(at)).sort((one, other) => steps.indexOf(one) - steps.indexOf(other));
   const reached = [main];
   let open: MustAskEffect[] | undefined;
   for (const target of [...froms, commit]) {
@@ -850,39 +917,94 @@ export async function mayGoToMainNow(projectId: string, commit?: string, deps: {
 }
 
 /**
- * The newest commit on rf/integration's first-parent line that may go to `main` (as read from GitHub, see `mayGoToMain`);
- * undefined when there is none beyond it.
+ * Judgements `newestForMain` makes after the tip's: jumps back to before what holds a newer commit, then halves between the
+ * newest that may go and the oldest found that may not (enough to find where that changes on a line of 2^MAX_PROBES steps).
+ */
+const MAX_JUMPS = 4;
+const MAX_PROBES = 10;
+
+/**
+ * The newest commit on rf/integration's first-parent line that may go to `main` (as read from GitHub, see `mayGoToMain`),
+ * as far as at most 1 + MAX_JUMPS + MAX_PROBES judgements find it; undefined when they find none beyond it. Every commit
+ * it returns is one `mayGoToMain` allowed; which ones it asks about only decides how far main gets now. First the tip;
+ * where that may not go, straight to just before the oldest step that brought in what holds it (`goesBefore`), judged
+ * once, again for what holds that one; then, between the newest that may go (main, at first) and the oldest found that
+ * may not, halves. Each judgement after the first reads little: the door remembers what it read (`gitFor`,
+ * lib/must-ask/read.ts, lib/must-ask/effects.ts).
  */
 export async function newestForMain(projectId: string, main: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
   const git = deps.git ?? gitFor(projectId, deps.mode);
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   const line = main && tip ? wholeLine(git, main, tip) : undefined;
-  // A longer line: first the tip, judged the whole way or else in parts (`mayGoToMain`), so that an early part that does
-  // not go to its end, because of a change later work took out again, does not end the search.
-  if (tip && line && line.length > MAX_STEPS) {
-    const atTip = await mayGoToMain({ projectId, commit: tip, main }, { ...deps, git });
-    if (atTip.allowed) return atTip;
+  if (!line?.length) return undefined;
+  const judge = async (index: number): Promise<MainDoorVerdict> => ({ ...(await mayGoToMain({ projectId, commit: line[index]!, main }, { ...deps, git })), main });
+  let refused = line.length - 1;
+  let verdict = await judge(refused);
+  if (verdict.allowed) return verdict;
+  const before = goesBefore(projectId, git, main, line);
+  // -1 is main itself.
+  let newest: { index: number; verdict?: MainDoorVerdict } = { index: -1 };
+  for (let jump = 0; jump < MAX_JUMPS; jump += 1) {
+    const index = before(refused, verdict);
+    if (index <= newest.index) break;
+    verdict = await judge(index);
+    if (verdict.allowed) {
+      newest = { index, verdict };
+      break;
+    }
+    refused = index;
   }
-  // The whole line in parts of MAX_STEPS, as `mayGoToMain` judges a longer one: the next part only when the end of this
-  // one may go, judged from there; within the first part that does not go to its end, its newest step that may go.
-  let from = main;
-  let newest: MainDoorVerdict | undefined;
-  for (let start = 0; line && start < line.length; start += MAX_STEPS) {
-    const part = line.slice(start, start + MAX_STEPS);
-    let found: MainDoorVerdict | undefined;
-    for (const step of [...part].reverse()) {
-      const verdict = await mayGoToMain({ projectId, commit: step, main: from }, { ...deps, git });
-      if (verdict.allowed) {
-        found = verdict;
-        break;
+  for (let probe = 0; probe < MAX_PROBES; probe += 1) {
+    const index = Math.floor((newest.index + refused) / 2);
+    if (index <= newest.index) break;
+    const found = await judge(index);
+    if (found.allowed) newest = { index, verdict: found };
+    else refused = index;
+  }
+  return newest.verdict;
+}
+
+/**
+ * For `newestForMain`: the index on `line` (from `main`, oldest first) just before the oldest step that brought in what
+ * holds the commit at `refused`, by `verdict`: a step that is not a merge, revert or records commit the app recorded;
+ * the first step that holds work waiting for a person; the first step that changed a file of an effect without a yes.
+ * Where none of these says (an effect without a file, a change that could not be read, any other reason), halfway back.
+ */
+function goesBefore(projectId: string, git: Git, main: string, line: readonly string[]): (refused: number, verdict: MainDoorVerdict) => number {
+  const made = madeByApp(projectId, git, line);
+  const records = recordCommits(projectId, git, main, line, made);
+  const strange = line.findIndex((step) => !made.has(step) && !records.has(step));
+  const changed = filesOfSteps(git, line);
+  const waiting = waitingWork(projectId).filter((work) => !(work.refused && work.commit && containsSurely(git, main, work.commit)));
+  const holds = (index: number) => waiting.some((work) => holdsWork(projectId, git, line[index]!, work));
+  return (refused, verdict) => {
+    let bound = refused;
+    let told = false;
+    if (strange >= 0 && strange <= refused) {
+      bound = Math.min(bound, strange);
+      told = true;
+    }
+    if (verdict.reasons.some((reason) => reason === HOLDS_WAITING || reason === HOLDS_REFUSED)) {
+      told = true;
+      // The first step that holds it, as if what holds it stayed in once it came: confirmed by the judgement after.
+      if (bound > 0 && holds(bound - 1)) {
+        let [low, high] = [0, bound - 1];
+        while (low < high) {
+          const middle = Math.floor((low + high) / 2);
+          if (holds(middle)) high = middle;
+          else low = middle + 1;
+        }
+        bound = low;
       }
     }
-    if (!found) break;
-    newest = { ...found, main };
-    if (found.commit !== part.at(-1)) break;
-    from = found.commit;
-  }
-  return newest;
+    const paths = new Set(verdict.open.flatMap(({ path }) => (path ? [path] : [])));
+    if (changed && paths.size && verdict.open.every(({ path }) => path)) {
+      const first = line.findIndex((step, index) => index < bound && changed.get(step)!.some((path) => paths.has(path)));
+      if (first >= 0) bound = first;
+      told = true;
+    }
+    return told ? bound - 1 : Math.min(bound, Math.ceil(refused / 2)) - 1;
+  };
 }
 
 /** The files each first-parent step changed against its first parent; undefined when one could not be read. */
@@ -1054,8 +1176,17 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
   const unread = !steps || !files || !open;
   const groups = new Map<string, { effects: MustAskEffect[]; culprits: string[]; held?: { sessionId: string; tree: string; commit?: string }; unchecked?: true }>();
   if (unread) {
-    // Which merge brought it in is not known: an undo takes out all of them.
-    groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: "unread:main", what: UNREAD_MAIN_WHAT, detail: `${INTEGRATION_BRANCH} from ${from.slice(0, 12)} up to ${tip.slice(0, 12)}`, fingerprint: unreadFingerprint(from, tip) }] });
+    // What an open question asks about stays asked: whether it is still there cannot be told now. What could not be read
+    // is added, never in its place.
+    for (const item of openMainDoorQuestions(projectId)) {
+      for (const group of (item.decision!.action as MainDoorAction).groups ?? []) {
+        if (group.held || group.unchecked) continue;
+        const effects = (item.decision!.mustAsk ?? []).filter(({ key, fingerprint }) => key !== UNREAD_MAIN_KEY && group.fingerprints.includes(fingerprint));
+        if (effects.length) groups.set(group.culprits.join(","), { effects, culprits: group.culprits });
+      }
+    }
+    // Which merge brought it in is not known, so nothing is undone for it (`plainPart`).
+    groups.set("unread", { culprits: steps ?? [], effects: [{ item: "rules", key: UNREAD_MAIN_KEY, what: UNREAD_MAIN_WHAT, detail: `${INTEGRATION_BRANCH} from ${from.slice(0, 12)} up to ${tip.slice(0, 12)}`, fingerprint: unreadFingerprint(from, tip) }] });
   } else {
     for (const effect of open ?? []) {
       const culprits = steps.filter((step) => (effect.path ? files.get(step)!.includes(effect.path) : true));
@@ -1087,7 +1218,8 @@ async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeM
     keys.add(key);
     const parts = shownGroups.map(({ effects, culprits, held: one, unchecked }) => {
       if (one) return { effects, culprits, held: one, undo: undefined, later: [], ...(unchecked ? { unchecked } : {}) };
-      const found = files ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
+      // What could not be read as a whole is never undone for that: it is not known which work brought in what.
+      const found = files && !effects.some(({ key }) => key === UNREAD_MAIN_KEY) ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
       const undo = found?.steps.length ? found : undefined;
       return { effects, culprits, held: undefined, undo, later: undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [] };
     });
@@ -1201,7 +1333,7 @@ const WAITS_FOR_OWNERS = "A change waits for the owners before you are asked";
 const waitsForOwners = (count: number) =>
   `${count === 1 ? "One more change waits" : `${count} more changes wait`} for the owners to look at ${count === 1 ? "it" : "them"} first: not all of them could today. The app asks them again tomorrow, and asks you after that. If they still cannot after ${OWNERS_WAIT_DAYS} days, you are asked anyway, and told which owners could not look.`;
 
-type Part = { effects: MustAskEffect[]; culprits: string[]; later: string[]; held?: { sessionId: string; tree: string; commit?: string }; unchecked?: true };
+type Part = { effects: MustAskEffect[]; culprits: string[]; later: string[]; held?: { sessionId: string; tree: string; commit?: string }; unchecked?: true; undo?: { steps: readonly string[] } };
 
 /**
  * Whether a person said no to the work a held part contains (`carries_refused`): a refused commit, an open no, or a no
@@ -1285,7 +1417,8 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
   const owners = ownersSay(projectId, git, part);
   const unread = effects.some(({ key }) => key.startsWith("unread:"));
   // From what the app knows only: an owner's words never decide it.
-  const undo = unread ? "Undo it. The app cannot tell what it does." : owners.recommended;
+  // Never an undo because something was long or could not be read: someone looks, or the app tries again.
+  const undo = unread ? UNREAD_RECOMMENDED : owners.recommended;
   // Held work is not added yet: its undo is "Send it back", as its answer says. A part without "Allow" is never
   // recommended to be allowed: refused work inside is sent back, what could not be checked waits while the app tries again.
   const recommended = part.unchecked ? (refused ? `Send it back. It ${SEND_REFUSED[sendRefusedDoes(part)]}.` : "Not now. The app keeps trying to check it.") : part.held ? undo.replace(/^Undo it\./, "Send it back.") : undo;
@@ -1299,7 +1432,7 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
     publishedBefore(projectId, git, part),
     `What it does, as an owner describes it: ${owners.described}`,
     // Every piece of work that changed the same thing since the live version is part of it, and an undo takes it out too.
-    part.culprits.length > 1 ? `It came in with ${part.culprits.length} pieces of work that changed the same thing; undoing it takes all ${part.culprits.length} out.` : "",
+    part.culprits.length > 1 && part.undo ? `It came in with ${part.culprits.length} pieces of work that changed the same thing; undoing it takes all ${part.culprits.length} out.` : "",
     `What could go wrong: ${[...new Set(effects.map((effect) => said(riskOf(effect))))].join(" ")}`,
     `What the owners think: ${owners.think}`,
     ...heldWords(effects),
@@ -2211,8 +2344,12 @@ function branchTip(git: Git, sessionId: string): string[] | undefined {
   return OBJECT_ID.test(tip) ? [tip] : undefined;
 }
 
+/** Why the door refuses a commit whose change it could not read as a whole (a file it could not read is an effect). */
+export const UNREAD_CHANGE = "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner.";
+/** Why the door refuses a commit where judging it failed. */
+export const COULD_NOT_JUDGE = "The app could not judge the commit.";
 /** How the door's reason for an effect without a yes begins. */
-const WAITS_FOR_YES = "Waits for the owner's yes: ";
+export const WAITS_FOR_YES = "Waits for the owner's yes: ";
 /** Why the door refuses a commit that holds work still asked about or reviewed. */
 export const HOLDS_WAITING = "It holds work that is still asked about or reviewed.";
 /** Why the door refuses a commit that holds work a person said no to. */

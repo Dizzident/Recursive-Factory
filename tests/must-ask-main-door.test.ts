@@ -22,7 +22,8 @@ import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/auto
 import { redactText } from "@/lib/playbooks/text";
 import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, HOLDS_REFUSED, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, MAX_STEPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, HOLDS_REFUSED, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, MAX_STEPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, UNREAD_CHANGE, UNREAD_RECOMMENDED } from "@/lib/must-ask/main-door";
+import { setWorkLimitsForTests } from "@/lib/must-ask/source";
 import { recordsGit } from "@/lib/integration";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
 import { startRecords } from "@/lib/records/write";
@@ -2638,5 +2639,151 @@ describe("protected files, plain words, Not now and ask now (decision 0066)", ()
     expect(codeWordsIn(shown)).toEqual([]);
     expect(codeWordsIn(UNREAD_MAIN_WHAT)).toEqual([]);
     expect(question.decision!.details).toContain("Exactly: DAILY_CAP_USD.");
+  });
+});
+
+describe("long ranges: each file is read with its own allowance, and the door remembers what it read", () => {
+  const CAP_KEY = `limit:${CAPS}#DAILY_CAP_USD`;
+  const BUSY = "lib/busy.ts";
+  /** A file made to keep the check busy past its own allowance (lib/must-ask/source.ts). */
+  const busy = () => ({ [BUSY]: `f(${'"push",'.repeat(10_000)});\n` });
+  /**
+   * Files that together go past the wide bound of a change while each stays below its own, with the limits below; `tag`
+   * makes them new, since what a file was found to do is remembered (lib/must-ask/effects.ts) and is no work again.
+   */
+  const large = (count: number, tag: string) => Object.fromEntries(Array.from({ length: count }, (_, at) => [`lib/large${at}.ts`, `export const large${at} = "${tag}${"y".repeat(60_000)}";\n`]));
+  const SMALL_LIMITS = { file: 2_000_000, change: 3_000_000 };
+  /** `count` steps the app made on rf/integration, each recorded as a session's merge, on one tree; the last of them. */
+  const steps = (count: number) => {
+    const repo = shared();
+    let at = integrationTip() ?? main();
+    const tree = treeOf(at);
+    for (let index = 0; index < count; index += 1) {
+      at = git(repo, "commit-tree", tree, "-p", at, "-m", `step ${index}`);
+      const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Do the task" });
+      patchSession(session.id, { integrationState: { status: "merged", attempts: 0, queuedAt: "", updatedAt: "", mergedCommit: at, mergeMadeByApp: true } });
+    }
+    git(repo, "update-ref", "refs/heads/rf/integration", at);
+    return at;
+  };
+  /** Git as the door runs it, counting each call; `fails` says which calls fail. */
+  const counting = (fails: (args: string[]) => boolean = () => false) => {
+    const calls: string[][] = [];
+    const real = (args: string[]) => {
+      calls.push(args);
+      if (fails(args)) return undefined;
+      try {
+        // The helper trims what git prints: a list split by NUL characters keeps its own end.
+        const out = git(shared(), ...args.filter((arg) => arg !== "--no-replace-objects"));
+        return args.includes("-z") ? out : `${out}\n`;
+      } catch {
+        return undefined;
+      }
+    };
+    return { calls, git: { text: real, read: async (args: string[]) => { const out = real(args); return { status: out === undefined ? 1 : 0, stdout: out ?? "" }; } } };
+  };
+  afterEach(() => setWorkLimitsForTests(undefined));
+
+  it("a very busy file is one it could not read, by its name; what else the change does stays named, and the change is read as a whole", async () => {
+    appMerge(busy());
+    appMerge(cap(2000));
+    const verdict = await door(integrationTip()!);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.open.map(({ key }) => key).sort()).toEqual([CAP_KEY, `unread:${BUSY}`].sort());
+    expect(verdict.reasons).not.toContain(UNREAD_CHANGE);
+  }, 60_000);
+
+  it("past the wide bound of all files together, the whole change is one it could not read", async () => {
+    setWorkLimitsForTests(SMALL_LIMITS);
+    appMerge(large(3, "bound"));
+    expect((await door(integrationTip()!)).allowed).toBe(true);
+    appMerge(large(8, "bound"));
+    const verdict = await door(integrationTip()!);
+    expect(verdict).toMatchObject({ allowed: false, open: [] });
+    expect(verdict.reasons).toContain(UNREAD_CHANGE);
+  });
+
+  it("judges the same change a second time without reading a file or a tree again, and with the same verdict", async () => {
+    appMerge(cap(2000));
+    appMerge({ "lib/twice.ts": "export const twice = 1;\n" });
+    steps(3);
+    const { calls, git: counted } = counting();
+    const judge = () => mayGoToMain({ projectId: PROJECT, commit: integrationTip()!, main: main() }, { git: counted });
+    const first = await judge();
+    const before = calls.length;
+    expect(calls.filter((args) => args.includes("cat-file")).length).toBeGreaterThan(0);
+    expect(await judge()).toEqual(first);
+    const again = calls.slice(before);
+    expect(again.filter((args) => args.includes("cat-file"))).toEqual([]);
+    expect(again.filter((args) => args.includes("ls-tree") && args.includes("--name-only"))).toEqual([]);
+  });
+
+  it("remembers git's answers only about full object ids, never about a branch or other name", () => {
+    const id = "a".repeat(40);
+    for (const args of [["diff-tree", "-r", "-z", `${id}^1`, id], ["--no-replace-objects", "cat-file", "blob", id], ["show", `${id}^1:IMPLEMENTATION_PLAN.md`], ["show", "-s", "--format=%ct", id], ["rev-parse", "--verify", "--quiet", `${id}^{commit}`], ["rev-list", "--parents", "--max-count=1", id], ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", id, "--", "lib/a.ts"]]) expect(fixedAnswer(args), args.join(" ")).toBe(true);
+    for (const args of [["rev-parse", "--verify", "--quiet", "refs/heads/rf/integration^{commit}"], ["rev-list", "--first-parent", `${id}..${"b".repeat(40)}`], ["rev-list", id], ["merge-base", "--is-ancestor", id, id], ["ls-tree", "HEAD"], ["show", "main:lib/a.ts"], ["cat-file", "blob", "abc123"], ["diff-tree", id, "rf/integration"], ["show", `${id}~1`], ["for-each-ref"], [], ["hash-object", "-w", id], ["rev-parse", `${id.slice(1)}^{commit}`]]) expect(fixedAnswer(args), args.join(" ")).toBe(false);
+  });
+
+  it("finds the newest commit that may go on a long line with few judgements, also where an earlier step changed the same file harmlessly", async () => {
+    steps(5);
+    appMerge({ "lib/far.ts": "export const far = 1;\n" });
+    const lastFree = steps(150);
+    appMerge({ "lib/far.ts": "export const far = 1;\nlogger.info(process.env.SESSION_SECRET);\n" });
+    steps(100);
+    const { calls, git: counted } = counting();
+    const started = Date.now();
+    expect((await newestForMain(PROJECT, main(), { git: counted }))?.commit).toBe(lastFree);
+    const judged = calls.filter((args) => args.includes("rev-list") && args.includes("--first-parent")).length;
+    // The step-by-step walk judged about a hundred commits here; at most 1 + 4 + 10 judgements now, a few lines each.
+    expect(judged).toBeLessThan(60);
+    expect(Date.now() - started).toBeLessThan(60_000);
+  }, 120_000);
+
+  it("a yes to a range it could not read counts for exactly that range, and what comes after it is judged from there", async () => {
+    const end = appMerge({ "lib/x.ts": "export const x = 1;\n" }).commit;
+    appMerge({ "lib/y.ts": "export const y = 1;\n" });
+    const tip = steps(2);
+    const from = main();
+    // Every change from main cannot be read; from `end` on it can.
+    const { git: failing } = counting((args) => args.includes("diff-tree") && args.includes(from) && !args.some((arg) => arg.endsWith("^1")));
+    const judge = (commit: string) => mayGoToMain({ projectId: PROJECT, commit, main: from }, { git: failing });
+    expect(await judge(tip)).toMatchObject({ allowed: false, reasons: [UNREAD_CHANGE] });
+    const yesTo = async (fingerprint: string, to: string) => {
+      const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `unread-${fingerprint}-${to}`, title: "t", question: "q", context: "c", options: [{ id: "allow", label: "Allow it", description: "d" }], ruleId: "must_ask:rules", action: { type: "record_only", topic: "main_door", main: from, tip: to, files: [], culprits: [] }, mustAsk: [{ item: "rules", key: "unread:main", what: "unread", fingerprint }] });
+      expect((await answerDecision({ itemId: item.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    };
+    // A yes whose range is another than the one it names counts for nothing.
+    await yesTo(unreadFingerprint(from, "f".repeat(40)), end);
+    await yesTo(unreadFingerprint("f".repeat(40), end), end);
+    expect((await judge(tip)).allowed).toBe(false);
+    await yesTo(unreadFingerprint(from, end), end);
+    expect((await judge(tip)).allowed).toBe(true);
+    // What comes after the range still needs its own yes.
+    const later = appMerge(cap(2000)).commit;
+    expect(await judge(later)).toMatchObject({ allowed: false, open: [expect.objectContaining({ key: CAP_KEY })] });
+  });
+
+  it("keeps asking what an open question asks while the change cannot be read as a whole, adds that, and never recommends undoing it for that", async () => {
+    appMerge(cap(2000));
+    await ask();
+    const [first] = mainDoorQuestions();
+    expect(first.decision!.mustAsk!.map(({ key }) => key)).toEqual([CAP_KEY]);
+    appMerge({ "lib/kept.ts": "export const kept = 1;\n" });
+    // A change no try can read as a whole: what a file was found to do is remembered, so with a bound that some file
+    // stays below, a later try would read it all.
+    setWorkLimitsForTests({ file: SMALL_LIMITS.file, change: 1 });
+    await ask(NEXT_DAY);
+    const open = mainDoorQuestions();
+    expect(open).toHaveLength(1);
+    const [question] = open;
+    expect(question.decision!.mustAsk!.map(({ key }) => key).sort()).toEqual([CAP_KEY, "unread:main"].sort());
+    const action = question.decision!.action as MainDoorAction;
+    const unread = action.groups!.findIndex(({ fingerprints }) => fingerprints.some((fingerprint) => question.decision!.mustAsk!.find((effect) => effect.fingerprint === fingerprint)?.key === "unread:main"));
+    expect(unread).toBeGreaterThanOrEqual(0);
+    // Nothing undoes what could not be read, and it is not recommended.
+    expect(question.decision!.options.map(({ id }) => id)).not.toContain(`undo-${unread}`);
+    expect(question.detail).toContain(`Recommended: ${UNREAD_RECOMMENDED}`);
+    expect(question.detail).not.toMatch(/Undo it\. The app cannot tell/);
+    expect(codeWordsIn(UNREAD_RECOMMENDED)).toEqual([]);
   });
 });

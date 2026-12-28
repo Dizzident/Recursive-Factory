@@ -63,7 +63,7 @@ export interface DockerState {
   /** The one image whose hold-for-rollback run fails. */
   failHoldImage?: string;
   /** What the door to main says (scripts/host-update-door.mjs): allowed by default; "old" is an app without the script. */
-  door?: "allow" | "wait" | "fail" | "old" | "other" | "allowed-but-failed" | "silent" | "big" | "hang";
+  door?: "allow" | "wait" | "unchecked" | "unchecked-as-two" | "fail" | "old" | "other" | "allowed-but-failed" | "silent" | "big" | "hang";
   /** The real door instead: the bundled script, run with these settings (a test database and a test repository). */
   doorReal?: { script: string; env: Record<string, string> };
   /** Every question to the door: project, recorded commit, candidate. */
@@ -322,6 +322,8 @@ if (a[0] === "compose") {
       if (door === "silent") out("");
       if (door === "allowed-but-failed") { save(); process.stdout.write("DOOR-ALLOWED " + args[2] + "\\n"); process.exit(3); }
       if (door === "wait") { save(); process.stdout.write("DOOR-WAITS " + args[2] + "\\n- Waits for the owner's yes: a test effect\\n"); process.exit(2); }
+      if (door === "unchecked") { save(); process.stdout.write("DOOR-UNCHECKED " + args[2] + "\\n- The app could not read all of what the change since main does\\n"); process.exit(3); }
+      if (door === "unchecked-as-two") { save(); process.stdout.write("DOOR-UNCHECKED " + args[2] + "\\n"); process.exit(2); }
       out("DOOR-ALLOWED " + args[2]);
     }
     if (rest.includes("dist/agent-host-ctl.js")) {

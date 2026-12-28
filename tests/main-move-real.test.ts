@@ -550,9 +550,10 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     // With CI on the records commit below it too, main goes that far and no further.
     ciPassed.add(first);
     expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "moved", from: base, to: first });
+    // No answer of a person ends it: the updater's door says it could not check it, not that it waits for an answer.
     const answer = updaterDoor(base, agent);
-    expect(answer.status).toBe(2);
-    expect(answer.stdout.split("\n")[0]).toBe(`DOOR-WAITS ${agent}`);
+    expect(answer.status).toBe(3);
+    expect(answer.stdout.split("\n")[0]).toBe(`DOOR-UNCHECKED ${agent}`);
     expect(answer.stdout).toContain("A step since main is not a merge, revert or records commit the app recorded");
   }, 240_000);
 });

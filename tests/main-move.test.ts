@@ -26,11 +26,11 @@ vi.mock("@/lib/mock-db", async (importOriginal) => {
     getGithubAuthorization: () => (fake.connected ? { userId: "u-admin", githubOrg: "acme", accessToken: "tok-main-move-4711", scopes: [] } : undefined)
   };
 });
-const { HOLDS_REFUSED } = await import("@/lib/must-ask/main-door");
+const { COULD_NOT_JUDGE, HOLDS_REFUSED, UNREAD_CHANGE } = await import("@/lib/must-ask/main-door");
 
 const { applyPolicyChange } = await import("@/lib/autonomy/policy-store");
 const { autoUpdateDigestLines } = await import("@/lib/auto-update/digest");
-const { ciStateOf, inspectFailure, LONG_WAIT_MS, MAIN_MOVE_INTERVAL_MS, moveMainIfReady, openMustAskQuestions, pushFailure, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
+const { ciStateOf, inspectFailure, LONG_WAIT_MS, MAIN_MOVE_INTERVAL_MS, MAX_WHOLE_TRIES, moveMainIfReady, openMustAskQuestions, pushFailure, readMainMoveRecord } = await import("@/lib/auto-update/main-move");
 const { GATE_CODE_FILES } = await import("@/lib/autonomy/policy");
 const { diffHardStopPaths } = await import("@/lib/playbooks/owner-review");
 const { createAttentionItem, createProject, resolveAttentionItem, createSession, deleteProjectWithOptions, listAttentionItems, listAutopilotAudit, mainMoveKey, mainMoveRecordedKey, patchSession, readMetadataValue, writeMetadataValue } = await import("@/lib/mock-db");
@@ -57,6 +57,8 @@ let doorAllows: Set<string>;
 let doorStrange: Set<string>;
 /** The commits it holds because they hold work a person said no to, which the app takes out by itself. */
 let doorRefused = new Set<string>();
+/** The commits whose change it could not read as a whole, or could not judge. */
+let doorUnread = new Map<string, string[]>();
 let doorAsked: { kind: "newest" | "check"; commit?: string; main: string }[];
 /** What the CI fake was asked: a commit, or `branch:<name>` for the list of the branch's newest runs. */
 let ciAsked: string[];
@@ -64,6 +66,8 @@ let ciAsked: string[];
 const verdict = (commit: string, allowed: boolean) =>
   allowed
     ? { allowed, reasons: [], open: [], commit, main: MAIN }
+    : doorUnread.has(commit)
+      ? { allowed, reasons: doorUnread.get(commit)!, open: [], commit, main: MAIN }
     : doorRefused.has(commit)
       ? { allowed, reasons: [HOLDS_REFUSED], open: [], commit, main: MAIN }
       : doorStrange.has(commit)
@@ -192,6 +196,25 @@ describe("when the app moves the default branch", () => {
     } finally {
       doorRefused = new Set();
     }
+  });
+
+  it("waits, and says nowhere that nothing after it goes, where the door could only not read or judge the newest work", async () => {
+    merged(C3);
+    doorAllows = new Set();
+    try {
+      for (const reasons of [[UNREAD_CHANGE], [COULD_NOT_JUDGE], [UNREAD_CHANGE, COULD_NOT_JUDGE]]) {
+        doorUnread = new Map([C1, C2, C3].map((commit) => [commit, reasons]));
+        const result = await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS * doorAsked.length }));
+        expect(result).toEqual({ state: "waiting", reason: "the app could not read or check all of the newest finished work, so it cannot tell yet whether a person must look at it; it tries again at its next run" });
+        expect(listAttentionItems({ projectIds: [projectId], status: "open" }).filter((item) => item.key === "main-move/refused")).toEqual([]);
+      }
+      // With a step the app did not make as well, it is the refusal as before.
+      doorUnread = new Map([C1, C2, C3].map((commit) => [commit, ["A step since main is not a merge, revert or records commit the app recorded: x.", UNREAD_CHANGE]]));
+      expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS * 10 }))).toMatchObject({ state: "refused", reason: expect.stringContaining("did not make itself") });
+    } finally {
+      doorUnread = new Map();
+    }
+    expect(pushes).toEqual([]);
   });
 
   it("tells a person once, in plain words, when the door holds the newest work for a reason no answer clears", async () => {
@@ -376,14 +399,15 @@ describe("when the app moves the default branch", () => {
     expect(await moveMainIfReady(projectId, deps({ door }))).toEqual({ state: "moved", from: MAIN, to: C3 });
   });
 
-  it("asks about at most three commits after the newest one the door allows in parts, each with tests that passed in the listed runs", async () => {
-    chain = [2, 3, 4, 5, 6, 7].map(sha);
+  it("asks about at most MAX_WHOLE_TRIES commits after the newest one the door found, each with tests that passed in the listed runs", async () => {
+    expect(MAX_WHOLE_TRIES).toBe(10);
+    chain = Array.from({ length: MAX_WHOLE_TRIES + 3 }, (_, index) => sha(index + 2));
     for (const commit of chain) merged(commit);
     passing = new Set(chain);
     doorAllows = new Set([chain[0]!, chain[1]!]);
     const door = { ...fakeDoor, newest: async (_projectId: string, main: string) => (doorAsked.push({ kind: "newest", main }), verdict(chain[0]!, true)) };
     expect(await moveMainIfReady(projectId, deps({ door }))).toEqual({ state: "moved", from: MAIN, to: chain[0] });
-    expect(doorAsked.filter(({ kind }) => kind === "check").map(({ commit }) => commit)).toEqual([chain[5], chain[4], chain[3], chain[0]]);
+    expect(doorAsked.filter(({ kind }) => kind === "check").map(({ commit }) => commit)).toEqual([...chain.slice(3).reverse(), chain[0]]);
     // Not looked up one by one there: only the listed runs count.
     doorAsked = [];
     ciAsked = [];
@@ -393,7 +417,7 @@ describe("when the app moves the default branch", () => {
       ciAsked.push(headSha ?? `branch:${branch}`);
       return { ok: true, runs: [run(headSha ?? chain[0]!)] } as Run;
     };
-    doorAllows = new Set([chain[0]!, chain[5]!]);
+    doorAllows = new Set([chain[0]!, chain.at(-1)!]);
     expect(await moveMainIfReady(projectId, deps({ door, runs: listedNone, now: () => NOW + MAIN_MOVE_INTERVAL_MS }))).toEqual({ state: "moved", from: MAIN, to: chain[0] });
     expect(ciAsked).toEqual([`branch:rf/integration`]);
   });

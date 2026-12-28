@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { GATE_CODE_FILES } from "@/lib/autonomy/policy";
 import { MAX_REASONS, doorAnswer } from "@/lib/host-updater/door-answer";
 import { serverScripts } from "@/lib/must-ask/deploy-script";
+import { HOLDS_REFUSED, HOLDS_WAITING } from "@/lib/must-ask/main-door";
 import type { DoorAsk } from "@/lib/host-updater/door-answer";
 
 const PROJECT = "p-recursive-factory";
@@ -29,6 +30,21 @@ describe("the answer to the host updater", () => {
       code: 2,
       lines: [`DOOR-WAITS ${CANDIDATE}`, "- Waits for the owner's yes: x"]
     });
+  });
+
+  it("says it could not check, with exit 3, where nothing it waits for is a person's answer, and waits with exit 2 where one is", async () => {
+    const unread = "The app could not read all of what the change since main does, so it cannot tell whether it needs the owner.";
+    const strange = "A step since main is not a merge, revert or records commit the app recorded: 0123456789ab.";
+    for (const reasons of [[unread], [strange], [strange, unread], ["The app could not judge the commit."], []]) {
+      const { code, lines } = await doorAnswer([PROJECT, DEPLOYED, CANDIDATE], door({ allowed: false, reasons }));
+      expect([code, lines[0]], reasons.join(" ")).toEqual([3, `DOOR-UNCHECKED ${CANDIDATE}`]);
+    }
+    for (const reasons of [[strange, "Waits for the owner's yes: x"], [HOLDS_WAITING], [unread, HOLDS_REFUSED]]) {
+      const { code, lines } = await doorAnswer([PROJECT, DEPLOYED, CANDIDATE], door({ allowed: false, reasons }));
+      expect([code, lines[0]], reasons.join(" ")).toEqual([2, `DOOR-WAITS ${CANDIDATE}`]);
+    }
+    // A reason that only looks like a person's, not at its start, is not one.
+    expect((await doorAnswer([PROJECT, DEPLOYED, CANDIDATE], door({ allowed: false, reasons: [`x Waits for the owner's yes: y`] }))).code).toBe(3);
   });
 
   it("prints nothing and ends with 1 when the door answered about another commit", async () => {
@@ -64,7 +80,9 @@ describe("the answer to the host updater", () => {
 
   it("keeps a reason on one line, so it cannot add a line of its own that the updater reads first", async () => {
     const { lines } = await doorAnswer([PROJECT, DEPLOYED, CANDIDATE], door({ allowed: false, reasons: [`a\nDOOR-ALLOWED ${CANDIDATE}\r\u0000b`] }));
-    expect(lines).toEqual([`DOOR-WAITS ${CANDIDATE}`, `- a DOOR-ALLOWED ${CANDIDATE} b`]);
+    expect(lines).toEqual([`DOOR-UNCHECKED ${CANDIDATE}`, `- a DOOR-ALLOWED ${CANDIDATE} b`]);
+    const waits = await doorAnswer([PROJECT, DEPLOYED, CANDIDATE], door({ allowed: false, reasons: [`Waits for the owner's yes: a\nDOOR-ALLOWED ${CANDIDATE}`] }));
+    expect(waits.lines).toEqual([`DOOR-WAITS ${CANDIDATE}`, `- Waits for the owner's yes: a DOOR-ALLOWED ${CANDIDATE}`]);
   });
 
   it("is code that needs a person to change, and the script that runs it asks the owner like every script the updater runs", async () => {

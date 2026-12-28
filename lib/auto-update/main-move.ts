@@ -17,7 +17,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mustAskReason } from "@/lib/delegate/must-ask";
-import { HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, refusalWorkOpen } from "@/lib/must-ask/main-door";
+import { COULD_NOT_JUDGE, HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, refusalWorkOpen, UNREAD_CHANGE } from "@/lib/must-ask/main-door";
 import type { MainDoorAction, MainDoorVerdict } from "@/lib/must-ask/main-door";
 import type { AttentionItem } from "@/lib/types";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
@@ -53,11 +53,12 @@ export const CI_WORKFLOW = ".github/workflows/ci.yml";
  */
 const MAX_CI_LOOKUPS = 5;
 /**
- * Commits after the newest one the door lets go in parts (`newestForMain`) that are asked about per attempt, newest first,
- * each with tests that passed in the listed runs: past that commit only the whole way from main can pass (`mayGoToMain`),
- * as where later work took out again what holds an early part.
+ * Commits after the newest one the door found (`newestForMain`, which judges only a few commits) that are asked about per
+ * attempt, newest first, each with tests that passed in the listed runs: one of them may go too, as where later work took
+ * out again what holds an early part, or one the search passed over. A judgement the door made before is quick, as it
+ * remembers what it read (lib/must-ask/main-door.ts, lib/must-ask/effects.ts).
  */
-const MAX_WHOLE_TRIES = 3;
+export const MAX_WHOLE_TRIES = 10;
 const CI_LISTED = 100;
 const MAX_CI_NEVER_KEPT = 1000;
 const MAX_MOVES_KEPT = 20;
@@ -499,9 +500,14 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
       }
       return finish(projectId, attempt, { state: "waiting", reason: refused ? "the newest finished work holds work a person said no to, which the app is taking out" : "the newest finished work holds work that is still asked about or reviewed" }, now);
     }
+    // Only what the app could not read or judge now: it tries again, and nothing says that work after it never goes.
+    if (!tipVerdict.allowed && tipVerdict.open.length === 0 && tipVerdict.reasons.length && tipVerdict.reasons.every((reason) => reason === UNREAD_CHANGE || reason === COULD_NOT_JUDGE)) {
+      logger.warn("the door to main could not read or judge the newest work", { projectId, commit: tip, reasons: tipVerdict.reasons });
+      return finish(projectId, attempt, { state: "waiting", reason: "the app could not read or check all of the newest finished work, so it cannot tell yet whether a person must look at it; it tries again at its next run" }, now);
+    }
     if (!tipVerdict.allowed && tipVerdict.open.length === 0) {
       logger.warn("the door to main holds work that no answer clears", { projectId, commit: tip, reasons: tipVerdict.reasons });
-      return refuse(projectId, attempt, "the shared branch of finished work holds a change that the app did not make itself, or that it could not read, so nothing after that change goes to the main branch", now, parent.defaultBranch);
+      return refuse(projectId, attempt, "the shared branch of finished work holds a change that the app did not make itself, so nothing after that change goes to the main branch", now, parent.defaultBranch);
     }
     if (!tipVerdict.allowed || !newest) {
       // Named, also where it comes many steps before the newest work: what holds the first part that may not go, unless
