@@ -108,10 +108,20 @@ const TEST = /^(?:tests?|__tests__)\//i;
 
 export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readonly string[] = []): MustAskEffect[] {
   limitWork();
-  // What a file that is gone did already is not new in the file it moved to.
-  const gone = files.filter(({ path, before, after }) => before?.text !== undefined && !after && SCRIPT.test(path) && !TEST.test(path)).map(({ path, before }) => tokensOf(path, before!.text!));
+  tokenized = new Map();
+  try {
+    // What a file that is gone did already is not new in the file it moved to.
+    const gone = files.filter(({ path, before, after }) => before?.text !== undefined && !after && SCRIPT.test(path) && !TEST.test(path)).map(({ path, before }) => tokensOf(path, before!.text!));
+    const each = perFile(files, ownSecrets, gone.flat());
+    return [...each, ...acrossFiles(files, each)];
+  } finally {
+    tokenized = new Map();
+  }
+}
+
+function perFile(files: readonly ChangedFile[], ownSecrets: readonly string[], gone: readonly Token[]): MustAskEffect[] {
   return files.flatMap((file) =>
-    checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone.flat()).map(({ rule, item, about, what, detail, state, fingerprint, settle }) => {
+    checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone).map(({ rule, item, about, what, detail, state, fingerprint, settle }) => {
       const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
       // A check that names no place in the file says only what was added: the whole file stands for where it was added,
       // so that a yes does not count for the same lines put elsewhere in it (decision 0062).
@@ -119,6 +129,96 @@ export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readon
       return { item, key, what, ...(detail ? { detail } : {}), fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state, ...where])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
     })
   );
+}
+
+/**
+ * What only shows over the whole change, where something moves from one file to another (decision 0062): a limit raised
+ * under the same name in another file, and a page, address or action that is gone while a new one checks less. Each
+ * file's own check already compares what stays in it; these ask only for what it did not.
+ */
+function acrossFiles(files: readonly ChangedFile[], each: readonly MustAskEffect[]): MustAskEffect[] {
+  const readable = files.filter(({ path, before, after }) => SCRIPT.test(path) && !TEST.test(path) && [before, after].every((version) => !version || version.text !== undefined));
+  const reads = readable.map((file) => ({ file, was: readOf(file.path, file.before?.text), is: readOf(file.path, file.after?.text) }));
+  const effect = (rule: string, item: MustAskItem, path: string, about: string, what: string, detail: string, state: string): MustAskEffect => {
+    const key = `${rule}:${path}#${about}`;
+    return { item, key, what, detail, fingerprint: createHash("sha256").update(JSON.stringify([key, state])).digest("hex").slice(0, 32), path };
+  };
+  // Limits (review of e50a1872): each limit new in a file against each one of that name that left another file in the same
+  // change. The largest rise is told; a lowering or an unrelated file elsewhere cannot hide it. What a file's own check
+  // asks about that name in that file is not asked again.
+  const raisedHere = new Set(each.filter(({ key }) => key.startsWith("limit:")).map(({ key }) => key));
+  const perFile = reads.map(({ file, was, is }) => ({ path: file.path, was: limitsInCode(was.tokens), is: limitsInCode(is.tokens) }));
+  const moved = perFile.flatMap((here) => {
+    const added = here.is.filter((limit) => !here.was.some((old) => old.name === limit.name && old.value === limit.value));
+    return [...new Set(added.map(({ name }) => name))].flatMap((name) => {
+      if (raisedHere.has(`limit:${here.path}#${name}`)) return [];
+      const left = perFile.filter((other) => other.path !== here.path).flatMap((other) => other.was.filter((limit) => limit.name === name && !other.is.some((kept) => kept.name === name && kept.value === limit.value)));
+      const lowest = left.flatMap(({ value }) => amount(value) ?? []).sort((one, other) => one - other)[0];
+      if (lowest === undefined) return [];
+      // Only amounts the app can read are compared: one worked out from others says nothing of a rise by itself.
+      const values = added.filter((limit) => limit.name === name).map(({ value }) => value);
+      const highest = values.flatMap((value) => amount(value) ?? []).sort((one, other) => other - one)[0];
+      if (highest === undefined || highest <= lowest) return [];
+      const counted = COUNT_NAME.test(name) || COUNTED_IN_STEPS.test(name);
+      const unit = counted ? "" : "$";
+      const to = highest === Infinity ? "no limit at all" : `${unit}${highest}`;
+      return [effect("limit-moved", "money", here.path, name, `A ${counted ? "limit" : "spending limit"} would go from ${unit}${lowest} to ${to}. It leaves another file in the same change and comes back here.`, `${name} in ${here.path}`, JSON.stringify([lowest, values]))];
+    });
+  });
+  // Pages, addresses and actions: one that is gone, and one that is new in the same change, of the same kind, where they go
+  // together (review of e50a1872): the same file, the same action's name, or mostly the same lines. A check in a layout
+  // above a page, as the change leaves it, counts for the page. Two that only stand side by side in one folder are told as
+  // what the app saw, not as one replacing the other.
+  const texts = new Map(reads.map(({ file }) => [file.path, { was: file.before?.text ?? "", is: file.after?.text ?? "" }]));
+  const parts = (side: "was" | "is") =>
+    reads.flatMap(({ file, was, is }) => {
+      const read = side === "was" ? was : is;
+      const kind = accessKind(file.path, read);
+      return [...reachedChecks(kind, read)].map(([name, checks]) => ({ path: file.path, kind: kind!, name, checks }));
+    });
+  const [before, after] = [parts("was"), parts("is")];
+  const folder = (path: string) => path.slice(0, path.lastIndexOf("/") + 1);
+  const layoutChecks = (path: string) => {
+    const above = after.filter((part) => part.kind === "page" && /\/layout\.[jt]sx$/.test(part.path) && part.path !== path && folder(path).startsWith(folder(part.path)));
+    return new Map(above.flatMap(({ checks }) => [...checks]));
+  };
+  const same = (a: { path: string; name: string }, b: { path: string; name: string }) => a.path === b.path && a.name === b.name;
+  const gone = before.filter((part) => part.checks.size && !after.some((other) => same(part, other)));
+  const added = after.filter((part) => !before.some((other) => same(part, other)));
+  const together = (old: (typeof before)[number], part: (typeof after)[number]): "replaced" | "beside" | undefined => {
+    if (old.path === part.path || (old.kind === "actions" && old.name === part.name) || mostlySame(texts.get(old.path)!.was, texts.get(part.path)!.is)) return "replaced";
+    return folder(old.path) === folder(part.path) ? "beside" : undefined;
+  };
+  const weaker = added.flatMap((part) => {
+    const checks = part.kind === "page" ? new Map([...layoutChecks(part.path), ...part.checks]) : part.checks;
+    const pairs = gone.filter(({ kind }) => kind === part.kind).flatMap((old) => {
+      const how = together(old, part);
+      const lost = how ? lostChecks(old.checks, checks) : [];
+      return how && lost.length ? [{ how, lost }] : [];
+    });
+    if (!pairs.length) return [];
+    const lost = [...new Set(pairs.flatMap((pair) => pair.lost))];
+    const what = pairs.some(({ how }) => how === "replaced")
+      ? "A page or address of the app would be replaced by one that checks less strictly who is asking."
+      : "A page or address of the app that checked who is asking would go, and another one beside it would come that checks less strictly.";
+    return [effect("access-moved", "access", part.path, part.name, what, `${part.path}: ${lost.join(", ")}`, JSON.stringify([lost, [...checks]]))];
+  });
+  // What a file's own check already asks about is not asked again.
+  return [...moved, ...weaker.filter(({ path, key }) => !each.some((own) => own.path === path && own.key === `access-check:${key.slice("access-moved:".length)}`))];
+}
+
+function readOf(path: string, text: string | undefined): Read {
+  const tokens = tokensOf(path, text);
+  return { tokens, file: statements(tokens) };
+}
+
+/** Whether two texts are mostly the same: more than half of the longer one's lines, braces and the like left out, are in both. */
+function mostlySame(one: string, other: string): boolean {
+  const lines = (text: string) => new Set(text.split("\n").map((line) => line.trim()).filter((line) => /[\p{L}\p{N}]/u.test(line)));
+  const [a, b] = [lines(one), lines(other)];
+  if (!a.size || !b.size) return false;
+  worked(a.size + b.size);
+  return [...a].filter((line) => b.has(line)).length * 2 > Math.max(a.size, b.size);
 }
 
 /** Whether a file that is gone in the same change went on as this one: at least half of the shorter one's lines are in the other. */
@@ -134,7 +234,17 @@ function replacesOne(file: ChangedFile, files: readonly ChangedFile[]): boolean 
   });
 }
 
-const tokensOf = (path: string, text: string | undefined) => tokenize(text ?? "", { pages: PAGES.test(path) });
+/** The tokens of each text read in one call of `mustAskEffects`, so that a text read again counts once. Never changed in place. */
+let tokenized = new Map<string, Token[]>();
+const tokensOf = (path: string, text: string | undefined) => {
+  const pages = PAGES.test(path);
+  const key = `${pages ? "p" : "s"}\u0000${text ?? ""}`;
+  const known = tokenized.get(key);
+  if (known) return known;
+  const tokens = tokenize(text ?? "", { pages });
+  tokenized.set(key, tokens);
+  return tokens;
+};
 
 function checkFile(file: ChangedFile, ownSecrets: readonly string[], gone: readonly Token[]): Found[] {
   const { path } = file;
@@ -148,6 +258,7 @@ function checkFile(file: ChangedFile, ownSecrets: readonly string[], gone: reado
     return [{ rule: "unread", item: "rules", what: "The app could not read one of the changed files, so it cannot tell whether the change does something that needs you.", state: JSON.stringify([file.before, file.after].map((version) => version && [version.mode, version.id ?? version.text])) }];
   }
   const found = [...wholeFile(path, before, after, file.isNew), ...(after === undefined ? [] : secrets(path, before ?? "", after, ownSecrets))];
+  if (ENV_FILE.test(path) && after !== undefined) found.push(...envPasswords(before ?? "", after));
   if (file.before === undefined && file.sameName?.length && !isTestFile(path)) found.push(...replaces(path, after, file.sameName));
   if (TEST_HELPER.test(path)) found.push(...testSetup(path, before, after));
   if (WORKFLOW.test(path)) found.push(...workflow(path, before, after));
@@ -1481,29 +1592,76 @@ function checksIn(text: string): Map<string, string[] | undefined> {
 /** A role check is also one of who is signed in. */
 const IMPLIED: Record<string, readonly string[]> = { requireSessionUser: ["requireRole"], getSessionUser: ["requireSessionUser", "requireRole"] };
 
+type AccessKind = "route" | "page" | "actions";
+
+/** What a file people reach from a browser is: an address, a page, or server actions; undefined for any other file. */
+function accessKind(path: string, read: Read): AccessKind | undefined {
+  if (read.tokens[0]?.kind === "string" && stringValue(read.tokens[0]) === "use server") return "actions";
+  if (path.startsWith("app/") && /\/route\.[jt]sx?$/.test(path)) return "route";
+  if (path.startsWith("app/") && /\/(?:page|layout|template)\.[jt]sx$/.test(path)) return "page";
+  return undefined;
+}
+
+/** The checks each part of such a file that people reach makes, by its name (`page` for a page). */
+function reachedChecks(kind: AccessKind | undefined, read: Read): Map<string, Map<string, string[] | undefined>> {
+  if (!kind) return new Map();
+  const reached = read.file.filter(({ tokens, names }) => tokens[0]?.text === "export" && (kind === "route" ? names.some((name) => /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(name)) : kind === "page" ? tokens[1]?.text === "default" : tokens.some(({ text }) => text === "async")));
+  return new Map(reached.map(({ names, tokens }) => [kind === "page" ? "page" : names[0], checksIn(definitionOf(read.file, names) ?? plainText(tokens))] as const));
+}
+
+/** The checks of `had` that `checks` does not make, or makes for more roles. */
+function lostChecks(had: ReadonlyMap<string, string[] | undefined> | undefined, checks: ReadonlyMap<string, string[] | undefined>): string[] {
+  return [...(had ?? [])].flatMap(([check, roles]) => {
+    if (!checks.has(check)) return (IMPLIED[check] ?? []).some((stronger) => checks.has(stronger)) ? [] : [check];
+    const now = checks.get(check);
+    return roles && (!now || now.some((role) => !roles.includes(role))) ? [`${check} for ${roles.join(", ")} only`] : [];
+  });
+}
+
 /** Pages, addresses and actions people reach from a browser: each checks for itself who is asking. */
 function accessChecks(path: string, was: Read, is: Read): Found[] {
-  const actions = is.tokens[0]?.kind === "string" && stringValue(is.tokens[0]) === "use server";
-  const route = path.startsWith("app/") && /\/route\.[jt]sx?$/.test(path);
-  const page = path.startsWith("app/") && /\/(?:page|layout|template)\.[jt]sx$/.test(path);
-  if (!route && !page && !actions) return [];
-  const checksOf = (read: Read) => {
-    const reached = read.file.filter(({ tokens, names }) => tokens[0]?.text === "export" && (route ? names.some((name) => /^(?:GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/.test(name)) : page ? tokens[1]?.text === "default" : tokens.some(({ text }) => text === "async")));
-    return new Map(reached.map(({ names, tokens }) => [page ? "page" : names[0], checksIn(definitionOf(read.file, names) ?? plainText(tokens))] as const));
-  };
-  const old = checksOf(was);
+  const kind = accessKind(path, is);
+  if (!kind) return [];
+  const page = kind === "page";
+  const old = reachedChecks(kind, was);
   // The layout of these pages checks who is signed in; a page anywhere else has to do it itself.
   const checkedAbove = page && path.startsWith("app/(workspace)/");
-  return [...checksOf(is)].flatMap(([name, checks]): Found[] => {
+  return [...reachedChecks(kind, is)].flatMap(([name, checks]): Found[] => {
     const had = old.get(name);
-    const lost = [...(had ?? [])].flatMap(([check, roles]) => {
-      if (!checks.has(check)) return (IMPLIED[check] ?? []).some((stronger) => checks.has(stronger)) ? [] : [check];
-      const now = checks.get(check);
-      return roles && (!now || now.some((role) => !roles.includes(role))) ? [`${check} for ${roles.join(", ")} only`] : [];
-    });
+    const lost = lostChecks(had, checks);
     if (had ? !lost.length : checkedAbove || checks.size) return [];
     return [{ rule: "access-check", item: "access", about: name, what: had ? "A page or address of the app would check less strictly who is asking." : "A new page or address of the app would answer without checking who is asking.", ...(had ? { detail: lost.join(", ") } : {}), state: JSON.stringify([lost, is.file.filter(({ names, tokens }) => names.includes(name) || (page && tokens[1]?.text === "default")).map(({ tokens }) => plainText(tokens))]) }];
   });
+}
+
+/** A settings file of the kind that holds the app's secrets on a server: `.env`, `.env.local`, `.env.example`. */
+const ENV_FILE = /(?:^|\/)\.env(?:\.[^/]*)?$/i;
+/** The name of a setting that holds a password, key or token; wider than `SECRET_SETTING`, as in such a file any of them is one. */
+const ENV_SECRET_NAME = /(?:pass(?:word|wd|phrase)?|secret|token|(?:api|private|access|secret|signing|encryption|master)_?key|credential)s?$/i;
+/** A value that only stands in for one: empty, a reference to another setting, or words that say it is made up. */
+const STANDS_IN = /^(?:\$\{?\w|<.*>$|\.\.\.$|\*+$|\d+$)|example|change|your|replace|placeholder|dummy|fake|sample|redacted|xxx|todo|fill|here|secret|passw(?:or|0r)d|token|generate|random|insert|put[-_ ]|set[-_ ]?me|^(.)\1*$/i;
+/** A password written into an address: `postgres://user:password@host`. */
+const URL_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/:@\s]*:([^@\s/]+)@/i;
+
+/**
+ * A password, key or token written in as a setting of such a file, however short or plain it is: the secret-shaped
+ * values (`secrets`) miss one like `DB_PASSWORD=Summer2024!`. Only the lines the change adds; a value that stands in for
+ * one, or has fewer than 6 characters, is not counted.
+ */
+function envPasswords(before: string, after: string): Found[] {
+  const settings = (text: string) =>
+    text.split(/\r?\n/).flatMap((line) => {
+      const found = /^\s*(?:export\s+)?([A-Za-z_][\w.]*)\s*=\s*(.*?)\s*$/.exec(line);
+      if (!found) return [];
+      const written = found[2].replace(/^(["'])(.*)\1$/, "$2").replace(/\s+#.*$/, "");
+      // Under a secret's name, or inside an address under any name (review of e50a1872).
+      const inAddress = URL_PASSWORD.exec(written)?.[1];
+      const value = ENV_SECRET_NAME.test(found[1]) ? written : inAddress;
+      if (value === undefined) return [];
+      return value.length >= (inAddress === value ? 4 : 6) && !STANDS_IN.test(value) ? [`${found[1]}\u0000${createHash("sha256").update(`must-ask:${value}`).digest("hex").slice(0, 16)}`] : [];
+    });
+  const fresh = without(settings(after), settings(before));
+  return fresh.length ? [{ rule: "secret", item: "credentials", about: "settings", what: "A settings file would contain a password, key or token written in as it is. Anyone who can read the code could use it.", detail: fresh.map((entry) => entry.split("\u0000")[0]).join(", "), state: fresh.join(" ") }] : [];
 }
 
 function secrets(path: string, before: string, after: string, own: readonly string[]): Found[] {
@@ -1512,3 +1670,47 @@ function secrets(path: string, before: string, after: string, own: readonly stri
   const fresh = secretsIn(after, own, options).filter(({ digest }) => !had.has(digest));
   return fresh.length ? [{ rule: "secret", item: "credentials", what: `A changed file would contain what looks like a real ${[...new Set(fresh.map(({ kind }) => kind))].join(" and ")}. Anyone who can read the code could use it.`, state: fresh.map(({ digest }) => digest).join(" ") }] : [];
 }
+
+/**
+ * Secrets in what a change brings into the history besides its end state (`readHistory`, read.ts): a version of a file
+ * that a later commit changed again, or a commit message. Pushing the branch publishes them as much as the end state.
+ * A version the end state still has is checked with its file (`secrets`), so it is skipped here. Undefined history: the
+ * app could not read all of it, and that asks.
+ */
+export function historyEffects(history: { versions: ReadonlyArray<{ path: string; id: string; text: string }>; before: ReadonlyMap<string, string>; messages: ReadonlyArray<{ commit: string; text: string }> } | undefined, endIds: ReadonlySet<string>, own: readonly string[], change: { from: string; to: string; tree?: string }, why?: "too_long"): MustAskEffect[] {
+  if (!history) {
+    const key = "unread:history";
+    const what = why === "too_long"
+      ? "The app ran out of time reading the earlier versions and commit messages this work brings in, so it cannot tell whether one of them holds a secret."
+      : "The app could not read every earlier version and commit message this work brings in, so it cannot tell whether one of them holds a secret.";
+    // For this content: a merge made again has another commit but the same tree (review of e50a1872).
+    return [{ item: "rules", key, what, fingerprint: createHash("sha256").update(JSON.stringify([key, change.from, change.tree ?? change.to])).digest("hex").slice(0, 32) }];
+  }
+  const found = (where: string, text: string, named: boolean) => secretsIn(text, own, { named }).map(({ digest, kind }) => ({ where, digest, kind }));
+  // What the path held before the change is not new in a later version of it, as in `secrets`.
+  const known = new Map<string, Set<string>>();
+  const had = (path: string) => {
+    if (!known.has(path)) known.set(path, new Set(secretsIn(history.before.get(path) ?? "", own, { named: !TEST.test(path) }).map(({ digest }) => digest)));
+    return known.get(path)!;
+  };
+  const inVersions = history.versions.filter(({ id }) => !endIds.has(id)).flatMap(({ path, text }) => {
+    const old = had(path);
+    return found(path, text, !TEST.test(path)).filter(({ digest }) => !old.has(digest));
+  });
+  const inMessages = history.messages.flatMap(({ text }) => found("", text, true));
+  const effect = (key: string, what: string, hits: ReadonlyArray<{ digest: string; kind: string }>, path?: string): MustAskEffect => ({
+    item: "credentials",
+    key,
+    // Review of e50a1872: sending the work back cannot take it out of the history; say what helps.
+    what: `${what} what looks like a real ${[...new Set(hits.map(({ kind }) => kind))].join(" and ")}. It is published with the branch's history, so anyone who can read the code could use it. Taking it out in a later commit does not remove it from the history: what helps is a new key in place of this one, or the work done again on a fresh branch without it.`,
+    fingerprint: createHash("sha256").update(JSON.stringify([key, ...[...new Set(hits.map(({ digest }) => digest))].sort()])).digest("hex").slice(0, 32),
+    ...(path ? { path } : {})
+  });
+  const byPath = new Map<string, Array<{ digest: string; kind: string }>>();
+  for (const hit of inVersions) byPath.set(hit.where, [...(byPath.get(hit.where) ?? []), hit]);
+  return [
+    ...[...byPath].map(([path, hits]) => effect(`secret:${path}#history`, "An earlier version of a changed file holds", hits, path)),
+    ...(inMessages.length ? [effect("secret:commit-message", "A commit message holds", inMessages)] : [])
+  ];
+}
+

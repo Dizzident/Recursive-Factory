@@ -14,10 +14,11 @@ import { redactText } from "@/lib/playbooks/text";
 import type { ActorKind, AttentionItem, IntegrationState, Session } from "@/lib/types";
 
 import { allowedBy, MUST_ASK_YES } from "./answers";
-import { mustAskEffects } from "./effects";
+import { historyEffects, mustAskEffects } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { loadProtectedList, protectedEffects } from "./protected";
-import { readChangedFiles } from "./read";
+import { readChangedFiles, readHistory } from "./read";
+import { limitWork } from "./source";
 import { mergeYeses } from "./spent";
 import type { ReadGit } from "./read";
 
@@ -38,11 +39,34 @@ export function ownSecrets(env: NodeJS.ProcessEnv = process.env): string[] {
  * thing itself. `tree` and `commit`: a merge, of `commit` with this result; without them, the session's work at `to`.
  */
 export async function openMustAsk(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string; commit?: string } | undefined, options: { /** Only a person's yes takes an effect away, not the owners' settlement. */ personOnly?: boolean } = {}): Promise<MustAskEffect[]> {
+  return (await mustAskOfChange(session, git, change, options)).open;
+}
+
+/** `openMustAsk`, with everything it found before any yes (`effects`), as the check before a push stores it (publish.ts). */
+export async function mustAskOfChange(session: Pick<Session, "id" | "projectId">, git: ReadGit, change: { from: string; to: string; tree?: string; commit?: string } | undefined, options: { personOnly?: boolean } = {}): Promise<{ effects: MustAskEffect[]; open: MustAskEffect[] }> {
   let effects: MustAskEffect[] | undefined;
   try {
     const files = change && (await readChangedFiles(git, change.from, change.to));
-    // A protected file asks too, in the same question (decision 0066).
-    effects = files && [...mustAskEffects(files, ownSecrets()), ...protectedEffects(files, await loadProtectedList())];
+    if (files && change) {
+      const own = ownSecrets();
+      // A secret in a version a later commit changed again, or in a commit message, is published with the history too.
+      // What rf/integration or main holds already is not read again: `from` is on it.
+      const endIds = new Set(files.flatMap(({ after }) => (after?.id ? [after.id] : [])));
+      const found = mustAskEffects(files, own);
+      // A protected file asks too, in the same question (decision 0066).
+      const kept = protectedEffects(files, await loadProtectedList());
+      // The history has a budget of its own: what it cannot read adds one line, and everything found above stays listed.
+      const history = await readHistory(git, change.from, change.to, endIds).catch(() => undefined);
+      let inHistory: MustAskEffect[];
+      try {
+        limitWork();
+        inHistory = historyEffects(history, endIds, own, change);
+      } catch (error) {
+        logger.warn("could not read the history of a change in full", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
+        inHistory = historyEffects(undefined, endIds, own, change, "too_long");
+      }
+      effects = [...found, ...inHistory, ...kept];
+    }
   } catch (error) {
     logger.error("could not check a change against the must-ask list", { projectId: session.projectId, sessionId: session.id, error: serializeError(error) });
   }
@@ -55,11 +79,11 @@ export async function openMustAsk(session: Pick<Session, "id" | "projectId">, gi
       fingerprint: createHash("sha256").update(JSON.stringify(["unread", session.id, change ? [change.from, change.tree ?? change.to] : (getSessionById(session.id)?.agentTurn?.endedAt ?? null)])).digest("hex").slice(0, 32)
     }
   ];
-  const at = change?.tree === undefined ? { commit: change?.to ?? "" } : { commit: change.commit ?? "", tree: change.tree };
+  const at = change?.tree === undefined ? { commit: change?.to ?? "" } : { commit: change.commit ?? "", tree: change.tree, base: change.from };
   const answered = mergeYeses(session.projectId, { sessionId: session.id, ...at }, options.personOnly);
   const open = effects.filter(({ fingerprint }) => !answered.has(fingerprint));
   logger.info("change checked against the must-ask list", { projectId: session.projectId, sessionId: session.id, effects: effects.map(({ key }) => key), open: open.length });
-  return open;
+  return { effects, open };
 }
 
 /** What a session keeps about its merges that were held, whatever happens to it next. */
@@ -95,6 +119,8 @@ export function needsPersonToChoose(item: Pick<AttentionItem, "decision">, optio
   const { action, mustAsk, ruleId } = item.decision;
   // Putting the day's question off closes it for the day: only the person it is for may do that (decision 0066).
   if (action.type === "record_only" && action.topic === "main_door" && optionId === MAIN_DOOR_LATER) return true;
+  // Keeping completed work off GitHub closes the person's own question for that commit: only they may do that either.
+  if (action.type === "record_only" && action.topic === "publish") return true;
   // An undo of one group that allows the rest lets something happen as well.
   if (!MUST_ASK_YES.has(optionId)) return allowedBy(item.decision, optionId).length > 0;
   if (mustAsk?.length) return true;

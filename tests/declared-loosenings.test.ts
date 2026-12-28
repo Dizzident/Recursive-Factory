@@ -17,8 +17,8 @@ import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { getSessionById, installOwnerTemplatesForProject, listPlaybooks, patchSession, setSessionPlan } from "@/lib/mock-db";
 import { diffHardStopPaths, ownerMatches, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
 import { parseVerdict } from "@/lib/playbooks/owner-run";
-import { DECLARED_LOOSENINGS } from "@/lib/playbooks/weakening-clearance";
-import { ITEM_CUT, LIST_CUT, declaredLoosenings, listUnder, planLoosenings, reportLoosenings, wasCut } from "@/lib/records/loosenings";
+import { DECLARED_LOOSENINGS, declaredItem } from "@/lib/playbooks/weakening-clearance";
+import { ITEM_CUT, LIST_CUT, LIST_UNCLEAR, declaredLoosenings, listUnder, planLoosenings, reportLoosenings, wasCut } from "@/lib/records/loosenings";
 import type { Session } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -89,9 +89,45 @@ describe("the final report names what was built and loosened", () => {
     expect(wasCut(long)).toBe(true);
   });
 
-  it("is not stated without the label, and the last label counts", () => {
+  it("is not stated without the label; a second label keeps the items of both and counts as cut", () => {
     expect(reportLoosenings("All done, nothing loosened.", "t")).toBeUndefined();
-    expect(listUnder("Loosenings: none\n\nLater:\nLoosenings:\n- the cap is 5", "Loosenings")).toEqual(["the cap is 5"]);
+    // Review of 6dbdf79e: before, only the last list counted.
+    const twice = listUnder("Loosenings: none\n\nLater:\nLoosenings:\n- the cap is 5", "Loosenings");
+    expect(twice).toEqual(["the cap is 5", LIST_UNCLEAR]);
+    expect(wasCut(twice)).toBe(true);
+    const both = listUnder("Loosenings:\n- the audit list is no longer written\n\nMore.\n\nLoosenings:\n- the cap is 5", "Loosenings");
+    expect(both).toEqual(["the audit list is no longer written", "the cap is 5", LIST_UNCLEAR]);
+  });
+
+  // Review of 6dbdf79e: a wrapped item ended the list, so the word list, the count and the daily list saw only its start.
+  it("joins a wrapped line to its item", () => {
+    const wrapped = listUnder("Loosenings:\n- The upload limit rises from 5 MB\n  to 50 MB and the audit list is no longer written\n- Anyone may approve plans", "Loosenings");
+    expect(wrapped).toEqual(["The upload limit rises from 5 MB to 50 MB and the audit list is no longer written", "Anyone may approve plans"]);
+    expect(wasCut(wrapped)).toBe(false);
+  });
+
+  it.each([
+    ["text right after an item", "Loosenings:\n- The upload limit rises from 5 MB\nto 50 MB and the audit list is no longer written\n- Anyone may approve plans"],
+    ["text where the list should start", "Loosenings:\nThe audit list is no longer written."],
+    ["a label with nothing under it", "Done.\n\nLoosenings:"],
+    ["a label with only a heading under it", "Loosenings:\n## Next"]
+  ])("counts as cut where it finds %s", (_name, text) => {
+    const items = listUnder(text, "Loosenings");
+    expect(items?.at(-1)).toBe(LIST_UNCLEAR);
+    expect(wasCut(items)).toBe(true);
+  });
+
+  it("keeps items right below a first item or a \"none\" on the label's line", () => {
+    expect(listUnder("Loosenings: the cap is 5\n- the audit list is shorter", "Loosenings")).toEqual(["the cap is 5", "the audit list is shorter"]);
+    expect(listUnder("Loosenings: the cap is 5\n  and the retries are 9", "Loosenings")).toEqual(["the cap is 5 and the retries are 9"]);
+    const contradicts = listUnder("Loosenings: none\n- the audit list is shorter", "Loosenings");
+    expect(contradicts).toEqual(["the audit list is shorter", LIST_UNCLEAR]);
+    expect(listUnder("Loosenings: none\n\nThanks.", "Loosenings")).toEqual([]);
+  });
+
+  it("still ends a list at a blank line or a heading right after it", () => {
+    expect(listUnder("Loosenings:\n- the cap is 5\n\nThanks.", "Loosenings")).toEqual(["the cap is 5"]);
+    expect(listUnder("Loosenings:\n- the cap is 5\n## Tests\nAll pass.", "Loosenings")).toEqual(["the cap is 5"]);
   });
 
   it("reads the built list and redacts what it keeps", () => {
@@ -209,6 +245,31 @@ describe("Security compares the named loosenings with the diff", () => {
     const fresh = sessionNaming(["The cap goes from 3 to 5"], []);
     const newLoosening = await review(fresh, { decision: "approve", summary: "Fine.", unnamedLoosenings: [], weakeningVerdicts: [{ file: DECLARED_LOOSENINGS, verdict: "weakens", reason: "It is built.", changeLog: "new_loosening" }] });
     expect(newLoosening.decision.decision).toBe("escalate");
+  });
+
+  it("marks named loosenings for the owners only with Security's own verdict on each, over a whole comparison that found none unnamed", async () => {
+    const answer = (more: object = {}) => ({
+      decision: "approve",
+      summary: "Fine.",
+      unnamedLoosenings: [],
+      weakeningVerdicts: [
+        { file: DECLARED_LOOSENINGS, verdict: "weakens", reason: "Both are built.", changeLog: "new_loosening", exploit: "not_exploitable", exploitReason: "Neither lets anybody past a rule." },
+        { file: declaredItem(1), verdict: "weakens", reason: "Built.", exploit: "not_exploitable", exploitReason: "It shows more rows to the same people." },
+        { file: declaredItem(2), verdict: "weakens", reason: "Built.", exploit: "not_exploitable", exploitReason: "A retry repeats the same request." }
+      ],
+      ...more
+    });
+    const NAMES = ["The widget list shows 50 rows instead of 20", "A failed widget save is tried again twice"];
+    const marked = await review(sessionNaming(NAMES, []), answer());
+    expect(marked.prompt).toContain(`file \`${DECLARED_LOOSENINGS}#<its number>\``);
+    expect(marked.prompt).toContain(`1. ${NAMES[0]}`);
+    expect(marked.decision.ownersMaySettle?.entries).toEqual([{ file: DECLARED_LOOSENINGS, loosened: `1. ${NAMES[0]} | 2. ${NAMES[1]}`, reason: "1. It shows more rows to the same people. | 2. A retry repeats the same request." }]);
+    // Security's comparison finds what the harmless names do not cover.
+    const contradicted = await review(sessionNaming(NAMES, []), answer({ unnamedLoosenings: [{ what: "The save no longer checks the owner.", exploitable: "no" }] }));
+    expect(contradicted.decision.ownersMaySettle).toBeUndefined();
+    // A named loosening that names the policy, however harmless Security calls it.
+    const policy = await review(sessionNaming([NAMES[0], "The policy asks less often"], []), answer());
+    expect(policy.decision.ownersMaySettle).toBeUndefined();
   });
 
   it("clears a named loosening Security says is not built", async () => {

@@ -322,15 +322,22 @@ async function reviewByOwners(input: MergeReviewInput, known: { stored: Session 
   settleWeakeningByOwners(decisions, { projectId, sessionId: session.id, where: "Merge", commit: input.merged, mustAskFree: input.mustAskFree === true });
   const combined = combineOwnerDecisions(decisions);
   logger.info("integration review finished", { ...context, owners: decisions.map((decision) => `${decision.ownerName}:${decision.decision}`) });
-  // An owner told of unread content must escalate; an approval that did not is not relied on.
+  // An owner told of unread content must escalate; an approval that did not is not relied on. What the app could not read
+  // or show whole is said apart from what it had whole but an owner was not shown for lack of room (`unseenForRoom`):
+  // each in a true sentence.
   const unread = [
     ...new Set([
       ...change.files.filter((file) => change.diffs[file] === undefined || change.incomplete?.includes(file)),
-      ...decisions.flatMap((decision) => decision.unseen ?? [])
+      ...decisions.flatMap((decision) => (decision.unseen ?? []).filter((file) => !decision.unseenForRoom?.includes(file) && !decision.shownInPasses?.includes(file)))
     ])
   ];
-  const unreadNote = unread.length ? `The app could not read all of the merge: ${unread.slice(0, MAX_NAMED_FILES).join(", ")}${unread.length > MAX_NAMED_FILES ? `, and ${unread.length - MAX_NAMED_FILES} more` : ""}.` : "";
-  const personNeeded = Boolean(unreadNote);
+  const unshown = unshownFiles(decisions, unread);
+  const named = (files: readonly string[]) => `${files.slice(0, MAX_NAMED_FILES).join(", ")}${files.length > MAX_NAMED_FILES ? `, and ${files.length - MAX_NAMED_FILES} more` : ""}`;
+  const unreadNotes = [
+    ...(unread.length ? [`The app could not read all of the merge: ${named(unread)}.`] : []),
+    ...(unshown.length ? [`Part of the merge did not fit in what one of its owners was shown, so that owner did not check it: ${named(unshown)}.`] : [])
+  ];
+  const personNeeded = unreadNotes.length > 0;
   const reversed = reversalNote(decisions);
   // The rule of finished work (lib/autonomy/finished-work.ts): requests go back first, with what another owner left for a
   // person, which is asked when the work returns. An owner who asked for changes is answered by the agent, never by a
@@ -340,7 +347,7 @@ async function reviewByOwners(input: MergeReviewInput, known: { stored: Session 
   if (combined.status !== "approved" || personNeeded) {
     const words = describeOwnerDecisions(decisions);
     // The app's own notes first; the cut of a long summary takes only the owners' words.
-    const notes = [reversed, unreadNote].filter(Boolean);
+    const notes = [reversed, ...unreadNotes].filter(Boolean);
     // One reason per owner who left it to a person. When every owner who did not approve could not look, the integration
     // worker waits for the owners before the person is asked (OWNERS_WAIT_DAYS, lib/must-ask/main-door.ts).
     // An owner who could not look beside others who did is a reason of its own: a yes to the others' points does not
@@ -348,7 +355,8 @@ async function reviewByOwners(input: MergeReviewInput, known: { stored: Session 
     const reasons = [
       ...decisions.filter(({ decision }) => decision === "escalate").map((decision) => holdReason("escalated", { about: decision.ownerName, ...(decision.recommendation ? { detail: decision.recommendation } : {}), salt: escalationKinds(decision) })),
       ...decisions.filter(({ decision }) => decision === "unavailable").map(({ ownerName }) => holdReason("not_reviewed", { about: ownerName })),
-      ...(unread.length ? [holdReason("unread", { detail: unread.slice(0, MAX_NAMED_FILES).join(", "), salt: unread })] : [])
+      ...(unread.length ? [holdReason("unread", { detail: unread.slice(0, MAX_NAMED_FILES).join(", "), salt: unread })] : []),
+      ...(unshown.length ? [holdReason("unshown", { detail: unshown.slice(0, MAX_NAMED_FILES).join(", "), salt: unshown })] : [])
     ];
     // A marked reversal is never sent back by itself (combineOwnerDecisions), and a yes never answers a request for
     // changes (decision 0066): a person decides in a question of its own whether it goes back, as before.
@@ -525,6 +533,15 @@ function mergeOf({ session, before, git }: Pick<MergeReviewInput, "session" | "b
   return merge ? { line, commit, after, merge } : undefined;
 }
 
+/**
+ * Files the app read whole that an owner had no room for, even in further passes, and that no other owner of them saw
+ * whole and approved (review of e50a1872); not those the app could not read (`unread`).
+ */
+export function unshownFiles(decisions: readonly OwnerDecisionSummary[], unread: readonly string[]): string[] {
+  const sawWhole = (file: string) => decisions.some((decision) => decision.decision === "approve" && decision.files?.includes(file) && !decision.unseen?.includes(file));
+  return [...new Set(decisions.flatMap((decision) => decision.unseenForRoom ?? []))].filter((file) => !unread.includes(file) && !sawWhole(file));
+}
+
 async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: OwnerMatch[], commit: string | undefined): Promise<OwnerDecisionSummary[]> {
   const { session, path, before, merged } = input;
   // Owners' documents and CLAUDE.md are read from the version before the merge, never from unreviewed merged files.
@@ -555,7 +572,9 @@ async function askOwners(input: MergeReviewInput, change: ChangeSet, matches: Ow
   try {
     for (const match of matches) {
       try {
-        decisions.push(await reviewChangeAsOwner(session.id, match, change, { ...input.owner, repoRoot: path }, notes, previous, { answers }));
+        // Files that lacked room follow in further passes, as at finished work (MAX_REVIEW_PASSES); only what does not fit
+        // even then holds the merge for a person (`unshown`).
+        decisions.push(await reviewChangeAsOwner(session.id, match, change, { ...input.owner, repoRoot: path }, notes, previous, { answers, coverUnseen: true }));
       } catch (error) {
         logger.error("integration owner review failed", { projectId: session.projectId, sessionId: session.id, playbookId: match.playbook.id, error: serializeError(error) });
         decisions.push(unavailable(match, "The review could not run."));

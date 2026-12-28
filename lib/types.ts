@@ -144,6 +144,11 @@ export interface Session {
   reflectionRuns?: ReflectionRun[];
   /** Outcome of pushing the session's branch to GitHub when it was completed. */
   branchPush?: SessionBranchPushRecord;
+  /**
+   * What the app found, at exactly `commit`, that is out once the branch is pushed (`takesEffectWhenPushed`): written
+   * only by the app's own check (`recordPublishCheck`, lib/must-ask/publish.ts), read by every push (`pushSessionWork`).
+   */
+  publishCheck?: PublishCheck;
   claudeRuntimeSessionId?: string;
   claudeSessionId?: string;
   claudeAuthMode?: "cli_login" | "api_key" | "unavailable";
@@ -328,6 +333,11 @@ export type ReviewPoint = Pick<CarriedEscalation, "ownerId" | "ownerName" | "kin
 export interface MergeOwners {
   commit: string;
   tree: string;
+  /**
+   * The commit of rf/integration it was combined with (the merge's first parent): the change the owners were shown starts
+   * there. An approval stored without it, by older code, is not reused.
+   */
+  base?: string;
   /**
    * One of three, never two at once: every owner asked approved exactly this and saw all of it; their review ran and not
    * all of them approved; or it could not run (budget, login, an error). Only "approved" lets their review be reused.
@@ -807,10 +817,30 @@ export interface HeldFiles {
   earlier?: HeldFiles[];
 }
 
+/** The app's check of a session's work before its branch is pushed (lib/must-ask/publish.ts). */
+export interface PublishCheck {
+  /** The commit checked; a push counts it only while the branch is at exactly this commit. */
+  commit: string;
+  /** The commit it was measured from. */
+  from: string;
+  /** Everything found that a push publishes, before any yes: a push needs a person's yes to each for this commit. */
+  effects: MustAskEffect[];
+  at: string;
+}
+
 export interface SessionBranchPushRecord {
   status: "pushed" | "skipped" | "failed";
-  /** Why nothing was pushed (status "skipped"): lets the app tell "nothing to publish" from "try again later". */
-  reason?: "no_github_connection" | "nothing_to_push" | "detached_head" | "held_only";
+  /**
+   * Why nothing was pushed (status "skipped"): lets the app tell "nothing to publish" from "try again later".
+   * `unchecked`: the app had not checked this version yet; it checks it on its next pass. `needs_yes`: it holds something
+   * a person decides before it is published, asked in a question of its own. `kept`: a person answered "Keep it
+   * unpublished"; nothing pushes it until someone presses "Push branch" again.
+   */
+  reason?: "no_github_connection" | "nothing_to_push" | "detached_head" | "held_only" | "unchecked" | "needs_yes" | "kept";
+  /** How often in a row the app's pass could not tell which commit to check (`retryRefusedPushes`). */
+  tries?: number;
+  /** Who asked for it to be published: the app pushes for them once the check passes. */
+  actorUserId?: string;
   branch?: string;
   commits?: number;
   /** Files a person still has to apply to the default branch; the session's own checkout is kept for them. */
@@ -1372,6 +1402,8 @@ export type DecisionAction =
   | { type: "apply_proposal"; proposalId: string }
   | { type: "policy_change"; patch: Record<string, unknown>; requestedByUserId: string }
   | { type: "record_only"; topic: "merge" | "deploy"; sessionId?: string }
+  /** Completed work whose branch waits for a person's yes before it is pushed, at exactly `commit` (lib/must-ask/publish.ts). */
+  | { type: "record_only"; topic: "publish"; sessionId: string; commit: string }
   /**
    * Combined work that waits before `main` for the owner's yes (lib/must-ask/main-door.ts). `main` and `tip`: the two
    * commits compared when it was asked. `files`: the files of its effects. `culprits`: the merges that brought them in.

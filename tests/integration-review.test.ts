@@ -38,7 +38,7 @@ import { clearFailures } from "@/lib/autonomy/guards";
 import type { ClaudeOneShotInput } from "@/lib/claude/one-shot";
 import { eligibilityOf } from "@/lib/delegate/eligibility";
 import { answerIntegrationReview, enqueueIntegration, integrationWorktreePath, MAX_INTEGRATION_RETRIES, runIntegration } from "@/lib/integration";
-import { holdForUnanswered, reviewMergedChange } from "@/lib/integration-review";
+import { holdForUnanswered, reviewMergedChange, unshownFiles } from "@/lib/integration-review";
 import { mayGoToMain } from "@/lib/must-ask/main-door";
 import { LOG_PRELUDE } from "@/lib/records/write";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
@@ -51,12 +51,13 @@ import { ensureDeliveryRun } from "@/lib/workflows/delivery";
 import { updateRun } from "@/lib/workflows/store";
 import type { IntegrationDeps } from "@/lib/integration";
 import { autopilotActorUserId } from "@/lib/autonomy/policy-store";
-import { diffHardStopPaths, reviewFinishedWork } from "@/lib/playbooks/owner-review";
+import { diffHardStopPaths, MAX_REVIEW_PASSES, reviewFinishedWork } from "@/lib/playbooks/owner-review";
 import { openMustAsk } from "@/lib/must-ask/gate";
 import { isProtectedEffect } from "@/lib/must-ask/protected";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { QUALITY_MANAGER_TEMPLATE } from "@/lib/playbooks/owner-templates";
 import { REVIEW_METHOD } from "@/lib/playbooks/review-reuse";
+import { DECLARED_LOOSENINGS, declaredItem } from "@/lib/playbooks/weakening-clearance";
 import { ensureProjectUnixIdentity, writeDefaultGitIdentity } from "@/lib/project-user-runtime";
 import {
   connectGithubForUserOrg,
@@ -84,11 +85,12 @@ import {
   setProjectMaxParallelSessions,
   setSessionPlan,
   transitionSessionStatus,
+  integrationOwnerAnswersKey,
   writeMetadataValue,
   setDecisionOutcome
 } from "@/lib/mock-db";
 import { requestDecision } from "@/lib/autonomy/decisions";
-import { ownerMatches, readSessionChange, reviewChangeAsOwner } from "@/lib/playbooks/owner-review";
+import { ownerMatches, readSessionChange, reviewChangeAsOwner, type OwnerDecisionSummary } from "@/lib/playbooks/owner-review";
 import type { AttentionItem, Session, SessionReviewRecord } from "@/lib/types";
 import { PROJECT, clearBusyProject, clearQueuedTasks, executingSession, fakeRunner, setPolicy } from "./autonomy-helpers";
 import { makePassableTempDir } from "./temp";
@@ -1934,6 +1936,22 @@ describe("the review of a merge, with real git", () => {
       expect(tip()).toBe(main);
       expect(state(id)).toMatchObject({ status: "awaiting_review", mustAskHeld: { effects: expect.arrayContaining([expect.objectContaining({ key: `protected:${POLICY}` })]) } });
     });
+
+    it.each([["of the same change", "same", false], ["of another commit of rf/integration", "e".repeat(40), true], ["one that names none, stored by older code", undefined, true]] as const)("reuses the owners' approval stored with the hold only when it is %s", async (_name, base, asked) => {
+      const judged = { ...APPROVE, weakeningVerdicts: [{ file: POLICY, verdict: "does_not_weaken", reason: "It adds a rule.", changeLog: "none_or_not_built" }] };
+      const { id } = await held({ [POLICY]: "# Policy\nNEW-POLICY\n" }, judged as Verdict);
+      const hold = state(id).mustAskHeld!;
+      expect(hold.owners).toMatchObject({ verdict: "approved", base: hold.base });
+      const { base: stored, ...rest } = hold.owners!;
+      const kept = { ...rest, ...(base === "same" ? { base: stored } : base ? { base } : {}) };
+      // Neither the approval stored before the checks nor the owners' stored answers stand in for it here.
+      patchSession(id, { integrationState: { ...state(id), mergeOwners: undefined, mustAskHeld: { ...hold, owners: kept } } });
+      writeMetadataValue(integrationOwnerAnswersKey(id), JSON.stringify({}));
+      enqueueIntegration(id, { resetAttempts: true });
+      const fake = owners(judged as Verdict);
+      expect(await run({ runner: checks().runner, owner: { oneShot: fake.oneShot } })).toMatchObject([{ result: "held" }]);
+      expect(fake.seen.length > 0).toBe(asked);
+    });
   });
 
   describe("when the Quality Manager and the other owners answer differently", () => {
@@ -2229,6 +2247,40 @@ describe("a try that fails after the owners approved it", () => {
     patchSession(other, { integrationState: { ...state(other), queuedAt: new Date(Date.UTC(2000, 0, 1)).toISOString() } });
     expect((await run({ owner: { oneShot: fresh.oneShot }, runner: checks().runner })).map((outcome) => outcome.result)).toEqual(["merged", "merged"]);
     expect(fresh.seen.length).toBeGreaterThan(0);
+  });
+});
+
+describe("an approval of the owners is reused only for the same change", () => {
+  afterEach(() => {
+    failMergeCheckout.on = false;
+  });
+
+  it("reviews the same commit and result again when its approval was of another commit of rf/integration, or names none", async () => {
+    setupRepo();
+    branchWith("rf/session-a", { [AUTH]: "export const a = 2;\n" });
+    const id = queue("rf/session-a");
+    const fake = owners(APPROVE, () => void (failMergeCheckout.on = true));
+    expect(await run({ owner: { oneShot: fake.oneShot }, runner: checks().runner })).toMatchObject([{ result: "failed" }]);
+    const once = fake.seen.length;
+    expect(once).toBeGreaterThan(0);
+    const first = state(id).mergeOwners!;
+    expect(first).toMatchObject({ verdict: "approved", base: git(integrationPath(), "rev-parse", "HEAD").trim() });
+    // The same commit and result again: reused.
+    failMergeCheckout.on = true;
+    expect(await run({ owner: { oneShot: fake.oneShot }, runner: checks().runner })).toMatchObject([{ result: "failed" }]);
+    expect(fake.seen).toHaveLength(once);
+    // An approval of the same commit and result combined with another commit of rf/integration: another change.
+    patchSession(id, { integrationState: { ...state(id), mergeOwners: { ...first, base: "e".repeat(40) } } });
+    failMergeCheckout.on = false;
+    expect(await run({ owner: { oneShot: fake.oneShot }, runner: checks().runner })).toMatchObject([{ result: "failed" }]);
+    expect(fake.seen).toHaveLength(2 * once);
+    expect(state(id).mergeOwners).toMatchObject({ commit: first.commit, tree: first.tree, base: first.base });
+    // An approval stored by older code, which names no commit of rf/integration, is not reused either.
+    const { base: _base, ...older } = state(id).mergeOwners!;
+    patchSession(id, { integrationState: { ...state(id), mergeOwners: older } });
+    failMergeCheckout.on = false;
+    expect(await run({ owner: { oneShot: fake.oneShot }, runner: checks().runner })).toMatchObject([{ result: "failed" }]);
+    expect(fake.seen).toHaveLength(3 * once);
   });
 });
 
@@ -2825,6 +2877,44 @@ describe("requests of several owners at a merge, with real git", () => {
 
   const request = (reason: string) => ({ decision: "request_changes", summary: "No.", reasons: [reason] });
 
+  // Point 8 of the review of batch 2: a loosening the session named is settled at the merge only on the merge's own
+  // reviews, never on what the owners said of the finished work.
+  describe("a loosening the session named, settled by the owners at the merge", () => {
+    const NAMED = "The list page shows 50 rows instead of 20.";
+    const SECURITY = {
+      decision: "approve",
+      summary: "Fine.",
+      unnamedLoosenings: [],
+      weakeningVerdicts: [
+        { file: DECLARED_LOOSENINGS, verdict: "weakens", reason: "It is built.", changeLog: "new_loosening", exploit: "not_exploitable", exploitReason: "It shows more rows to the same people." },
+        { file: declaredItem(1), verdict: "weakens", reason: "It is built.", exploit: "not_exploitable", exploitReason: "It shows more rows to the same people." }
+      ]
+    };
+    const naming = () => {
+      const id = merge();
+      patchSession(id, { reportedLoosenings: { turnEndedAt: "t", loosenings: [NAMED] } });
+      return id;
+    };
+    const settledAt = (where: string) => listAutopilotAudit(PROJECT, 500).filter(({ ruleId, summary }) => ruleId === "owners_settled_weakening" && summary.includes(`in the ${where.toLowerCase()} of `));
+
+    it("is settled when every other owner approved this merge having seen all of it", async () => {
+      const id = naming();
+      expect(await run({ runner: checks().runner, owner: both(APPROVE, SECURITY) })).toMatchObject([{ result: "merged" }]);
+      expect(state(id).status).toBe("merged");
+      expect(settledAt("Merge")).toHaveLength(1);
+    });
+
+    it.each([
+      ["another owner could not review this merge", { decision: "maybe" }],
+      ["another owner leaves this merge to a person", ESCALATE]
+    ])("is not settled when %s, whatever was said of the finished work", async (_name, architect) => {
+      const id = naming();
+      expect(await run({ runner: checks().runner, owner: both(architect, SECURITY) })).toMatchObject([{ result: "held" }]);
+      expect(state(id).status).not.toBe("merged");
+      expect(settledAt("Merge")).toEqual([]);
+    });
+  });
+
   it("sends every request back with the other owner's question for a person", async () => {
     const id = merge();
     const owner = both({ ...ESCALATE, summary: "ESCALATION-TEXT" }, { ...request("Use the helper."), reasons: ["Use the helper.", "Add a test.", "Say why."] });
@@ -2855,6 +2945,51 @@ describe("requests of several owners at a merge, with real git", () => {
     expect(tip()).toBe(before);
     expect(reasonsOf(id)).toEqual(["unanswered"]);
     expect(heldText(id)).toContain("Architect asked for a person: CARRIED-QUESTION");
+  });
+
+  // Point 7 of the review of batch 2: files read whole but too large for one look follow in further passes at the merge,
+  // as at finished work; only what does not fit even then holds the merge, in a true sentence.
+  const bigFiles = (count: number) => Object.fromEntries(Array.from({ length: count }, (_, index) => [`lib/auth/part-${index}.ts`, `${Array.from({ length: 300 }, (_, line) => `export const v${index}_${line} = "${"x".repeat(80)}";`).join("\n")}\n`]));
+  const countingBoth = (architect: Record<string, unknown>, security: Record<string, unknown>) => {
+    const prompts: string[] = [];
+    const { oneShot } = both(architect, security);
+    return { prompts, oneShot: async (input: ClaudeOneShotInput) => (prompts.push(input.prompt), oneShot(input)) };
+  };
+
+  it("shows the owners files too large for one look in further passes, and merges when each pass approves", async () => {
+    merge(undefined, bigFiles(3));
+    const owner = countingBoth(APPROVE, APPROVE);
+    expect(await run({ runner: checks().runner, owner })).toMatchObject([{ result: "merged" }]);
+    // Each file's last line reached the owner of lib/auth in some pass, and not all in the first.
+    for (const index of [0, 1, 2]) expect(owner.prompts.some((prompt) => prompt.includes(`v${index}_299 =`)), `part-${index}`).toBe(true);
+    expect(owner.prompts.filter((prompt) => [0, 1, 2].some((index) => prompt.includes(`v${index}_299 =`))).length).toBeGreaterThan(1);
+  });
+
+  it("says that files read whole but too large to show the owners even in further passes were not checked, not that the app could not read them", async () => {
+    const id = merge(undefined, bigFiles(MAX_REVIEW_PASSES + 3));
+    expect(await run({ runner: checks().runner, owner: both(APPROVE, APPROVE) })).toMatchObject([{ result: "held" }]);
+    expect(reasonsOf(id)).toContain("unshown");
+    expect(reasonsOf(id)).not.toContain("unread");
+    expect(heldText(id)).toContain("Part of this change did not fit in what one of its owners was shown, so that owner did not check all of it.");
+    expect(heldText(id)).not.toContain("could not read");
+    expect(state(id).reviewRequests!.join("\n")).toContain("Part of the merge did not fit in what one of its owners was shown, so that owner did not check it: lib/auth/part-");
+  });
+
+  // Review of e50a1872: a file one owner had no room for, which another owner of it saw whole and approved, is not missing.
+  it("does not hold for a file one owner had no room for where another owner of it saw it whole and approved", () => {
+    const owner = (name: string, more: Partial<OwnerDecisionSummary>): OwnerDecisionSummary => ({ ownerId: `pb-${name}`, ownerName: name, decision: "approve", summary: "Fine.", files: ["lib/auth/a.ts", "lib/auth/b.ts"], ...more });
+    const cramped = owner("Security", { unseen: ["lib/auth/a.ts", "lib/auth/b.ts"], unseenForRoom: ["lib/auth/a.ts", "lib/auth/b.ts"], decision: "escalate" });
+    expect(unshownFiles([cramped, owner("Architect", { unseen: ["lib/auth/b.ts"] })], [])).toEqual(["lib/auth/b.ts"]);
+    expect(unshownFiles([cramped, owner("Architect", { decision: "request_changes" })], [])).toEqual(["lib/auth/a.ts", "lib/auth/b.ts"]);
+    expect(unshownFiles([cramped, owner("Architect", { files: ["lib/other.ts"] })], [])).toEqual(["lib/auth/a.ts", "lib/auth/b.ts"]);
+    expect(unshownFiles([cramped], ["lib/auth/a.ts"])).toEqual(["lib/auth/b.ts"]);
+  });
+
+  it("still says a file that cannot be read beside files too large to show is one the app could not read", async () => {
+    const id = merge(undefined, { ...bigFiles(MAX_REVIEW_PASSES + 3), [AUTH]: "export const a = 2; // \u0000\n" });
+    expect(await run({ runner: checks().runner, owner: both(APPROVE, APPROVE) })).toMatchObject([{ result: "held" }]);
+    expect(reasonsOf(id)).toEqual(expect.arrayContaining(["unread", "unshown"]));
+    expect(heldText(id)).toContain(AUTH);
   });
 
   // Decision 0066: a person's yes to one owner's question does not stand in for another owner who could not look.

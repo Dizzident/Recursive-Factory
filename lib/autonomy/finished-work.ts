@@ -17,7 +17,8 @@ import { buildHandBackMessage, handBackDetail, INTEGRATION_BRANCH, isCommitId, i
 import { handBackBranch, refreshHandBack } from "@/lib/integration-handback";
 import type { GitRuntimeMode } from "@/lib/git-runtime";
 import type { MustAskEffect } from "@/lib/must-ask/effects";
-import { describeMustAsk, mustAskRule, openMustAsk, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { describeMustAsk, mustAskOfChange, mustAskRule, takesEffectWhenPushed } from "@/lib/must-ask/gate";
+import { recordPublishCheck } from "@/lib/must-ask/publish";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { leftForOwner, settleQuestion } from "@/lib/must-ask/settle";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
@@ -1128,9 +1129,11 @@ export async function concludeFinishedTurn(
   const { item, created } = requestDecision({
     projectId,
     dedupeKey: `accept:${sessionId}:${turn.endedAt}`,
-    title: `Review finished work: ${title}`,
+    // What accepting it publishes with its branch and no person said yes to: only a person may accept it then.
+    title: published.length ? `Needs your yes (${MUST_ASK_ITEMS[published[0].item]}): ${title}` : `Review finished work: ${title}`,
     question: "The agent says it has finished. Do you want to accept its work?",
-    context: `${text}${unshownNote(text, review)}${waiting.session}${noteOf(request)}`,
+    ...(published.length ? { mustAsk: published } : {}),
+    context: `${published.length ? `${describeMustAsk(published)}\n\n` : ""}${text}${unshownNote(text, review)}${waiting.session}${noteOf(request)}`,
     options: acceptOptions(nothingSaved),
     ruleId: gate.ruleId,
     link,
@@ -1190,7 +1193,9 @@ async function mustAskBeforeAcceptance(session: Session, inspection: CheckoutIns
   }
   const git = (args: string[]) => runner({ projectId: session.projectId, cwd: sessionWorkingDirectory(session), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
   const change = judged && judged.commit === inspection.commit ? { from: judged.from, to: judged.commit } : undefined;
-  const mustAsk = await openMustAsk(session, git, change);
+  const { effects, open: mustAsk } = await mustAskOfChange(session, git, change);
+  // What a push of exactly this commit would publish, before any yes: every push reads it (lib/must-ask/publish.ts).
+  if (change) recordPublishCheck(session.id, { commit: change.to, from: change.from, effects });
   if (mustAsk.length && change && review.status === "approved") {
     try {
       const question = await settleQuestion(session, git, change);

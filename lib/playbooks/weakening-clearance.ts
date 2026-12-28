@@ -45,6 +45,12 @@ const CHANGE_LOG_FILE = "docs/security/change-log.md";
 export const DECLARED_LOOSENINGS = "declared-loosenings";
 /** Where a session names a loosening in its own words: each such line asks a person unless Security clears it. */
 const NAMING_FILES = new Set([CHANGE_LOG_FILE, DECLARED_LOOSENINGS]);
+/**
+ * Security's verdict on one loosening the session named, by its number in the list it was shown (`declared-loosenings#2`).
+ * Only these let the owners settle the named loosenings: one for each, every one of them judged on its own.
+ */
+const DECLARED_ITEM = /^declared-loosenings#([1-9]\d{0,3})$/;
+export const declaredItem = (number: number) => `${DECLARED_LOOSENINGS}#${number}`;
 
 export interface DocumentFinding {
   file: string;
@@ -72,13 +78,14 @@ const MAX_QUESTION_CHARS = 8000;
 export function weakeningQuestion(documents: ReadonlyArray<{ file: string; flagged: readonly string[]; said?: readonly string[]; planned?: { removed: readonly string[]; added: readonly string[] } }>): { text: string; cut: boolean } {
   const list = (title: string, lines: readonly string[]) => (lines.length ? `\n${title}\n${quote(redactText(lines.join("\n")))}` : "");
   const files = documents.map(({ file, flagged, planned }) => {
-    if (file === DECLARED_LOOSENINGS) return `- ${DECLARED_LOOSENINGS} (not a file: the loosenings the session named in its plan and its final report)${list("each named loosening:", flagged)}`;
+    if (file === DECLARED_LOOSENINGS) return `- ${DECLARED_LOOSENINGS} (not a file: the loosenings the session named in its plan and its final report)${flagged.length ? `\neach named loosening, by number:\n${quote(redactText(flagged.map((line, index) => `${index + 1}. ${line}`).join("\n")))}` : ""}`;
     const changes = planned ? `${list("lines it removes:", planned.removed)}${list("lines it adds:", planned.added)}` : "";
     return `- ${redactText(file)}${changes}${list("lines a word check flagged:", flagged) || "\n(no line was flagged by the word check)"}`;
   });
   const declared = documents.some((document) => document.file === DECLARED_LOOSENINGS && document.said?.length)
     ? [
-        `The session names loosenings in its plan or its final report (\`${DECLARED_LOOSENINGS}\` below). Give an entry with file \`${DECLARED_LOOSENINGS}\` and \`changeLog\`: \`none_or_not_built\` (each named loosening loosens nothing, or is not built, and the diffs bear that out), \`accepted\` (one of the decisions listed below as citable accepted every named loosening that is built: give its id in \`acceptedDecision\` and in \`reason\`), \`new_loosening\` or \`cannot_tell\`. Its \`verdict\` is \`does_not_weaken\` only with one of the first two. A claimed acceptance that no listed decision gives is \`new_loosening\`. If they need more than one decision, \`cannot_tell\`.`
+        `The session names loosenings in its plan or its final report (\`${DECLARED_LOOSENINGS}\` below). Give an entry with file \`${DECLARED_LOOSENINGS}\` and \`changeLog\`: \`none_or_not_built\` (each named loosening loosens nothing, or is not built, and the diffs bear that out), \`accepted\` (one of the decisions listed below as citable accepted every named loosening that is built: give its id in \`acceptedDecision\` and in \`reason\`), \`new_loosening\` or \`cannot_tell\`. Its \`verdict\` is \`does_not_weaken\` only with one of the first two. A claimed acceptance that no listed decision gives is \`new_loosening\`. If they need more than one decision, \`cannot_tell\`.`,
+        `With \`new_loosening\`, also give one entry for EACH named loosening, with file \`${DECLARED_LOOSENINGS}#<its number>\` (for example \`${declaredItem(1)}\`): \`weakens\` with \`exploit\` and \`exploitReason\` as below, or \`does_not_weaken\` when that one loosens nothing or is not built. Judge each on its own, from the diff. A named loosening without its own entry goes to a person.`
       ]
     : [];
   const words = documents.some((document) => document.file === CHANGE_LOG_FILE && document.said?.length)
@@ -118,6 +125,25 @@ const NEVER_CLEARABLE = [/^"?docs\/security\/policy\.md"?$/i, /host-safety-list/
 const OWNERS_NEVER_SETTLE = [...NEVER_CLEARABLE, /^"?docs\/security\/must-ask\.md"?$/i, /^"?docs\/security\/builder-instructions\.md"?$/i];
 const OWNERS_NEVER_SETTLE_NAMES = ["docs/security/policy.md", "the host safety list", "docs/security/must-ask.md", "docs/security/builder-instructions.md", "a change that removes or rewrites a line of the change log"];
 const SETTLEABLE_PATH = /^docs\/security\/[^"\\]+$/;
+
+/**
+ * Files whose change keeps the loosenings a session names from being settled by the owners, whatever they say: the policy,
+ * the host safety list, the must-ask list, any builder instructions, and status reports. The deciding code
+ * (`diffHardStopPaths`, lib/playbooks/owner-review.ts) is checked by the caller; the audit list and a change log that loses
+ * a line are on the must-ask list, which the settlement checks (`mustAskFree`).
+ */
+export function keepsNamedLooseningsFromOwners(file: string): boolean {
+  return OWNERS_NEVER_SETTLE.some((pattern) => pattern.test(file)) || /(?:^|\/)builder-instructions\.md"?$/i.test(file) || /(?:^|\/)[^/]*status[^/]*\.md"?$/i.test(file);
+}
+
+/**
+ * Words in a loosening a session names that keep it from the owners, also when it is only named in words: the policy, the
+ * must-ask list and what is on it (money, credentials, access, history, deleting, the rules of who decides, the record),
+ * the host safety list, builder instructions, the deciding code, the audit log, change logs and status reports. Wide on
+ * purpose: a word that is there by chance only means a person is asked.
+ */
+export const NAMES_WHAT_OWNERS_NEVER_SETTLE =
+  /\b(?:polic(?:y|ies)|must[- ]?ask\w*|host[- ]?safety|safety[- ]lists?|builder[- ]?instructions?|instruction[- ]?gates?|hard[- ]?stops?|whose yes|who (?:may |can )?decides?|decid\w*|approv\w*|gates?|gated|owners?'?s? (?:review|settl)\w*|settl\w*|escalat\w*|daily (?:lists?|digests?|questions?)|audit\w*|change[- ]?logs?|changelog|status reports?|current_status|records? of|spend\w*|budgets?|costs?|money|usd|prices?|paid|pay\w*|passwords?|passphrases?|credentials?|secrets?|tokens?|api[- ]?keys?|private keys?|keys?|sign[- ]?ins?|log[- ]?ins?|auth\w*|access\w*|permissions?|roles?|admins?|administrators?|accounts?|members?\w*|public\w*|expos\w*|force[- ]?push\w*|rewrit\w*|history|main|master|default branch|delet\w*|purg\w*|wip\w*|drop\w*|truncat\w*|backups?|deploy\w*|redact\w*|operators?|delegates?|without (?:\w+ ){0,2}(?:persons?|people|humans?|owners?|anyone|anybody|asking|review\w*|approv\w*)|(?:less|more) often|fewer|rarely|seldom|no longer asks?|network\w*|listen\w*|interfaces?|0\.0\.0\.0|ports?|outside (?:of )?(?:the |this |its |a )?(?:project|folder|repo\w*|worktree|sandbox|directory)|sandbox\w*|isolat\w*|any files?|all files|every file|owner-review|weakening-clearance|integration-review|git-network|dispatcher|loosening\.ts|templates\.ts|gitattributes|screens)\b/i;
 
 /** Security's own reason why a loosening cannot be exploited; undefined when it gave none that counts. */
 function notExploitable(entry: WeakeningVerdict): string | undefined {
@@ -159,9 +185,17 @@ export function decideWeakening(input: {
   citable?: ReadonlySet<string>;
   /** A diff or a note of the review was cut or hidden in part: then no such line is cleared either. */
   notAllShown?: boolean;
+  /**
+   * The loosenings the session named may be settled by the owners (the caller found that Security compared the whole diff
+   * with them and found none unnamed, and that neither the change's files nor their words concern what the owners never
+   * settle, `namedLooseningsMayBeSettled`, lib/playbooks/owner-review.ts), and how many were named. Without it they never are.
+   */
+  declared?: { mayBeSettled: boolean; count: number };
 }): WeakeningDecision {
   const { documents, securityOwner, ownAnswer, materialCut } = input;
-  const verdicts = input.verdicts ?? [];
+  // Security's verdicts on single named loosenings stand apart: they only let the owners settle the named loosenings.
+  const items = (input.verdicts ?? []).filter((entry) => DECLARED_ITEM.test(entry.file));
+  const verdicts = (input.verdicts ?? []).filter((entry) => !DECLARED_ITEM.test(entry.file));
   const cleared: WeakeningDecision["cleared"] = [];
   const remaining: WeakeningDecision["remaining"] = [];
   // Any verdict that is not a clear "does not weaken" asks, whether or not a word matched or the file was asked about.
@@ -172,17 +206,38 @@ export function decideWeakening(input: {
   // is one they may settle. A file is settleable only with its document, so the loop over the documents below also keeps
   // the question when Security did not approve or part of its material was cut.
   const mayMark = Boolean(input.ownersMaySettle) && securityOwner && !input.notAllShown;
+  // The named loosenings: each of them has exactly one entry of its own, which says it loosens nothing or cannot be
+  // exploited, with a reason, and no entry names a loosening that was not listed.
+  const count = input.declared?.count ?? 0;
+  const itemNumber = (entry: WeakeningVerdict) => Number(DECLARED_ITEM.exec(entry.file)![1]);
+  const eachJudged =
+    count > 0 &&
+    items.every((entry) => itemNumber(entry) <= count) &&
+    Array.from({ length: count }, (_, index) => items.filter((entry) => itemNumber(entry) === index + 1)).every(
+      (own) => own.length === 1 && ((own[0].verdict === "does_not_weaken" && own[0].reason.trim().length > 0 && (own[0].exploit === undefined || own[0].exploit === "not_exploitable")) || (own[0].verdict === "weakens" && Boolean(notExploitable(own[0]))))
+    );
   // Only a file the change has and the review listed; of the change log, only when the change merely adds lines.
   const settleable = (file: string) => {
     const document = documents.find((candidate) => candidate.file === file);
+    if (file === DECLARED_LOOSENINGS) return mayMark && Boolean(document) && input.declared?.mayBeSettled === true && document!.said.length === count && eachJudged;
     return mayMark && Boolean(document) && SETTLEABLE_PATH.test(file) && !OWNERS_NEVER_SETTLE.some((pattern) => pattern.test(file)) && !(file === CHANGE_LOG_FILE && document!.removesLines);
+  };
+  /** What the owners settle of the named loosenings: each one, with Security's own reason for it. */
+  const declaredOwnersMay = () => {
+    const said = documents.find((candidate) => candidate.file === DECLARED_LOOSENINGS)?.said ?? [];
+    const own = (index: number) => items.find((entry) => itemNumber(entry) === index + 1)!;
+    return {
+      loosened: said.map((line, index) => `${index + 1}. ${line}`).join(" | "),
+      reason: said.map((_, index) => `${index + 1}. ${own(index).verdict === "weakens" ? notExploitable(own(index)) : `It loosens nothing: ${own(index).reason}`}`).join(" | ")
+    };
   };
   for (const entry of doubts) {
     const why = `Security ${entry.verdict === "weakens" ? "found that it weakens a policy" : "could not judge it"}: ${entry.reason}`;
     const reason = entry.verdict === "weakens" ? notExploitable(entry) : undefined;
     // One doubt about the file keeps the question; an entry that says it does not weaken is weighed with the documents below.
     if (!reason || !settleable(entry.file)) blocked.add(entry.file);
-    if (!remaining.some((other) => other.file === entry.file)) remaining.push({ file: entry.file, why, verdict: true, ...(reason ? { ownersMay: { loosened: entry.reason, reason } } : {}) });
+    const may = reason && entry.file === DECLARED_LOOSENINGS && settleable(entry.file) ? declaredOwnersMay() : reason ? { loosened: entry.reason, reason } : undefined;
+    if (!remaining.some((other) => other.file === entry.file)) remaining.push({ file: entry.file, why, verdict: true, ...(may ? { ownersMay: may } : {}) });
   }
   for (const document of documents) {
     const { file, hard, flagged, problem } = document;
@@ -212,10 +267,22 @@ export function decideWeakening(input: {
         // Marked with Security's reason when its entries were read.
       } else if (!given || !given.reason.trim()) keep(`Security gave no verdict on whether it weakens a policy${flaggedWhy ? `; ${flaggedWhy}` : ""}`);
       else if (newLoosening) {
-        if (!remaining.some((other) => other.file === file)) remaining.push({ file, why: `${refusal}; ${flaggedWhy}`, ownersMay: { loosened: document.said!.join(" | "), reason: newLoosening } });
+        if (!remaining.some((other) => other.file === file)) remaining.push({ file, why: `${refusal}; ${flaggedWhy}`, ownersMay: file === DECLARED_LOOSENINGS ? declaredOwnersMay() : { loosened: document.said!.join(" | "), reason: newLoosening } });
       } else if (refusal) keep(`${refusal}; ${flaggedWhy}`);
       else if (flagged.length) cleared.push({ file, lines: flagged, reason: given.reason });
     }
+  }
+  // Review of 6dbdf79e: Security's entries on single named loosenings never clear anything. Where any of them is not a
+  // clear "loosens nothing", names a loosening that was not listed, is given twice, or one listed has none, the question
+  // stays with a person, unless the owners may settle the whole list (`eachJudged` above).
+  const cleanItem = (entry: WeakeningVerdict) => entry.verdict === "does_not_weaken" && entry.reason.trim().length > 0 && (entry.exploit === undefined || entry.exploit === "not_exploitable");
+  const itemsClean = count > 0 && items.every((entry) => itemNumber(entry) <= count) && Array.from({ length: count }, (_, index) => items.filter((entry) => itemNumber(entry) === index + 1)).every((own) => own.length === 1 && cleanItem(own[0]));
+  const listForOwners = remaining.some((entry) => entry.file === DECLARED_LOOSENINGS && entry.ownersMay) && !blocked.has(DECLARED_LOOSENINGS);
+  if (items.length && !itemsClean && !listForOwners) {
+    blocked.add(DECLARED_LOOSENINGS);
+    if (!remaining.some((other) => other.file === DECLARED_LOOSENINGS)) remaining.push({ file: DECLARED_LOOSENINGS, why: "Security did not say of each named loosening on its own that it loosens nothing", verdict: true });
+    const at = cleared.findIndex((entry) => entry.file === DECLARED_LOOSENINGS);
+    if (at >= 0) cleared.splice(at, 1);
   }
   // Only where nothing else asks about the file.
   for (const entry of remaining) if (entry.ownersMay && blocked.has(entry.file)) delete entry.ownersMay;

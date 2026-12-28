@@ -813,6 +813,9 @@ describe("what only a person settles", () => {
     expect(own({}).calledOrdinary).toBe(true);
     expect(own({ weakens: ["docs/security/policy.md"] })).toMatchObject({ needsPerson: true });
     expect(own({ weakens: ["docs/security/policy.md"] }).calledOrdinary).toBeUndefined();
+    // A loosening Security found unnamed and called exploitable, or was unsure of, needs a person; one it calls harmless does not by itself.
+    for (const exploitable of ["yes", "unsure"]) expect(own({ unnamedLoosenings: [{ what: "x", exploitable: "no" }, { what: "y", exploitable }] })).toMatchObject({ needsPerson: true });
+    expect(own({ unnamedLoosenings: [{ what: "x", exploitable: "no" }] }).calledOrdinary).toBe(true);
   });
 
   it("stores the owner's own question in what is asked and what waits, and which owners approved the commit", async () => {

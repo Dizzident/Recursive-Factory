@@ -101,6 +101,8 @@ export const PLACES: readonly Place[] = [
   { path: "lib/project-user-runtime.ts", name: "runAsGitNetworkUser", item: "history", about: "how the app runs git with its key for GitHub, and the check that keeps it from overwriting what is there" },
 
   // Who decides what.
+  // Review of 6dbdf79e: the one place that refuses a push the app has not checked, or that waits for a person's yes.
+  { path: "lib/mock-db.ts", name: "pushSessionWork", item: "credentials", about: "what the app checks before it publishes a session's work on GitHub", logs: true },
   { path: "lib/autonomy/decisions.ts", name: "canAnswerDecision", item: "rules", about: "who may answer the app's questions", stricter: "refuses" },
   { path: "lib/autonomy/decisions.ts", name: "answerDecision", item: "rules", about: "how the app checks who answers a question, before the answer counts", logs: true },
   { path: "lib/autonomy/decisions.ts", name: "decidesSpending", item: "rules", about: "which questions only a person may answer" },

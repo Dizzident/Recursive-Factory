@@ -453,6 +453,8 @@ export const GATE_CODE_FILES: readonly string[] = Object.freeze([
   // What goes to GitHub and what is read from there (`isOnGitHub`), which held work counts as merged by.
   "lib/git-runtime.ts",
   "lib/git-network.ts",
+  // What runs the check before a session's branch is pushed, and asks a person where it finds something (review of 6dbdf79e).
+  "lib/autonomy/publish-check.ts",
   "lib/autonomy/policy.ts",
   "lib/delegate/must-ask.ts",
   "lib/delegate/eligibility.ts",

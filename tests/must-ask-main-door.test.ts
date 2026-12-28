@@ -1094,6 +1094,8 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
   /** The fingerprint of the security rules as `text` (protected.ts). */
   const rulesAs = (text: string) => protectedFingerprint(RULES, ["100644", blob(text)]);
   /** Work that changes the security rules to `text`, held for the day's question with its commit, result and owners' review. */
+  /** The commit of rf/integration every held merge here was combined with. */
+  const BASE = createHash("sha1").update("base").digest("hex");
   function heldRules(text: string): { id: string; fingerprint: string; commit: string; tree: string } {
     const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: "Change the rules" });
     const tree = createHash("sha1").update(`tree ${text}`).digest("hex");
@@ -1101,7 +1103,7 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     const fingerprint = rulesAs(text);
     setSessionPlan(session.id, "Steps:\n1. Do it");
     transitionSessionStatus(session.id, "completed");
-    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit, effects: [{ item: "rules", key: `protected:${RULES}`, what: "The security rules would change.", fingerprint, path: RULES }], owners: approvedOwners(commit, tree) } } });
+    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit, base: BASE, effects: [{ item: "rules", key: `protected:${RULES}`, what: "The security rules would change.", fingerprint, path: RULES }], owners: approvedOwners(commit, tree) } } });
     return { id: session.id, fingerprint, commit, tree };
   }
   async function allowAll(now = DAY): Promise<AttentionItem> {
@@ -1117,7 +1119,7 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, at);
     return at;
   }
-  const atMerge = (held: { id: string; fingerprint: string }, commit: string, tree?: string) => mergeYeses(PROJECT, { sessionId: held.id, commit, ...(tree === undefined ? {} : { tree }) }).has(held.fingerprint);
+  const atMerge = (held: { id: string; fingerprint: string }, commit: string, tree?: string, base = BASE) => mergeYeses(PROJECT, { sessionId: held.id, commit, ...(tree === undefined ? {} : { tree, base }) }).has(held.fingerprint);
 
   it("a yes to a held merge counts for exactly its commit and result, for its retries, until that merge is made", async () => {
     const s1 = heldRules("B\n");
@@ -1130,6 +1132,9 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     // The branch moved, rf/integration moved, or no merge at all (finished work): not this yes.
     expect(atMerge(s1, "c".repeat(40), s1.tree)).toBe(false);
     expect(atMerge(s1, s1.commit, "d".repeat(40))).toBe(false);
+    // The same commit and result, combined with another commit of rf/integration: another change, not this yes.
+    expect(atMerge(s1, s1.commit, s1.tree, "e".repeat(40))).toBe(false);
+    expect(mergeYeses(PROJECT, { sessionId: s1.id, commit: s1.commit, tree: s1.tree }).has(s1.fingerprint)).toBe(false);
     expect(atMerge(s1, s1.commit)).toBe(false);
     // Held again for another commit: the yes is not for the old one either while the hold names another.
     const kept = state(s1.id).mustAskHeld!;
@@ -1430,6 +1435,8 @@ describe.skipIf(process.getuid?.() === 0)("main as GitHub has it", () => {
 
 describe("a merge held because it would take hold at once", () => {
   const LATER = new Date("2026-12-27T15:00:00.000Z");
+  /** The commit of rf/integration every held merge here was combined with. */
+  const BASE = createHash("sha1").update("base").digest("hex");
   /** Finished work whose merge the integration worker held for the owner's yes (holdForOwner, lib/integration.ts). */
   function heldMerge(name: string): { id: string; tree: string; commit: string } {
     const session = createSession({ projectId: PROJECT, userId: "u-admin", initialPrompt: name });
@@ -1438,7 +1445,7 @@ describe("a merge held because it would take hold at once", () => {
     const commit = createHash("sha1").update(`work-${name}`).digest("hex");
     setSessionPlan(session.id, "Steps:\n1. Do it");
     transitionSessionStatus(session.id, "completed");
-    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit, effects, owners: approvedOwners(commit, tree) } } });
+    patchSession(session.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit, base: BASE, effects, owners: approvedOwners(commit, tree) } } });
     return { id: session.id, tree, commit };
   }
   const groupsOf = (item: AttentionItem) => (item.decision!.action as { groups?: Array<{ held?: { sessionId: string } }> }).groups ?? [];
@@ -1454,7 +1461,7 @@ describe("a merge held because it would take hold at once", () => {
     expect(question.decision!.details).toContain(`Not combined yet: ${held.id}, commit ${held.commit.slice(0, 12)}, result ${held.tree.slice(0, 12)}.`);
     // Held work is not combined yet, so the undo sends it back to an agent (decision 0066, "One place for a held merge").
     expect(question.decision!.options.map(({ id, label }) => `${id}: ${label}`)).toEqual(["allow: Allow it", "revert: Send it back", "later: Not now"]);
-    expect(groupsOf(question)[0].held).toEqual({ sessionId: held.id, tree: held.tree, commit: held.commit });
+    expect(groupsOf(question)[0].held).toEqual({ sessionId: held.id, tree: held.tree, commit: held.commit, base: BASE });
     admitOperator();
     expect((await answerDecision({ itemId: question.id, user: { id: OPERATOR_USER_ID }, optionId: "allow" })).ok).toBe(false);
     expect(getSessionById(held.id)!.integrationState).toMatchObject({ status: "awaiting_review", heldTree: held.tree });
@@ -1537,8 +1544,9 @@ describe("a merge held because it would take hold at once", () => {
     await ask();
     const [question] = mainDoorQuestions();
     expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
-    const at = (commit: string, tree: string) => mergeYeses(PROJECT, { sessionId: held.id, commit, tree }).has("f-a");
+    const at = (commit: string, tree: string, base = BASE) => mergeYeses(PROJECT, { sessionId: held.id, commit, tree, base }).has("f-a");
     for (const _ of [1, 2]) expect(at(held.commit, held.tree)).toBe(true);
+    expect(at(held.commit, held.tree, "e".repeat(40))).toBe(false);
     expect(at(held.commit, "e".repeat(40))).toBe(false);
     expect(at("e".repeat(40), held.tree)).toBe(false);
     const merged = moveIntegration({ "lib/held.ts": "export const held = 1;\n" });

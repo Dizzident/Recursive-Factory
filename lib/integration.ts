@@ -1140,8 +1140,10 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     // at the git settings after the checks): that try's review is not paid for again.
     const stored = getSessionById(session.id)?.integrationState;
     const held = stored?.mustAskHeld;
-    const heldOwners = held?.owners?.verdict === "approved" && held.commit === source && held.tree === tree && held.owners.commit === source && held.owners.tree === tree ? held.owners : undefined;
-    const triedOwners = stored?.mergeOwners?.verdict === "approved" && stored.mergeOwners.commit === source && stored.mergeOwners.tree === tree ? stored.mergeOwners : undefined;
+    // Of the same change: the same commit and result, combined with the same commit of rf/integration (as isApprovedResult,
+    // lib/integration-review.ts, asks of the finished-work review).
+    const heldOwners = held?.owners?.verdict === "approved" && held.commit === source && held.tree === tree && held.base === before && held.owners.commit === source && held.owners.tree === tree && held.owners.base === before ? held.owners : undefined;
+    const triedOwners = stored?.mergeOwners?.verdict === "approved" && stored.mergeOwners.commit === source && stored.mergeOwners.tree === tree && stored.mergeOwners.base === before ? stored.mergeOwners : undefined;
     const approvedBefore = heldOwners ?? triedOwners;
     const reviewInput = { session, settle, mustAskFree, path, before, merged: mergedCommit, tree, keptBoth, owner: deps.owner, git: plainGit, ...(approvedBefore ? { ownersApproved: true as const } : {}) };
     // The reasons that do not need the owners first, each on its own (decision 0066): a failure of one of them, or of the
@@ -1201,7 +1203,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
     // With the open reasons of waiting work it brings in from a session that ended without a person's no (`endedWorkIn`).
     const fromEnded = endedWorkIn(projectId, session.id, source, mode);
     const reasons = boundReasons([...(review.verdict === "hold" ? [...review.reasons, ...(ran || unchecked || review.reasons.some((reason) => holdReasonKind(reason) === "not_reviewed") ? [] : [holdReason("not_reviewed")])] : []), ...fromEnded], { sessionId: session.id, commit: source });
-    const answered = reasons.length ? mergeYeses(projectId, { sessionId: session.id, commit: source, tree }) : new Set<string>();
+    const answered = reasons.length ? mergeYeses(projectId, { sessionId: session.id, commit: source, tree, base: before }) : new Set<string>();
     const openReasons = reasons.filter((reason) => answeredByNoYes(reason) || !answered.has(reason.fingerprint));
     if (leftAtMerge.length || openReasons.length) {
       // A yes to this commit in another result carries only where this merge shows nothing the person was not shown,
@@ -1267,7 +1269,7 @@ async function mergeReviewAndCheck(session: Session, path: string, before: strin
   // A review of finished work that ended during this merge can have left something for a person, after what was approved
   // before had been relied on above. Nothing is awaited between this and the move of the branch.
   const unanswered = tree ? holdForUnanswered(session) : undefined;
-  const lateYes = unanswered ? mergeYeses(projectId, { sessionId: session.id, commit: source, tree }) : new Set<string>();
+  const lateYes = unanswered ? mergeYeses(projectId, { sessionId: session.id, commit: source, tree, base: before }) : new Set<string>();
   const late = boundReasons(unanswered?.reasons ?? [], { sessionId: session.id, commit: source }).filter((reason) => !lateYes.has(reason.fingerprint) && !(carried && shownAlready(reason, carried.shown.filter(isHoldReason))));
   if (tree && late.length) {
     restore();
@@ -1763,7 +1765,7 @@ function ownersOfMerge(session: Session, decisions: readonly OwnerDecisionSummar
   const views = [...decisions.map((decision) => ownerViewOf(decision.judgedCommit === undefined ? { ...decision, judgedCommit: at.commit } : decision, at.commit)), ...(exact?.ownerViews ?? []).filter(({ ownerName }) => !asked.has(ownerName))];
   // "approved" only where every view approves and somebody looked: from this review, or the exact finished-work review.
   const approved = at.verdict === "approved" && views.length > 0 && views.every(({ decision }) => decision === "approve") && (decisions.length > 0 || Boolean(exact?.ownersApproved));
-  return { commit: at.commit, tree: at.tree, verdict: at.verdict === "approved" && !approved ? "not_approved" : at.verdict, views };
+  return { commit: at.commit, tree: at.tree, base: at.before, verdict: at.verdict === "approved" && !approved ? "not_approved" : at.verdict, views };
 }
 
 /**

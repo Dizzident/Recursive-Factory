@@ -226,6 +226,10 @@ export async function runDecisionContinuation(
         const [{ answerMainDoor }, { answerIntegrationReview, scheduleIntegration }] = await Promise.all([import("@/lib/must-ask/main-door"), import("@/lib/integration")]);
         return answerMainDoor(item, option.id, scheduleIntegration, (sessionId, tree, choice, about) => answerIntegrationReview(sessionId, tree, choice, { mode: deps.gitMode }, undefined, about), { mode: deps.gitMode });
       }
+      if (action.topic === "publish") {
+        const { answerPublish } = await import("@/lib/autonomy/publish-check");
+        return answerPublish(action.sessionId, option.id, user.id);
+      }
       if (action.topic === "refused_undo") {
         const { answerRefusedUndo } = await import("@/lib/must-ask/main-door");
         return answerRefusedUndo(item, option.id, deps.gitMode);

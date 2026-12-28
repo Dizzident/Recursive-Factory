@@ -4,6 +4,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+// The setup file loads the app's store, which loads the check before a push (lib/must-ask/publish.ts) and with it this
+// list: drop the modules, so they are loaded again with the mock in place.
+vi.hoisted(() => vi.resetModules());
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/must-ask/protected", async (original) => ({ ...(await original<object>()), loadProtectedList: vi.fn(async () => Promise.reject(new Error("the list could not be loaded"))) }));
 
@@ -14,6 +17,7 @@ import { mayGoToMain, setGitHubMainForTests } from "@/lib/must-ask/main-door";
 import { MAX_READ_BYTES } from "@/lib/must-ask/read";
 import { PROJECT } from "./autonomy-helpers";
 import { defaultBranch, freshProject, git, githubMainIsMainTip, handOver, mainTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
+import { removeTempDirs } from "./temp";
 
 beforeEach(() => {
   githubMainIsMainTip();
@@ -22,6 +26,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   setGitHubMainForTests(undefined);
+  // Loaded again above, the helper keeps its own list of folders: the setup file's cleanup does not see them.
+  removeTempDirs();
 });
 
 describe("the list of protected files cannot be loaded", () => {
