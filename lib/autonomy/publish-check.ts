@@ -167,8 +167,11 @@ export async function retryRefusedPushes(deps: { runner?: CheckoutRunner } = {})
           // The branch moved on since the check: the newer commit is checked, and the question about the older one goes.
           withdrawOlderQuestions(session, tip);
         } else if (push.reason === "needs_yes" && "refused" in publishRefusal(session.id)) {
-          // Still no yes: asked once for exactly that commit.
-          askBeforePush(session, checked, openAtPush(session));
+          // Still no yes: asked once for exactly that commit. Where a person kept exactly that commit unpublished, their
+          // answer is recorded on the session again (as a record from before it was kept would not say), and nothing asks.
+          const refusal = publishRefusal(session.id);
+          if ("refused" in refusal && refusal.refused.reason === "kept") pushSessionWork(session.id, push.actorUserId);
+          else askBeforePush(session, checked, openAtPush(session));
           continue;
         }
         const recheck = push.reason === "unchecked" || (tip !== undefined && checked !== undefined && tip !== checked);

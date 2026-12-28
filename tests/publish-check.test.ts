@@ -137,6 +137,27 @@ describe("a push of completed work", () => {
     expect(publishQuestions(work.id)).toHaveLength(2);
   });
 
+  // Review of 06371662: a session completed again without a new commit keeps the person's answer for that commit.
+  it("still keeps it unpublished when the session is completed again without a new commit, and asks nothing", async () => {
+    const work = completed(KEY);
+    await retry();
+    const [question] = publishQuestions(work.id);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "keep" })).ok).toBe(true);
+    // As accepting the work again pushes it (lib/session-lifecycle.ts).
+    expect(pushSessionWork(work.id, PERSON.id)).toMatchObject({ status: "skipped", reason: "kept" });
+    expect(pushOf(work.id)!.message).toMatch(/chose to keep this work unpublished on/);
+    // A record from before the answer held (as older code wrote it) is put right by the pass, which asks nothing.
+    patchSession(work.id, { branchPush: { ...pushOf(work.id)!, reason: "needs_yes", message: WAITS_FOR_YES } });
+    await retry();
+    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "kept" });
+    expect(publishQuestions(work.id)).toHaveLength(1);
+    // A new commit asks again.
+    commit(work.folder, { "lib/b.ts": "export const b = 1;\n" });
+    await checkThenPush(work.id, PERSON.id, { runner: runner() });
+    expect(pushOf(work.id)).toMatchObject({ status: "skipped", reason: "needs_yes" });
+    expect(publishQuestions(work.id).filter(({ status }) => status === "open")).toHaveLength(1);
+  });
+
   // Review of 6dbdf79e: closing the person's question for good is the person's to do.
   it("lets only a person keep it unpublished", async () => {
     const work = completed(KEY);

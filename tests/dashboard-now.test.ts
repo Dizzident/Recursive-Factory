@@ -364,12 +364,13 @@ describe("why waiting work waits", () => {
   it("says completed work is not on GitHub yet because the app has not checked it, that the app does that itself, and that nobody has to act", () => {
     const empty = { unchecked: [], cannotCheck: [], needsYes: [] };
     const line = one({ publishing: { ...empty, unchecked: ["s-1"] } });
-    expect(line).toEqual({ tone: "waiting", text: "The completed work of s-1 is not on GitHub yet: the app has not checked it yet. It does so by itself on its next pass, then publishes it or asks a person first. Nobody has to do anything yet." });
-    expect(one({ publishing: { ...empty, unchecked: ["s-1", "s-2"] } }).text).toBe("The completed work of s-1 and s-2 are not on GitHub yet: the app has not checked them yet. It does so by itself on its next pass, then publishes them or asks a person first. Nobody has to do anything yet.");
+    expect(line).toEqual({ tone: "waiting", text: "The branch of s-1 is not on GitHub yet: the app has not checked it yet. It does so by itself on its next pass, then publishes it or asks a person first. Nobody has to do anything yet." });
+    expect(one({ publishing: { ...empty, unchecked: ["s-1", "s-2"] } }).text).toBe("The branches of s-1 and s-2 are not on GitHub yet: the app has not checked them yet. It does so by itself on its next pass, then publishes them or asks a person first. Nobody has to do anything yet.");
     // Where the app's passes cannot tell what to check, it does not say the app does it by itself.
     const stuck = one({ publishing: { ...empty, cannotCheck: ["s-3"] } });
     expect(stuck.tone).toBe("attention");
-    expect(stuck.text).toBe("The completed work of s-3 is not on GitHub: the app cannot tell which version it would publish, so it cannot check it. An administrator needs to look at the branch.");
+    expect(stuck.text).toBe("The branch of s-3 is not on GitHub: the app cannot tell which version it would publish, so it cannot check it. An administrator needs to look at the branch.");
+    expect(stuck.href).toBe("/projects/p-1/sessions/s-3");
     expect(stuck.text).not.toContain("by itself");
   });
 
@@ -377,18 +378,18 @@ describe("why waiting work waits", () => {
     const empty = { unchecked: [], cannotCheck: [], needsYes: [] };
     expect(one({ publishing: { ...empty, needsYes: [{ sessionId: "s-4", decisionId: "att-9" }] } })).toEqual({
       tone: "waiting",
-      text: "The completed work of s-4 waits for a person's yes before it is published on GitHub. A person has to answer the question about it.",
+      text: "The branch of s-4 waits for a person's yes before it is published on GitHub. A person has to answer the question about it.",
       href: "/dashboard?dec_q=att-9#decision-att-9"
     });
     // No question open about it (answered or closed without a yes that covers it): only "Push branch" asks again.
     const closed = one({ publishing: { ...empty, needsYes: [{ sessionId: "s-5" }] } });
     expect(closed).toEqual({
       tone: "attention",
-      text: 'The completed work of s-5 is not on GitHub: it holds something only a person decides before it is published, and no question about it is open. A person can press "Push branch" on its page to be asked again.',
+      text: 'The branch of s-5 is not on GitHub: it holds something only a person decides before it is published, and no question about it is open. A person can press "Push branch" on its page to be asked again.',
       href: "/projects/p-1/sessions/s-5"
     });
     const order = texts(describeProject(facts({ publishing: { unchecked: ["s-1"], cannotCheck: ["s-3"], needsYes: [{ sessionId: "s-5" }, { sessionId: "s-4", decisionId: "att-9" }] } }), NOW));
-    expect(order.map((text) => text.match(/work of (s-\d)/)![1])).toEqual(["s-4", "s-3", "s-5", "s-1"]);
+    expect(order.map((text) => text.match(/(?:branch|branches) of (s-\d)/)![1])).toEqual(["s-4", "s-3", "s-5", "s-1"]);
     expect(describeNow([facts({ publishing: empty })], NOW).quiet).toBe(NOTHING_HAPPENS);
   });
 

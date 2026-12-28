@@ -1268,14 +1268,15 @@ describe("completed work not on GitHub yet, read from the stored records", () =>
     const stuck = completed();
     held(stuck, { tries: 3 });
     const { panel, html } = await page();
-    expect(panel).toContain(`The completed work of ${unchecked} is not on GitHub yet: the app has not checked it yet. It does so by itself on its next pass, then publishes it or asks a person first.`);
-    expect(panel).toContain(`The completed work of ${asked} waits for a person's yes before it is published on GitHub. A person has to answer the question about it.`);
+    expect(panel).toContain(`The branch of ${unchecked} is not on GitHub yet: the app has not checked it yet. It does so by itself on its next pass, then publishes it or asks a person first.`);
+    expect(panel).toContain(`The branch of ${asked} waits for a person's yes before it is published on GitHub. A person has to answer the question about it.`);
     expect(html).toContain(`href="/dashboard?dec_q=${question.id}#decision-${question.id}"`);
     expect(html).toContain(`id="decision-${question.id}"`);
-    expect(panel).toContain(`The completed work of ${closed} is not on GitHub: it holds something only a person decides before it is published, and no question about it is open.`);
+    expect(panel).toContain(`The branch of ${closed} is not on GitHub: it holds something only a person decides before it is published, and no question about it is open.`);
     expect(html).toContain(`href="/projects/${CORE}/sessions/${closed}"`);
-    expect(panel).toContain(`The completed work of ${stuck} is not on GitHub: the app cannot tell which version it would publish`);
-    expect(panel).not.toContain(`The completed work of ${stuck} is not on GitHub yet`);
+    expect(panel).toContain(`The branch of ${stuck} is not on GitHub: the app cannot tell which version it would publish`);
+    expect(html).toContain(`href="/projects/${CORE}/sessions/${stuck}"`);
+    expect(panel).not.toContain(`The branch of ${stuck} is not on GitHub yet`);
   });
 
   it("says nothing of work kept unpublished by a person, a push nobody asked for, or a session still running", async () => {

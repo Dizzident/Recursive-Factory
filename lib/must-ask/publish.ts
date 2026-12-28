@@ -6,9 +6,10 @@
  * or a request says.
  */
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { getSessionById, patchSession } from "@/lib/mock-db";
+import { getSessionById, getUserById, listPublishQuestionsOf, patchSession } from "@/lib/mock-db";
 import type { PublishCheck, Session } from "@/lib/types";
 
+import { personAnswered } from "./answers";
 import type { MustAskEffect } from "./effects";
 import { mergeYeses } from "./spent";
 import { takesEffectWhenPushed } from "./when";
@@ -48,7 +49,21 @@ export function openAtPush(session: Pick<Session, "id" | "projectId" | "publishC
   return check.effects.filter(({ fingerprint }) => !answered.has(fingerprint));
 }
 
-export type PublishRefusal = { reason: "unchecked" | "needs_yes"; message: string };
+export type PublishRefusal = { reason: "unchecked" | "needs_yes" | "kept"; message: string };
+
+/**
+ * A person's "Keep it unpublished" for exactly this commit, while it is the last answer about that commit and no question
+ * about it is open: it still holds when the session is completed again without a new commit (review of 06371662). Only
+ * "Push branch", which asks anew, or a new commit ends it.
+ */
+function keptFor(session: Pick<Session, "id" | "projectId">, commit: string): { name: string; at: string } | undefined {
+  const mine = listPublishQuestionsOf(session.projectId, session.id).filter(({ decision }) => decision?.action.type === "record_only" && decision.action.topic === "publish" && decision.action.commit === commit);
+  if (mine.some(({ status }) => status === "open")) return undefined;
+  const answered = mine.filter(({ status, decision }) => status === "answered" && decision?.answer).sort((one, other) => one.decision!.answer!.answeredAt.localeCompare(other.decision!.answer!.answeredAt)).at(-1);
+  const answer = answered?.decision?.answer;
+  if (!answer || answer.optionId !== "keep" || !personAnswered(answer)) return undefined;
+  return { name: getUserById(answer.answeredByUserId)?.username ?? "a person", at: answer.answeredAt };
+}
 
 /**
  * Why the session's branch may not be pushed now; undefined when it may, at `commit` only (the push is told to send the
@@ -59,7 +74,10 @@ export function publishRefusal(sessionId: string): ({ refused: PublishRefusal } 
     const session = getSessionById(sessionId);
     const check = session?.publishCheck;
     if (!session || !check?.commit) return { refused: { reason: "unchecked", message: NOT_CHECKED_YET } };
-    if (openAtPush(session).length) return { refused: { reason: "needs_yes", message: WAITS_FOR_YES } };
+    if (openAtPush(session).length) {
+      const kept = keptFor(session, check.commit);
+      return { refused: kept ? { reason: "kept", message: keptUnpublished(kept.name, kept.at) } : { reason: "needs_yes", message: WAITS_FOR_YES } };
+    }
     return { commit: check.commit };
   } catch (error) {
     logger.error("could not tell whether work may be pushed", { sessionId, error: serializeError(error) });

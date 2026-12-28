@@ -7505,6 +7505,14 @@ export function listSessionsWithHeldPushIn(projectIds: readonly string[]): Sessi
   return rows.map(parseJson<Session>);
 }
 
+/** Every question before a push of this session's work (lib/autonomy/publish-check.ts), open or not, oldest first. */
+export function listPublishQuestionsOf(projectId: string, sessionId: string): AttentionItem[] {
+  const rows = db()
+    .prepare(`SELECT r.json AS json FROM records r WHERE r.type = 'attention_item' AND ${field("projectId")} = ? AND ${field("decision.action.type")} = 'record_only' AND ${field("decision.action.topic")} = 'publish' AND ${field("decision.action.sessionId")} = ? ORDER BY r.created_at, r.rowid`)
+    .all(projectId, sessionId) as Row[];
+  return rows.map(parseJson<AttentionItem>);
+}
+
 /** Open questions before a push of completed work (lib/autonomy/publish-check.ts) in these projects, oldest first. */
 export function listOpenPublishQuestionsIn(projectIds: readonly string[]): AttentionItem[] {
   if (!projectIds.length) return [];

@@ -657,33 +657,34 @@ function publishingLines(publishing: NowPublishing | undefined): NowLine[] {
   if (!publishing) return [];
   const lines: NowLine[] = [];
   const { unchecked, cannotCheck, needsYes } = publishing;
-  const it = (ids: readonly string[]) => (ids.length === 1 ? "it" : "them");
-  const is = (ids: readonly string[]) => (ids.length === 1 ? "is" : "are");
+  // The branch, not the work: once merged, the work itself is on GitHub with the shared version (review of 06371662).
+  const branch = (id: string) => `The branch of ${id}`;
+  const sessionHref = (id: string) => `/projects/{project}/sessions/${encodeURIComponent(id)}`;
   const asked = needsYes.filter((one) => one.decisionId);
   for (const one of asked.slice(0, MAX_RUN_LINES)) {
-    lines.push({ tone: "waiting", text: `The completed work of ${one.sessionId} waits for a person's yes before it is published on GitHub. A person has to answer the question about it.`, href: questionHref(one.decisionId!) });
+    lines.push({ tone: "waiting", text: `${branch(one.sessionId)} waits for a person's yes before it is published on GitHub. A person has to answer the question about it.`, href: questionHref(one.decisionId!) });
   }
   if (asked.length > MAX_RUN_LINES) {
-    lines.push({ tone: "waiting", text: `The completed work of ${count(asked.length - MAX_RUN_LINES, "more session waits", "more sessions wait")} for a person's yes before it is published on GitHub. A person has to answer the questions about it in "Needs your decision" below.`, href: "#decisions" });
+    lines.push({ tone: "waiting", text: `The branches of ${count(asked.length - MAX_RUN_LINES, "more session wait", "more sessions wait")} for a person's yes before they are published on GitHub. A person has to answer the questions about them in "Needs your decision" below.`, href: "#decisions" });
   }
-  if (cannotCheck.length) {
-    lines.push({ tone: "attention", text: `The completed work of ${names(cannotCheck)} ${is(cannotCheck)} not on GitHub: the app cannot tell which version it would publish, so it cannot check ${it(cannotCheck)}. An administrator needs to look at the branch.` });
+  for (const id of cannotCheck.slice(0, MAX_RUN_LINES)) {
+    lines.push({ tone: "attention", text: `${branch(id)} is not on GitHub: the app cannot tell which version it would publish, so it cannot check it. An administrator needs to look at the branch.`, href: sessionHref(id) });
+  }
+  if (cannotCheck.length > MAX_RUN_LINES) {
+    lines.push({ tone: "attention", text: `The branches of ${count(cannotCheck.length - MAX_RUN_LINES, "more session are", "more sessions are")} not on GitHub for the same reason. An administrator needs to look at them.` });
   }
   // No open question: it was answered or closed without a yes that covers this version, and the app's pass does not ask
   // the same question again (`requestDecision` finds the closed one); "Push branch" asks anew (`requestDecisionAgain`).
   const closed = needsYes.filter((one) => !one.decisionId).map((one) => one.sessionId);
-  for (const sessionId of closed.slice(0, MAX_RUN_LINES)) {
-    lines.push({
-      tone: "attention",
-      text: `The completed work of ${sessionId} is not on GitHub: it holds something only a person decides before it is published, and no question about it is open. A person can press "Push branch" on its page to be asked again.`,
-      href: `/projects/{project}/sessions/${encodeURIComponent(sessionId)}`
-    });
+  for (const id of closed.slice(0, MAX_RUN_LINES)) {
+    lines.push({ tone: "attention", text: `${branch(id)} is not on GitHub: it holds something only a person decides before it is published, and no question about it is open. A person can press "Push branch" on its page to be asked again.`, href: sessionHref(id) });
   }
   if (closed.length > MAX_RUN_LINES) {
-    lines.push({ tone: "attention", text: `The completed work of ${count(closed.length - MAX_RUN_LINES, "more session is", "more sessions are")} not on GitHub, with no question about it open. A person can press "Push branch" on each session's page to be asked again.` });
+    lines.push({ tone: "attention", text: `The branches of ${count(closed.length - MAX_RUN_LINES, "more session are", "more sessions are")} not on GitHub, with no question about them open. A person can press "Push branch" on each session's page to be asked again.` });
   }
   if (unchecked.length) {
-    lines.push({ tone: "waiting", text: `The completed work of ${names(unchecked)} ${is(unchecked)} not on GitHub yet: the app has not checked ${it(unchecked)} yet. It does so by itself on its next pass, then publishes ${it(unchecked)} or asks a person first. Nobody has to do anything yet.` });
+    const one = unchecked.length === 1;
+    lines.push({ tone: "waiting", text: `${one ? "The branch" : "The branches"} of ${names(unchecked)} ${one ? "is" : "are"} not on GitHub yet: the app has not checked ${one ? "it" : "them"} yet. It does so by itself on its next pass, then publishes ${one ? "it" : "them"} or asks a person first. Nobody has to do anything yet.` });
   }
   return lines;
 }
