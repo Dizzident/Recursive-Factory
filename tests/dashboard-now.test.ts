@@ -23,6 +23,7 @@ import {
   type NowLine,
   type NowMerge,
   type NowTasks,
+  type NowUndoStage,
   type ProjectNowFacts
 } from "@/lib/dashboard/now";
 
@@ -602,8 +603,8 @@ describe("Claude's usage limit (review 2, point 6)", () => {
 describe("what the second batch records (refused work, the day's question, main and the server's updates)", () => {
   it("says refused work is being taken out again, for how long, and that there is a task for an agent, with \"a person said no to\" only for a person's no and otherwise \"that was refused\"", () => {
     expect(texts(describeProject(facts({ takingOut: { undos: [{ sessionId: "s-12", since: ago(125), byPerson: true }, { sessionId: "s-13", byPerson: false }], appOwn: 0, other: 0 } }), NOW))).toEqual([
-      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes).",
-      "Work of s-13 that was refused is being taken out of the shared version again."
+      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes). No other finished work is added to the shared version until then. Nobody has to do anything.",
+      "Work of s-13 that was refused is being taken out of the shared version again. No other finished work is added to the shared version until then. Nobody has to do anything."
     ]);
     expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(30), byPerson: true }] }) }), NOW))).toEqual(["There is a task for an agent to take out a change a person said no to, since 14:30 UTC (30 minutes)."]);
     expect(texts(describeProject(facts({ tasks: tasks({ undoTasks: [{ since: ago(30), byPerson: false }] }) }), NOW))).toEqual(["There is a task for an agent to take out a change that was refused, since 14:30 UTC (30 minutes)."]);
@@ -618,16 +619,50 @@ describe("what the second batch records (refused work, the day's question, main 
       "There is at least one task for an agent to take out a change a person said no to, the first since 14:40 UTC (20 minutes)."
     ]);
     const many = Array.from({ length: 7 }, (_, index) => ({ sessionId: `s-${index}`, byPerson: index !== 6 }));
-    expect(texts(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW)).at(-1)).toBe("Work of 2 more sessions that was refused is being taken out again.");
+    expect(texts(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW)).at(-1)).toBe("Work of 2 more sessions that was refused is being taken out again or waits for an answer. Nobody has to do anything.");
   });
 
   it("says an undo the app asked for itself as its own notice does, and names undos without a session beside others", () => {
     expect(texts(describeProject(facts({ takingOut: { undos: [{ sessionId: "s-12", byPerson: true }], appOwn: 1, other: 2 } }), NOW))).toEqual([
-      "Work of s-12 that a person said no to is being taken out of the shared version again.",
+      "Work of s-12 that a person said no to is being taken out of the shared version again. No other finished work is added to the shared version until then. Nobody has to do anything.",
       "Work that must not go live is being taken out of the shared version again.",
       "2 changes that were refused are being taken out of the shared version again."
     ]);
     expect(one({ takingOut: { undos: [], appOwn: 0, other: 1 } }).text).toBe("A change that was refused is being taken out of the shared version again.");
+  });
+
+  it("says where a no being carried out stands, that no other finished work is added meanwhile, and whether a person has to do anything", () => {
+    const undo = (stage: NowUndoStage) => ({ takingOut: { undos: [{ sessionId: "s-12", since: ago(125), byPerson: true, stage }], appOwn: 0, other: 0 } });
+    // (1) The app takes it out, or its checks wait until a time, or until the next run where that time cannot be read.
+    expect(one(undo({ kind: "app" }))).toEqual({ tone: "waiting", text: "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes). No other finished work is added to the shared version until then. Nobody has to do anything." });
+    expect(one(undo({ kind: "checks", at: "2026-12-27T16:00:00.000Z" })).text).toBe(
+      "Work of s-12 that a person said no to is being taken out of the shared version again since 12:55 UTC (2 hours 5 minutes), but the project's checks did not pass on it or could not be run. The app tries again by itself after 16:00 UTC. No other finished work is added to the shared version until then. Nobody has to do anything."
+    );
+    expect(one(undo({ kind: "checks" })).text).toContain("The app tries again by itself at its next run.");
+    // (2) Its question is open: a person has to answer it, and the line links to it.
+    expect(one(undo({ kind: "asked", decisionId: "dec-1" }))).toEqual({
+      tone: "waiting",
+      text: "Work of s-12 that a person said no to waits for a person's answer to the question about it. No other finished work is added to the shared version until then. A person has to answer that question.",
+      href: "#decision-dec-1"
+    });
+    // (3) A person's "stays out" waits for an agent's task.
+    expect(one(undo({ kind: "agent" })).text).toBe(
+      "A person's answer that the work of s-12 that a person said no to stays out waits until an agent's task that takes out later work on the same files is finished. No other finished work is added to the shared version until then. Nobody has to do anything."
+    );
+    expect(one(undo({ kind: "later" })).text).toBe(
+      'Work of s-12 that a person said no to waits: a person answered "Not now" to the question about it, and the app asks again tomorrow. No other finished work is added to the shared version until then. Nobody has to do anything before then.'
+    );
+    // Past the named ones, a person's question is pointed to.
+    const many = Array.from({ length: 7 }, (_, index) => ({ sessionId: `s-${index}`, byPerson: true, stage: index === 6 ? ({ kind: "asked", decisionId: "dec-6" } as const) : undefined }));
+    expect(describeProject(facts({ takingOut: { undos: many, appOwn: 0, other: 0 } }), NOW).at(-1)).toEqual({
+      tone: "waiting",
+      text: 'Work of 2 more sessions that a person said no to is being taken out again or waits for an answer. Some of it waits for a person\'s answer in "Needs your decision" below.',
+      href: "#decisions"
+    });
+  });
+
+  it("names the checks of an undo running now as such", () => {
+    expect(one({ checks: [{ projectId: "p", check: "tests", of: "undo", since: ago(3) }] }).text).toBe("The app is running the tests on taking out work that was refused since 14:57 UTC (3 minutes).");
   });
 
   it("says a move of main was cut off, waits with its recorded reason, could not be checked, or stopped, linking the stop to its notice", () => {
@@ -654,7 +689,7 @@ describe("what the second batch records (refused work, the day's question, main 
     });
     expect(one({ mainMove: { phase: "refused", at: ago(5), nothingTakesItOut: true, noticeId: "ai-7" } })).toEqual({
       tone: "attention",
-      text: "Finished work does not go to the main branch: the shared version holds work that was kept out before, and neither the app nor an agent could take it out. The operator has to take it out before anything after it goes there. The app stopped at 14:55 UTC.",
+      text: "Finished work does not go to the main branch: the shared version holds work that was kept out before, and nothing is under way to take it out. The operator has to take it out before anything after it goes there. The app stopped at 14:55 UTC.",
       href: "/dashboard?att_q=ai-7#attention"
     });
   });

@@ -47,7 +47,7 @@ import { heldMergesForDashboard, refusedByPerson, unfinishedAnswersForDashboard,
 import { isSlotReserved, planningSlotsHeld, planWaitsForPerson, slotReservedSince } from "@/lib/parallel/capacity";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 import type { ImprovementTask, PlaybookRun, Project, Session } from "@/lib/types";
-import type { NowHeldForDay, NowMainMove, NowMerge, NowPlan, NowPublishing, NowRun, NowServerUpdate, NowStart, NowTakingOut, NowTasks, NowUsageLimit, ProjectNowFacts } from "@/lib/dashboard/now";
+import type { NowHeldForDay, NowMainMove, NowMerge, NowPlan, NowPublishing, NowRun, NowServerUpdate, NowStart, NowTakingOut, NowTasks, NowUndoStage, NowUsageLimit, ProjectNowFacts } from "@/lib/dashboard/now";
 
 const logger = getLogger("dashboard-now");
 
@@ -267,12 +267,15 @@ function plansBeingWritten(projectId: string, refining: Session[], runs: Playboo
  * and whether every no behind it was a person's; and how many the app asked for itself or name no session. A refusal
  * that is done says nothing.
  */
-function readTakingOut(projectId: string): NowTakingOut | undefined {
+/** Of several noes of one session, the stage shown: the one that needs a person first, then what waits longest. */
+const STAGE_ORDER: Record<NowUndoStage["kind"], number> = { asked: 0, agent: 1, checks: 2, later: 3, app: 4 };
+
+function readTakingOut(projectId: string, now: Date): NowTakingOut | undefined {
   const refused = readRefused(projectId);
-  const bySession = new Map<string, { since?: string; byPerson: boolean }>();
+  const bySession = new Map<string, { since?: string; byPerson: boolean; stage?: NowUndoStage }>();
   let appOwn = 0;
   let other = 0;
-  for (const request of undoRequestsForDashboard(projectId)) {
+  for (const request of undoRequestsForDashboard(projectId, now)) {
     if (!request.noOf) {
       if (request.only) appOwn += 1;
       else other += 1;
@@ -284,7 +287,8 @@ function readTakingOut(projectId: string): NowTakingOut | undefined {
     const at = refusal?.undoFiled?.at ?? refusal?.at;
     const before = bySession.get(sessionId);
     const since = [before?.since, at].filter((time): time is string => Boolean(time)).sort()[0];
-    bySession.set(sessionId, { ...(since ? { since } : {}), byPerson: (before?.byPerson ?? true) && Boolean(refusal) && refusedByPerson(refusal!) });
+    const stage = [before?.stage, request.stage].filter((one): one is NowUndoStage => Boolean(one)).sort((one, other) => STAGE_ORDER[one.kind] - STAGE_ORDER[other.kind])[0];
+    bySession.set(sessionId, { ...(since ? { since } : {}), byPerson: (before?.byPerson ?? true) && Boolean(refusal) && refusedByPerson(refusal!), ...(stage ? { stage } : {}) });
   }
   const undos = [...bySession].map(([sessionId, value]) => ({ sessionId, ...value }));
   return undos.length || appOwn || other ? { undos, appOwn, other } : undefined;
@@ -481,7 +485,7 @@ function readProject(project: Pick<Project, "id" | "name">, viewer: NowViewer, n
   const visible = viewer.pipeline.projectIds === null || viewer.pipeline.projectIds.includes(projectId);
   const written = plansBeingWritten(projectId, refining, runs, visible);
   const reflections = { running: [] as string[], queued: [] as string[], stale: [] as string[] };
-  const takingOut = readTakingOut(projectId);
+  const takingOut = readTakingOut(projectId, now);
   const mainMove = readMainMove(projectId);
   const serverUpdate: NowServerUpdate = { ...(shared.serverUpdate.quiesced ? { quiesced: true } : {}), ...(projectId === TEMPLATE_PROJECT_ID && shared.serverUpdate.updater ? { updater: shared.serverUpdate.updater } : {}) };
   for (const session of shared.reflecting) {

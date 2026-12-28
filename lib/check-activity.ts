@@ -9,8 +9,11 @@ export interface RunningCheck {
   projectId: string;
   sessionId?: string;
   check: CheckName;
-  /** `turn`: the checks after an agent's turn (lib/autonomy/finished-work.ts); `merge`: those of a merge (lib/integration.ts). */
-  of: "turn" | "merge";
+  /**
+   * `turn`: the checks after an agent's turn (lib/autonomy/finished-work.ts); `merge`: those of a merge; `undo`: those of
+   * the app's undo of a refused change (`checkUndo`; both lib/integration.ts).
+   */
+  of: "turn" | "merge" | "undo";
   since: string;
 }
 

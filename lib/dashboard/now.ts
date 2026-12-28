@@ -143,8 +143,19 @@ export interface NowMainMove {
  * the app asked for itself (`only`); and how many name neither. A refusal whose undo stands (`undoneBy`) is done and is
  * not among them.
  */
+/**
+ * Where the undo of a no stands, as the door stored it (`UndoStage`, `undoRequestsForDashboard`, lib/must-ask/main-door.ts):
+ * its question is open (`asked`); a person's "stays out" waits for an agent's task (`agent`); its checks wait until `at`,
+ * or the next run where that time cannot be read (`checks`); a person answered "Not now" (`later`); the app works on it.
+ */
+export type NowUndoStage = { kind: "asked"; decisionId: string } | { kind: "agent" } | { kind: "checks"; at?: string } | { kind: "later" } | { kind: "app" };
+
 export interface NowTakingOut {
-  undos: Array<{ sessionId: string; since?: string; byPerson: boolean }>;
+  /**
+   * The noes being carried out, by session; while one is, no other finished work is added to the shared version
+   * (`refusedUndoWaits`, lib/must-ask/main-door.ts). `stage`: of a session with several, the one that needs a person first.
+   */
+  undos: Array<{ sessionId: string; since?: string; byPerson: boolean; stage?: NowUndoStage }>;
   /** Asked for by the app itself: exactly a merge it made that must not go live. */
   appOwn: number;
   /** Naming no session and not the app's own: whose no it carries out is not known. */
@@ -508,7 +519,7 @@ function mainMoveLine(move: NowMainMove, now: Date): NowLine {
   if (move.phase === "refused" && move.nothingTakesItOut) {
     return {
       tone: "attention",
-      text: `Finished work does not go to the main branch: the shared version holds work that was kept out before, and neither the app nor an agent could take it out. The operator has to take it out before anything after it goes there.${when ? ` The app stopped at ${when}.` : ""}`,
+      text: `Finished work does not go to the main branch: the shared version holds work that was kept out before, and nothing is under way to take it out. The operator has to take it out before anything after it goes there.${when ? ` The app stopped at ${when}.` : ""}`,
       ...notice
     };
   }
@@ -527,13 +538,43 @@ function mainMoveLine(move: NowMainMove, now: Date): NowLine {
  */
 const refusedBy = (byPerson: boolean) => (byPerson ? "that a person said no to" : "that was refused");
 
+/** While a no is being carried out, the run adds no other finished work (`refusedUndoWaits`, lib/must-ask/main-door.ts). */
+const NOTHING_ADDED = "No other finished work is added to the shared version until then.";
+const NOBODY = "Nobody has to do anything.";
+
+/** One no being carried out, by where it stands, and whether a person has to do anything. */
+function undoLine(undo: NowTakingOut["undos"][number], now: Date): NowLine {
+  const work = `Work of ${undo.sessionId} ${refusedBy(undo.byPerson)}`;
+  const stage = undo.stage ?? { kind: "app" };
+  if (stage.kind === "asked") {
+    return { tone: "waiting", text: `${work} waits for a person's answer to the question about it. ${NOTHING_ADDED} A person has to answer that question.`, href: `#decision-${encodeURIComponent(stage.decisionId)}` };
+  }
+  if (stage.kind === "agent") {
+    return { tone: "waiting", text: `A person's answer that the work of ${undo.sessionId} ${refusedBy(undo.byPerson)} stays out waits until an agent's task that takes out later work on the same files is finished. ${NOTHING_ADDED} ${NOBODY}` };
+  }
+  if (stage.kind === "later") {
+    return { tone: "waiting", text: `${work} waits: a person answered "Not now" to the question about it, and the app asks again tomorrow. ${NOTHING_ADDED} Nobody has to do anything before then.` };
+  }
+  const taking = `${work} is being taken out of the shared version again${since(undo.since, now)}`;
+  if (stage.kind === "checks") {
+    const at = formatWhen(stage.at, now);
+    return { tone: "waiting", text: `${taking}, but the project's checks did not pass on it or could not be run. The app tries again by itself ${at ? `after ${at}` : "at its next run"}. ${NOTHING_ADDED} ${NOBODY}` };
+  }
+  return { tone: "waiting", text: `${taking}. ${NOTHING_ADDED} ${NOBODY}` };
+}
+
 function takingOutLines(taking: NowTakingOut | undefined, tasks: NowTasks | undefined, now: Date): NowLine[] {
   const lines: NowLine[] = [];
-  for (const undo of (taking?.undos ?? []).slice(0, MAX_RUN_LINES)) {
-    lines.push({ tone: "waiting", text: `Work of ${undo.sessionId} ${refusedBy(undo.byPerson)} is being taken out of the shared version again${since(undo.since, now)}.` });
-  }
+  for (const undo of (taking?.undos ?? []).slice(0, MAX_RUN_LINES)) lines.push(undoLine(undo, now));
   const more = (taking?.undos ?? []).slice(MAX_RUN_LINES);
-  if (more.length) lines.push({ tone: "waiting", text: `Work of ${count(more.length, "more session", "more sessions")} ${refusedBy(more.every((undo) => undo.byPerson))} is being taken out again.` });
+  if (more.length) {
+    const asked = more.some((undo) => undo.stage?.kind === "asked");
+    lines.push({
+      tone: "waiting",
+      text: `Work of ${count(more.length, "more session", "more sessions")} ${refusedBy(more.every((undo) => undo.byPerson))} is being taken out again or waits for an answer. ${asked ? "Some of it waits for a person's answer in \"Needs your decision\" below." : NOBODY}`,
+      ...(asked ? { href: "#decisions" } : {})
+    });
+  }
   // Asked for by the app itself, as its own notice says it (`noteClash`, lib/must-ask/main-door.ts).
   if (taking?.appOwn) lines.push({ tone: "waiting", text: "Work that must not go live is being taken out of the shared version again." });
   // Whose no it carries out is not known: never said to be a person's.
@@ -664,7 +705,12 @@ export function describeProject(facts: ProjectNowFacts, now: Date): NowLine[] {
   for (const run of running.slice(0, MAX_RUN_LINES)) lines.push(runLine(run, now));
   if (running.length > MAX_RUN_LINES) lines.push({ tone: "running", text: `${count(running.length - MAX_RUN_LINES, "more review or check is", "more reviews or checks are")} running.` });
   for (const check of facts.checks.filter((entry) => !(entry.of === "merge" && entry.sessionId && merging.has(entry.sessionId)))) {
-    const whose = check.of === "merge" ? `to check that the finished work${check.sessionId ? ` of ${check.sessionId}` : ""} fits with the rest` : `on the work${check.sessionId ? ` of ${check.sessionId}` : ""}`;
+    const whose =
+      check.of === "merge"
+        ? `to check that the finished work${check.sessionId ? ` of ${check.sessionId}` : ""} fits with the rest`
+        : check.of === "undo"
+          ? "on taking out work that was refused"
+          : `on the work${check.sessionId ? ` of ${check.sessionId}` : ""}`;
     lines.push({ tone: "running", text: `The app is running the ${CHECK_LABEL[check.check]} ${whose}${since(check.since, now)}.` });
   }
   if (facts.investigations) lines.push({ tone: "running", text: `${count(facts.investigations, "investigation is", "investigations are")} running.` });

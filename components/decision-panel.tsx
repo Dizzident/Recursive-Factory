@@ -71,7 +71,7 @@ export function DecisionPanel({
               </p>
               <ul className="space-y-3 text-sm">
                 {batch.items.map((item) => (
-                  <li key={item.id} className="border border-warning/60 bg-black p-4">
+                  <li key={item.id} id={`decision-${item.id}`} className="border border-warning/60 bg-black p-4">
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="font-semibold text-text">{item.title}</p>
                       <span className="ml-auto text-[10px] uppercase text-muted">{item.createdAt.slice(0, 16).replace("T", " ")}</span>
