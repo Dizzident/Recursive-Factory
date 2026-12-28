@@ -1641,6 +1641,15 @@ const ENV_SECRET_NAME = /(?:pass(?:word|wd|phrase)?|secret|token|(?:api|private|
 /** A value that only stands in for one: empty, a reference to another setting, or words that say it is made up. */
 const STANDS_IN = /^(?:\$\{?\w|<.*>$|\.\.\.$|\*+$|\d+$)|example|change|your|replace|placeholder|dummy|fake|sample|redacted|xxx|todo|fill|here|secret|passw(?:or|0r)d|token|generate|random|insert|put[-_ ]|set[-_ ]?me|^(.)\1*$/i;
 /** A password written into an address: `postgres://user:password@host`. */
+/**
+ * A name that ends in `_KEY`, `_PW` or `_PWD` without saying what for (review of 2f2218d7): it counts only with a value
+ * that looks random, 20 characters or more of letters and digits mixed and no word in it, so `CACHE_KEY=sessions-v2`
+ * stays quiet and a random `STRIPE_KEY` asks.
+ */
+const ENV_KEY_NAME = /_(?:key|pwd?)s?$/i;
+function looksRandom(value: string): boolean {
+  return value.length >= 20 && /^[A-Za-z0-9+/=_.-]+$/.test(value) && /[A-Za-z]/.test(value) && /\d/.test(value) && !value.split(/[-_.]+/).some((part) => /^[A-Za-z]{3,}$/.test(part));
+}
 const URL_PASSWORD = /^[a-z][a-z0-9+.-]*:\/\/[^/:@\s]*:([^@\s/]+)@/i;
 
 /**
@@ -1656,7 +1665,7 @@ function envPasswords(before: string, after: string): Found[] {
       const written = found[2].replace(/^(["'])(.*)\1$/, "$2").replace(/\s+#.*$/, "");
       // Under a secret's name, or inside an address under any name (review of e50a1872).
       const inAddress = URL_PASSWORD.exec(written)?.[1];
-      const value = ENV_SECRET_NAME.test(found[1]) ? written : inAddress;
+      const value = ENV_SECRET_NAME.test(found[1]) || (ENV_KEY_NAME.test(found[1]) && looksRandom(written)) ? written : inAddress;
       if (value === undefined) return [];
       return value.length >= (inAddress === value ? 4 : 6) && !STANDS_IN.test(value) ? [`${found[1]}\u0000${createHash("sha256").update(`must-ask:${value}`).digest("hex").slice(0, 16)}`] : [];
     });

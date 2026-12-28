@@ -13,7 +13,7 @@ import { requestDecision, requestDecisionAgain } from "@/lib/autonomy/decisions"
 import { defaultSessionBranch } from "@/lib/git-worktrees";
 import { INTEGRATION_BRANCH } from "@/lib/integration-state";
 import { getLogger, serializeError } from "@/lib/logging/logger";
-import { createAttentionItem, getParentRepositoryByProjectId, getSessionById, getUserById, listAllProjects, listAttentionItems, listSessionsForProject, patchSession, pushSessionWork, withdrawDecisionItem } from "@/lib/mock-db";
+import { createAttentionItem, getParentRepositoryByProjectId, getSessionById, getUserById, listAllProjects, listOpenPublishQuestionsIn, listSessionsForProject, patchSession, pushSessionWork, withdrawDecisionItem } from "@/lib/mock-db";
 import { describeMustAsk, mustAskOfChange, mustAskRule } from "@/lib/must-ask/gate";
 import { MUST_ASK_ITEMS } from "@/lib/must-ask/items";
 import { CANNOT_CHECK, keptUnpublished, openAtPush, publishRefusal, recordPublishCheck, WAITS_FOR_YES } from "@/lib/must-ask/publish";
@@ -75,7 +75,11 @@ export async function checkThenPush(sessionId: string, actorUserId: string, deps
     const git = (args: string[]) => runner({ projectId: session.projectId, cwd: session.worktreePath && existsSync(session.worktreePath) ? session.worktreePath : sharedCheckoutPath(session.projectId), command: "git", args, timeoutMs: GIT_TIMEOUT_MS, maxStdoutBytes: MAX_READ_BYTES });
     // A version git cannot name is checked as a change that cannot be read, which a person decides.
     const { effects, open } = await mustAskOfChange(session, git, version, { personOnly: true });
-    if (version) recordPublishCheck(sessionId, { commit: version.to, from: version.from, effects });
+    if (version) {
+      // Questions about an older commit of the branch go, also when "Push branch" is pressed before the app's next pass.
+      withdrawOlderQuestions(session, version.to);
+      recordPublishCheck(sessionId, { commit: version.to, from: version.from, effects });
+    }
     if (version && open.length === 0) {
       const outcome = pushSessionWork(sessionId, actorUserId);
       raiseSessionHeldFiles(sessionId, outcome);
@@ -161,11 +165,7 @@ export async function retryRefusedPushes(deps: { runner?: CheckoutRunner } = {})
         const checked = session.publishCheck?.commit;
         if (push.reason === "needs_yes" && tip && checked && tip !== checked) {
           // The branch moved on since the check: the newer commit is checked, and the question about the older one goes.
-          for (const item of listAttentionItems({ projectIds: [project.id], status: "open" })) {
-            const action = item.decision?.action;
-            if (action?.type === "record_only" && action.topic === "publish" && action.sessionId === session.id && action.commit === checked) withdrawDecisionItem(item.id);
-          }
-          recordAutopilotEvent({ projectId: project.id, ruleId: "publish_question_withdrawn", kind: "recorded", summary: `The question about publishing commit ${checked.slice(0, 12)} was withdrawn: the work's branch has moved on to commit ${tip.slice(0, 12)}, which the app checks again.`, outcome: "withdrew a question", refs: { sessionId: session.id, commit: checked, tip } });
+          withdrawOlderQuestions(session, tip);
         } else if (push.reason === "needs_yes" && "refused" in publishRefusal(session.id)) {
           // Still no yes: asked once for exactly that commit.
           askBeforePush(session, checked, openAtPush(session));
@@ -182,6 +182,19 @@ export async function retryRefusedPushes(deps: { runner?: CheckoutRunner } = {})
     }
   }
   return done;
+}
+
+/**
+ * Withdraws every open question before a push of this session about another commit than `tip`, the one its branch is at
+ * now, and records each in the audit log with both commits.
+ */
+function withdrawOlderQuestions(session: Session, tip: string): void {
+  for (const item of listOpenPublishQuestionsIn([session.projectId])) {
+    const action = item.decision?.action;
+    if (action?.type !== "record_only" || action.topic !== "publish" || action.sessionId !== session.id || action.commit === tip) continue;
+    withdrawDecisionItem(item.id);
+    recordAutopilotEvent({ projectId: session.projectId, ruleId: "publish_question_withdrawn", kind: "recorded", summary: `The question about publishing commit ${action.commit.slice(0, 12)} was withdrawn: the work's branch has moved on to commit ${tip.slice(0, 12)}, which the app checks again.`, outcome: "withdrew a question", refs: { sessionId: session.id, commit: action.commit, tip } });
+  }
 }
 
 /** Counts passes in a row that could not tell which commit to check; at the third, a person is told in a notice. */

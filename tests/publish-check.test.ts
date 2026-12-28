@@ -174,6 +174,21 @@ describe("a push of completed work", () => {
     expect(open.map(({ decision }) => (decision!.action as { commit: string }).commit)).toEqual([head(work.folder)]);
   });
 
+  it("withdraws the question about the older commit when \"Push branch\" is pressed before the app's next pass (review of 2f2218d7)", async () => {
+    const work = completed(KEY);
+    await retry();
+    const old = head(work.folder);
+    const [question] = publishQuestions(work.id);
+    commit(work.folder, { "lib/b.ts": "export const b = 1;\n" });
+    await checkThenPush(work.id, PERSON.id, { runner: runner(), again: true });
+    expect(publishQuestions(work.id).find(({ id }) => id === question.id)!.status).toBe("dismissed");
+    expect(listAutopilotAudit(PROJECT, 50).some(({ ruleId, summary }) => ruleId === "publish_question_withdrawn" && summary.includes(old.slice(0, 12)))).toBe(true);
+    // So "Keep it unpublished" on the older question no longer writes over what happens to the newer commit.
+    const before = getSessionById(work.id)!.branchPush;
+    expect(await answerDecision({ itemId: question.id, user: PERSON, optionId: "keep" })).toMatchObject({ alreadyAnswered: true });
+    expect(getSessionById(work.id)!.branchPush).toEqual(before);
+  });
+
   it("withdraws every open question about the older commit, also one asked again after Push branch", async () => {
     const work = completed(KEY);
     await retry();

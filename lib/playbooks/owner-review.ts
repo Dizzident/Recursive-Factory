@@ -250,7 +250,7 @@ export function namedLooseningsMayBeSettled(input: { named: readonly string[]; f
  * it watches (`PLACES`), redaction and the logging that redacts. `lib/mock-db.ts` holds places of its own but much else:
  * a change of one of its places asks anyway (`mustAskFree`), so the file alone does not count.
  */
-const NEVER_SETTLED_CODE = /^(?:lib\/(?:auth|oauth|access-control|access-rules|security\/[^/]+|playbooks\/text)\.ts|lib\/logging\/[^/]+|app\/\(auth\)\/.+|app\/api\/oauth\/.+)$/;
+const NEVER_SETTLED_CODE = /^(?:lib\/(?:auth|oauth|access-control|access-rules|security\/[^/]+|playbooks\/text|claude\/claude-login-access)\.ts|lib\/logging\/[^/]+|app\/\(auth\)\/.+|app\/api\/oauth\/.+|scripts\/(?:deploy-web|host-updater)\.sh)$/;
 function ownersNeverSettleCode(file: string): boolean {
   return NEVER_SETTLED_CODE.test(file) || isWholeFile(file) || PLACES.some(({ path }) => path === file && path !== "lib/mock-db.ts");
 }

@@ -43,8 +43,17 @@ export function wasCut(items: readonly string[] | undefined): boolean {
 
 /** A line that goes on the item above it: indented, and not an item of its own. */
 const CONTINUATION = /^[ \t]+\S/;
-/** A heading may follow a list directly: it starts the next part of the text. */
+/**
+ * What may follow a list directly and starts the next part of the text: a heading, a rule (`---`), a wholly bold line, or
+ * the other list's label (review of 2f2218d7).
+ */
 const HEADING = /^[ \t]*#{1,6}[ \t]/;
+const RULE = /^[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
+const BOLD_LINE = /^[ \t]*(?:\*\*[^*]+\*\*|__[^_]+__)[ \t]*:?[ \t]*$/;
+const LABELS = [labelLine(LOOSENINGS_LABEL), labelLine(BUILT_LABEL)];
+const startsNextPart = (line: string) => HEADING.test(line) || RULE.test(line) || BOLD_LINE.test(line) || LABELS.some((label) => label.test(line));
+/** "None" on a line of its own, bold or not: `None.`, `**None.**`. */
+const noneLine = (line: string) => NONE.test(line.trim().replace(/^(?:\*\*|__)(.*?)(?:\*\*|__)$/, "$1").trim());
 
 /** The items under one label line; `unclear` when text right after an item could belong to the list. */
 function itemsAt(lines: readonly string[], at: number, pattern: RegExp): { items: string[]; unclear: boolean } {
@@ -75,7 +84,12 @@ function itemsAt(lines: readonly string[], at: number, pattern: RegExp): { items
         raw[raw.length - 1] = `${raw[raw.length - 1]} ${line.trim()}`;
         continue;
       }
-      if (!raw.length || !HEADING.test(line)) unclear = true;
+      // "None" on the line below the label, with nothing listed: none, unless items follow it.
+      if (!raw.length && !unclear && noneLine(line)) {
+        const next = lines.slice(index + 1).find((candidate) => candidate.trim());
+        if (!next || !LIST_ITEM.test(next)) return { items: [], unclear: false };
+      }
+      if (!raw.length || !startsNextPart(line)) unclear = true;
       break;
     }
     if (NONE.test(item.trim()) && !raw.length) {

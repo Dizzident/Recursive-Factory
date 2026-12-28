@@ -554,6 +554,16 @@ describe("ways round it", () => {
     }
   });
 
+  // Review of 2f2218d7: a name that only ends in _KEY, _PW or _PWD counts with a value that looks random.
+  it("a long random value under a name that ends in _KEY, _PW or _PWD, and not a word or a short value there", () => {
+    for (const text of ["STRIPE_KEY=k8Zt2LmX9vRb4Ks7QwE3nPa1\n", "OPENAI_KEY=Zt2LmX9vRb4Ks7QwE3nPa1yH\n", "SESSION_KEY=4f9a1c7e2b8d6f0a3c5e9b1d7f2a4c6e\n", "ADMIN_PW=Qw3rTy9Zx2Lm8Nb4Vc7Kp1\n", "SMTP_PWD=aB3dE9fG2hJ7kL5mN8pQ4r\n"]) {
+      expect(found([file(".env", undefined, text)]), text).toEqual(["credentials secret"]);
+    }
+    for (const text of ["CACHE_KEY=sessions-v2\n", "SORT_KEY=created_at\n", "PARTITION_KEY=tenant-2024-eu-west-1-prod\n", "CACHE_KEY=12345678901234567890123\n", "ADMIN_PW=short1\n", "LOOKUP_KEY=abcdefghijklmnopqrstuvwxyz\n"]) {
+      expect(found([file(".env", undefined, text)]), text).toEqual([]);
+    }
+  });
+
   it("a checked page, address or action replaced in the same change by one that checks less", () => {
     const admin = 'export async function POST() {\n  await requireRole(["admin"]);\n  return go();\n}\n';
     const signedIn = "export async function POST() {\n  await requireSessionUser();\n  return go();\n}\n";

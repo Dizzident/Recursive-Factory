@@ -255,8 +255,17 @@ export function doorYeses(projectId: string): DoorYes[] {
   return [...asked, ...settled(projectId).map(({ fingerprint, commit, tree }) => ({ fingerprint, merge: { commit, tree } }))];
 }
 
-/** When a person allowed the session's finished work at `commit` to be published, and the effects that covered. */
+/**
+ * When a person allowed the session's finished work at `commit` to be published, and the effects that covered: by
+ * accepting it, or by a yes to the question before its push (lib/autonomy/publish-check.ts). It only adds a sentence to
+ * the day's question; it allows nothing at the door.
+ */
 export function publishedYes(projectId: string, sessionId: string, commit: string): { day: string; fingerprints: Set<string> } | undefined {
-  const yeses = personYeses(projectId).filter(({ item: { decision } }) => decision!.action.type === "accept_work" && decision!.action.sessionId === sessionId && decision!.action.reviewedCommit === commit);
-  return yeses.length ? { day: yeses[0].item.decision!.answer!.answeredAt.slice(0, 10), fingerprints: new Set(yeses.map(({ fingerprint }) => fingerprint)) } : undefined;
+  const yeses = personYeses(projectId).filter(({ item: { decision } }) => {
+    const action = decision!.action;
+    if (action.type === "accept_work") return action.sessionId === sessionId && action.reviewedCommit === commit;
+    return action.type === "record_only" && action.topic === "publish" && action.sessionId === sessionId && action.commit === commit;
+  });
+  const days = yeses.map(({ item }) => item.decision!.answer!.answeredAt.slice(0, 10)).sort();
+  return yeses.length ? { day: days.at(-1)!, fingerprints: new Set(yeses.map(({ fingerprint }) => fingerprint)) } : undefined;
 }

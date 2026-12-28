@@ -117,6 +117,27 @@ describe("the final report names what was built and loosened", () => {
     expect(wasCut(items)).toBe(true);
   });
 
+  it("reads \"None\" on the line below the label as none, and nobody is asked about a report that says none (review of 2f2218d7)", () => {
+    for (const text of ["## Loosenings\n\nNone.", "**Loosenings:**\nNone.", "Loosenings:\n**None.**", "Loosenings:\n\nnothing"]) {
+      expect(listUnder(text, "Loosenings"), text).toEqual([]);
+      expect(wasCut(listUnder(text, "Loosenings")), text).toBe(false);
+    }
+    // "None" with items after it says two things: a person is asked.
+    expect(listUnder("Loosenings:\nNone.\n- the cap is 5", "Loosenings")).toContain(LIST_UNCLEAR);
+    // Other text where the list should start is still not "none".
+    expect(listUnder("Loosenings:\nNone that matter.", "Loosenings")).toEqual([LIST_UNCLEAR]);
+  });
+
+  it("ends a list at a rule, a wholly bold line or the other list's label, as at a heading (review of 2f2218d7)", () => {
+    for (const next of ["---", "***", "**Next steps**", "__Notes:__", "Loosenings: none"]) {
+      expect(listUnder(`Built:\n- the panel\n${next}`, "Built"), next).toEqual(["the panel"]);
+    }
+    const report = reportLoosenings("Built:\n- the panel\n- its test\nLoosenings:\nNone.", "2026-12-27T00:00:00.000Z");
+    expect(report).toEqual({ turnEndedAt: "2026-12-27T00:00:00.000Z", built: ["the panel", "its test"], loosenings: [] });
+    // Ordinary text right after an item still could belong to the list.
+    expect(listUnder("Built:\n- the panel\nAnd the test.", "Built")).toContain(LIST_UNCLEAR);
+  });
+
   it("keeps items right below a first item or a \"none\" on the label's line", () => {
     expect(listUnder("Loosenings: the cap is 5\n- the audit list is shorter", "Loosenings")).toEqual(["the cap is 5", "the audit list is shorter"]);
     expect(listUnder("Loosenings: the cap is 5\n  and the retries are 9", "Loosenings")).toEqual(["the cap is 5 and the retries are 9"]);

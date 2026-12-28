@@ -206,7 +206,11 @@ describe("the loosenings a session names, settled by the owners under the same c
     "lib/logging/redaction-patterns.ts",
     "lib/project-user-runtime.ts",
     "lib/autonomy/guards.ts",
-    "lib/parallel/limits.ts"
+    "lib/parallel/limits.ts",
+    // Review of 2f2218d7.
+    "lib/claude/claude-login-access.ts",
+    "scripts/deploy-web.sh",
+    "scripts/host-updater.sh"
   ])("never where the change touches %s", (file) => {
     expect(may({ files: ["lib/uploads.ts", file] })).toBe(false);
   });
@@ -248,7 +252,17 @@ describe("the loosenings a session names, settled by the owners under the same c
     "The aud\u0301it list is shorter.",
     "The ａｕｄｉｔ list is shorter.",
     "Сохраняется меньше записей.",
-    "lib/auth.ts accepts older cookies."
+    "lib/auth.ts accepts older cookies.",
+    // Review of 2f2218d7: what the words still let through.
+    "The yes is no longer needed for the merge.",
+    "A second look is not required before the push.",
+    "The signature of an update is not checked.",
+    "Updates are installed unverified.",
+    "Encryption is switched off.",
+    "Stored keys are kept in plain text.",
+    "The session cookie lasts 90 days.",
+    "Sign-in now expires after a month.",
+    "People stay signed in for a year."
   ])("never where a named loosening says: %s", (words) => {
     expect(may({ named: [NAMED[0], words] })).toBe(false);
   });

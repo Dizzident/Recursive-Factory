@@ -1229,6 +1229,18 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     expect((await door(again)).allowed).toBe(false);
   });
 
+  it("says it was allowed before also after a person's yes to the question before the push, and lets nothing in at the door by it", async () => {
+    const work = appMerge(cap(2000), { asMerge: true });
+    const [effect] = (await door(work.commit)).open;
+    finished(work.id, work.work);
+    const { item } = requestDecision({ projectId: PROJECT, dedupeKey: `publish:${work.id}:${work.work}`, title: "t", question: "q", context: "c", options: [{ id: "allow", label: "Publish it", description: "d" }, { id: "keep", label: "Keep it unpublished", description: "d" }], ruleId: "must_ask:money", action: { type: "record_only", topic: "publish", sessionId: work.id, commit: work.work }, mustAsk: [effect] });
+    answerDecisionItem(item.id, { optionId: "allow", answeredByUserId: "u-admin", answeredAt: DAY.toISOString() });
+    patchSession(work.id, { integrationState: { ...state(work.id), status: "merged" } });
+    expect((await door(work.commit)).allowed).toBe(false);
+    await ask();
+    expect(mainDoorQuestions()[0].detail).toContain(`You already allowed publishing this work on ${DAY.toISOString().slice(0, 10)}; what is new now is that it would go live.`);
+  });
+
   it("finished work's yes counts for publishing exactly that commit and for its merge, never at the door; the question says it was allowed before", async () => {
     const work = appMerge(cap(2000), { asMerge: true });
     const [effect] = (await door(work.commit)).open;
@@ -2932,7 +2944,8 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       expect(readRefused(PROJECT).find(({ commit }) => commit === back.work)!.undoneBy).toBeUndefined();
       expect(questions().some(({ detail }) => detail.includes('Your answer "Yes, leave it like this" was not carried out: the files are no longer as they were before both changes.'))).toBe(true);
       expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
-    });
+      // About 1.5 s alone, but it makes several merges and undos with real git: past 20 s when the machine is loaded.
+    }, 60_000);
 
     it("says \"Two changes were refused\" where not a person refused both (U3 of the review of dbd3165b)", async () => {
       const { back } = await restsOnBack();
