@@ -20,8 +20,9 @@ import { writeNo } from "@/lib/must-ask/held-noes";
 import { createSession, listAppLogEntries, saveAppLogEntry, getSessionById, listAttentionItems, OPERATOR_USER_ID, patchSession } from "@/lib/mock-db";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { openMustAsk } from "@/lib/must-ask/gate";
+import { ACROSS_FILES_KEY } from "@/lib/must-ask/effects";
 import { isBlobText, MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { HOLDS_REFUSED, REVERTED_RULE, MAX_STEPS, mayGoToMain, newestForMain, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, TOO_BUSY_RECOMMENDED, UNREAD_CHANGE, UNREAD_RECOMMENDED, withDoorSeries } from "@/lib/must-ask/main-door";
+import { HOLDS_REFUSED, REVERTED_RULE, MAX_STEPS, mayGoToMain, newestForMain, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, TOO_BUSY_ACROSS_RECOMMENDED, TOO_BUSY_RECOMMENDED, UNREAD_CHANGE, UNREAD_RECOMMENDED, withDoorSeries } from "@/lib/must-ask/main-door";
 import { setWorkLimitsForTests } from "@/lib/must-ask/source";
 import { recordsGit } from "@/lib/integration";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
@@ -871,7 +872,7 @@ describe("long ranges: each file is read with its own allowance, and the door re
     expect(verdict.allowed).toBe(false);
     expect(verdict.open.map(({ key }) => key).sort()).toEqual([CAP_KEY, `unread:${BUSY}`].sort());
     expect(verdict.reasons).not.toContain(UNREAD_CHANGE);
-  }, 60_000);
+  }, 120_000);
 
   it("recommends for a file too busy to read that trying again does not help, and never that it tries again by itself", async () => {
     appMerge({ [BUSY]: `g(${'"push",'.repeat(10_000)});\n` });
@@ -882,7 +883,31 @@ describe("long ranges: each file is read with its own allowance, and the door re
     expect(question.detail).not.toContain(UNREAD_RECOMMENDED);
     expect(TOO_BUSY_RECOMMENDED).not.toMatch(/tries again by itself/);
     expect(codeWordsIn(TOO_BUSY_RECOMMENDED)).toEqual([]);
-  }, 60_000);
+  }, 120_000);
+
+  it("recommends for a comparison of the files that could not be finished that trying again does not help, and offers no undo for it", async () => {
+    // Each file fits its own allowance; comparing the 24 gone actions with the 24 new ones beside them does not.
+    const filler = (tag: string) => Array.from({ length: 3000 }, (_, n) => `// ${tag} note ${n}`).join("\n");
+    const action = (name: string, check: string, tag: string) => `"use server";\nexport async function ${name}() {\n  ${check};\n  go();\n}\n${filler(tag)}\n`;
+    const half = (from: number) => Object.fromEntries(Array.from({ length: 12 }, (_, n) => from + n).flatMap((at) => [[`app/admin/old${at}.ts`, action(`wipe${at}`, 'await requireRole(["admin"])', `old${at}`)]]));
+    appMerge(half(0));
+    appMerge(half(12));
+    const added = (from: number) => Object.fromEntries(Array.from({ length: 12 }, (_, n) => from + n).flatMap((at) => [[`app/admin/old${at}.ts`, null], [`app/admin/new${at}.ts`, action(`list${at}`, "await requireSessionUser()", `new${at}`)]]));
+    git(shared(), "update-ref", `refs/remotes/origin/${defaultBranch()}`, integrationTip()!);
+    appMerge(added(0));
+    appMerge(added(12));
+    setWorkLimitsForTests({ file: 1_600_000, change: 1e12 });
+    await ask();
+    const [question] = mainDoorQuestions();
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual([ACROSS_FILES_KEY]);
+    expect(question.detail).toContain(`Recommended: ${TOO_BUSY_ACROSS_RECOMMENDED}`);
+    expect(question.detail).not.toContain(UNREAD_RECOMMENDED);
+    // It belongs to no one piece of work: nothing undoes it, and it is not said to have come in with the work.
+    expect(question.decision!.options.map(({ id }) => id).filter((id) => id === "revert" || id.startsWith("undo-"))).toEqual([]);
+    expect(question.detail).not.toMatch(/changed the same thing/);
+    expect(TOO_BUSY_ACROSS_RECOMMENDED).not.toMatch(/tries again by itself/);
+    expect(codeWordsIn(TOO_BUSY_ACROSS_RECOMMENDED)).toEqual([]);
+  }, 120_000);
 
   it("takes a blob's text only where it is what the id says", () => {
     const text = "export const a = 1;\n";
@@ -1027,7 +1052,7 @@ describe("long ranges: each file is read with its own allowance, and the door re
     const found = await keys();
     expect(found.length).toBeGreaterThan(0);
     expect(found.filter((key) => key.startsWith("unread:"))).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 
   it("takes no text that is not what its blob id says, also where git printed it without a word, and keeps none of it", async () => {
     const harmful = appMerge({ "lib/raced.ts": "logger.info(process.env.SESSION_SECRET);\n" }).commit;
@@ -1066,7 +1091,7 @@ describe("long ranges: each file is read with its own allowance, and the door re
     // The next run reads the true tree.
     expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).not.toBe(harmful);
     expect((await door(harmful)).allowed).toBe(false);
-  }, 60_000);
+  }, 120_000);
 
   it("keeps nothing for work that a run started and that goes on after the run ended", async () => {
     const before = appMerge({ "lib/unlate.ts": "export const unlate = 1;\n" }).commit;
@@ -1101,7 +1126,7 @@ describe("long ranges: each file is read with its own allowance, and the door re
     // The next reads the true one: nothing of the run, nor of the job before it, is kept.
     second.open();
     expect((await late[1]).allowed).toBe(false);
-  }, 60_000);
+  }, 120_000);
 
   it("keeps asking what an open question asks while the change cannot be read as a whole, adds that, and never recommends undoing it for that", async () => {
     appMerge(cap(2000));

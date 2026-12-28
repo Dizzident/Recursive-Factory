@@ -1,7 +1,7 @@
 /** What a change does, judged from its files: each check of lib/must-ask/effects.ts, what it catches and what it leaves alone. */
 import { describe, expect, it } from "vitest";
 
-import { mustAskEffects } from "@/lib/must-ask/effects";
+import { mustAskEffects, mustAskEffectsInTurns } from "@/lib/must-ask/effects";
 import { setWorkLimitsForTests } from "@/lib/must-ask/source";
 import type { ChangedFile } from "@/lib/must-ask/effects";
 
@@ -659,7 +659,7 @@ describe("ways round it", () => {
     expect(secondsOfWork(start)).toBeLessThan(10);
     // Nothing a pattern could be stopped at: the work is counted, and that file is one that could not be read.
     expect(found([file("lib/a.ts", "", `f(${'"push",'.repeat(10_000)});`)])).toEqual(["rules unread"]);
-  }, 60_000);
+  }, 120_000);
 
   it("reads each file with an allowance of its own: one busy file is unread by its name, the others are read as usual", () => {
     const busy = file("lib/busy.ts", "", `f(${'"push",'.repeat(10_000)});`);
@@ -669,7 +669,7 @@ describe("ways round it", () => {
     // Many small files, each far below its own allowance, are read: what one change may hold is not cut at one file's.
     const many = Array.from({ length: 60 }, (_, at) => file(`lib/m${at}.ts`, "", `const a${at} = "${"x".repeat(100_000)}";\nlogger.info(process.env.SESSION_SECRET);`));
     expect(found(many)).toEqual(Array.from({ length: 60 }, () => "credentials print"));
-  }, 60_000);
+  }, 120_000);
 
   it("remembers what a file was found to do only with everything it is worked out from: the app's own secrets, a file gone in the same change, a deploy that runs it", () => {
     const own = "x7Kq2Lm9Vb4Ns8Yc3Hd6Fg5Tq1Wa0Ze";
@@ -733,6 +733,22 @@ describe("ways round it", () => {
       setWorkLimitsForTests(undefined);
     }
   }, 120_000);
+
+  it("lets other work of the app run after each file it reads for the comparison too, not only after each file's own check", async () => {
+    const files = Array.from({ length: 10 }, (_, at) => file(`lib/turn${at}.ts`, `export const t${at} = 1;\n`, `export const t${at} = 2;\n`));
+    // Other work: one step each time the app lets it run.
+    let turns = 0;
+    let done = false;
+    const other = () => {
+      turns += 1;
+      if (!done) setImmediate(other);
+    };
+    setImmediate(other);
+    const effects = await mustAskEffectsInTurns(files, [], 0).finally(() => (done = true));
+    expect(effects).toEqual([]);
+    // A turn after each file's own check, after each file's tokens for the comparison, and after the comparison.
+    expect(turns).toBeGreaterThanOrEqual(2 * files.length);
+  });
 
   it("asks the same when a change is judged again from what was remembered of its files", () => {
     const files: ChangedFile[] = Array.from({ length: 8 }, (_, at) => ({

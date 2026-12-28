@@ -62,7 +62,7 @@ import { isWrittenByApp, PLAN_FILE, statusBlock } from "@/lib/records/app-writte
 import { withStatus } from "@/lib/records/plan-status";
 import type { AttentionItem, DecisionAction, MergeOwners, Session } from "@/lib/types";
 
-import { mustAskEffects, mustAskEffectsInTurns, TOO_BUSY_WHAT } from "./effects";
+import { ACROSS_FILES_KEY, mustAskEffects, mustAskEffectsInTurns, TOO_BUSY_WHAT } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { mustAskRule, ownSecrets } from "./gate";
 import { answeredByNoYes, carriesRefused, HOLD_KEY, HOLD_RISKS, holdReasonKind, isHoldReason, isUnchecked, NOT_COMBINED, ownerMissing, refusedCarried, UNCHECKED_ASK_AFTER } from "./hold-reasons";
@@ -552,6 +552,13 @@ export const UNREAD_RECOMMENDED = "Not now. The app could not read all of it, so
  * app reads it the same way each time, so trying again does not help.
  */
 export const TOO_BUSY_RECOMMENDED = "Not now, unless what an owner describes here is enough for you to know what the change does: then allow it. The app could not finish reading one of the files, and it reads that file the same way each time, so trying again does not get it further. An owner or the administrator can look at the work.";
+/** The same where what could not be finished includes comparing the changed files with each other (`ACROSS_FILES_KEY`). */
+export const TOO_BUSY_ACROSS_RECOMMENDED = "Not now, unless what an owner describes here is enough for you to know what the change does: then allow it. The app could not finish comparing the changed files with each other, and it does that the same way each time, so trying again does not get it further. An owner or the administrator can look at the work.";
+/**
+ * What could not be read as a whole, so that it is not known which work brought it in: never undone for that, and never
+ * said to have come in with the work that changed the same thing.
+ */
+const UNREAD_WHOLE = new Set([UNREAD_MAIN_KEY, ACROSS_FILES_KEY]);
 export const UNREAD_MAIN_WHAT = "The app could not read all of the combined work that waits before going live, so it cannot tell whether it does something that needs you.";
 
 export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
@@ -1311,7 +1318,7 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
     const parts = shownGroups.map(({ effects, culprits, held: one, unchecked }) => {
       if (one) return { effects, culprits, held: one, undo: undefined, later: [], ...(unchecked ? { unchecked } : {}) };
       // What could not be read as a whole is never undone for that: it is not known which work brought in what.
-      const found = files && !effects.some(({ key }) => key === UNREAD_MAIN_KEY) ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
+      const found = files && !effects.some(({ key }) => UNREAD_WHOLE.has(key)) ? revertSet(steps!, files, { files: effects.flatMap(({ path }) => (path ? [path] : [])), culprits: effects.some(({ path }) => !path) ? culprits : [] }) : undefined;
       const undo = found?.steps.length ? found : undefined;
       return { effects, culprits, held: undefined, undo, later: undo ? sessionsOf(projectId, undo.steps.filter((step) => !culprits.includes(step))) : [] };
     });
@@ -1510,8 +1517,10 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
   const unread = effects.some(({ key }) => key.startsWith("unread:"));
   // From what the app knows only: an owner's words never decide it.
   // Never an undo because something was long or could not be read: someone looks, or the app tries again.
-  const busy = effects.filter(({ key }) => key.startsWith("unread:")).every(({ what }) => what === TOO_BUSY_WHAT);
-  const undo = unread ? (busy ? TOO_BUSY_RECOMMENDED : UNREAD_RECOMMENDED) : owners.recommended;
+  // A comparison across files that used up its allowance is busy in the same way (`ACROSS_FILES_KEY`).
+  const busy = effects.filter(({ key }) => key.startsWith("unread:")).every(({ key, what }) => what === TOO_BUSY_WHAT || key === ACROSS_FILES_KEY);
+  const busyWords = effects.some(({ key }) => key === ACROSS_FILES_KEY) ? TOO_BUSY_ACROSS_RECOMMENDED : TOO_BUSY_RECOMMENDED;
+  const undo = unread ? (busy ? busyWords : UNREAD_RECOMMENDED) : owners.recommended;
   // Held work is not added yet: its undo is "Send it back", as its answer says. A part without "Allow" is never
   // recommended to be allowed: refused work inside is sent back, what could not be checked waits while the app tries again.
   const recommended = part.unchecked ? (refused ? `Send it back. It ${SEND_REFUSED[sendRefusedDoes(part)]}.` : "Not now. The app keeps trying to check it.") : part.held ? undo.replace(/^Undo it\./, "Send it back.") : undo;

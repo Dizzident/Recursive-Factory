@@ -190,6 +190,8 @@ function* effectsInSteps(files: readonly ChangedFile[], ownSecrets: readonly str
         limitWork();
         for (const version of [file.before, file.after]) if (version?.text !== undefined) tokensOf(file.path, version.text);
       });
+      // A turn for other work of the app after each file, as in the loop above (review of the join at 04ae269d).
+      yield [];
     } catch (error) {
       if (!(error instanceof FileTooBusy)) throw error;
       unread.add(file.path);
@@ -204,7 +206,7 @@ function* effectsInSteps(files: readonly ChangedFile[], ownSecrets: readonly str
       return acrossFiles(files.filter(({ path }) => !unread.has(path)), each);
     } catch (error) {
       if (!(error instanceof FileTooBusy)) throw error;
-      return [{ item: "rules" as const, key: "unread:change#across-files", what: "The app could not finish comparing the changed files with each other, so it cannot tell whether the change does something that needs you.", fingerprint: createHash("sha256").update(JSON.stringify(["across-files", files.map(({ path, before, after }) => [path, before?.id ?? before?.text ?? null, after?.id ?? after?.text ?? null])])).digest("hex").slice(0, 32) }];
+      return [{ item: "rules" as const, key: ACROSS_FILES_KEY, what: ACROSS_FILES_WHAT, fingerprint: createHash("sha256").update(JSON.stringify(["across-files", files.map(({ path, before, after }) => [path, before?.id ?? before?.text ?? null, after?.id ?? after?.text ?? null])])).digest("hex").slice(0, 32) }];
     }
   });
 }
@@ -245,6 +247,13 @@ function foundIn(file: ChangedFile, files: readonly ChangedFile[], ownSecrets: r
 }
 
 /** What a file that could not be read in its allowance is said to do. Reading it again gives the same: it is remembered. */
+/**
+ * A comparison of the changed files with each other that used up its allowance (`effectsInSteps`). Like a file too busy
+ * to read, it is done the same way each time, so trying again does not help, and it belongs to no one file or piece of
+ * work: the day's question recommends no undo for it (`plainPart`, `raiseFor` in main-door.ts).
+ */
+export const ACROSS_FILES_KEY = "unread:change#across-files";
+export const ACROSS_FILES_WHAT = "The app could not finish comparing the changed files with each other, so it cannot tell whether the change does something that needs you.";
 export const TOO_BUSY_WHAT = "The app could not finish reading one of the changed files, so it cannot tell whether the change does something that needs you.";
 
 function tooBusy(file: ChangedFile): Found[] {

@@ -222,15 +222,20 @@ export async function readHistory(git: ReadGit, from: string, to: string, skip: 
       // A path that was not there, or is not a file there, has nothing before.
       const kind = await read(["cat-file", "-t", `${from}:${path}`]);
       if (kind?.trim() !== "blob") return;
-      const text = total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "blob", `${from}:${path}`]);
+      // By its id, checked by git and then here against the text, as `readChangedFiles` reads: a forged object would
+      // otherwise make a secret look as if it was there before (review of the join at 04ae269d).
+      const id = (await read(["rev-parse", "--verify", "--quiet", `${from}:${path}`]))?.trim();
+      const text = total > MAX_CHANGE_BYTES || !id || !OBJECT_ID.test(id) ? undefined : await read(["cat-file", "blob", `${id}^{blob}`]);
       total += text?.length ?? 0;
-      if (text === undefined || text.length > MAX_FILE_BYTES) whole = false;
+      if (text === undefined || text.length > MAX_FILE_BYTES || isBlobText(id!, text) === false) whole = false;
       else before.set(path, text);
     }),
     ...blobs.map(({ id, path }) => async () => {
-      const text = total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "blob", id]);
+      // Checked by git against its id (`^{blob}`) and then here against the text: one that is not what its id says is
+      // history that could not be read, which asks.
+      const text = total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "blob", `${id}^{blob}`]);
       total += text?.length ?? 0;
-      if (text === undefined || text.length > MAX_FILE_BYTES) whole = false;
+      if (text === undefined || text.length > MAX_FILE_BYTES || isBlobText(id, text) === false) whole = false;
       else versions.push({ path, id, text });
     }),
     ...commits.map((commit) => async () => {
