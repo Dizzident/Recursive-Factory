@@ -13,7 +13,7 @@ import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { createImprovementTaskFromPlaybook, listImprovementTasks as listTasks } from "@/lib/mock-db";
 import { endNo, newerNo, readRefused, updateRefused, writeNo } from "@/lib/must-ask/held-noes";
-import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createSession, getParentRepositoryByProjectId, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorRevertsKey, OPERATOR_USER_ID, patchSession, readMetadataValue, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
+import { answerDecisionItem, autopilotActorUserId, connectGithubForUser, createAttentionItem, createSession, getParentRepositoryByProjectId, getAttentionItem, getSessionById, listAttentionItems, listAutopilotAudit, mainDoorRevertsKey, OPERATOR_USER_ID, patchSession, readMetadataValue, updateImprovementTaskStatus, writeMetadataValue } from "@/lib/mock-db";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { HOLDS_REFUSED, undoForNo, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, yesEndsNoes, REVERTED_RULE } from "@/lib/must-ask/main-door";
 import { runIntegration } from "@/lib/integration";
@@ -165,6 +165,42 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
     expect(questions()).toEqual([]);
     // The operator's one-time notice closes with it (the review of aedbc2cc).
     expect(listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === "Work that must not go live needs the operator to take it out")).toEqual([]);
+  });
+
+  describe("the operator's notice that a change must be taken out closes once its no ends (the last look at 68f567bb)", () => {
+    const NOTICE = "Work that must not go live needs the operator to take it out";
+    const notices = () => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter(({ title }) => title === NOTICE);
+    /** A refused merge whose every undo fails the project's checks: the person is asked with "Let the change in after all", and the operator is told. */
+    async function noUndo() {
+      const refused = appMerge({ [REFUSED]: "export const refused = 1;\n" }, { asMerge: true });
+      writeNo(PROJECT, { sessionId: refused.id, commit: refused.work, choice: "keep_out", decisionId: "d-refused", at: new Date(Date.now() - 60_000).toISOString(), by: PERSON.id });
+      endNo(PROJECT, refused.id, refused.work);
+      undoRefusedOnLine(PROJECT, "real");
+      await applyRequestedReverts(PROJECT, { mode: "real", check: async () => false });
+      const [question] = questions();
+      expect(question.decision!.options.map(({ id }) => id)).toEqual(["allow", "later"]);
+      expect(notices()).toHaveLength(1);
+      return { refused, question };
+    }
+
+    it("at \"Let the change in after all\", also the notice of an older no to the same change, and no other change's", async () => {
+      const { refused, question } = await noUndo();
+      // An older no's notice, whose key carries the time of that no, and a notice about another change.
+      createAttentionItem({ projectId: PROJECT, severity: "warning", title: NOTICE, detail: "An older no to the same change.", key: `refused-no-undo/${refused.id}/${refused.work.slice(0, 12)}-00000000` });
+      createAttentionItem({ projectId: PROJECT, severity: "warning", title: NOTICE, detail: "Another change.", key: `refused-no-undo/${refused.id}/${"0".repeat(12)}-00000000` });
+      expect(notices()).toHaveLength(3);
+      const said = await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" });
+      expect(said).toMatchObject({ ok: true, outcome: expect.stringContaining("That change is no longer refused.") });
+      expect(notices().map(({ detail }) => detail)).toEqual(["Another change."]);
+    });
+
+    it("at the next run after another yes ended the no", async () => {
+      const { refused } = await noUndo();
+      expect(yesEndsNoes(PROJECT, refused.id, refused.work, new Date().toISOString(), "real")).toHaveLength(1);
+      await applyRequestedReverts(PROJECT, passing);
+      expect(requests()).toEqual([]);
+      expect(notices()).toEqual([]);
+    });
   });
 
   it("runs the project's checks on the undo in the integration worktree, inside the integration worker", async () => {

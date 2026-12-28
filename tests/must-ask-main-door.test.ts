@@ -9,7 +9,6 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
 
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -17,12 +16,12 @@ import { deflateSync } from "node:zlib";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { writeNo } from "@/lib/must-ask/held-noes";
-import { createSession, listAppLogEntries, saveAppLogEntry, getSessionById, listAttentionItems, OPERATOR_USER_ID, patchSession } from "@/lib/mock-db";
+import { createSession, listAppLogEntries, saveAppLogEntry, getSessionById, listAttentionItems, mainMoveKey, OPERATOR_USER_ID, patchSession, writeMetadataValue } from "@/lib/mock-db";
 import { defaultCheckoutRunner } from "@/lib/autonomy/finished-work";
 import { openMustAsk } from "@/lib/must-ask/gate";
 import { ACROSS_FILES_KEY } from "@/lib/must-ask/effects";
 import { isBlobText, MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { HOLDS_REFUSED, REVERTED_RULE, MAX_STEPS, mayGoToMain, newestForMain, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, TOO_BUSY_ACROSS_RECOMMENDED, TOO_BUSY_RECOMMENDED, UNREAD_CHANGE, UNREAD_RECOMMENDED, withDoorSeries } from "@/lib/must-ask/main-door";
+import { ASKED_AGAIN, HOLDS_REFUSED, REVERTED_RULE, MAX_STEPS, mayGoToMain, newestForMain, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, TOO_BUSY_ACROSS_RECOMMENDED, TOO_BUSY_RECOMMENDED, UNREAD_CHANGE, UNREAD_RECOMMENDED, withDoorSeries } from "@/lib/must-ask/main-door";
 import { setWorkLimitsForTests } from "@/lib/must-ask/source";
 import { recordsGit } from "@/lib/integration";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
@@ -31,7 +30,7 @@ import { PROJECT } from "./autonomy-helpers";
 import { codeWordsIn } from "./plain-words";
 import { mergeYeses } from "@/lib/must-ask/spent";
 import type { MainDoorAction } from "@/lib/must-ask/main-door";
-import { admitOperator, commit, defaultBranch, git, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
+import { admitOperator, commit, defaultBranch, git, gitBytes, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
 import type { Files } from "./gate-conformance/repository";
 import { CAPS, cap, PERSON, NEXT_DAY, main, appMerge, finished, treeOf, merging, door, mainDoorQuestions, ask, startEachTestWithTheDoorRepository } from "./must-ask-main-door-helpers";
 
@@ -821,6 +820,83 @@ describe("which commit may go to main", () => {
     expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
     expect(await door(tip)).toMatchObject({ allowed: true, commit: tip });
   }, 400_000);
+
+  // A yes counts for exactly its merges (decision 0066): later work on the same file is asked about again, and where main
+  // cannot get to the allowed work by itself, the day's question asks the whole way from main (the last look at 68f567bb).
+  describe("a yes to work main cannot reach by itself, and later work on the same file", () => {
+    const moveRecord = (record: object) => writeMetadataValue(mainMoveKey(PROJECT), JSON.stringify(record));
+    const hoursBefore = (hours: number) => new Date(NEXT_DAY.getTime() - hours * 3_600_000).toISOString();
+    const harmless = { [CAPS]: "export const DAILY_CAP_USD = 2000;\nexport const other = 1;\n" };
+    async function allowedThen(later: Files) {
+      const allowed = appMerge(cap(2000));
+      await ask();
+      expect((await answerDecision({ itemId: mainDoorQuestions()[0]!.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+      const after = appMerge(later);
+      expect(await door(after.commit)).toMatchObject({ allowed: false });
+      expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(allowed.commit);
+      return { allowed, after };
+    }
+
+    it("asks nothing while the allowed work's tests run: main goes there by itself, and the next question starts there", async () => {
+      await allowedThen(harmless);
+      moveRecord({ lastAttemptAt: hoursBefore(1), phase: "waiting", reason: "the tests on GitHub have not passed yet for the newest work", waitingSince: hoursBefore(5) });
+      await ask(NEXT_DAY);
+      expect(mainDoorQuestions()).toEqual([]);
+    });
+
+    it("asks the whole way from main once the allowed work's tests failed, says so in plain words, and after a yes main may go to the later work and nothing asks again", async () => {
+      const { allowed, after } = await allowedThen(harmless);
+      moveRecord({ lastAttemptAt: hoursBefore(1), phase: "waiting", waitingSince: hoursBefore(5), ciNever: [allowed.commit] });
+      await ask(NEXT_DAY);
+      const [question] = mainDoorQuestions();
+      expect(question!.detail).toContain(ASKED_AGAIN);
+      expect(codeWordsIn(ASKED_AGAIN)).toEqual([]);
+      expect(question!.decision!.mustAsk!.map(({ what }) => what)).toEqual(["A spending limit would go from $20 to $2000."]);
+      expect((question!.decision!.action as MainDoorAction).groups!.map(({ culprits }) => culprits)).toEqual([[allowed.commit, after.commit]]);
+      expect((await answerDecision({ itemId: question!.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+      expect(await door(after.commit)).toMatchObject({ allowed: true, commit: after.commit });
+      expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).toBe(after.commit);
+      await ask(new Date(NEXT_DAY.getTime() + 86_400_000));
+      expect(mainDoorQuestions()).toEqual([]);
+    });
+
+    it("asks too where main's move has waited for a day, or has not run for a day", async () => {
+      await allowedThen(harmless);
+      moveRecord({ lastAttemptAt: hoursBefore(1), phase: "waiting", waitingSince: hoursBefore(25) });
+      await ask(NEXT_DAY);
+      expect(mainDoorQuestions().map(({ detail }) => detail.includes(ASKED_AGAIN))).toEqual([true]);
+      // Main's move last ran more than a day before the next day's question.
+      moveRecord({ lastAttemptAt: hoursBefore(1), phase: "moved" });
+      await ask(new Date(NEXT_DAY.getTime() + 86_400_000));
+      expect(mainDoorQuestions().map(({ detail }) => detail.includes(ASKED_AGAIN))).toEqual([true]);
+    });
+
+    it("asks about a call moved after a yes into another function of the same file", async () => {
+      const SIGN = "lib/routes.ts";
+      const allowed = appMerge({ [SIGN]: "export function a(user: string) {\n  return signSessionPayload(user);\n}\nexport function publicRoute() {\n  return 1;\n}\n" });
+      await ask();
+      const [first] = mainDoorQuestions();
+      expect(first!.decision!.mustAsk!.map(({ key }) => key)).toContain(`access-given:${SIGN}`);
+      await answerDecision({ itemId: first!.id, user: PERSON, optionId: "allow" });
+      const moved = appMerge({ [SIGN]: "export function a(user: string) {\n  return user;\n}\nexport function publicRoute(user: string) {\n  return signSessionPayload(user);\n}\n" });
+      expect(await door(moved.commit)).toMatchObject({ allowed: false });
+      moveRecord({ lastAttemptAt: hoursBefore(1), phase: "waiting", waitingSince: hoursBefore(5), ciNever: [allowed.commit] });
+      await ask(NEXT_DAY);
+      const [question] = mainDoorQuestions();
+      expect(question!.detail).toContain(ASKED_AGAIN);
+      expect(question!.decision!.mustAsk!.map(({ key }) => key)).toContain(`access-given:${SIGN}`);
+    });
+
+    it("asks about work after the yes that does something new from the yes's end, as before, and says nothing of asking again", async () => {
+      const raised = (await allowedThen({ [CAPS]: "export const DAILY_CAP_USD = 5000;\n" })).after;
+      expect((await door(raised.commit)).allowed).toBe(false);
+      moveRecord({ lastAttemptAt: hoursBefore(1), phase: "waiting", waitingSince: hoursBefore(5) });
+      await ask(NEXT_DAY);
+      const [question] = mainDoorQuestions();
+      expect(question!.decision!.mustAsk!.map(({ what }) => what)).toEqual(["A spending limit would go from $2000 to $5000."]);
+      expect(question!.detail).not.toContain(ASKED_AGAIN);
+    });
+  });
 });
 
 describe("long ranges: each file is read with its own allowance, and the door remembers what it read", () => {
@@ -1079,11 +1155,7 @@ describe("long ranges: each file is read with its own allowance, and the door re
     const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
     const real = readFileSync(object);
     // The folder as it was in the commit before, under the id of this one's: git shows no change and says nothing.
-    // As root (GitHub CI), read as the checkout's owner: git refuses another user's repository.
-    const owner = process.getuid?.() === 0 ? (await import("@/lib/project-user-runtime")).ensureProjectUnixIdentity(PROJECT) : undefined;
-    const read = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)], owner ? { uid: owner.uid, gid: owner.gid } : {});
-    expect(read.status, String(read.stderr)).toBe(0);
-    const earlier = read.stdout as Buffer;
+    const earlier = gitBytes(repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`));
     chmodSync(object, 0o644);
     writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
     try {
@@ -1104,13 +1176,11 @@ describe("long ranges: each file is read with its own allowance, and the door re
     const tree = git(repo, "rev-parse", `${harmful}:lib`);
     const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
     const real = readFileSync(object);
-    // As root (GitHub CI), read as the checkout's owner: git refuses another user's repository.
-    const owner = process.getuid?.() === 0 ? (await import("@/lib/project-user-runtime")).ensureProjectUnixIdentity(PROJECT) : undefined;
-    const read = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)], owner ? { uid: owner.uid, gid: owner.gid } : {});
-    expect(read.status, String(read.stderr)).toBe(0);
-    const earlier = read.stdout as Buffer;
+    const earlier = gitBytes(repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`));
     chmodSync(object, 0o644);
     writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
+    // The forged folder is in place: git shows no change.
+    expect(git(repo, "diff-tree", "-r", "--name-only", before, harmful)).toBe("");
     const gate = () => {
       let open = () => {};
       const opened = new Promise<void>((resolve) => (open = resolve));

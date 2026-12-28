@@ -14,6 +14,9 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
+import { moveMainIfReady, UNASKED_WAIT, UNDO_UNDER_WAY_REASON } from "@/lib/auto-update/main-move";
+import { applyPolicyChange } from "@/lib/autonomy/policy-store";
+import { setWorkLimitsForTests } from "@/lib/must-ask/source";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { answerDecision, requestDecision, withdrawDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
@@ -1158,6 +1161,83 @@ describe("undoing what the owner rejects", () => {
     const [again] = mainDoorQuestions();
     expect(again.detail).toMatch(/Before: you said no to the same change on /);
     expect(integrationTip()).toBe(tip);
+  });
+
+  it("undoes only the parts the question offered to undo: one that could not be read as a whole is asked again, and later work stays (the last look at 68f567bb)", async () => {
+    appMerge(cap(2000));
+    await ask();
+    appMerge({ "lib/kept.ts": "export const kept = 1;\n" });
+    appMerge({ "lib/kept2.ts": "export const kept2 = 1;\n" });
+    setWorkLimitsForTests({ file: 60_000_000, change: 1 });
+    try {
+      await ask(NEXT_DAY);
+    } finally {
+      setWorkLimitsForTests(undefined);
+    }
+    const [question] = mainDoorQuestions();
+    expect(question.decision!.options.map(({ id, label }) => `${id}: ${label}`)).toEqual(["allow: Allow all", "undo-1: Undo 2 only, allow the rest", "revert: Undo all that can be undone", "later: Not now"]);
+    const action = question.decision!.action as MainDoorAction;
+    expect(action.groups!.map(({ undoable }) => undoable)).toEqual([false, true]);
+    const requests = () => (JSON.parse(readMetadataValue(mainDoorRevertsKey(PROJECT)) ?? "[]") as Array<{ group: number }>).map(({ group }) => group);
+    // A question of older code, without the record of what it offered: nothing is undone for the part that could not be
+    // read, also where an answer names it alone, and the answer says so.
+    const older = { ...question, decision: { ...question.decision!, action: { ...action, groups: action.groups!.map(({ undoable: _offered, ...group }) => group) } } };
+    expect(await answerMainDoor(older, "undo-0", () => undefined)).toBe("Nothing was undone: the app cannot tell which work brought it in, so it cannot take it out by itself. Nothing of it goes live, and you are asked about it again in the next day's question.");
+    expect(requests()).toEqual([]);
+    const said = await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+    expect(said).toMatchObject({ ok: true, outcome: expect.stringContaining("The app undoes 2 on rf/integration") });
+    expect(said).toMatchObject({ outcome: expect.stringContaining("1 cannot be undone: the app cannot tell which work brought it in. It keeps waiting, and you are asked about it again in the next day's question.") });
+    expect(requests()).toEqual([1]);
+    const undone = (await applyRequestedReverts(PROJECT, { mode: "real" }))!;
+    expect(fileAt(undone, CAPS)).toBe(fileAt(main(), CAPS));
+    expect(fileAt(undone, "lib/kept.ts")).toBe("export const kept = 1;");
+    expect(fileAt(undone, "lib/kept2.ts")).toBe("export const kept2 = 1;");
+    // The older question's "revert" files the same, by the effects it shows.
+    writeMetadataValue(mainDoorRevertsKey(PROJECT), "[]");
+    expect(await answerMainDoor(older, "revert", () => undefined)).toContain("1 cannot be undone");
+    expect(requests()).toEqual([1]);
+  });
+
+  it("waits while an agent takes out what a person said no to, never saying that no question asks; a part no undo covers, or an undo that gave up, is told as before (the last look at 68f567bb)", async () => {
+    applyPolicyChange(PROJECT, { preset: "autonomous", overrides: {} }, "u-admin");
+    connectGithubForUser({ userId: autopilotActorUserId(PROJECT)!, accessToken: "not-a-real-token", organizations: [getParentRepositoryByProjectId(PROJECT)!.githubOrg] });
+    const move = (hours: number) => {
+      const chain = git(shared(), "rev-list", "--first-parent", "--reverse", `${main()}..${integrationTip()}`).split("\n");
+      return moveMainIfReady(PROJECT, { now: () => Date.parse("2026-12-28T10:00:00Z") + hours * 3_600_000, mode: "real", inspect: (() => ({ ok: true, value: { defaultTip: main(), chain } })) as never, runs: (async () => ({ ok: true, runs: [] })) as never, push: (() => { throw new Error("no push in this test"); }) as never });
+    };
+    const notice = (title: string) => listAttentionItems({ projectIds: [PROJECT], status: "open" }).filter((item) => item.title === title);
+    const UNASKED = "Finished work waits for an answer that no question asks";
+    const { question } = await rejected(() => appMerge({ "lib/uses.ts": "export const use = 2;\n" }));
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+    await applyRequestedReverts(PROJECT, { mode: "real" });
+    const tasks = () => listImprovementTasks().filter((task) => task.projectId === PROJECT && task.reviewKey?.startsWith(`main-door-undo:${question.id}:`));
+    expect(tasks()).toHaveLength(1);
+    for (const hours of [0, 24, 72, 73]) expect(await move(hours), `after ${hours} hours`).toEqual({ state: "waiting", reason: UNDO_UNDER_WAY_REASON });
+    expect(notice(UNASKED)).toEqual([]);
+    // The agent's task ends twice without taking it out: the undo gives up, the person is told and asked again in the
+    // next day's question, and until then the move says that no question asks, told after the usual days.
+    updateImprovementTaskStatus(tasks()[0].id, "rejected");
+    await applyRequestedReverts(PROJECT, { mode: "real" });
+    updateImprovementTaskStatus(tasks()[1].id, "rejected");
+    await applyRequestedReverts(PROJECT, { mode: "real" });
+    expect(notice("A change you said no to is asked about again")).toHaveLength(1);
+    expect(await move(74)).toEqual({ state: "waiting", reason: UNASKED_WAIT });
+    expect(await move(74 + 73)).toEqual({ state: "waiting", reason: UNASKED_WAIT });
+    expect(notice(UNASKED)).toHaveLength(1);
+  });
+
+  it("says that no question asks where an undo under way covers only part of what holds the newest work (the last look at 68f567bb)", async () => {
+    applyPolicyChange(PROJECT, { preset: "autonomous", overrides: {} }, "u-admin");
+    connectGithubForUser({ userId: autopilotActorUserId(PROJECT)!, accessToken: "not-a-real-token", organizations: [getParentRepositoryByProjectId(PROJECT)!.githubOrg] });
+    const chainNow = () => git(shared(), "rev-list", "--first-parent", "--reverse", `${main()}..${integrationTip()}`).split("\n");
+    const move = (hours = 0) => moveMainIfReady(PROJECT, { now: () => Date.parse("2026-12-28T10:00:00Z") + hours * 3_600_000, mode: "real", inspect: (() => ({ ok: true, value: { defaultTip: main(), chain: chainNow() } })) as never, runs: (async () => ({ ok: true, runs: [] })) as never, push: (() => { throw new Error("no push in this test"); }) as never });
+    const { question } = await rejected(() => appMerge({ "lib/uses.ts": "export const use = 2;\n" }));
+    await answerDecision({ itemId: question.id, user: PERSON, optionId: "revert" });
+    await applyRequestedReverts(PROJECT, { mode: "real" });
+    expect(await move()).toEqual({ state: "waiting", reason: UNDO_UNDER_WAY_REASON });
+    // Later work does something else only a person decides, and no question asks about it yet.
+    appMerge({ "docs/security/policy.md": "# Policy\n\nA new rule.\n" });
+    expect(await move(2)).toEqual({ state: "waiting", reason: UNASKED_WAIT });
   });
 
   it("counts later work that changed the same thing as part of it, says so in plain words, and undoes both", async () => {

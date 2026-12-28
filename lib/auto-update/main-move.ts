@@ -17,7 +17,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mustAskReason } from "@/lib/delegate/must-ask";
-import { COULD_NOT_JUDGE, HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, OWNERS_WAIT_DAYS, refusalWorkOpen, UNREAD_CHANGE, withDoorSeries } from "@/lib/must-ask/main-door";
+import { COULD_NOT_JUDGE, effectsBeingUndone, HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, OWNERS_WAIT_DAYS, refusalWorkOpen, UNREAD_CHANGE, WAITS_FOR_YES, withDoorSeries } from "@/lib/must-ask/main-door";
 import type { MainDoorAction, MainDoorVerdict } from "@/lib/must-ask/main-door";
 import type { AttentionItem } from "@/lib/types";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
@@ -554,7 +554,14 @@ async function moveIn(projectId: string, deps: MainMoveDeps): Promise<MainMoveRe
     }
     if (!tipVerdict.allowed && tipVerdict.open.length === 0) {
       logger.warn("the door to main holds work that no answer clears", { projectId, commit: tip, reasons: tipVerdict.reasons });
-      return refuse(projectId, attempt, "the shared branch of finished work holds a change that the app did not make itself, so nothing after that change goes to the main branch", now, parent.defaultBranch);
+      return refuse(projectId, attempt, noAnswerClears(tipVerdict.reasons), now, parent.defaultBranch);
+    }
+    // Where everything that holds the newest work is what a person said no to in the day's question and an undo is under
+    // way for, the person answered: it waits for that undo, and no notice says that no question asks (the last look at
+    // 68f567bb). Where an undo covers only some of it, or gave up, the rest is said as below.
+    if (!tipVerdict.allowed && tipVerdict.open.length && tipVerdict.reasons.every((reason) => reason.startsWith(WAITS_FOR_YES))) {
+      const undoing = effectsBeingUndone(projectId);
+      if (tipVerdict.open.every(({ fingerprint }) => undoing.has(fingerprint))) return finish(projectId, attempt, { state: "waiting", reason: UNDO_UNDER_WAY_REASON }, now);
     }
     // Where the door waits for a yes and none of its questions is open, no answer can come: said so, and told after a day.
     if (!tipVerdict.allowed && !listAttentionItems({ projectIds: [projectId], status: "open" }).some((item) => doorsOwnQuestion(item) === true)) {
@@ -634,6 +641,23 @@ export async function runMainMoves(deps: MainMoveDeps = {}): Promise<string> {
 
 /** The reason a try records when rf/integration holds nothing that main lacks: nothing waits (the Dashboard says nothing). */
 export const NOTHING_NEW_REASON = `${INTEGRATION_BRANCH} holds nothing new`;
+
+/** The door's reason for a step on the line that is no merge, revert or records commit the app made (`judgeLine`, lib/must-ask/main-door.ts). */
+const STRANGE_STEP = /^(A step|\d+ steps) since main (is|are) not a merge, revert or records commit the app recorded/;
+
+/**
+ * Why the door holds the newest work where no answer in the app clears it, in plain words and true for each of its
+ * reasons (`judgeMove`, `judgeLine`, `historyRewrites`, lib/must-ask/main-door.ts): a step the app did not make only where
+ * the door found one (the last look at 68f567bb).
+ */
+function noAnswerClears(reasons: readonly string[]): string {
+  if (reasons.some((reason) => STRANGE_STEP.test(reason))) return "the shared branch of finished work holds a change that the app did not make itself, so nothing after that change goes to the main branch";
+  if (reasons.some((reason) => reason.startsWith("The project's checkout"))) return "the app's copy of the project takes part of its history from somewhere else, or could not be checked for that, so the app cannot tell what it would put on the main branch";
+  return "the main branch on GitHub and the app's copy of the finished work do not fit together as the app expects, so it cannot add the finished work to the main branch by itself";
+}
+
+/** The reason a try records when all that holds the newest work is a change a person said no to whose undo is under way. */
+export const UNDO_UNDER_WAY_REASON = "a change a person said no to is being taken out; the waiting work goes on once it is out";
 
 /** The reason a try records when refused work holds main back and nothing takes it out any more (`refusalWorkOpen`): the operator has to. */
 export const NOTHING_TAKES_IT_OUT_REASON =

@@ -53,6 +53,7 @@ import {
   mainDoorDayKey,
   mainDoorRevertsKey,
   mainDoorUnfinishedKey,
+  mainMoveKey,
   readMetadataValue,
   writeMetadataValue,
   closeKeyedAlert
@@ -1256,7 +1257,7 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
   const whole = combined ?? main;
   writeMetadataValue(dayKey(projectId), day);
   // Only what the door does not let go to main yet is asked about (decision 0066): from the newest commit that may go there.
-  const from = whole === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
+  let from = whole === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
   // Up to MAX_STEPS steps from there; later ones are asked about once main caught up (`newestForMain`). But never about
   // what is out again at the newest commit: main gets past that only by the whole way (`mayGoToMain`), so then the whole
   // way from there is asked about, and a yes to it counts for exactly the merges it names, however far apart.
@@ -1268,6 +1269,19 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
     if (atNewest && open.some((effect) => !atNewest.some((other) => other.key === effect.key && other.path === effect.path))) {
       tip = whole;
       open = atNewest;
+    }
+  }
+  // Nothing to ask from there, while the door still holds the newest work: a yes covers the work before it, and later
+  // work changed the same files, which decision 0066's one rule asks about again and only the whole way from main shows.
+  // Once main cannot get there by itself, the whole way from main is asked about, and said so (the last look at 68f567bb).
+  let again = false;
+  if (from !== main && tip === whole && open && !open.length && cannotReachAlone(projectId, from, now)) {
+    const held = await mayGoToMain({ projectId, commit: whole, main }, { ...deps, git });
+    const line = wholeLine(git, main, whole);
+    if (!held.allowed && held.open.length && held.reasons.every((reason) => reason.startsWith(WAITS_FOR_YES)) && line && line.length <= MAX_STEPS) {
+      from = main;
+      open = await openEffects(projectId, git, main, whole);
+      again = Boolean(open?.length);
     }
   }
   const steps = tip === from ? [] : wholeLine(git, from, tip);
@@ -1361,6 +1375,7 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
         ? `${cannot} ${several ? "Nothing of them is" : "Nothing of it is"} added until you answer.`
         : `${things} ${several ? "do" : "does"} something only you may allow.${blocked.length ? ` ${cannot}` : ""} ${waiting === parts.length ? `${several ? "They are" : "It is"} not added to the rest of the work until you answer. Should ${blocked.length ? "the others" : several ? "they" : "it"} be?` : `Nothing of ${several ? "them" : "it"} goes live, and nothing done after ${several ? "them" : "it"} goes live either, until you answer. Should ${blocked.length ? "the others" : several ? "they" : "it"} go ahead?`}`,
       context: [
+        again ? ASKED_AGAIN : "",
         ...parts.map((part, index) => plainPart(projectId, git, part, several ? index + 1 : undefined)),
         answersSaid,
         "\"Not now\" changes nothing: everything here keeps waiting, and you are asked again tomorrow.",
@@ -1406,7 +1421,7 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
         day,
         files: [...new Set(all.flatMap(({ path }) => (path ? [path] : [])))],
         culprits: [...new Set(parts.flatMap(({ culprits }) => culprits))],
-        groups: parts.map((part) => ({ files: part.held ? [] : [...new Set(part.effects.flatMap(({ path }) => (path ? [path] : [])))], culprits: part.culprits, fingerprints: part.effects.map(({ fingerprint }) => fingerprint), ...(part.held ? { held: part.held } : {}), ...("unchecked" in part && part.unchecked ? { unchecked: true as const } : {}) }))
+        groups: parts.map((part) => ({ files: part.held ? [] : [...new Set(part.effects.flatMap(({ path }) => (path ? [path] : [])))], culprits: part.culprits, fingerprints: part.effects.map(({ fingerprint }) => fingerprint), ...(part.held ? { held: part.held } : {}), ...("unchecked" in part && part.unchecked ? { unchecked: true as const } : {}), ...(part.held ? {} : { undoable: Boolean(part.undo) }) }))
       },
       mustAsk: all
     });
@@ -1427,6 +1442,31 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
 }
 
 const WAITS_FOR_OWNERS = "A change waits for the owners before you are asked";
+
+/** What the day's question says where it asks the whole way from main again (`cannotReachAlone`). */
+export const ASKED_AGAIN = "You allowed this change before, and your answer still counts for it. Later work changed the same file, so the app asks once more about all of it together.";
+
+/**
+ * Whether main cannot get to `allowed`, the newest commit the door lets go there, by itself (the last look at 68f567bb):
+ * its tests on GitHub were found failed or never run (`ciNever` of main's move, lib/auto-update/main-move.ts), or main's
+ * move has not run for a day, or has waited for the same reason for a day. Otherwise main goes there, and the next
+ * question starts from there.
+ */
+function cannotReachAlone(projectId: string, allowed: string, now: Date): boolean {
+  let record: { lastAttemptAt?: string; phase?: string; waitingSince?: string; ciNever?: string[] } = {};
+  try {
+    const parsed = JSON.parse(readMetadataValue(mainMoveKey(projectId)) ?? "{}") as unknown;
+    if (parsed && typeof parsed === "object") record = parsed as typeof record;
+  } catch {
+    // An unreadable record: as if main's move had not run.
+  }
+  if (Array.isArray(record.ciNever) && record.ciNever.includes(allowed)) return true;
+  const ago = (at: string | undefined) => now.getTime() - Date.parse(at ?? "");
+  const tried = ago(record.lastAttemptAt);
+  if (!(tried < DAY_MS)) return true;
+  return record.phase === "waiting" && ago(record.waitingSince) >= DAY_MS;
+}
+const DAY_MS = 86_400_000;
 
 /** What the person is told about held changes no owner could look at yet. */
 const waitsForOwners = (count: number) =>
@@ -1860,6 +1900,15 @@ function readReverts(projectId: string): RevertRequest[] {
 export const hasRequestedReverts = (projectId: string) => readReverts(projectId).length > 0;
 
 /**
+ * The effects that an undo a person asked for is under way for (`readReverts`), by fingerprint: the app's own or an
+ * agent's. An undo that gives up leaves the list (`handToAgent`, `noteGaveUp`, `noteRestsBoth`), so what it was for is
+ * no longer among these.
+ */
+export function effectsBeingUndone(projectId: string): Set<string> {
+  return new Set(readReverts(projectId).flatMap(undoneFingerprints));
+}
+
+/**
  * A held merge's part of an answer to the day's question that could not be carried out yet: let it be combined
  * (`allow`), or send it back to an agent. Tried again by the integration worker from the stored answer, for exactly that
  * merge; a send-back not carried out yet stops that work at the merge and at the door to main meanwhile. `gaveUp`: tried
@@ -2245,9 +2294,11 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
     return { left: request };
   }
   const step = request.culprits.find((one) => line.includes(one));
-  // The refusal ended (a person's later yes), or its step is no longer on the line: nothing is left to undo here.
+  // The refusal ended (a person's later yes), or its step is no longer on the line: nothing is left to undo here, and the
+  // operator's notice that it must be taken out goes too.
   if (!refusal || !step) {
     if (request.asked) withdrawOpen(projectId, request.asked.decisionId);
+    if (!refusal) closeNoUndoNotices(projectId, request.noOf!);
     return {};
   }
   // Done already: the app's undo, or the person's "Yes, the change stays out" where its files were back, stands on the
@@ -2285,7 +2336,7 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
     if (back === true) {
       updateRefused(projectId, refusal, { undoneBy: tip, restsOn: { from: step, to: tip }, ...(refusal.undoFiled ? { undoFiled: { step: refusal.undoFiled.step, at: refusal.undoFiled.at } } : {}) });
       closeAgentUndosOnRest(projectId, git, tip, step, refusal);
-      closeKeyedAlert(projectId, noUndoNoticeKey(refusal));
+      closeNoUndoNotices(projectId, refusal);
       recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "A refused change stays out on a person's answer, its files being back as before it", outcome: `Session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}, files back at ${tip.slice(0, 12)}.`, refs: { decisionId: request.asked!.decisionId, commit: tip } });
       return {};
     }
@@ -2380,7 +2431,7 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
       if (answered === "both") {
         updateRefused(projectId, refusal, { undoneBy: tip, restsOn: { from: step, to: tip } });
         closeAgentUndosOnRest(projectId, git, tip, step, refusal);
-        closeKeyedAlert(projectId, noUndoNoticeKey(refusal));
+        closeNoUndoNotices(projectId, refusal);
         recordAutopilotEvent({ projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "Two refused changes leave nothing to take out, and a person said to leave it like this", outcome: `Session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}, files as before both at ${tip.slice(0, 12)}.`, refs: { decisionId: request.asked!.decisionId, commit: tip } });
         return {};
       }
@@ -2435,7 +2486,7 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
     for (const other of alsoOut) updateRefused(projectId, other, { undoneBy: commit });
   });
   if (landed === true) {
-    for (const out of [refusal, ...alsoOut]) closeKeyedAlert(projectId, noUndoNoticeKey(out));
+    for (const out of [refusal, ...alsoOut]) closeNoUndoNotices(projectId, out);
     return { commit };
   }
   // Built with every rest it would take away, so only where git read differently between the build and the landing: no
@@ -2459,6 +2510,15 @@ async function undoRefusal(projectId: string, git: Git, request: RevertRequest, 
 // A notice key holds lower-case letters, digits and dashes in at most 64 characters (`createAttentionItem`), so the time
 // is a short hash and the commit its first 12 characters.
 const noUndoNoticeKey = (refusal: Pick<RefusedCommit, "sessionId" | "commit" | "at">) => `refused-no-undo/${refusal.sessionId}/${refusal.commit.slice(0, 12)}-${createHash("sha256").update(refusal.at).digest("hex").slice(0, 8)}`;
+
+/**
+ * Closes every open notice of `noUndoNoticeKey` for this change, whatever no it was for: once its no ended or its undo
+ * stands, an older no's notice, whose key carries another time, says nothing true any more either (the last look at 68f567bb).
+ */
+function closeNoUndoNotices(projectId: string, refusal: Pick<RefusedCommit, "sessionId" | "commit">): void {
+  const prefix = `refused-no-undo/${refusal.sessionId}/${refusal.commit.slice(0, 12)}-`;
+  for (const key of new Set(listAttentionItems({ projectIds: [projectId], status: "open" }).flatMap((item) => (item.key?.startsWith(prefix) ? [item.key] : [])))) closeKeyedAlert(projectId, key);
+}
 
 /**
  * Where the app cannot take a refused change out: the operator's notice, once, and the person's question with only "Let
@@ -2721,6 +2781,8 @@ export function answerRefusedUndo(item: AttentionItem, optionId: string, mode?: 
     if (!ended.length) return "A newer no about this change stands, so nothing was changed.";
     letInKeptOut(item.projectId, refusal.sessionId, refusal.commit);
     markKeptLetIn(item.projectId, refusal.sessionId, refusal.commit, answer.answeredAt, mode);
+    // Nothing must be taken out any more: the operator's notice that it must goes now (the last look at 68f567bb).
+    closeNoUndoNotices(item.projectId, refusal);
     recordAutopilotEvent({ projectId: item.projectId, ruleId: REVERTED_RULE, kind: "automatic", summary: "A person let in a change after all that could not be taken out alone", outcome: `Session ${refusal.sessionId}, commit ${refusal.commit.slice(0, 12)}.`, refs: { decisionId: item.id } });
     // Only the refusal ends: the door's own check of a step the app did not make stays, and the answer says so.
     return broughtByHand(item.projectId, refusal.commit, mode)
@@ -3317,26 +3379,50 @@ export async function answerMainDoor(
   const working = unfinished.length ? `Your answer is saved. The app is still working on ${groups.length === 1 ? "the change" : `${unfinished.length} of ${groups.length} changes`} and tries again by itself.` : "";
   if (optionId === "allow") return working ? `${working}${said}` : `Allowed; it may go ahead. A later change of the same thing asks again.${said}`;
   const requests = readReverts(item.projectId);
+  // Groups of combined work the question offered no undo (`offeredUndo`): nothing is filed for them, and they are asked again.
+  const skipped: number[] = [];
   for (const index of chosen) {
-    const { files, culprits, fingerprints } = groups[index];
-    // Only what can be undone: a group with no step of its own was offered no undo.
-    if (!culprits.length && !files.length) continue;
+    const { files, culprits, fingerprints, held } = groups[index];
+    if (held) continue;
+    // Only what the question offered to undo, by the same record it showed (the last look at 68f567bb).
+    if (!offeredUndo(groups[index], effects)) {
+      skipped.push(index);
+      continue;
+    }
     if (requests.some((request) => request.decisionId === item.id && (request.group ?? 0) === index)) continue;
     const mine = new Set(fingerprints);
     requests.push({ decisionId: item.id, group: index, files, culprits, fingerprints, ...(action.from ? { from: action.from } : {}), what: effects.filter(({ fingerprint }) => mine.has(fingerprint)).map(({ what }) => what), tries: 0 });
   }
   writeMetadataValue(revertsKey(item.projectId), JSON.stringify(requests));
   schedule(item.projectId);
-  if (working) return `${working}${said}`;
-  if (chosen.every((index) => groups[index].held)) {
+  const several = groups.length > 1;
+  const plural = several && skipped.length > 1;
+  const it = plural ? "them" : "it";
+  const cannot = skipped.length ? ` ${several ? skipped.map((index) => index + 1).join(", ") : "It"} cannot be undone: the app cannot tell which work brought ${it} in. ${plural ? "They keep" : "It keeps"} waiting, and you are asked about ${it} again in the next day's question.` : "";
+  if (working) return `${working}${said}${cannot}`;
+  if (chosen.every((index) => groups[index].held || skipped.includes(index))) {
+    // Said as it is: nothing was undone where nothing could be, and the person is asked again (the last look at 68f567bb).
+    if (!chosen.some((index) => groups[index].held)) return `Nothing was undone: the app cannot tell which work brought ${plural ? "these changes" : "it"} in, so it cannot take ${it} out by itself. Nothing of ${it} goes live, and you are asked about ${it} again in the next day's question.${said}`;
     // Said to be sent back only where it was.
-    if (!chosen.every((index) => carried.has(index))) return `Your answer is saved.${said}`;
-    if (!chosen.every((index) => sentBack.has(index))) return `Your answer is carried out.${said}`;
-    return `${one ? `Sent ${Number(one[1]) + 1} back to an agent; the rest may go ahead.` : "Sent back to an agent."}${said}`;
+    if (!chosen.every((index) => groups[index].held ? carried.has(index) : true)) return `Your answer is saved.${said}${cannot}`;
+    if (!chosen.every((index) => groups[index].held ? sentBack.has(index) : true)) return `Your answer is carried out.${said}${cannot}`;
+    return `${one ? `Sent ${Number(one[1]) + 1} back to an agent; the rest may go ahead.` : "Sent back to an agent."}${said}${cannot}`;
   }
+  const undone = skipped.length ? chosen.filter((index) => !groups[index].held && !skipped.includes(index)).map((index) => index + 1).join(", ") : "";
   return one
     ? `The app undoes ${Number(one[1]) + 1} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker; the rest may go ahead.${said}`
-    : `The app undoes it on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said}`;
+    : `The app undoes ${undone || "it"} on ${INTEGRATION_BRANCH} with a commit of its own, at the next run of its integration worker.${said}${cannot}`;
+}
+
+/**
+ * Whether the day's question offered to undo a group of combined work: as the question stored it (`undoable`), so that the
+ * answer undoes exactly what it offered; for a question of older code, where it names a step or file and no effect of it
+ * could not be read as a whole (what such a question offered no undo for).
+ */
+function offeredUndo(group: { files: readonly string[]; culprits: readonly string[]; fingerprints: readonly string[]; undoable?: boolean }, effects: readonly MustAskEffect[]): boolean {
+  if (typeof group.undoable === "boolean") return group.undoable;
+  const mine = new Set(group.fingerprints);
+  return (group.culprits.length > 0 || group.files.length > 0) && !effects.some(({ key, fingerprint }) => mine.has(fingerprint) && UNREAD_WHOLE.has(key));
 }
 
 /**
@@ -3410,7 +3496,7 @@ export async function applyRequestedReverts(projectId: string, deps: { mode?: Gi
       if (request.asked) withdrawOpen(projectId, request.asked.decisionId);
       const noOf = retried?.noOf;
       const refusedOne = noOf ? readRefused(projectId).find((entry) => entry.sessionId === noOf.sessionId && entry.commit === noOf.commit) : undefined;
-      if (refusedOne) closeKeyedAlert(projectId, noUndoNoticeKey(refusedOne));
+      if (refusedOne) closeNoUndoNotices(projectId, refusedOne);
       continue;
     }
     if ("checksNotRun" in done && done.checksNotRun) {
