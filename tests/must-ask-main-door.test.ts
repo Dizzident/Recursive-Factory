@@ -1374,6 +1374,38 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     expect(atMerge(s2, s2.commit, s2.tree)).toBe(false);
   });
 
+  it("judges the end of a held merge's yes too: the commit its question was asked at", async () => {
+    rulesOnMain("A\n");
+    const end = appMerge({ "lib/before.ts": "export const before = 1;\n" }).commit;
+    const made = appMerge({ [RULES]: "B\n" }, { asMerge: true });
+    const [effect] = (await door(made.commit)).open;
+    git(shared(), "update-ref", "refs/heads/rf/integration", end);
+    const tree = treeOf(made.commit);
+    patchSession(made.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit: made.work, effects: [effect], owners: approvedOwners(made.work, tree) } } });
+    finished(made.id, made.work);
+    const question = await allowAll();
+    expect((question.decision!.action as MainDoorAction).tip).toBe(end);
+    expect((question.decision!.action as MainDoorAction).groups!.every(({ held }) => held)).toBe(true);
+    git(shared(), "update-ref", "refs/heads/rf/integration", made.commit);
+    patchSession(made.id, { integrationState: { ...state(made.id), status: "merged", mergedCommit: made.commit, mergeMadeByApp: true, heldTree: undefined, mustAskHeld: undefined } });
+    // Later work with an effect of its own in another file: the search jumps to just before it, never to the end itself.
+    appMerge(cap(2000));
+    // Git as the door runs it, noting each commit a judgement lists the way to.
+    const judged: string[] = [];
+    const run = (args: string[]) => {
+      if (args[0] === "rev-list" && args[1] === "--first-parent" && args[2]?.includes("..")) judged.push(args[2].split("..")[1]!);
+      try {
+        const out = git(shared(), ...args.filter((arg) => arg !== "--no-replace-objects"));
+        return args.includes("-z") ? out : `${out}\n`;
+      } catch {
+        return undefined;
+      }
+    };
+    const counted = { text: run, read: async (args: string[]) => { const out = run(args); return { status: out === undefined ? 1 : 0, stdout: out ?? "" }; } };
+    expect(await newestForMain(PROJECT, main(), { git: counted })).toMatchObject({ allowed: true, commit: made.commit });
+    expect(judged).toContain(end);
+  });
+
   it("the door counts a yes to a held merge for exactly the merge made of that commit with that result", async () => {
     rulesOnMain("A\n");
     // The merge the app would make, read first so that the hold names its real commit and result.
@@ -2865,6 +2897,29 @@ describe("long ranges: each file is read with its own allowance, and the door re
     expect(again.open.length).toBeGreaterThan(0);
     expect(again.open.filter(({ key }) => key.startsWith("unread:"))).toEqual([]);
   });
+
+  it("keeps no tree git gave from one run to the next: a tree forged for one run, the true one after it, and the effect is found", async () => {
+    const before = appMerge({ "lib/untreed.ts": "export const untreed = 1;\n" }).commit;
+    const harmful = appMerge({ "lib/treed.ts": "logger.info(process.env.SESSION_SECRET);\n" }).commit;
+    const repo = shared();
+    // Git checks a commit's own tree when it is asked for it, but not the folders below it, nor any tree in `diff-tree`.
+    const tree = git(repo, "rev-parse", `${harmful}:lib`);
+    const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
+    const real = readFileSync(object);
+    // The folder as it was in the commit before, under the id of this one's: git shows no change and says nothing.
+    const earlier = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)]).stdout as Buffer;
+    chmodSync(object, 0o644);
+    writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
+    try {
+      expect(git(repo, "diff-tree", "-r", "--name-only", before, harmful)).toBe("");
+      expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ allowed: true, commit: harmful });
+    } finally {
+      writeFileSync(object, real);
+    }
+    // The next run reads the true tree.
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).not.toBe(harmful);
+    expect((await door(harmful)).allowed).toBe(false);
+  }, 60_000);
 
   it("keeps asking what an open question asks while the change cannot be read as a whole, adds that, and never recommends undoing it for that", async () => {
     appMerge(cap(2000));

@@ -17,7 +17,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mustAskReason } from "@/lib/delegate/must-ask";
-import { COULD_NOT_JUDGE, HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, OWNERS_WAIT_DAYS, refusalWorkOpen, UNREAD_CHANGE } from "@/lib/must-ask/main-door";
+import { COULD_NOT_JUDGE, HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, OWNERS_WAIT_DAYS, refusalWorkOpen, UNREAD_CHANGE, withDoorSeries } from "@/lib/must-ask/main-door";
 import type { MainDoorAction, MainDoorVerdict } from "@/lib/must-ask/main-door";
 import type { AttentionItem } from "@/lib/types";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
@@ -413,7 +413,12 @@ function waitOnGitHub(projectId: string, record: MainMoveRecord, reason: string,
   return result;
 }
 
-export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}): Promise<MainMoveResult> {
+/** One move of a project's main, as one run of the door: what the door read from git lives no longer than the move. */
+export function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}): Promise<MainMoveResult> {
+  return withDoorSeries(() => moveIn(projectId, deps));
+}
+
+async function moveIn(projectId: string, deps: MainMoveDeps): Promise<MainMoveResult> {
   const now = (deps.now ?? Date.now)();
   if (loadPolicy(projectId).rules.mergeToDefaultBranch !== "auto") {
     return { state: "skipped", reason: "the Merging into main rule asks a person" };
