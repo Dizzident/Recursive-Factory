@@ -10,7 +10,9 @@ import { join, relative } from "node:path";
  */
 export function balancedShard<T>(files: readonly T[], pathOf: (file: T) => string, weightOf: (path: string) => number, index: number, count: number): T[] {
   if (!Number.isInteger(count) || count < 1 || !Number.isInteger(index) || index < 1 || index > count) throw new Error(`Not a part: ${index}/${count}`);
-  const order = files.map((file) => ({ file, path: pathOf(file), weight: weightOf(pathOf(file)) })).sort((a, b) => b.weight - a.weight || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // A weight that is no positive number counts one second: it never drops a file or fails the split.
+  const sure = (weight: number) => (Number.isFinite(weight) && weight > 0 ? weight : 1);
+  const order = files.map((file) => ({ file, path: pathOf(file), weight: sure(weightOf(pathOf(file))) })).sort((a, b) => b.weight - a.weight || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const totals = new Array<number>(count).fill(0);
   const mine: T[] = [];
   for (const entry of order) {

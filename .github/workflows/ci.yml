@@ -131,7 +131,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -142,6 +142,13 @@ jobs:
       # The same build with development dependencies as in image-checks.
       - name: Build test image
         run: docker build --target test --tag recursive-factory:ci-test .
+
+      # Every part checks that the parts together run each test file of the whole list once (scripts/check-test-parts.mjs),
+      # so a split that drops or repeats a file fails the run.
+      - name: Check that the parts run every test file once
+        env:
+          PARTS: ${{ strategy.job-total }}
+        run: docker run --rm -e NODE_ENV=test -e VITEST=1 recursive-factory:ci-test node scripts/check-test-parts.mjs "$PARTS"
 
       # Logs of passing tests are left out (`--silent=passed-only`); a failing test's are kept.
       - name: Run unit tests in container

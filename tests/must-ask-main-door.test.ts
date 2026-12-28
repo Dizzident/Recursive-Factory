@@ -2,9 +2,9 @@
  * The door to main (B8, decision 0062), with real git: which commit of rf/integration may go to main and be deployed, the
  * daily question about what waits there, whose yes counts, and the undo of what the owner rejects. Faked: Claude runs.
  *
- * This file: which commit may go to main. The day's question and whose yes counts: tests/must-ask-main-door-asked.test.ts; the exact undo of a no: tests/must-ask-main-door-exact-undo.test.ts. They are three files so that GitHub CI can run them in different parts.
+ * This file: which commit may go to main, and long ranges read with their own allowance. The day's question and whose yes counts: tests/must-ask-main-door-asked.test.ts; the exact undo of a no: tests/must-ask-main-door-exact-undo.test.ts. They are three files so that GitHub CI can run them in different parts.
  */
-import { describe, expect, it, vi, afterEach } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/lib/claude/session-reflection", () => ({ scheduleSessionReflection: vi.fn(() => true) }));
 vi.mock("@/lib/claude/one-shot", async (original) => ({ ...(await original<object>()), runClaudeOneShot: vi.fn(async () => ({ ok: false, reason: "no Claude in tests", code: "auth_unavailable" })) }));
@@ -33,7 +33,7 @@ import { mergeYeses } from "@/lib/must-ask/spent";
 import type { MainDoorAction } from "@/lib/must-ask/main-door";
 import { admitOperator, commit, defaultBranch, git, integrationTip, moveIntegration, repository, shared } from "./gate-conformance/repository";
 import type { Files } from "./gate-conformance/repository";
-import { CAPS, cap, PERSON, main, appMerge, finished, treeOf, merging, door, mainDoorQuestions, ask, startEachTestWithTheDoorRepository, NEXT_DAY } from "./must-ask-main-door-helpers";
+import { CAPS, cap, PERSON, NEXT_DAY, main, appMerge, finished, treeOf, merging, door, mainDoorQuestions, ask, startEachTestWithTheDoorRepository } from "./must-ask-main-door-helpers";
 
 startEachTestWithTheDoorRepository();
 
