@@ -53,6 +53,7 @@ import {
   mainDoorDayKey,
   mainDoorRevertsKey,
   mainDoorUnfinishedKey,
+  mainMoveKey,
   readMetadataValue,
   writeMetadataValue,
   closeKeyedAlert
@@ -1256,7 +1257,7 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
   const whole = combined ?? main;
   writeMetadataValue(dayKey(projectId), day);
   // Only what the door does not let go to main yet is asked about (decision 0066): from the newest commit that may go there.
-  const from = whole === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
+  let from = whole === main ? main : ((await newestForMain(projectId, main, { ...deps, git }))?.commit ?? main);
   // Up to MAX_STEPS steps from there; later ones are asked about once main caught up (`newestForMain`). But never about
   // what is out again at the newest commit: main gets past that only by the whole way (`mayGoToMain`), so then the whole
   // way from there is asked about, and a yes to it counts for exactly the merges it names, however far apart.
@@ -1268,6 +1269,19 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
     if (atNewest && open.some((effect) => !atNewest.some((other) => other.key === effect.key && other.path === effect.path))) {
       tip = whole;
       open = atNewest;
+    }
+  }
+  // Nothing to ask from there, while the door still holds the newest work: a yes covers the work before it, and later
+  // work changed the same files, which decision 0066's one rule asks about again and only the whole way from main shows.
+  // Once main cannot get there by itself, the whole way from main is asked about, and said so (the last look at 68f567bb).
+  let again = false;
+  if (from !== main && tip === whole && open && !open.length && cannotReachAlone(projectId, from, now)) {
+    const held = await mayGoToMain({ projectId, commit: whole, main }, { ...deps, git });
+    const line = wholeLine(git, main, whole);
+    if (!held.allowed && held.open.length && held.reasons.every((reason) => reason.startsWith(WAITS_FOR_YES)) && line && line.length <= MAX_STEPS) {
+      from = main;
+      open = await openEffects(projectId, git, main, whole);
+      again = Boolean(open?.length);
     }
   }
   const steps = tip === from ? [] : wholeLine(git, from, tip);
@@ -1361,6 +1375,7 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
         ? `${cannot} ${several ? "Nothing of them is" : "Nothing of it is"} added until you answer.`
         : `${things} ${several ? "do" : "does"} something only you may allow.${blocked.length ? ` ${cannot}` : ""} ${waiting === parts.length ? `${several ? "They are" : "It is"} not added to the rest of the work until you answer. Should ${blocked.length ? "the others" : several ? "they" : "it"} be?` : `Nothing of ${several ? "them" : "it"} goes live, and nothing done after ${several ? "them" : "it"} goes live either, until you answer. Should ${blocked.length ? "the others" : several ? "they" : "it"} go ahead?`}`,
       context: [
+        again ? ASKED_AGAIN : "",
         ...parts.map((part, index) => plainPart(projectId, git, part, several ? index + 1 : undefined)),
         answersSaid,
         "\"Not now\" changes nothing: everything here keeps waiting, and you are asked again tomorrow.",
@@ -1427,6 +1442,31 @@ async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntim
 }
 
 const WAITS_FOR_OWNERS = "A change waits for the owners before you are asked";
+
+/** What the day's question says where it asks the whole way from main again (`cannotReachAlone`). */
+export const ASKED_AGAIN = "You allowed this change before, and your answer still counts for it. Later work changed the same file, so the app asks once more about all of it together.";
+
+/**
+ * Whether main cannot get to `allowed`, the newest commit the door lets go there, by itself (the last look at 68f567bb):
+ * its tests on GitHub were found failed or never run (`ciNever` of main's move, lib/auto-update/main-move.ts), or main's
+ * move has not run for a day, or has waited for the same reason for a day. Otherwise main goes there, and the next
+ * question starts from there.
+ */
+function cannotReachAlone(projectId: string, allowed: string, now: Date): boolean {
+  let record: { lastAttemptAt?: string; phase?: string; waitingSince?: string; ciNever?: string[] } = {};
+  try {
+    const parsed = JSON.parse(readMetadataValue(mainMoveKey(projectId)) ?? "{}") as unknown;
+    if (parsed && typeof parsed === "object") record = parsed as typeof record;
+  } catch {
+    // An unreadable record: as if main's move had not run.
+  }
+  if (Array.isArray(record.ciNever) && record.ciNever.includes(allowed)) return true;
+  const ago = (at: string | undefined) => now.getTime() - Date.parse(at ?? "");
+  const tried = ago(record.lastAttemptAt);
+  if (!(tried < DAY_MS)) return true;
+  return record.phase === "waiting" && ago(record.waitingSince) >= DAY_MS;
+}
+const DAY_MS = 86_400_000;
 
 /** What the person is told about held changes no owner could look at yet. */
 const waitsForOwners = (count: number) =>
