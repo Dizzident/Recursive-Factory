@@ -23,7 +23,7 @@ import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/auto
 import { redactText } from "@/lib/playbooks/text";
 import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
 import { isBlobText, MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, HOLDS_REFUSED, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, MAX_STEPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, TOO_BUSY_RECOMMENDED, UNREAD_CHANGE, UNREAD_RECOMMENDED } from "@/lib/must-ask/main-door";
+import { AGENT_DAYS, OWNERS_WAIT_DAYS, answerMainDoor, applyRequestedReverts, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, HOLDS_REFUSED, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, MAX_STEPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, TOO_BUSY_RECOMMENDED, UNREAD_CHANGE, UNREAD_RECOMMENDED, withDoorSeries } from "@/lib/must-ask/main-door";
 import { setWorkLimitsForTests } from "@/lib/must-ask/source";
 import { recordsGit } from "@/lib/integration";
 import { STATUS_END, STATUS_START } from "@/lib/records/app-written";
@@ -2919,6 +2919,41 @@ describe("long ranges: each file is read with its own allowance, and the door re
     // The next run reads the true tree.
     expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).not.toBe(harmful);
     expect((await door(harmful)).allowed).toBe(false);
+  }, 60_000);
+
+  it("keeps nothing for work that a run started and that goes on after the run ended", async () => {
+    const before = appMerge({ "lib/unlate.ts": "export const unlate = 1;\n" }).commit;
+    const harmful = appMerge({ "lib/late.ts": "logger.info(process.env.SESSION_SECRET);\n" }).commit;
+    const repo = shared();
+    const tree = git(repo, "rev-parse", `${harmful}:lib`);
+    const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
+    const real = readFileSync(object);
+    const earlier = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)]).stdout as Buffer;
+    chmodSync(object, 0o644);
+    writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
+    const gate = () => {
+      let open = () => {};
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      return { open, opened };
+    };
+    const [first, second] = [gate(), gate()];
+    const judge = () => mayGoToMain({ projectId: PROJECT, commit: harmful, main: main() }, { mode: "real" });
+    let late: Array<ReturnType<typeof mayGoToMain>> = [];
+    try {
+      await withDoorSeries(async () => {
+        expect(await judge()).toMatchObject({ allowed: true });
+        // Jobs the run starts, as a background job queued by a question would be, that run after the run ended.
+        late = [first.opened.then(judge), second.opened.then(judge)];
+      });
+      // The first after the run still sees the forged folder, which is in place then.
+      first.open();
+      expect(await late[0]).toMatchObject({ allowed: true });
+    } finally {
+      writeFileSync(object, real);
+    }
+    // The next reads the true one: nothing of the run, nor of the job before it, is kept.
+    second.open();
+    expect((await late[1]).allowed).toBe(false);
   }, 60_000);
 
   it("keeps asking what an open question asks while the change cannot be read as a whole, adds that, and never recommends undoing it for that", async () => {

@@ -139,14 +139,25 @@ interface Git {
  * judgement of the same run; never across runs, since git does not check a tree or commit against its id and agents can
  * write objects: a forged one must be in place again at every run. Outside a run every call reads anew.
  */
-const SERIES = new AsyncLocalStorage<Map<string, Git>>();
+const SERIES = new AsyncLocalStorage<{ gits: Map<string, Git>; open: boolean }>();
 /** Blob texts checked against their ids (lib/must-ask/read.ts), per checkout, across runs; at most MAX_BLOB_STORES. */
 const BLOB_STORES = new Map<string, BlobStore>();
 const MAX_BLOB_STORES = 16;
 
-/** Runs `run` as one run of the door; inside another, as part of that one. */
-export function withDoorSeries<T>(run: () => Promise<T>): Promise<T> {
-  return SERIES.getStore() ? run() : SERIES.run(new Map(), run);
+/**
+ * Runs `run` as one run of the door; inside another, as part of that one. Work started inside a run that goes on after it
+ * (a background job, a timer) is still in it as far as AsyncLocalStorage goes: the run is closed when it ends, and a
+ * closed one remembers nothing and counts as none.
+ */
+export async function withDoorSeries<T>(run: () => Promise<T>): Promise<T> {
+  if (SERIES.getStore()?.open) return run();
+  const series = { gits: new Map<string, Git>(), open: true };
+  try {
+    return await SERIES.run(series, run);
+  } finally {
+    series.open = false;
+    series.gits.clear();
+  }
 }
 /**
  * Answers git gave about full object ids only, per reader: at most MAX_FIXED of them and MAX_FIXED_CHARS in all, the least
@@ -181,7 +192,8 @@ export function fixedAnswer(args: readonly string[]): boolean {
 function gitFor(projectId: string, mode?: GitRuntimeMode): Git {
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
   const id = JSON.stringify([projectId, cwd, mode ?? null]);
-  const series = SERIES.getStore();
+  const store = SERIES.getStore();
+  const series = store?.open ? store.gits : undefined;
   const known = series?.get(id);
   if (known) return known;
   const made = newGit(projectId, cwd, mode);
