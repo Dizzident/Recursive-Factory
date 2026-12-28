@@ -2,6 +2,7 @@
 import { describe, expect, it } from "vitest";
 
 import { mustAskEffects } from "@/lib/must-ask/effects";
+import { setWorkLimitsForTests } from "@/lib/must-ask/source";
 import type { ChangedFile } from "@/lib/must-ask/effects";
 
 import { codeWordsIn } from "./plain-words";
@@ -656,9 +657,60 @@ describe("ways round it", () => {
     const start = process.cpuUsage();
     for (const files of inputs) found(files);
     expect(secondsOfWork(start)).toBeLessThan(10);
-    // Nothing a pattern could be stopped at: the work is counted, and the caller treats the change as unread.
-    expect(() => found([file("lib/a.ts", "", `f(${'"push",'.repeat(10_000)});`)])).toThrow("takes too long");
+    // Nothing a pattern could be stopped at: the work is counted, and that file is one that could not be read.
+    expect(found([file("lib/a.ts", "", `f(${'"push",'.repeat(10_000)});`)])).toEqual(["rules unread"]);
   }, 60_000);
+
+  it("reads each file with an allowance of its own: one busy file is unread by its name, the others are read as usual", () => {
+    const busy = file("lib/busy.ts", "", `f(${'"push",'.repeat(10_000)});`);
+    const effects = mustAskEffects([file("lib/a.ts", "", 'logger.info(process.env.SESSION_SECRET);'), busy, file("lib/b.ts", "const DAILY_LIMIT_USD = 20;", "const DAILY_LIMIT_USD = 21;")]);
+    expect(effects.map(({ path }) => path)).toEqual(["lib/a.ts", "lib/busy.ts", "lib/b.ts"]);
+    expect(effects.find(({ path }) => path === "lib/busy.ts")).toMatchObject({ item: "rules", key: "unread:lib/busy.ts" });
+    // Many small files, each far below its own allowance, are read: what one change may hold is not cut at one file's.
+    const many = Array.from({ length: 60 }, (_, at) => file(`lib/m${at}.ts`, "", `const a${at} = "${"x".repeat(100_000)}";\nlogger.info(process.env.SESSION_SECRET);`));
+    expect(found(many)).toEqual(Array.from({ length: 60 }, () => "credentials print"));
+  }, 60_000);
+
+  it("remembers what a file was found to do only with everything it is worked out from: the app's own secrets, a file gone in the same change, a deploy that runs it", () => {
+    const own = "x7Kq2Lm9Vb4Ns8Yc3Hd6Fg5Tq1Wa0Ze";
+    const withIds = (path: string, before: string | undefined, after: string | undefined, ids: [string, string]): ChangedFile => ({
+      path,
+      ...(before === undefined ? {} : { before: { mode: "100644", id: ids[0], text: before } }),
+      ...(after === undefined ? {} : { after: { mode: "100644", id: ids[1], text: after } })
+    });
+    const secret = withIds("lib/a.ts", "", `const k = "${own}";\n`, ["1".repeat(40), "2".repeat(40)]);
+    expect(found([secret])).toEqual([]);
+    expect(found([secret], [own])).toEqual(["credentials secret"]);
+    expect(found([secret])).toEqual([]);
+    // The same new file, once with its lines moved from a file gone in the same change and once without.
+    const old = 'create({ role: "admin" });\n';
+    const moved = withIds("lib/b.ts", undefined, old, ["0".repeat(40), "3".repeat(40)]);
+    expect(found([moved])).toEqual(["access admin"]);
+    expect(found([withIds("lib/gone.ts", old, undefined, ["4".repeat(40), "0".repeat(40)]), moved])).toEqual([]);
+    expect(found([moved])).toEqual(["access admin"]);
+    // A script, once run by a deploy and once not.
+    const script = withIds("scripts/s.sh", "#!/bin/sh\necho a\n", "#!/bin/sh\necho b\n", ["5".repeat(40), "6".repeat(40)]);
+    const plain = found([script]);
+    const deployed = found([{ ...script, onServer: true }]);
+    expect(deployed).not.toEqual(plain);
+    expect(found([script])).toEqual(plain);
+    expect(found([{ ...script, onServer: true }])).toEqual(deployed);
+  });
+
+  it("still reads nothing of a change past the wide bound of all its files together, and a file gone in the same change that is too busy excuses nothing", () => {
+    setWorkLimitsForTests({ file: 2_000_000, change: 5_000_000 });
+    try {
+      const small = (at: number) => file(`lib/s${at}.ts`, "", `const s${at} = "${"y".repeat(60_000)}";`);
+      expect(() => mustAskEffects(Array.from({ length: 12 }, (_, at) => small(at)))).toThrow("reading this change takes too long");
+      expect(mustAskEffects(Array.from({ length: 3 }, (_, at) => small(at)))).toEqual([]);
+      // A file gone in the same change that cannot be read in its allowance: the file it moved to is read as new.
+      const old = 'create({ role: "admin" });\n';
+      const gone = { path: "lib/a.ts", before: { mode: "100644", text: `${old}${"// x\n".repeat(200_000)}` } } as ChangedFile;
+      expect(found([gone, file("lib/b.ts", undefined, old)])).toEqual(["rules unread", "access admin"]);
+    } finally {
+      setWorkLimitsForTests(undefined);
+    }
+  });
 
   it.each<[string, ChangedFile]>([
     ["300 KB of a limit without a value", file("lib/a.ts", "", "maxBudgetUsd = \n".repeat(20_000))],
@@ -668,7 +720,7 @@ describe("ways round it", () => {
     ["a file as large as one may be", file("lib/a.ts", "", "const a = b(c, d);\n".repeat(400_000))]
   ])("is stopped, not waited for: %s", (_name, input) => {
     const start = process.cpuUsage();
-    expect(() => found([input])).toThrow("takes too long");
+    expect(mustAskEffects([input])).toEqual([expect.objectContaining({ item: "rules", key: `unread:${input.path}` })]);
     expect(secondsOfWork(start)).toBeLessThan(20);
   }, 60_000);
 

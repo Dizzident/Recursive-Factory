@@ -33,6 +33,7 @@ export const UPDATER_OUTCOMES = [
   "nothing_running",
   "hand_deploy_running",
   "door_waiting",
+  "door_unchecked",
   "door_unavailable"
 ] as const;
 export type UpdaterOutcome = (typeof UPDATER_OUTCOMES)[number];

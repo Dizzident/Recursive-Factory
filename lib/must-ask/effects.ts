@@ -20,7 +20,7 @@ import { ADMIN_PAGE, GIVES_ACCESS, GUARD_ANSWERS, GUARD_CALLS, GUARD_COMMANDS, i
 import type { Place } from "./places";
 import { secretsIn } from "./secret-values";
 import { commandsIn, FORCED_COMMAND, gitCommand } from "./shell";
-import { CLOSE, closingOf, declarationOf, definitionOf, limitWork, OPEN, plainText, statements, stringValue, tokenize, worked } from "./source";
+import { CLOSE, closingOf, declarationOf, definitionOf, endChange, FileTooBusy, limitWork, OPEN, plainText, startChange, statements, stringValue, tokenize, worked } from "./source";
 import type { Statement, Token } from "./source";
 import { lossesFingerprint, readLosses, UPGRADE_LOSSES_FILE } from "./upgrade-losses";
 import { readSettings } from "./yaml";
@@ -106,29 +106,148 @@ const LOCK = /(?:^|\/)(?:package-lock|npm-shrinkwrap)\.json$/;
 /** Tests act on data of their own, never on the app's. A test's name on a file beside the app's code makes it none: the app could import it. */
 const TEST = /^(?:tests?|__tests__)\//i;
 
+/**
+ * Each file is read with an allowance of its own (`MAX_STEPS`, lib/must-ask/source.ts): one that uses it up is a file
+ * that could not be read, by its name, and the others are read as usual; what compares across files (a file gone in the
+ * same change) stays over the whole change. All files together have only a wide upper bound (`MAX_CHANGE_STEPS`), past
+ * which the whole change could not be read (it throws). What a file was found to do is remembered by everything it is
+ * worked out from (`fileKey`), so that the same file in the same change is read once.
+ */
 export function mustAskEffects(files: readonly ChangedFile[], ownSecrets: readonly string[] = []): MustAskEffect[] {
-  limitWork();
-  tokenized = new Map();
-  try {
-    // What a file that is gone did already is not new in the file it moved to.
-    const gone = files.filter(({ path, before, after }) => before?.text !== undefined && !after && SCRIPT.test(path) && !TEST.test(path)).map(({ path, before }) => tokensOf(path, before!.text!));
-    const each = perFile(files, ownSecrets, gone.flat());
-    return [...each, ...acrossFiles(files, each)];
-  } finally {
-    tokenized = new Map();
-  }
+  const effects: MustAskEffect[] = [];
+  for (const step of effectsInSteps(files, ownSecrets)) effects.push(...step);
+  return effects;
 }
 
-function perFile(files: readonly ChangedFile[], ownSecrets: readonly string[], gone: readonly Token[]): MustAskEffect[] {
-  return files.flatMap((file) =>
-    checkFile(file.isNew && replacesOne(file, files) ? { ...file, isNew: false } : file, ownSecrets, gone).map(({ rule, item, about, what, detail, state, fingerprint, settle }) => {
+/** `mustAskEffects`, letting other work of the app run between files once a file took longer than `slice` ms. */
+export async function mustAskEffectsInTurns(files: readonly ChangedFile[], ownSecrets: readonly string[] = [], slice = 20): Promise<MustAskEffect[]> {
+  const effects: MustAskEffect[] = [];
+  let since = Date.now();
+  for (const step of effectsInSteps(files, ownSecrets)) {
+    effects.push(...step);
+    if (Date.now() - since >= slice) {
+      await new Promise((resolve) => setImmediate(resolve));
+      since = Date.now();
+    }
+  }
+  return effects;
+}
+
+/**
+ * The effects of one file after another, and then what only shows over the whole change (`acrossFiles`). The change's
+ * count goes on across its files, and runs only while one of them is read (`counted`), so that nothing else the app does
+ * while the generator waits between two files counts. Each change keeps its own tokens (`tokenized`), set only while it
+ * is read, so that two changes read in turns never share or clear each other's.
+ */
+function* effectsInSteps(files: readonly ChangedFile[], ownSecrets: readonly string[]): Generator<MustAskEffect[]> {
+  // What a file that is gone did already is not new in the file it moved to. One that cannot be read in its allowance
+  // is a file that could not be read, and counts as nothing gone (so nothing is excused by it).
+  const busy = new Set<string>();
+  const gone: Token[] = [];
+  const goneIds: unknown[] = [];
+  const total = { done: 0 };
+  const tokens = new Map<string, Token[]>();
+  const counted = <T>(run: () => T): T => {
+    startChange(total.done);
+    tokenized = tokens;
+    try {
+      return run();
+    } finally {
+      tokenized = new Map();
+      total.done = endChange();
+    }
+  };
+  counted(() => {
+    for (const { path, before, after } of files) {
+      if (before?.text === undefined || after || !SCRIPT.test(path) || TEST.test(path)) continue;
+      try {
+        limitWork();
+        gone.push(...tokensOf(path, before.text));
+        goneIds.push([path, before.id ?? null]);
+      } catch (error) {
+        if (!(error instanceof FileTooBusy)) throw error;
+        busy.add(path);
+      }
+    }
+  });
+  const secrets = ownSecrets.length ? createHash("sha256").update(JSON.stringify(ownSecrets)).digest("hex") : "";
+  const goneKey = goneIds.some((entry) => (entry as unknown[])[1] === null) ? undefined : JSON.stringify(goneIds);
+  const each: MustAskEffect[] = [];
+  const unread = new Set(busy);
+  for (const file of files) {
+    const found = busy.has(file.path) ? tooBusy(file) : counted(() => foundIn(file, files, ownSecrets, gone, secrets, goneKey));
+    if (found.some(({ rule }) => rule === "unread")) unread.add(file.path);
+    const effects = found.map(({ rule, item, about, what, detail, state, fingerprint, settle }) => {
       const key = `${rule}:${file.path}${about ? `#${about}` : ""}`;
       // A check that names no place in the file says only what was added: the whole file stands for where it was added,
       // so that a yes does not count for the same lines put elsewhere in it (decision 0062).
       const where = about ? [] : [file.after?.id ?? file.after?.text ?? null];
       return { item, key, what, ...(detail ? { detail } : {}), fingerprint: fingerprint ?? createHash("sha256").update(JSON.stringify([key, state, ...where])).digest("hex").slice(0, 32), ...(settle ? { settle } : {}), path: file.path };
-    })
-  );
+    });
+    each.push(...effects);
+    yield effects;
+  }
+  // Across files (review of e50a1872), with one file's allowance for the whole comparison, leaving out the files that
+  // could not be read, which ask already. A comparison that uses it up is a change that could not be read as a whole.
+  yield counted(() => {
+    try {
+      limitWork();
+      return acrossFiles(files.filter(({ path }) => !unread.has(path)), each);
+    } catch (error) {
+      if (!(error instanceof FileTooBusy)) throw error;
+      return [{ item: "rules" as const, key: "unread:change#across-files", what: "The app could not finish comparing the changed files with each other, so it cannot tell whether the change does something that needs you.", fingerprint: createHash("sha256").update(JSON.stringify(["across-files", files.map(({ path, before, after }) => [path, before?.id ?? before?.text ?? null, after?.id ?? after?.text ?? null])])).digest("hex").slice(0, 32) }];
+    }
+  });
+}
+
+/** What one file was found to do, with its own allowance; a file that used it up is one that could not be read. */
+function foundIn(file: ChangedFile, files: readonly ChangedFile[], ownSecrets: readonly string[], gone: readonly Token[], secrets: string, goneKey: string | undefined): Found[] {
+  try {
+    limitWork();
+    const replaced = Boolean(file.isNew && replacesOne(file, files));
+    const key = fileKey(file, replaced, secrets, goneKey);
+    const known = key === undefined ? undefined : FOUND.get(key);
+    if (known) {
+      // The newest used last: the oldest is forgotten first.
+      FOUND.delete(key!);
+      FOUND.set(key!, known);
+      return known;
+    }
+    const found = checkFile(replaced ? { ...file, isNew: false } : file, ownSecrets, gone);
+    remember(key, found);
+    return found;
+  } catch (error) {
+    if (!(error instanceof FileTooBusy)) throw error;
+    const found = tooBusy(file);
+    remember(fileKey(file, false, secrets, goneKey), found);
+    return found;
+  }
+}
+
+function tooBusy(file: ChangedFile): Found[] {
+  return [{ rule: "unread", item: "rules", what: "The app could not finish reading one of the changed files, so it cannot tell whether the change does something that needs you.", state: JSON.stringify(["too-busy", ...[file.before, file.after].map((version) => version && [version.mode, version.id ?? version.text])]) }];
+}
+
+/** What files were found to do, by `fileKey`; at most MAX_FOUND, the least recently used forgotten first. */
+const FOUND = new Map<string, Found[]>();
+const MAX_FOUND = 20_000;
+
+function remember(key: string | undefined, found: Found[]): void {
+  if (key === undefined) return;
+  FOUND.set(key, found);
+  while (FOUND.size > MAX_FOUND) FOUND.delete(FOUND.keys().next().value!);
+}
+
+/**
+ * Everything one file's checks are worked out from: its path, each version's mode, object id and whether its text was
+ * read, whether it is new or went on from a file gone in the same change, the other files of the same name, whether a
+ * deploy runs it, the app's own secrets (as a hash) and the files gone in the same change. Undefined where a version has
+ * no object id (its text alone would have to be compared), so that nothing is remembered for it.
+ */
+function fileKey(file: ChangedFile, replaced: boolean, secrets: string, goneKey: string | undefined): string | undefined {
+  const versions = [file.before, file.after];
+  if (goneKey === undefined || versions.some((version) => version && !version.id)) return undefined;
+  return JSON.stringify([file.path, ...versions.map((version) => version && [version.mode, version.id, version.text !== undefined]), Boolean(file.isNew), replaced, file.sameName ?? null, Boolean(file.onServer), secrets, goneKey]);
 }
 
 /**

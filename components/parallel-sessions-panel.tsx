@@ -40,6 +40,7 @@ export const UPDATER_MESSAGES: Record<UpdaterOutcome, { tone: "text-muted" | "te
   nothing_running: { tone: "text-danger", text: `At the last look no version of the app was running, and the server does not start one by itself. ${SERVER_PERSON} at once.` },
   hand_deploy_running: { tone: "text-muted", text: "Someone is updating the live app by hand on the server, so the automatic update waits until that ends. Nothing to do." },
   door_waiting: { tone: "text-warning", text: "A new version holds work that waits for your answer to a question only you decide, so it is not installed yet. Answer the open question on the Dashboard; the server looks again every 5 minutes." },
+  door_unchecked: { tone: "text-warning", text: `The app could not check all of a new version: part of it could not be read, or was not made by the app. So it is not installed yet. Nothing waits for your answer; the server looks again every 5 minutes. If this lasts a day, ${SERVER_PERSON.toLowerCase()}.` },
   door_unavailable: { tone: "text-warning", text: `The server could not ask the app whether the new version may go live, so it installed nothing. It tries again in 5 minutes. If this lasts a day, ${SERVER_PERSON.toLowerCase()}.` }
 };
 

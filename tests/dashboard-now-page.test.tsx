@@ -1213,6 +1213,7 @@ describe("the quiet sentence never hides work or waiting", () => {
     check_failed: null, // tries again by itself; a person only if it lasts an hour
     hand_deploy_running: null, // waits for a person's update by hand to end
     door_waiting: null, // the day's question has its own line in "Needs your decision"
+    door_unchecked: null, // tries again by itself; a person only if it lasts a day
     door_unavailable: null // tries again by itself; a person only if it lasts a day
   };
 

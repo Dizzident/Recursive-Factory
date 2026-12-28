@@ -414,8 +414,10 @@ print(d["deploy"], v, ",".join(b) or "-", s or "-")
 '
 # The door to main (lib/must-ask/main-door.ts), asked in the running app about the whole change from the recorded version
 # to <candidate> (scripts/host-update-door.mjs): "allowed" only when it ends with 0 and its first line names exactly
-# that commit; "waits" when it ends with 2 and says so; anything else, an older app without the script included,
-# "unavailable". Only "allowed" lets an update start. It prints only the verdict: its log lines go to stderr.
+# that commit; "waits" when it ends with 2 and says so (a person's answer is among what it waits for); "unchecked" when
+# it ends with 3 and says so (the app could not read or check all of it, and no answer of a person ends that); anything
+# else, an older app without the script included, "unavailable". Only "allowed" lets an update start. It prints only
+# the verdict: its log lines go to stderr.
 door_verdict() { # <candidate>
   local out code=0 first LC_ALL=C
   # At most DOOR_TIMEOUT_SECONDS, and at most 8 KB: one byte more is read only to see that the answer was longer, which
@@ -428,6 +430,9 @@ door_verdict() { # <candidate>
   elif ((code == 2)) && [[ "$first" == "DOOR-WAITS $1" ]]; then
     log "the door to main holds $1: $(printf '%s' "${out#*$'\n'}" | tr '\n' ' ' | tr -cd '[:print:]' | head -c 600)" >&2
     printf 'waits'
+  elif ((code == 3)) && [[ "$first" == "DOOR-UNCHECKED $1" ]]; then
+    log "the door to main could not check all of $1: $(printf '%s' "${out#*$'\n'}" | tr '\n' ' ' | tr -cd '[:print:]' | head -c 600)" >&2
+    printf 'unchecked'
   else
     log "the door to main could not answer about $1 (exit=$code)" >&2
     printf 'unavailable'
@@ -1396,6 +1401,7 @@ fi
 case "$(door_verdict "$candidate")" in
   allowed) ;;
   waits) release; report door_waiting; exit 0 ;;
+  unchecked) release; report door_unchecked; exit 0 ;;
   *) release; report door_unavailable; exit 0 ;;
 esac
 if [[ -n "$S_BUSY" ]]; then

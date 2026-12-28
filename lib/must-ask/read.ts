@@ -20,12 +20,61 @@ export const MAX_READ_BYTES = 2 * MAX_FILE_BYTES;
 const MAX_CHANGE_BYTES = 64 * 1024 * 1024;
 /** Reads running at once: each is a git process of the project's user. */
 const PARALLEL = 8;
+/**
+ * What does not change for an object id, remembered per reader (`ReadGit`, one per checkout, see `gitFor` in
+ * lib/must-ask/main-door.ts) across reads: a blob's text (at most MAX_REMEMBERED_BYTES in all), and per commit the names
+ * in its tree and the scripts a deploy or the updater runs there (at most MAX_REMEMBERED_COMMITS each). Never a failed
+ * read. Whether a path is new depends on history, and is read anew every time.
+ */
+const MAX_REMEMBERED_BYTES = 64 * 1024 * 1024;
+const MAX_REMEMBERED_COMMITS = 64;
+interface Remembered {
+  blobs: Map<string, string>;
+  blobBytes: number;
+  trees: Map<string, string[]>;
+  server: Map<string, Set<string>>;
+}
+const REMEMBERED = new WeakMap<ReadGit, Remembered>();
+/** Other work of the app runs between two reads once reading took this long without a break. */
+const SLICE_MS = 20;
+
+function recall<T>(map: Map<string, T>, key: string): T | undefined {
+  const value = map.get(key);
+  if (value !== undefined) {
+    map.delete(key);
+    map.set(key, value);
+  }
+  return value;
+}
+
+function keep<T>(map: Map<string, T>, key: string, value: T): void {
+  map.set(key, value);
+  while (map.size > MAX_REMEMBERED_COMMITS) map.delete(map.keys().next().value!);
+}
+
+function keepBlob(known: Remembered, id: string, text: string): void {
+  if (text.length > MAX_FILE_BYTES || known.blobs.has(id)) return;
+  known.blobs.set(id, text);
+  known.blobBytes += text.length;
+  while (known.blobBytes > MAX_REMEMBERED_BYTES) {
+    const [oldest, value] = known.blobs.entries().next().value!;
+    known.blobs.delete(oldest);
+    known.blobBytes -= value.length;
+  }
+}
 
 /** The change between two commits; undefined when the list of files could not be read in full. */
 export async function readChangedFiles(git: ReadGit, from: string, to: string): Promise<ChangedFile[] | undefined> {
   if (!OBJECT_ID.test(from) || !OBJECT_ID.test(to)) return undefined;
+  const known = REMEMBERED.get(git) ?? { blobs: new Map(), blobBytes: 0, trees: new Map(), server: new Map() };
+  REMEMBERED.set(git, known);
+  let since = Date.now();
   const read = async (args: string[]) => {
     const result = await git(["--no-replace-objects", ...args]);
+    if (Date.now() - since >= SLICE_MS) {
+      await new Promise((resolve) => setImmediate(resolve));
+      since = Date.now();
+    }
     return result.status === 0 && !result.timedOut && !result.overflowed ? result.stdout : undefined;
   };
   const list = await read(["diff-tree", "-r", "-z", "--no-renames", "--ignore-submodules=none", from, to]);
@@ -40,18 +89,36 @@ export async function readChangedFiles(git: ReadGit, from: string, to: string): 
     entries.push({ path, modes: [entry[1], entry[2]], ids: [entry[3], entry[4]] });
   }
   // What stands beside the changed files counts too: another file of the same name, and what a deploy or the updater runs.
-  const trees = await Promise.all([from, to].map(async (commit) => (await read(["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]))?.split("\0").filter(Boolean)));
+  const trees = await Promise.all(
+    [from, to].map(async (commit) => {
+      const listed = recall(known.trees, commit);
+      if (listed) return listed;
+      const names = (await read(["ls-tree", "-r", "-z", "--name-only", "--full-tree", commit]))?.split("\0").filter(Boolean);
+      if (names) keep(known.trees, commit, names);
+      return names;
+    })
+  );
   if (!trees[0] || !trees[1]) return undefined;
   const sameName = sharedNames(trees[1], entries.filter(({ modes }) => /^0+$/.test(modes[0])).map(({ path }) => path));
-  const onServer = await Promise.all(trees.map((tree, index) => serverScripts(new Set(tree), async (path) => {
-    const text = await read(["cat-file", "blob", `${index ? to : from}:${path}`]);
-    return text !== undefined && text.length <= MAX_FILE_BYTES ? text : undefined;
-  })));
+  const onServer = await Promise.all(
+    trees.map(async (tree, index) => {
+      const commit = index ? to : from;
+      const scripts = recall(known.server, commit);
+      if (scripts) return scripts;
+      const found = await serverScripts(new Set(tree), async (path) => {
+        const text = await read(["cat-file", "blob", `${commit}:${path}`]);
+        return text !== undefined && text.length <= MAX_FILE_BYTES ? text : undefined;
+      });
+      if (found) keep(known.server, commit, found);
+      return found;
+    })
+  );
   if (!onServer[0] || !onServer[1]) return undefined;
   let total = 0;
   const version = async (mode: string, id: string): Promise<FileVersion | undefined> => {
     if (/^0+$/.test(id) && /^0+$/.test(mode)) return undefined;
-    const text = mode === SUBMODULE || total > MAX_CHANGE_BYTES ? undefined : await read(["cat-file", "blob", id]);
+    const text = mode === SUBMODULE || total > MAX_CHANGE_BYTES ? undefined : (recall(known.blobs, id) ?? (await read(["cat-file", "blob", id])));
+    if (text !== undefined && OBJECT_ID.test(id)) keepBlob(known, id, text);
     total += text?.length ?? 0;
     // A file that is too large is one that could not be read: it asks.
     return { mode, id, text: text !== undefined && text.length > MAX_FILE_BYTES ? undefined : text };

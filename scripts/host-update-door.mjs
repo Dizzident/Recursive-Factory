@@ -10,8 +10,9 @@
 // merge, revert or records commit the app made, and nothing on the owner's must-ask list in that change may lack a
 // person's yes. Anything it cannot read or judge means no.
 //
-// Prints exactly one line first: "DOOR-ALLOWED <candidate>" (exit 0) or "DOOR-WAITS <candidate>" (exit 2), then the
-// reasons, one per line. Exit 1, or any other output, means the door could not answer: the updater installs nothing.
+// Prints exactly one line first: "DOOR-ALLOWED <candidate>" (exit 0), "DOOR-WAITS <candidate>" (exit 2, a person's
+// answer is among what it waits for) or "DOOR-UNCHECKED <candidate>" (exit 3, it could not read or check all of it), then
+// the reasons, one per line. Exit 1, or any other output, means the door could not answer: the updater installs nothing.
 // An older app that does not have this file cannot print the line, so it can never count as allowed.
 // Bundled by scripts/build-agent-host.mjs. Agents never run it.
 // The answer alone goes to stdout, and its first line is the one the updater reads: the app's log lines, which its
