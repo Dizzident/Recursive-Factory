@@ -30,7 +30,10 @@ export interface DoorYes {
   carry?: { shown: Array<{ key: string; fingerprint: string }>; until: number; item: AttentionItem };
   /** The commit its question judged from, where the door judges from as well. */
   from?: string;
-  /** The commit its question judged up to: a yes to what could not be read counts for exactly `from` to `to`. */
+  /**
+   * The commit its question judged up to: a yes to what could not be read counts for exactly `from` to `to`. For any other
+   * yes only a place `newestForMain` judges, since what a person allowed may let main go there.
+   */
   to?: string;
 }
 
@@ -249,7 +252,7 @@ export function doorYeses(projectId: string): DoorYes[] {
       const mine = new Set(group.fingerprints);
       const shown = (item.decision!.mustAsk ?? []).filter((effect) => mine.has(effect.fingerprint) && !isHoldReason(effect)).map(({ key, fingerprint: one }) => ({ key, fingerprint: one }));
       const until = Date.parse(item.decision!.answer!.answeredAt) + CARRY_DAYS * 86_400_000;
-      return [{ fingerprint, merge: { commit: group.held.commit, tree: group.held.tree }, from, carry: { shown, until, item } }];
+      return [{ fingerprint, merge: { commit: group.held.commit, tree: group.held.tree }, from, ...(action.tip ? { to: action.tip } : {}), carry: { shown, until, item } }];
     }
     // A question of older code, without groups, names no merges; one about what could not be read names its range in the fingerprint.
     return [{ fingerprint, steps: group?.culprits ?? [], from, ...(action.tip ? { to: action.tip } : {}) }];

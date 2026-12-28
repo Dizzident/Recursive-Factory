@@ -26,7 +26,7 @@ import { answerDecision, requestDecision } from "@/lib/autonomy/decisions";
 import { getDb } from "@/lib/db/connection";
 import { applyPolicyChange } from "@/lib/autonomy/policy-store";
 import type { CheckoutRunner } from "@/lib/autonomy/finished-work";
-import { MAIN_MOVE_INTERVAL_MS, moveMainIfReady } from "@/lib/auto-update/main-move";
+import { MAIN_MOVE_INTERVAL_MS, moveMainIfReady, UNASKED_WAIT } from "@/lib/auto-update/main-move";
 import type { MainMoveDeps } from "@/lib/auto-update/main-move";
 import { setGitRemoteUrlForTests } from "@/lib/git-network";
 import { MAX_STEPS, mayGoToMain, raiseMainDoorQuestions } from "@/lib/must-ask/main-door";
@@ -309,7 +309,11 @@ describe.skipIf(process.getuid?.() === 0)("the app's move of main, with the real
     const waiting = recordsCommitOn(getSessionById(b)!.integrationState!.mergedCommit!);
     const tip = cheapSteps(waiting, MAX_STEPS + 50).at(-1)!;
     ciPassed.add(tip);
-    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: expect.stringMatching(/^the waiting work needs your answer to the daily question about it first \(what it asks: A spending limit would go from \$20 to \$2000\)$/) });
+    // Before the day's question asks, the move says that none is open; once it asks, it names what it asks.
+    expect(await moveMainIfReady(PROJECT, deps(1))).toEqual({ state: "waiting", reason: UNASKED_WAIT });
+    await raiseMainDoorQuestions(new Date(NOW), { mode: "real" });
+    expect(doorQuestions()).toHaveLength(1);
+    expect(await moveMainIfReady(PROJECT, deps(2))).toEqual({ state: "waiting", reason: expect.stringMatching(/^the waiting work needs your answer to the daily question about it first \(what it asks: A spending limit would go from \$20 to \$2000\)$/) });
     expect(githubMain()).toBe(first);
     expect(moveNotices()).toEqual([]);
     // The host updater's door judges the same parts and names the same question.

@@ -9,9 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { isHostDraining, mayAttemptHostWork, resetHostBackoffForTests } from "@/lib/agent-host/backoff";
 import { getDispatchPause, holdNewTasks, isDispatchPaused, releaseNewTasks } from "@/lib/dispatch/pause";
-import { NOTICED_KEY, raiseHostUpdateNotices } from "@/lib/host-updater/notices";
+import { DOOR_UNCHECKED_SINCE_KEY, DOOR_UNCHECKED_TELL_MS, NOTICED_KEY, raiseHostUpdateNotices } from "@/lib/host-updater/notices";
 import { MAX_QUIESCE_MS, isUpdateQuiesced, readQuiesceRequest } from "@/lib/host-updater/quiesce";
-import { createProject, getProjectById, listAttentionItems, readMetadataValue, resolveAttentionItem } from "@/lib/mock-db";
+import { createProject, getProjectById, listAttentionItems, readMetadataValue, resolveAttentionItem, writeMetadataValue } from "@/lib/mock-db";
 import { TEMPLATE_PROJECT_ID } from "@/lib/playbooks/templates";
 
 import { makeTempDir } from "./temp";
@@ -214,6 +214,33 @@ describe("notices from the updater's files", () => {
     history(failed({ result: "deployed", reason: null, dataRestored: false, savedCopy: null }));
     raiseHostUpdateNotices();
     expect(items()[0].status).toBe("cleared");
+  });
+
+  it("tells a person once when the app could not check a new version for a day, and closes that once it can", () => {
+    const told = () => listAttentionItems().filter((item) => item.projectId === TEMPLATE_PROJECT_ID && item.key?.startsWith("host-update/door-unchecked/"));
+    status("door_unchecked");
+    // The panel says it at once; a notice only once it lasted a day.
+    expect(raiseHostUpdateNotices()).toBe(0);
+    expect(readMetadataValue(DOOR_UNCHECKED_SINCE_KEY)).toBe(time());
+    expect(raiseHostUpdateNotices(Date.now() + 30 * 60_000)).toBe(0);
+    expect(told()).toEqual([]);
+    writeMetadataValue(DOOR_UNCHECKED_SINCE_KEY, time(DOOR_UNCHECKED_TELL_MS));
+    expect(raiseHostUpdateNotices()).toBe(1);
+    const [item] = told();
+    expect(item).toMatchObject({ status: "open", title: "For a day the live app was not updated: the app could not check the new version" });
+    expect(item.recommendation).toContain("Tell the person who looks after the server");
+    expect(`${item.title} ${item.detail} ${item.recommendation}`).not.toMatch(/[0-9a-f]{7}|recursive-factory-updater|docs\/|commit|git /i);
+    expect(raiseHostUpdateNotices()).toBe(0);
+    // Another state in two tests eight minutes apart: the notice is over, and the day starts again.
+    status("up_to_date");
+    raiseHostUpdateNotices(Date.now() + 1 * 60_000);
+    expect(readMetadataValue(DOOR_UNCHECKED_SINCE_KEY)).toBe("");
+    raiseHostUpdateNotices(Date.now() + 10 * 60_000);
+    expect(told()[0]).toMatchObject({ status: "cleared", closed: { reason: expect.stringContaining("can check the new version again") } });
+    // A wait that ends before a day raises nothing.
+    status("door_unchecked");
+    expect(raiseHostUpdateNotices(Date.now() + 20 * 60_000)).toBe(0);
+    expect(told().filter((entry) => entry.status === "open")).toEqual([]);
   });
 
   it("raises nothing from files it cannot read", () => {

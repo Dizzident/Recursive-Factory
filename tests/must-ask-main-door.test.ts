@@ -4,8 +4,9 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { deflateSync } from "node:zlib";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -23,8 +24,8 @@ import { allowedBy, personAnswered } from "@/lib/must-ask/answers";
 import { defaultCheckoutRunner, OWNER_VIEW_CHARS, ownerViewOf } from "@/lib/autonomy/finished-work";
 import { redactText } from "@/lib/playbooks/text";
 import { needsPersonToChoose, openMustAsk, takesEffectAtMerge } from "@/lib/must-ask/gate";
-import { MAX_READ_BYTES } from "@/lib/must-ask/read";
-import { AGENT_DAYS, HOLDS_REFUSED, undoForNo, OWNERS_WAIT_DAYS, answerMainDoor, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, yesEndsNoes, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, MAX_STEPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, UNREAD_CHANGE, UNREAD_RECOMMENDED } from "@/lib/must-ask/main-door";
+import { isBlobText, MAX_READ_BYTES } from "@/lib/must-ask/read";
+import { AGENT_DAYS, HOLDS_REFUSED, undoForNo, OWNERS_WAIT_DAYS, answerMainDoor, answerRefusedUndo, applyRequestedReverts, refusalWorkOpen, undoRefusedOnLine, yesEndsNoes, ASK_NOW_SAID, askUndo, hasRequestedReverts, heldWorkIn, REVERTED_RULE, askMainDoorNow, LONG_WAIT_HOURS, MAX_GROUPS, MAX_STEPS, mayAskMainDoorNow, mayGoToMain, mayGoToMainNow, newestForMain, raiseMainDoorQuestions, revertSet, setGitHubMainForTests, OWNER_WORDS_CHARS, ownerWords, UNREAD_MAIN_WHAT, unreadFingerprint, fixedAnswer, TOO_BUSY_RECOMMENDED, UNREAD_CHANGE, UNREAD_RECOMMENDED, withDoorSeries } from "@/lib/must-ask/main-door";
 import { setWorkLimitsForTests } from "@/lib/must-ask/source";
 import { recordsGit, runIntegration } from "@/lib/integration";
 import { getProjectIntegrationState, saveProjectIntegrationState } from "@/lib/integration-state";
@@ -1380,6 +1381,38 @@ describe("a yes is for exactly one commit and result, once (decision 0066)", () 
     patchSession(s2.id, { integrationState: { ...state(s2.id), mustAskHeld: olderHold } });
     await allowAll(NEXT_DAY);
     expect(atMerge(s2, s2.commit, s2.tree)).toBe(false);
+  });
+
+  it("judges the end of a held merge's yes too: the commit its question was asked at", async () => {
+    rulesOnMain("A\n");
+    const end = appMerge({ "lib/before.ts": "export const before = 1;\n" }).commit;
+    const made = appMerge({ [RULES]: "B\n" }, { asMerge: true });
+    const [effect] = (await door(made.commit)).open;
+    git(shared(), "update-ref", "refs/heads/rf/integration", end);
+    const tree = treeOf(made.commit);
+    patchSession(made.id, { integrationState: { status: "awaiting_review", attempts: 0, queuedAt: "", updatedAt: "", heldTree: tree, mustAskHeld: { tree, commit: made.work, effects: [effect], owners: approvedOwners(made.work, tree) } } });
+    finished(made.id, made.work);
+    const question = await allowAll();
+    expect((question.decision!.action as MainDoorAction).tip).toBe(end);
+    expect((question.decision!.action as MainDoorAction).groups!.every(({ held }) => held)).toBe(true);
+    git(shared(), "update-ref", "refs/heads/rf/integration", made.commit);
+    patchSession(made.id, { integrationState: { ...state(made.id), status: "merged", mergedCommit: made.commit, mergeMadeByApp: true, heldTree: undefined, mustAskHeld: undefined } });
+    // Later work with an effect of its own in another file: the search jumps to just before it, never to the end itself.
+    appMerge(cap(2000));
+    // Git as the door runs it, noting each commit a judgement lists the way to.
+    const judged: string[] = [];
+    const run = (args: string[]) => {
+      if (args[0] === "rev-list" && args[1] === "--first-parent" && args[2]?.includes("..")) judged.push(args[2].split("..")[1]!);
+      try {
+        const out = git(shared(), ...args.filter((arg) => arg !== "--no-replace-objects"));
+        return args.includes("-z") ? out : `${out}\n`;
+      } catch {
+        return undefined;
+      }
+    };
+    const counted = { text: run, read: async (args: string[]) => { const out = run(args); return { status: out === undefined ? 1 : 0, stdout: out ?? "" }; } };
+    expect(await newestForMain(PROJECT, main(), { git: counted })).toMatchObject({ allowed: true, commit: made.commit });
+    expect(judged).toContain(end);
   });
 
   it("the door counts a yes to a held merge for exactly the merge made of that commit with that result", async () => {
@@ -3657,6 +3690,32 @@ describe("long ranges: each file is read with its own allowance, and the door re
     expect(verdict.reasons).not.toContain(UNREAD_CHANGE);
   }, 60_000);
 
+  it("recommends for a file too busy to read that trying again does not help, and never that it tries again by itself", async () => {
+    appMerge({ [BUSY]: `g(${'"push",'.repeat(10_000)});\n` });
+    await ask();
+    const [question] = mainDoorQuestions();
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual([`unread:${BUSY}`]);
+    expect(question.detail).toContain(`Recommended: ${TOO_BUSY_RECOMMENDED}`);
+    expect(question.detail).not.toContain(UNREAD_RECOMMENDED);
+    expect(TOO_BUSY_RECOMMENDED).not.toMatch(/tries again by itself/);
+    expect(codeWordsIn(TOO_BUSY_RECOMMENDED)).toEqual([]);
+  }, 60_000);
+
+  it("takes a blob's text only where it is what the id says", () => {
+    const text = "export const a = 1;\n";
+    const id = (algorithm: "sha1" | "sha256", body: Buffer) => createHash(algorithm).update(`blob ${body.length}\0`).update(body).digest("hex");
+    expect(isBlobText(id("sha1", Buffer.from(text)), text)).toBe(true);
+    expect(isBlobText(id("sha256", Buffer.from(text)), text)).toBe(true);
+    expect(isBlobText(id("sha1", Buffer.from(text)), "export const a = 2;\n")).toBe(false);
+    expect(isBlobText(id("sha1", Buffer.from(text)).slice(1), text)).toBe(false);
+    // Text with characters beyond ASCII is hashed as its UTF-8 bytes.
+    expect(isBlobText(id("sha1", Buffer.from("café ✓\n")), "café ✓\n")).toBe(true);
+    // Bytes that are not UTF-8 come back changed: not checkable here, and not called the same either.
+    const binary = Buffer.from([0x65, 0xff, 0x0a]);
+    expect(isBlobText(id("sha1", binary), binary.toString("utf8"))).toBeUndefined();
+    expect(isBlobText(id("sha1", Buffer.from(text)), "e\uFFFD\n")).toBeUndefined();
+  });
+
   it("past the wide bound of all files together, the whole change is one it could not read", async () => {
     setWorkLimitsForTests(SMALL_LIMITS);
     appMerge(large(3, "bound"));
@@ -3684,8 +3743,8 @@ describe("long ranges: each file is read with its own allowance, and the door re
 
   it("remembers git's answers only about full object ids, never about a branch or other name", () => {
     const id = "a".repeat(40);
-    for (const args of [["diff-tree", "-r", "-z", `${id}^1`, id], ["--no-replace-objects", "cat-file", "blob", id], ["show", `${id}^1:IMPLEMENTATION_PLAN.md`], ["show", "-s", "--format=%ct", id], ["rev-parse", "--verify", "--quiet", `${id}^{commit}`], ["rev-list", "--parents", "--max-count=1", id], ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", id, "--", "lib/a.ts"]]) expect(fixedAnswer(args), args.join(" ")).toBe(true);
-    for (const args of [["rev-parse", "--verify", "--quiet", "refs/heads/rf/integration^{commit}"], ["rev-list", "--first-parent", `${id}..${"b".repeat(40)}`], ["rev-list", id], ["merge-base", "--is-ancestor", id, id], ["ls-tree", "HEAD"], ["show", "main:lib/a.ts"], ["cat-file", "blob", "abc123"], ["diff-tree", id, "rf/integration"], ["show", `${id}~1`], ["for-each-ref"], [], ["hash-object", "-w", id], ["rev-parse", `${id.slice(1)}^{commit}`]]) expect(fixedAnswer(args), args.join(" ")).toBe(false);
+    for (const args of [["diff-tree", "-r", "-z", `${id}^1`, id], ["show", `${id}^1:IMPLEMENTATION_PLAN.md`], ["show", "-s", "--format=%ct", id], ["rev-parse", "--verify", "--quiet", `${id}^{commit}`], ["rev-list", "--parents", "--max-count=1", id], ["--literal-pathspecs", "ls-tree", "-r", "-z", "--full-tree", id, "--", "lib/a.ts"]]) expect(fixedAnswer(args), args.join(" ")).toBe(true);
+    for (const args of [["rev-parse", "--verify", "--quiet", "refs/heads/rf/integration^{commit}"], ["rev-list", "--first-parent", `${id}..${"b".repeat(40)}`], ["rev-list", id], ["merge-base", "--is-ancestor", id, id], ["ls-tree", "HEAD"], ["show", "main:lib/a.ts"], ["cat-file", "blob", "abc123"], ["--no-replace-objects", "cat-file", "blob", `${id}^{blob}`], ["diff-tree", id, "rf/integration"], ["show", `${id}~1`], ["for-each-ref"], [], ["hash-object", "-w", id], ["rev-parse", `${id.slice(1)}^{commit}`]]) expect(fixedAnswer(args), args.join(" ")).toBe(false);
   });
 
   it("finds the newest commit that may go on a long line with few judgements, also where an earlier step changed the same file harmlessly", async () => {
@@ -3726,6 +3785,140 @@ describe("long ranges: each file is read with its own allowance, and the door re
     const later = appMerge(cap(2000)).commit;
     expect(await judge(later)).toMatchObject({ allowed: false, open: [expect.objectContaining({ key: CAP_KEY })] });
   });
+
+  it("judges the end of a person's yes, so main reaches it although later work and the steps before it may not go", async () => {
+    steps(2);
+    appMerge(cap(2000));
+    steps(3);
+    // Out again by the end of the question's range: the steps in between may not go, its end may.
+    appMerge({ "lib/far.ts": "logger.info(process.env.SESSION_SECRET);\n" });
+    steps(60);
+    const end = appMerge({ "lib/far.ts": "export const far = 1;\n" }).commit;
+    await ask();
+    const [question] = mainDoorQuestions();
+    expect((question.decision!.action as MainDoorAction).tip).toBe(end);
+    expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual([CAP_KEY]);
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    // The same file changes again after the end: the newest work may not go.
+    appMerge(cap(3000));
+    expect((await door(integrationTip()!)).allowed).toBe(false);
+    expect((await door(end)).allowed).toBe(true);
+    const newest = await newestForMain(PROJECT, main(), { mode: "real" });
+    expect(newest).toMatchObject({ allowed: true, commit: end });
+  }, 120_000);
+
+  it("never judges the end of a yes past the tip's line, nor counts a yes for more than it allowed", async () => {
+    appMerge(cap(2000));
+    await ask();
+    const [question] = mainDoorQuestions();
+    const end = (question.decision!.action as MainDoorAction).tip;
+    expect((await answerDecision({ itemId: question.id, user: PERSON, optionId: "allow" })).ok).toBe(true);
+    appMerge({ "lib/far.ts": "logger.info(process.env.SESSION_SECRET);\n" });
+    // What came after the end without a yes stays out; the end itself may go.
+    expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ allowed: true, commit: end });
+    expect((await door(integrationTip()!)).allowed).toBe(false);
+  }, 120_000);
+
+  it("reads a blob only as what its id says: a forged object is a file it could not read, and nothing of it is kept for the real one", async () => {
+    const harmful = appMerge({ "lib/forged.ts": "logger.info(process.env.SESSION_SECRET);\n" }).commit;
+    const repo = shared();
+    const bad = git(repo, "rev-parse", `${harmful}:lib/forged.ts`);
+    const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), bad.slice(0, 2), bad.slice(2));
+    const real = readFileSync(object);
+    const forge = (text: Buffer) => {
+      chmodSync(object, 0o644);
+      writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`blob ${text.length}\0`), text])));
+    };
+    const keys = async () => (await door(harmful)).open.map(({ key }) => key);
+    try {
+      // Git prints the forged text and says nothing; the door does not take it, before or after it read anything.
+      forge(Buffer.from("export const forged = 1;\n"));
+      expect(git(repo, "cat-file", "blob", bad)).toBe("export const forged = 1;");
+      expect(await keys()).toEqual(["unread:lib/forged.ts"]);
+      // Bytes that are not text: git's own check of the object stops them.
+      forge(Buffer.from([0x65, 0xff, 0x0a]));
+      expect(await keys()).toEqual(["unread:lib/forged.ts"]);
+    } finally {
+      writeFileSync(object, real);
+    }
+    const found = await keys();
+    expect(found.length).toBeGreaterThan(0);
+    expect(found.filter((key) => key.startsWith("unread:"))).toEqual([]);
+  }, 60_000);
+
+  it("takes no text that is not what its blob id says, also where git printed it without a word, and keeps none of it", async () => {
+    const harmful = appMerge({ "lib/raced.ts": "logger.info(process.env.SESSION_SECRET);\n" }).commit;
+    const bad = git(shared(), "rev-parse", `${harmful}:lib/raced.ts`);
+    const { git: real } = counting();
+    // As if the object were swapped between git's own check and its print, once.
+    let raced = true;
+    const racing = { text: real.text, read: async (args: string[]) => (raced && args.includes("cat-file") && args.some((arg) => arg.startsWith(bad)) ? { status: 0, stdout: "export const raced = 1;\n" } : real.read(args)) };
+    const judge = () => mayGoToMain({ projectId: PROJECT, commit: harmful, main: main() }, { git: racing });
+    expect((await judge()).open.map(({ key }) => key)).toEqual(["unread:lib/raced.ts"]);
+    raced = false;
+    const again = await judge();
+    expect(again.allowed).toBe(false);
+    expect(again.open.length).toBeGreaterThan(0);
+    expect(again.open.filter(({ key }) => key.startsWith("unread:"))).toEqual([]);
+  });
+
+  it("keeps no tree git gave from one run to the next: a tree forged for one run, the true one after it, and the effect is found", async () => {
+    const before = appMerge({ "lib/untreed.ts": "export const untreed = 1;\n" }).commit;
+    const harmful = appMerge({ "lib/treed.ts": "logger.info(process.env.SESSION_SECRET);\n" }).commit;
+    const repo = shared();
+    // Git checks a commit's own tree when it is asked for it, but not the folders below it, nor any tree in `diff-tree`.
+    const tree = git(repo, "rev-parse", `${harmful}:lib`);
+    const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
+    const real = readFileSync(object);
+    // The folder as it was in the commit before, under the id of this one's: git shows no change and says nothing.
+    const earlier = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)]).stdout as Buffer;
+    chmodSync(object, 0o644);
+    writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
+    try {
+      expect(git(repo, "diff-tree", "-r", "--name-only", before, harmful)).toBe("");
+      expect(await newestForMain(PROJECT, main(), { mode: "real" })).toMatchObject({ allowed: true, commit: harmful });
+    } finally {
+      writeFileSync(object, real);
+    }
+    // The next run reads the true tree.
+    expect((await newestForMain(PROJECT, main(), { mode: "real" }))?.commit).not.toBe(harmful);
+    expect((await door(harmful)).allowed).toBe(false);
+  }, 60_000);
+
+  it("keeps nothing for work that a run started and that goes on after the run ended", async () => {
+    const before = appMerge({ "lib/unlate.ts": "export const unlate = 1;\n" }).commit;
+    const harmful = appMerge({ "lib/late.ts": "logger.info(process.env.SESSION_SECRET);\n" }).commit;
+    const repo = shared();
+    const tree = git(repo, "rev-parse", `${harmful}:lib`);
+    const object = join(repo, git(repo, "rev-parse", "--git-path", "objects"), tree.slice(0, 2), tree.slice(2));
+    const real = readFileSync(object);
+    const earlier = spawnSync("git", ["-C", repo, "cat-file", "tree", git(repo, "rev-parse", `${before}:lib`)]).stdout as Buffer;
+    chmodSync(object, 0o644);
+    writeFileSync(object, deflateSync(Buffer.concat([Buffer.from(`tree ${earlier.length}\0`), earlier])));
+    const gate = () => {
+      let open = () => {};
+      const opened = new Promise<void>((resolve) => (open = resolve));
+      return { open, opened };
+    };
+    const [first, second] = [gate(), gate()];
+    const judge = () => mayGoToMain({ projectId: PROJECT, commit: harmful, main: main() }, { mode: "real" });
+    let late: Array<ReturnType<typeof mayGoToMain>> = [];
+    try {
+      await withDoorSeries(async () => {
+        expect(await judge()).toMatchObject({ allowed: true });
+        // Jobs the run starts, as a background job queued by a question would be, that run after the run ended.
+        late = [first.opened.then(judge), second.opened.then(judge)];
+      });
+      // The first after the run still sees the forged folder, which is in place then.
+      first.open();
+      expect(await late[0]).toMatchObject({ allowed: true });
+    } finally {
+      writeFileSync(object, real);
+    }
+    // The next reads the true one: nothing of the run, nor of the job before it, is kept.
+    second.open();
+    expect((await late[1]).allowed).toBe(false);
+  }, 60_000);
 
   it("keeps asking what an open question asks while the change cannot be read as a whole, adds that, and never recommends undoing it for that", async () => {
     appMerge(cap(2000));

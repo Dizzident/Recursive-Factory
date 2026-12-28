@@ -11,6 +11,7 @@
  * settle only what decision 0057 lets them settle, a change to an approval rule that every owner, Security among them,
  * judged as only stricter or deciding the same. Anything that cannot be read or judged means no.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
 import { resolve } from "node:path";
@@ -61,7 +62,7 @@ import { isWrittenByApp, PLAN_FILE, statusBlock } from "@/lib/records/app-writte
 import { withStatus } from "@/lib/records/plan-status";
 import type { AttentionItem, DecisionAction, MergeOwners, Session } from "@/lib/types";
 
-import { mustAskEffects, mustAskEffectsInTurns } from "./effects";
+import { mustAskEffects, mustAskEffectsInTurns, TOO_BUSY_WHAT } from "./effects";
 import type { MustAskEffect } from "./effects";
 import { mustAskRule, ownSecrets } from "./gate";
 import { answeredByNoYes, carriesRefused, HOLD_KEY, HOLD_RISKS, holdReasonKind, isHoldReason, isUnchecked, NOT_COMBINED, ownerMissing, refusedCarried, UNCHECKED_ASK_AFTER } from "./hold-reasons";
@@ -70,13 +71,13 @@ import { OWNER_WORDS_CHARS, ownerWords, QUOTE_MARKS } from "./owner-words";
 export { OWNER_WORDS_CHARS, ownerWords } from "./owner-words";
 import { MAIN_DOOR_LATER, takesEffectAtMerge } from "./when";
 import { isProtectedEffect, loadProtectedList, protectedEffects, protectedKind } from "./protected";
-import { MAX_READ_BYTES, readChangedFiles } from "./read";
+import { MAX_READ_BYTES, newBlobStore, readChangedFiles, shareBlobStore } from "./read";
 import { allowedBy, personAnswered } from "./answers";
 import { endedSince, endForYes, readHeldNoes, readRefused, updateRefused, writeHeldNoes } from "./held-noes";
 import type { HeldNo, RefusedCommit } from "./held-noes";
 import { doorYeses, mergeYeses, publishedYes } from "./spent";
 import type { DoorYes } from "./spent";
-import type { ReadGit } from "./read";
+import type { BlobStore, ReadGit } from "./read";
 
 const logger = getLogger("must-ask.main-door");
 
@@ -133,9 +134,32 @@ interface Git {
   read: ReadGit;
 }
 
-/** One reader per checkout, so that what it remembers (`FIXED`, and lib/must-ask/read.ts) serves the next judgement too. */
-const GITS = new Map<string, Git>();
-const MAX_GITS = 16;
+/**
+ * One run of the door (`withDoorSeries`): a move of main, a day's question, the operator's command. Within it one reader
+ * per checkout, so that what it remembers (`FIXED`, and the trees and scripts in lib/must-ask/read.ts) serves the next
+ * judgement of the same run; never across runs, since git does not check a tree or commit against its id and agents can
+ * write objects: a forged one must be in place again at every run. Outside a run every call reads anew.
+ */
+const SERIES = new AsyncLocalStorage<{ gits: Map<string, Git>; open: boolean }>();
+/** Blob texts checked against their ids (lib/must-ask/read.ts), per checkout, across runs; at most MAX_BLOB_STORES. */
+const BLOB_STORES = new Map<string, BlobStore>();
+const MAX_BLOB_STORES = 16;
+
+/**
+ * Runs `run` as one run of the door; inside another, as part of that one. Work started inside a run that goes on after it
+ * (a background job, a timer) is still in it as far as AsyncLocalStorage goes: the run is closed when it ends, and a
+ * closed one remembers nothing and counts as none.
+ */
+export async function withDoorSeries<T>(run: () => Promise<T>): Promise<T> {
+  if (SERIES.getStore()?.open) return run();
+  const series = { gits: new Map<string, Git>(), open: true };
+  try {
+    return await SERIES.run(series, run);
+  } finally {
+    series.open = false;
+    series.gits.clear();
+  }
+}
 /**
  * Answers git gave about full object ids only, per reader: at most MAX_FIXED of them and MAX_FIXED_CHARS in all, the least
  * recently used forgotten first; a longer answer is not kept.
@@ -143,8 +167,12 @@ const MAX_GITS = 16;
 const MAX_FIXED = 50_000;
 const MAX_FIXED_CHARS = 32 * 1024 * 1024;
 const MAX_FIXED_ANSWER = 1024 * 1024;
-/** Git commands whose answer about full object ids never changes: grafts, shallow lists and replace refs are off (`NO_GRAFTS`). */
-const FIXED_COMMANDS: ReadonlySet<string> = new Set(["diff-tree", "ls-tree", "cat-file", "show", "rev-parse", "rev-list"]);
+/**
+ * Git commands whose answer about full object ids never changes: grafts, shallow lists and replace refs are off
+ * (`NO_GRAFTS`). Not `cat-file`: a blob is kept only once its text was checked against its id (lib/must-ask/read.ts), so
+ * a forged object read once is not given again for the real one.
+ */
+const FIXED_COMMANDS: ReadonlySet<string> = new Set(["diff-tree", "ls-tree", "show", "rev-parse", "rev-list"]);
 const FIXED_REVISION = /^[0-9a-f]{40}(?:[0-9a-f]{24})?(?:\^[12])?(?:\^\{tree\}|\^\{commit\}|:.+)?$/;
 
 /**
@@ -159,18 +187,25 @@ export function fixedAnswer(args: readonly string[]): boolean {
   const rest = args.slice(args.indexOf(command) + 1);
   const paths = rest.indexOf("--");
   const revisions = (paths < 0 ? rest : rest.slice(0, paths)).filter((arg) => !arg.startsWith("-"));
-  if (command === "cat-file" && revisions[0] === "blob") revisions.shift();
   return revisions.length > 0 && revisions.every((revision) => FIXED_REVISION.test(revision));
 }
 
 function gitFor(projectId: string, mode?: GitRuntimeMode): Git {
   const cwd = projectCheckoutPaths(getSystemSettings().sourceCodeRoot, projectId).sharedRepoPath;
   const id = JSON.stringify([projectId, cwd, mode ?? null]);
-  const known = GITS.get(id);
+  const store = SERIES.getStore();
+  const series = store?.open ? store.gits : undefined;
+  const known = series?.get(id);
   if (known) return known;
   const made = newGit(projectId, cwd, mode);
-  GITS.set(id, made);
-  while (GITS.size > MAX_GITS) GITS.delete(GITS.keys().next().value!);
+  series?.set(id, made);
+  let blobs = BLOB_STORES.get(id);
+  if (!blobs) {
+    blobs = newBlobStore();
+    BLOB_STORES.set(id, blobs);
+    while (BLOB_STORES.size > MAX_BLOB_STORES) BLOB_STORES.delete(BLOB_STORES.keys().next().value!);
+  }
+  shareBlobStore(made.read, blobs);
   return made;
 }
 
@@ -512,6 +547,11 @@ function noteRewrites(projectId: string, found: { stops: string } | { notice: st
 const UNREAD_MAIN_KEY = "unread:main";
 /** What the day's question recommends where the app could not read something: never to undo it for that. */
 export const UNREAD_RECOMMENDED = "Not now. The app could not read all of it, so it cannot tell what it does, and it tries again by itself. If this stays so, an owner or the administrator can look at the work.";
+/**
+ * The same where every part that could not be read is a file too busy to read in its allowance (`TOO_BUSY_WHAT`): the
+ * app reads it the same way each time, so trying again does not help.
+ */
+export const TOO_BUSY_RECOMMENDED = "Not now, unless what an owner describes here is enough for you to know what the change does: then allow it. The app could not finish reading one of the files, and it reads that file the same way each time, so trying again does not get it further. An owner or the administrator can look at the work.";
 export const UNREAD_MAIN_WHAT = "The app could not read all of the combined work that waits before going live, so it cannot tell whether it does something that needs you.";
 
 export const unreadFingerprint = (main: string, tip: string) => createHash("sha256").update(JSON.stringify(["unread:main", main, tip])).digest("hex").slice(0, 32);
@@ -934,7 +974,11 @@ async function judgeInParts(projectId: string, git: Git, main: string, commit: s
  * (scripts/main-door.mjs). `commit` absent: rf/integration's tip. A reason, and never "allowed", when GitHub or the
  * branch cannot be read.
  */
-export async function mayGoToMainNow(projectId: string, commit?: string, deps: { mode?: GitRuntimeMode } = {}): Promise<MainDoorVerdict> {
+export function mayGoToMainNow(projectId: string, commit?: string, deps: { mode?: GitRuntimeMode } = {}): Promise<MainDoorVerdict> {
+  return withDoorSeries(() => mayGoToMainNowIn(projectId, commit, deps));
+}
+
+async function mayGoToMainNowIn(projectId: string, commit: string | undefined, deps: { mode?: GitRuntimeMode }): Promise<MainDoorVerdict> {
   const git = gitFor(projectId, deps.mode);
   const at = commit ?? objectId(git, `refs/heads/${INTEGRATION_BRANCH}`) ?? "";
   const read = mainOf(projectId, git, deps.mode);
@@ -948,17 +992,26 @@ export async function mayGoToMainNow(projectId: string, commit?: string, deps: {
  */
 const MAX_JUMPS = 4;
 const MAX_PROBES = 10;
+/** The ends of persons' yeses (`DoorYes.to`) on the line that `newestForMain` judges, newest first. */
+const MAX_ENDS = 8;
 
 /**
  * The newest commit on rf/integration's first-parent line that may go to `main` (as read from GitHub, see `mayGoToMain`),
- * as far as at most 1 + MAX_JUMPS + MAX_PROBES judgements find it; undefined when they find none beyond it. Every commit
- * it returns is one `mayGoToMain` allowed; which ones it asks about only decides how far main gets now. First the tip;
- * where that may not go, straight to just before the oldest step that brought in what holds it (`goesBefore`), judged
- * once, again for what holds that one; then, between the newest that may go (main, at first) and the oldest found that
- * may not, halves. Each judgement after the first reads little: the door remembers what it read (`gitFor`,
- * lib/must-ask/read.ts, lib/must-ask/effects.ts).
+ * as far as at most 1 + MAX_ENDS + MAX_JUMPS + MAX_PROBES judgements find it; undefined when they find none beyond it.
+ * Every commit it returns is one `mayGoToMain` allowed; which ones it asks about only decides how far main gets now. First
+ * the tip; where that may not go, the ends of persons' yeses on the line, newest first, up to the first that may go (a
+ * question covers a range up to its tip, and after a yes to all of it that end may go although later work and the steps
+ * before it may not: without this, main stood still with every question answered); then, from the tip, straight to just
+ * before the oldest step that brought in what holds it (`goesBefore`), judged once, again for what holds that one; then,
+ * between the newest that may go (main, at first) and the oldest found that may not, halves. Each judgement after the
+ * first reads little: the door remembers what it read within the run (`withDoorSeries`, lib/must-ask/read.ts,
+ * lib/must-ask/effects.ts).
  */
-export async function newestForMain(projectId: string, main: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
+export function newestForMain(projectId: string, main: string, deps: { mode?: GitRuntimeMode; git?: Git } = {}): Promise<MainDoorVerdict | undefined> {
+  return withDoorSeries(() => newestIn(projectId, main, deps));
+}
+
+async function newestIn(projectId: string, main: string, deps: { mode?: GitRuntimeMode; git?: Git }): Promise<MainDoorVerdict | undefined> {
   const git = deps.git ?? gitFor(projectId, deps.mode);
   const tip = objectId(git, `refs/heads/${INTEGRATION_BRANCH}`);
   const line = main && tip ? wholeLine(git, main, tip) : undefined;
@@ -967,9 +1020,17 @@ export async function newestForMain(projectId: string, main: string, deps: { mod
   let refused = line.length - 1;
   let verdict = await judge(refused);
   if (verdict.allowed) return verdict;
-  const before = goesBefore(projectId, git, main, line);
   // -1 is main itself.
   let newest: { index: number; verdict?: MainDoorVerdict } = { index: -1 };
+  const ends = [...new Set(doorYeses(projectId).flatMap(({ to }) => (to ? [line.indexOf(to)] : [])))].filter((index) => index >= 0 && index < refused).sort((one, other) => other - one);
+  for (const index of ends.slice(0, MAX_ENDS)) {
+    const found = await judge(index);
+    if (found.allowed) {
+      newest = { index, verdict: found };
+      break;
+    }
+  }
+  const before = goesBefore(projectId, git, main, line);
   for (let jump = 0; jump < MAX_JUMPS; jump += 1) {
     const index = before(refused, verdict);
     if (index <= newest.index) break;
@@ -1154,7 +1215,12 @@ export async function raiseMainDoorQuestions(now: Date = new Date(), deps: { mod
   }
 }
 
-async function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeMode }, askedNow = false): Promise<void> {
+/** One day's question of a project, as one run of the door (`withDoorSeries`). */
+function raiseFor(projectId: string, now: Date, deps: { mode?: GitRuntimeMode }, askedNow = false): Promise<void> {
+  return withDoorSeries(() => raiseForIn(projectId, now, deps, askedNow));
+}
+
+async function raiseForIn(projectId: string, now: Date, deps: { mode?: GitRuntimeMode }, askedNow: boolean): Promise<void> {
   const day = now.toISOString().slice(0, 10);
   if (!getParentRepositoryByProjectId(projectId)) return;
   // No GitHub to read: as before, nothing runs in mock mode.
@@ -1444,7 +1510,8 @@ function plainPart(projectId: string, git: Git, part: Part, number: number | und
   const unread = effects.some(({ key }) => key.startsWith("unread:"));
   // From what the app knows only: an owner's words never decide it.
   // Never an undo because something was long or could not be read: someone looks, or the app tries again.
-  const undo = unread ? UNREAD_RECOMMENDED : owners.recommended;
+  const busy = effects.filter(({ key }) => key.startsWith("unread:")).every(({ what }) => what === TOO_BUSY_WHAT);
+  const undo = unread ? (busy ? TOO_BUSY_RECOMMENDED : UNREAD_RECOMMENDED) : owners.recommended;
   // Held work is not added yet: its undo is "Send it back", as its answer says. A part without "Allow" is never
   // recommended to be allowed: refused work inside is sent back, what could not be checked waits while the app tries again.
   const recommended = part.unchecked ? (refused ? `Send it back. It ${SEND_REFUSED[sendRefusedDoes(part)]}.` : "Not now. The app keeps trying to check it.") : part.held ? undo.replace(/^Undo it\./, "Send it back.") : undo;

@@ -29,7 +29,7 @@ const SERVER_PERSON = "Tell the person who looks after the server";
 /** The condition key of each notice, so that it can close by itself once settled (`settleNotices`). */
 const KEY_PREFIX = "host-update/";
 const failureKey = (record: UpdateRecord) => `${KEY_PREFIX}failure/${record.id.toLowerCase()}`;
-const WAIT_KEY_NAMES: Partial<Record<UpdaterOutcome, string>> = { needs_person: "needs-person", stopped_after_failures: "stopped" };
+const WAIT_KEY_NAMES: Partial<Record<UpdaterOutcome, string>> = { needs_person: "needs-person", stopped_after_failures: "stopped", door_unchecked: "door-unchecked" };
 const waitKey = (outcome: UpdaterOutcome, candidate: string) => `${KEY_PREFIX}${WAIT_KEY_NAMES[outcome]}/${candidate.slice(0, 12).toLowerCase()}`;
 
 function readNoticed(): string[] {
@@ -70,6 +70,28 @@ function failureNotice(record: UpdateRecord) {
   };
 }
 
+/**
+ * Since when fresh reports say that the app could not check a new version (`door_unchecked`), across versions: the
+ * panel says it at once, a notice only once it lasted DOOR_UNCHECKED_TELL_MS (it may clear by itself at the next look).
+ */
+export const DOOR_UNCHECKED_SINCE_KEY = "host_updater_door_unchecked_since";
+export const DOOR_UNCHECKED_TELL_MS = 24 * 60 * 60_000;
+
+function doorUncheckedLasted(report: { outcome: UpdaterOutcome; time: string } | undefined, now: number): boolean {
+  if (!report) return false;
+  const stored = readMetadataValue(DOOR_UNCHECKED_SINCE_KEY) ?? "";
+  if (report.outcome !== "door_unchecked") {
+    if (stored) writeMetadataValue(DOOR_UNCHECKED_SINCE_KEY, "");
+    return false;
+  }
+  const since = Date.parse(stored);
+  if (!Number.isFinite(since)) {
+    writeMetadataValue(DOOR_UNCHECKED_SINCE_KEY, report.time);
+    return false;
+  }
+  return now - since >= DOOR_UNCHECKED_TELL_MS;
+}
+
 const WAIT_NOTICES: Partial<Record<UpdaterOutcome, () => { severity: "warning" | "critical"; title: string; detail: string; recommendation: string }>> = {
   needs_person: () => ({
     severity: "warning",
@@ -82,6 +104,12 @@ const WAIT_NOTICES: Partial<Record<UpdaterOutcome, () => { severity: "warning" |
     title: "Automatic updates of the live app stopped after three failed updates in a row",
     detail: "The live app keeps running the version it has, but no new version is installed until a person starts the updates again.",
     recommendation: `${SERVER_PERSON}: once the fault is fixed, they start the updates again.`
+  }),
+  door_unchecked: () => ({
+    severity: "warning",
+    title: "For a day the live app was not updated: the app could not check the new version",
+    detail: "A new version is ready, but for a day now the app could not check all of it: part of it could not be read, or was not made by the app. So the server keeps the version it has and installs nothing new. It looks again every 5 minutes, and installs the new version by itself once the app can check it.",
+    recommendation: `${SERVER_PERSON} about this notice.`
   })
 };
 
@@ -117,7 +145,8 @@ export function raiseHostUpdateNotices(now: number = Date.now()): number {
       raised.push(record.id);
       items++;
     }
-    if (report?.candidate) {
+    const lasted = doorUncheckedLasted(report, now);
+    if (report?.candidate && (report.outcome !== "door_unchecked" || lasted)) {
       const notice = WAIT_NOTICES[report.outcome];
       const id = `${report.outcome}:${report.candidate}`;
       if (notice && !noticed.includes(id) && !raised.includes(id)) {
@@ -141,6 +170,8 @@ const FAILURE_SETTLED =
   "A later update went live, no project holds new tasks any more, and automatic updates run: what this notice asked for is done.";
 const NEEDS_PERSON_SETTLED = "The new version no longer waits for a person: it went live, or the server moved on to another version.";
 const STOPPED_SETTLED = "Automatic updates run again.";
+const DOOR_UNCHECKED_SETTLED = "The app can check the new version again, or the server moved on to another version.";
+const SETTLED: Partial<Record<UpdaterOutcome, string>> = { needs_person: NEEDS_PERSON_SETTLED, stopped_after_failures: STOPPED_SETTLED, door_unchecked: DOOR_UNCHECKED_SETTLED };
 
 /**
  * Closes the updater's notices whose cause is over, with the reason on each, and returns the start of the noticed id of
@@ -172,7 +203,7 @@ function settleNotices(updates: UpdateRecord[] | undefined, report: { outcome: U
     const wentLive = updates?.some((entry) => entry.result === "deployed" && entry.to.startsWith(candidate));
     const still = report?.outcome === outcome && report.candidate?.startsWith(candidate);
     if (wentLive || (report && !still)) {
-      const result = noteOver(item.id, outcome === "needs_person" ? NEEDS_PERSON_SETTLED : STOPPED_SETTLED, at, Boolean(wentLive));
+      const result = noteOver(item.id, SETTLED[outcome]!, at, Boolean(wentLive));
       if (result === "closed") over.push(`${outcome}:${candidate}`);
     } else noteUnsure(item.id);
   }

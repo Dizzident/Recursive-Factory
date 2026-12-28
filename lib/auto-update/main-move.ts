@@ -17,7 +17,7 @@
 import { recordAutopilotEvent } from "@/lib/autonomy/audit";
 import { autopilotActorUserId, loadPolicy } from "@/lib/autonomy/policy-store";
 import { mustAskReason } from "@/lib/delegate/must-ask";
-import { COULD_NOT_JUDGE, HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, refusalWorkOpen, UNREAD_CHANGE } from "@/lib/must-ask/main-door";
+import { COULD_NOT_JUDGE, HOLDS_REFUSED, HOLDS_WAITING, mayGoToMain, newestForMain, OWNERS_WAIT_DAYS, refusalWorkOpen, UNREAD_CHANGE, withDoorSeries } from "@/lib/must-ask/main-door";
 import type { MainDoorAction, MainDoorVerdict } from "@/lib/must-ask/main-door";
 import type { AttentionItem } from "@/lib/types";
 import { fetchGithubWorkflowRuns } from "@/lib/github";
@@ -235,6 +235,8 @@ function finish(projectId: string, record: MainMoveRecord, result: MainMoveResul
   if (!onGitHub && result.state !== "skipped" && result.state !== "moved") {
     for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
       if (item.key === "main-move/waiting-long") noteOver(item.id, "The finished work no longer waits for GitHub to answer; what it waits for now is shown on the Autonomy page.", new Date(now), true);
+      const lasting = LASTING_WAITS.find(({ key }) => key === item.key);
+      if (lasting && !(result.state === "waiting" && result.reason === lasting.reason)) noteOver(item.id, "The finished work no longer waits for this; what it waits for now is shown on the Autonomy page.", new Date(now), true);
     }
   }
   if (result.state === "moved") {
@@ -254,6 +256,45 @@ function finish(projectId: string, record: MainMoveRecord, result: MainMoveResul
 
 /** What a person can do about a refusal. */
 const ASK_CODE_PERSON = "Tell the person who looks after the factory's code about this notice; until it is sorted out, finished work stays where it is.";
+
+/** The move waits because the door could not read or judge the newest work: it tries again at each run. */
+export const UNCHECKED_WAIT = "the app could not read or check all of the newest finished work, so it cannot tell yet whether a person must look at it; it tries again at its next run";
+/**
+ * The door waits for a person's yes, but no question of the door is open: said as it is. The owners may look first for up
+ * to OWNERS_WAIT_DAYS before the daily question asks, so a person is told only once it lasted a day longer (`waitTold`).
+ */
+export const UNASKED_WAIT = "the waiting work needs a person's answer first, but no question about it is open at the moment";
+
+/** Waits that are not on GitHub and that a person is told about once they have lasted `after` ms (`waitTold`). */
+const LASTING_WAITS = [
+  {
+    key: "main-move/unchecked-long",
+    reason: UNCHECKED_WAIT,
+    after: LONG_WAIT_MS,
+    title: "Finished work has waited a day because the app could not check it",
+    detail: "For a day now the app could not read or check all of the newest finished work, so it cannot tell whether a person must look at it, and nothing goes to the main branch. It keeps trying every hour. Nothing is lost: the work waits where it is, and the live app keeps the version it has."
+  },
+  {
+    key: "main-move/unasked-long",
+    reason: UNASKED_WAIT,
+    after: (OWNERS_WAIT_DAYS + 1) * LONG_WAIT_MS,
+    title: "Finished work waits for an answer that no question asks",
+    detail: `For ${OWNERS_WAIT_DAYS + 1} days now the app has found that the newest finished work needs a person's answer before it goes to the main branch, but no question about it is open, so nothing can move it. Nothing is lost: the work waits where it is, and the live app keeps the version it has.`
+  }
+] as const;
+
+/** A wait of LASTING_WAITS, said on the Autonomy page; once the same wait has lasted its `after`, a person is told once. */
+function waitTold(projectId: string, record: MainMoveRecord, lasting: (typeof LASTING_WAITS)[number], now: number): MainMoveResult {
+  const result = finish(projectId, record, { state: "waiting", reason: lasting.reason }, now);
+  const saved = readMainMoveRecord(projectId);
+  const since = saved.waitingSince ? Date.parse(saved.waitingSince) : Number.NaN;
+  if (Number.isFinite(since) && now - since >= lasting.after && saved.longWaitTold !== saved.waitingSince) {
+    logger.warn("the move of the default branch has waited long", { projectId, reason: lasting.reason });
+    createAttentionItem({ projectId, severity: "warning", title: lasting.title, detail: lasting.detail, recommendation: ASK_CODE_PERSON, link: `/projects/${projectId}/autonomy`, key: lasting.key });
+    saveRecord(projectId, { ...saved, longWaitTold: saved.waitingSince });
+  }
+  return result;
+}
 const ANSWER_QUESTION = "Answer the open question on the Dashboard; the app tries again within the hour after that.";
 
 /**
@@ -372,7 +413,12 @@ function waitOnGitHub(projectId: string, record: MainMoveRecord, reason: string,
   return result;
 }
 
-export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}): Promise<MainMoveResult> {
+/** One move of a project's main, as one run of the door: what the door read from git lives no longer than the move. */
+export function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}): Promise<MainMoveResult> {
+  return withDoorSeries(() => moveIn(projectId, deps));
+}
+
+async function moveIn(projectId: string, deps: MainMoveDeps): Promise<MainMoveResult> {
   const now = (deps.now ?? Date.now)();
   if (loadPolicy(projectId).rules.mergeToDefaultBranch !== "auto") {
     return { state: "skipped", reason: "the Merging into main rule asks a person" };
@@ -503,11 +549,16 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
     // Only what the app could not read or judge now: it tries again, and nothing says that work after it never goes.
     if (!tipVerdict.allowed && tipVerdict.open.length === 0 && tipVerdict.reasons.length && tipVerdict.reasons.every((reason) => reason === UNREAD_CHANGE || reason === COULD_NOT_JUDGE)) {
       logger.warn("the door to main could not read or judge the newest work", { projectId, commit: tip, reasons: tipVerdict.reasons });
-      return finish(projectId, attempt, { state: "waiting", reason: "the app could not read or check all of the newest finished work, so it cannot tell yet whether a person must look at it; it tries again at its next run" }, now);
+      return waitTold(projectId, attempt, LASTING_WAITS[0], now);
     }
     if (!tipVerdict.allowed && tipVerdict.open.length === 0) {
       logger.warn("the door to main holds work that no answer clears", { projectId, commit: tip, reasons: tipVerdict.reasons });
       return refuse(projectId, attempt, "the shared branch of finished work holds a change that the app did not make itself, so nothing after that change goes to the main branch", now, parent.defaultBranch);
+    }
+    // Where the door waits for a yes and none of its questions is open, no answer can come: said so, and told after a day.
+    if (!tipVerdict.allowed && !listAttentionItems({ projectIds: [projectId], status: "open" }).some((item) => doorsOwnQuestion(item) === true)) {
+      logger.warn("the door to main waits for a yes that no open question asks", { projectId, commit: tip, effects: tipVerdict.open.length });
+      return waitTold(projectId, attempt, LASTING_WAITS[1], now);
     }
     if (!tipVerdict.allowed || !newest) {
       // Named, also where it comes many steps before the newest work: what holds the first part that may not go, unless
@@ -560,7 +611,7 @@ export async function moveMainIfReady(projectId: string, deps: MainMoveDeps = {}
   });
   // What the move's notices said is over once finished work went to the main branch: nobody needs to act on them now.
   for (const item of listAttentionItems({ projectIds: [projectId], status: "open" })) {
-    if (item.key === "main-move/refused" || item.key === "main-move/door-unavailable" || item.key === "main-move/waiting-long") noteOver(item.id, "Finished work went to the main branch again.", new Date(now), true);
+    if (item.key === "main-move/refused" || item.key === "main-move/door-unavailable" || item.key === "main-move/waiting-long" || LASTING_WAITS.some(({ key }) => key === item.key)) noteOver(item.id, "Finished work went to the main branch again.", new Date(now), true);
   }
   return finish(projectId, attempt, { state: "moved", from: defaultTip, to: target }, now);
 }
