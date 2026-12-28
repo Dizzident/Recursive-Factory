@@ -1558,7 +1558,11 @@ function resumeInterruptedMerge(projectId: string, deps: Pick<IntegrationDeps, "
   let putBack = false;
   if (!tip && pending) {
     // Only where no branch of that name exists (an empty old value), and only at the commit the app reviewed and checked.
-    putBack = git(["update-ref", "--no-deref", ref, pending.target!, ""]).ok;
+    // A symbolic ref to a missing branch is a name that exists: git 2.47 (the app's image) would still replace it with an
+    // empty old value, where newer git refuses. So git must say it is no symbolic ref (`--quiet` ends with 1) first.
+    const symbolic = git(["symbolic-ref", "--quiet", ref]);
+    const plain = !symbolic.ok && symbolic.completed?.status === 1;
+    putBack = plain && git(["update-ref", "--no-deref", ref, pending.target!, ""]).ok;
     if (putBack) {
       tip = readCommit(ref);
       logger.warn("the integration branch was missing; the app created it again at the commit it had moved it to", { projectId, sessionId: pending.sessionId, target: pending.target });

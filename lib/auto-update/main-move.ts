@@ -320,7 +320,8 @@ function refuse(projectId: string, record: MainMoveRecord, reason: string, now: 
 /**
  * git's own words (never a `remote:` line, which is the server's text) for an answer of GitHub that refuses the app's
  * rights or does not show it the repository: 401 (git then asks for a user name, which it may not), 403, 404. Such an
- * answer does not change by itself.
+ * answer does not change by itself. Git 2.47.3 (the app's image) and 2.56.1 print these words alike (tried against a
+ * local server on 2026-12-28; GitHub itself was not asked).
  */
 const GITHUB_REFUSES_ACCESS = [
   /^fatal: unable to access '[^'\n]*': The requested URL returned error: (?:401|403|404)$/m,
