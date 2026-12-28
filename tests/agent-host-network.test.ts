@@ -148,7 +148,7 @@ function runScript(script: string, topology: Topology) {
 
 const check = (changes: Partial<Topology> = {}) => runScript("check-agent-host-network.sh", { ...SEPARATE, ...changes });
 
-describe("the agent host network check", { timeout: 60_000 }, () => {
+describe("the agent host network check", { timeout: 120_000 }, () => {
   it("passes on separate networks, after a control from the app's network", () => {
     const result = check();
     expect(result.out).not.toContain("FAIL");
@@ -215,7 +215,7 @@ describe("the agent host network check", { timeout: 60_000 }, () => {
 });
 
 // The project owner accepted exactly this address and port on 2026-12-25. These tests pin it: widening it must change them.
-describe("the one published address the project owner accepted", { timeout: 60_000 }, () => {
+describe("the one published address the project owner accepted", { timeout: 120_000 }, () => {
   const ACCEPTED: Partial<Topology> = { published: "10.67.67.251:3100", publishedReachable: true };
 
   it("passes when only the accepted address and port connect, and says so", () => {
@@ -300,7 +300,7 @@ describe("the one published address the project owner accepted", { timeout: 60_0
   });
 });
 
-describe("the agent host deploy runs the network check", { timeout: 60_000 }, () => {
+describe("the agent host deploy runs the network check", { timeout: 120_000 }, () => {
   it("passes on separate networks, after the conversations are resumed", () => {
     const result = runScript("deploy-agent-host.sh", SEPARATE);
     expect(result.status).toBe(0);

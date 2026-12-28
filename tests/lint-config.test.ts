@@ -24,7 +24,7 @@ describe("lint config", () => {
 
     expect(result.messages.map((message) => message.ruleId)).toEqual(["react-hooks/rules-of-hooks"]);
     // ESLint loads its whole config on the first call: under the full parallel suite that took over 10 s.
-  }, 60_000);
+  }, 120_000);
 
   it("reports a missing hook dependency as an error", async () => {
     const sample = `import { useCallback } from "react";
@@ -36,13 +36,13 @@ export function useSample(label: string) {
     const [result] = await eslint.lintText(sample, { filePath: "app/hooks/lint-sample.ts" });
 
     expect(result.messages.map((message) => [message.ruleId, message.severity])).toEqual([["react-hooks/exhaustive-deps", 2]]);
-  }, 60_000);
+  }, 120_000);
 
   it("finds no hook dependency problem in useClaude", async () => {
     const [result] = await eslint.lintFiles(["app/hooks/use-claude.ts"]);
 
     expect(result.messages.filter((message) => message.ruleId === "react-hooks/exhaustive-deps")).toEqual([]);
-  }, 60_000);
+  }, 120_000);
 
   it("parses a plain TS file with an angle-bracket type assertion", async () => {
     const [result] = await eslint.lintText("export const value = <string>(\"a\" as unknown);\n", { filePath: "lib/lint-sample.ts" });

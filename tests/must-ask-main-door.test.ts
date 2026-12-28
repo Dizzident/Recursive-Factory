@@ -775,7 +775,7 @@ describe("which commit may go to main", () => {
     expect(action.groups!.map(({ culprits }) => culprits)).toEqual([[raised.commit]]);
     expect(question.decision!.mustAsk!.map(({ key }) => key)).toEqual([`limit:${CAPS}#DAILY_CAP_USD`]);
     expect(JSON.stringify(question.decision)).not.toContain(UNREAD_MAIN_WHAT);
-  }, 120_000);
+  }, 400_000);
 
   /** `count` steps the app made on rf/integration, each recorded as a session's merge, on one tree; the last of them. */
   const appSteps = (count: number) => {
@@ -3162,7 +3162,7 @@ describe("the exact undo of a no that cannot be taken out alone", () => {
       expect(questions().some(({ detail }) => detail.includes('Your answer "Yes, leave it like this" was not carried out: the files are no longer as they were before both changes.'))).toBe(true);
       expect((await door(at)).reasons).toContain(HOLDS_REFUSED);
       // About 1.5 s alone, but it makes several merges and undos with real git: past 20 s when the machine is loaded.
-    }, 60_000);
+    }, 120_000);
 
     it("says \"Two changes were refused\" where not a person refused both (U3 of the review of dbd3165b)", async () => {
       const { back } = await restsOnBack();

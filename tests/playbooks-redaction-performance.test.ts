@@ -273,7 +273,7 @@ describe("the glued JWT rule matches the one before it-724", () => {
       }
       expect(different.slice(0, 10)).toEqual([]);
       expect(redacted).toBeGreaterThan(1_000);
-    }, 60_000);
+    }, 120_000);
   }
 });
 

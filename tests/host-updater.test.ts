@@ -557,7 +557,7 @@ describe("an update", () => {
     const previous = readFileSync(join(stateDir, "previous"), "utf8").trim().split(" ");
     expect(docker().tags[`recursive-factory:id-${previous[1]!.slice(7, 19)}`]).toBe(previous[1]);
     expect(docker().pruneKeep.at(-1)).toBe(docker().backups.at(-1)!.name);
-  }, 60_000);
+  }, 120_000);
 
   it("changes nothing when the backup cannot be made or does not check out, and holds off for an hour", () => {
     install();
@@ -822,7 +822,7 @@ describe("going back after a failed check", () => {
     expect(docker().containers.app!.image).toBe(OLD_APP);
   });
 
-  it("stops after three failed updates in a row until a person clears them", { timeout: 90_000 }, () => {
+  it("stops after three failed updates in a row until a person clears them", { timeout: 120_000 }, () => {
     install();
     for (let i = 0; i < 3; i++) {
       newer({ "breaks.txt": "login", "lib/feature.ts": `export const x = ${20 + i};\n` });

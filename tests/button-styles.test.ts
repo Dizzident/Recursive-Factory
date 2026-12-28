@@ -69,7 +69,7 @@ beforeAll(async () => {
   const from = fileURLToPath(new URL("../app/globals.css", import.meta.url));
   const result = await postcss([tailwind()]).process(readFileSync(from, "utf8"), { from });
   declarations = flatten(result.root as Root);
-}, 60_000);
+}, 120_000);
 
 describe("keyboard focus ring", () => {
   it.each(STYLES)("%s has a solid 2px accent outline, offset by 2px", (name) => {

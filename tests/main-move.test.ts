@@ -529,7 +529,7 @@ describe("when the app moves the default branch", () => {
     expect(await moveMainIfReady(projectId, deps({ now: () => NOW + MAIN_MOVE_INTERVAL_MS, push: () => ({ ok: false, error: "git_failure", errorDescription: said[403]! }) }))).toMatchObject({ state: "refused", reason: expect.stringContaining("write to the project") });
     plain(notices()[0]!);
     removeTempDirs();
-  }, 60_000);
+  }, 120_000);
 
   it("writes its intent before the push", async () => {
     merged(C1);

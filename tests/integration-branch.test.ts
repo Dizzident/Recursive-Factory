@@ -44,7 +44,7 @@ const AS_ROOT = process.getuid?.() === 0;
 // As root every git command also switches user. On 2026-12-24, when each also started several `getent` lookups, the
 // slowest test took 10.9 s on the project's server and 27.3 s on GitHub's runner (1.2 s as an ordinary user). Hence a
 // longer limit than vitest.config.ts gives, as root only.
-const REAL_GIT = AS_ROOT ? { timeout: 60_000 } : {};
+const REAL_GIT = AS_ROOT ? { timeout: 120_000 } : {};
 /** The folders `reachableTempDir` made in the current test. */
 const reachable: string[] = [];
 

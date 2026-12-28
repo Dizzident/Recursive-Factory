@@ -142,7 +142,7 @@ describe("checks of the shipped image, which has no development dependencies", (
 
   it("names the test image for lint and tests, and the shipped image for the token check", () => {
     expect(stepOf("Lint in container")).toContain("docker run --rm recursive-factory:ci-test npm run lint");
-    expect(stepOf("Run unit tests in container")).toContain("recursive-factory:ci-test npm test | tee ci-test-output.log");
+    expect(stepOf("Run unit tests in container")).toContain('recursive-factory:ci-test npm test -- --shard="$((PART + 1))/$PARTS" --silent=passed-only | tee ci-test-output.log');
     expect(stepOf("Check git token isolation")).toContain("docker run --rm recursive-factory:ci node scripts/check-git-token-isolation.mjs");
   });
 
@@ -183,6 +183,59 @@ describe("checks of the shipped image, which has no development dependencies", (
     expect(count(result.calls, "exec")).toBe(90);
     expect(result.output).toContain("HOST LOG LINE");
     expect(result.calls.at(-1)).toBe("rm --force rf-web-smoke");
+  });
+});
+
+/** The ids of the workflow's jobs, in order. */
+const jobIds = () => [...workflow.slice(workflow.indexOf("\njobs:\n")).matchAll(/^ {2}([a-z][\w-]*):\n/gm)].map((match) => match[1]);
+
+/** One job of the workflow, up to the next job. */
+function jobOf(id: string): string {
+  const start = workflow.indexOf(`\n  ${id}:\n`, workflow.indexOf("\njobs:\n"));
+  expect(start, id).toBeGreaterThan(-1);
+  const rest = workflow.slice(start + 1);
+  const next = rest.slice(1).search(/^ {2}[a-z][\w-]*:\n/m);
+  return next === -1 ? rest : rest.slice(0, next + 1);
+}
+
+describe("the unit tests in parts, and the one result of the run", () => {
+  it("gives every job a time limit, so that a hang ends", () => {
+    expect(jobIds()).toEqual(["image-checks", "unit-tests", "ci-result"]);
+    for (const id of jobIds()) expect(jobOf(id), id).toMatch(/^ {4}timeout-minutes: \d+$/m);
+  });
+
+  it("runs every part to its end, each building the test image, with its part and the count taken from the matrix", () => {
+    const parts = jobOf("unit-tests");
+    expect(parts).toContain("      fail-fast: false\n");
+    const listed = /^ {8}part: \[([\d, ]+)\]$/m.exec(parts)![1].split(",").map(Number);
+    expect(listed.length).toBeGreaterThan(1);
+    expect(listed).toEqual(Array.from({ length: listed.length }, (_, index) => index + 1));
+    expect(parts).toContain("PART: ${{ strategy.job-index }}\n");
+    expect(parts).toContain("PARTS: ${{ strategy.job-total }}\n");
+    expect(parts).toContain('--shard="$((PART + 1))/$PARTS"');
+    expect(parts).toContain("run: docker build --target test --tag recursive-factory:ci-test .\n");
+  });
+
+  const result = jobOf("ci-result");
+  /** The result job's variables, each bound to one needed job's result. */
+  const bound = [...result.matchAll(/^ {10}([A-Z_]+): \$\{\{ needs\.([\w-]+)\.result \}\}$/gm)].map((match) => ({ name: match[1], job: match[2] }));
+  const check = (values: Record<string, string>) => spawnSync("bash", ["-c", scriptOf(stepOf("Check every job's result"))], { env: { ...process.env, ...values }, encoding: "utf8" }).status;
+
+  it("ends with a job that needs every other job, runs whatever became of them and reads each one's result", () => {
+    expect(jobIds().at(-1)).toBe("ci-result");
+    expect(result).toContain("    if: ${{ always() }}\n");
+    const needs = /^ {4}needs: \[([^\]]+)\]$/m.exec(result)![1].split(",").map((id) => id.trim());
+    const others = jobIds().filter((id) => id !== "ci-result");
+    expect([...needs].sort()).toEqual([...others].sort());
+    expect(bound.map(({ job }) => job).sort()).toEqual([...others].sort());
+  });
+
+  it("passes only when every job passed, and fails when one failed, was cancelled or skipped, or says nothing", () => {
+    const passed = Object.fromEntries(bound.map(({ name }) => [name, "success"]));
+    expect(check(passed)).toBe(0);
+    for (const { name } of bound) {
+      for (const outcome of ["failure", "cancelled", "skipped", ""]) expect(check({ ...passed, [name]: outcome }), `${name}=${outcome}`).toBe(1);
+    }
   });
 });
 
@@ -270,7 +323,7 @@ describe("scripts/ci-local.sh, the same steps on the server", () => {
       "require('better-sqlite3')",
       "/login",
       "npm run lint",
-      "npm test\n"
+      "npm test -- "
     ];
     const positions = order.map((needle) => local.indexOf(needle));
     expect(positions.every((position) => position > 0)).toBe(true);

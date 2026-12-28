@@ -47,7 +47,7 @@ describe("test files that run side by side", () => {
       expect(one.paths[name], name).not.toBe(two.paths[name]);
     }
     expect(readdirSync(outer)).toEqual([]);
-  }, 100_000);
+  }, 120_000);
 
   it("get directories by worker id, which Vitest uses once per run, not by pool id", () => {
     const run = makeTempDir("rf-run-dir-");

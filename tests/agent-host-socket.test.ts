@@ -86,7 +86,7 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
   let bundle: ReturnType<typeof buildAgentHostBundle>;
   beforeAll(() => {
     bundle = buildAgentHostBundle();
-  }, 60_000);
+  }, 120_000);
   afterAll(() => bundle?.remove());
 
   it("starts, answers hello with its version and protocol, keeps the socket private, and stops on SIGTERM", async () => {
@@ -128,7 +128,7 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
     } finally {
       await killAndWait(child);
     }
-  }, 30_000);
+  }, 120_000);
 
   it("refuses to run as a non-root user unless explicitly allowed", async () => {
     if (isRoot) {
@@ -142,5 +142,5 @@ describe("the bundled agent host entry point (dist/agent-host.js) runs with plai
     );
     expect(result.status).toBe(1);
     expect(existsSync(join(dir, "x.sock"))).toBe(false);
-  }, 30_000);
+  }, 120_000);
 });

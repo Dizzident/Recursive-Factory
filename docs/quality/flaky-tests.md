@@ -20,8 +20,8 @@ Owner: Quality Manager. Written from the repository on 2026-12-23; later entries
 
 | Where | What was recorded | Since then | Source |
 |---|---|---|---|
-| `tests/lint-config.test.ts`, first ESLint run | timed out at 10 s in the full suite, passed alone | limit of 60 s | commit f894d68 |
-| Tests that run real git (not named) | took just over 5 s while other checks ran on the host | limit of 20 s | `vitest.config.ts` |
+| `tests/lint-config.test.ts`, first ESLint run | timed out at 10 s in the full suite, passed alone | limit of 60 s, 120 s since 2026-12-28 | commit f894d68 |
+| Tests that run real git (not named) | took just over 5 s while other checks ran on the host, and over 20 s as root in GitHub CI (run 52208373782) | limit of 20 s, 120 s since 2026-12-28 | `vitest.config.ts` |
 | The whole suite (no single test) | over the 10-minute check limit on a busy host; three merges failed | limit of 30 minutes | commit 321b56e, `docs/security/change-log.md` |
 | Commit c9b482a7b782 (test not named) | one passed and one failed run, the last at 2026-12-26T01:21Z | cause unknown | finished-work test records, daily pass of 2026-12-26 |
 
