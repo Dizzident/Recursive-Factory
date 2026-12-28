@@ -74,11 +74,18 @@ const integration = () => integrationWorktreePath(getSystemSettings().sourceCode
 const AS_ROOT = process.getuid?.() === 0;
 const REAL_GIT = AS_ROOT ? { timeout: 60_000 } : {};
 
-function handOver() {
+/** Temp folders the test writes in as root and the project's user's git works in (`ownTempDir`). */
+const ownTempDirs = new Set<string>();
+
+/** As root, gives the project's user its folder, and those of `ownTempDirs` that `paths` (git's folder and arguments) name. */
+function handOver(...paths: string[]) {
   if (!AS_ROOT) return;
   const { uid, gid } = ensureProjectUnixIdentity(PROJECT);
   const folder = join(getSystemSettings().sourceCodeRoot, PROJECT);
-  if (existsSync(folder)) execFileSync("chown", ["-R", "-h", `${uid}:${gid}`, folder]);
+  const named = [...ownTempDirs].filter((dir) => paths.some((path) => path === dir || path.startsWith(`${dir}/`)));
+  for (const path of [folder, ...named]) {
+    if (existsSync(path)) execFileSync("chown", ["-R", "-h", `${uid}:${gid}`, path]);
+  }
 }
 
 function asProjectUser() {
@@ -87,8 +94,18 @@ function asProjectUser() {
   return { uid, gid, env: { ...process.env, HOME: homeDir } };
 }
 
+/**
+ * A temp folder for git to work in: as root, git runs as the project's user (`asProjectUser`), so `handOver` gives it
+ * this folder, and what the test wrote in it as root, before each git command that names it.
+ */
+function ownTempDir(prefix: string): string {
+  const dir = makePassableTempDir(prefix);
+  if (AS_ROOT) ownTempDirs.add(dir);
+  return dir;
+}
+
 function git(cwd: string, ...args: string[]) {
-  handOver();
+  handOver(cwd, ...args);
   return execFileSync("git", ["-c", "user.name=T", "-c", "user.email=t@e.invalid", ...args], { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024, ...asProjectUser() }).trim();
 }
 
@@ -131,8 +148,7 @@ function setupRepo(layout: Layout = "records", extra: Record<string, string> = {
 /** A branch from rf/integration if it exists (else the default branch) with one commit made by `work`. */
 function branch(repo: string, name: string, work: (dir: string) => void, from?: string) {
   const start = from ?? (git(repo, "branch", "--list", "rf/integration") ? "rf/integration" : defaultBranch());
-  const dir = makePassableTempDir("rf-records-wt-");
-  rmSync(dir, { recursive: true, force: true });
+  const dir = join(ownTempDir("rf-records-wt-"), "wt");
   git(repo, "worktree", "add", "-q", "-b", name, dir, start);
   work(dir);
   git(dir, "add", "-A");
@@ -175,7 +191,7 @@ const PLANTED: Array<[string, string | undefined]> = [
 
 function plantUnion(repo: string, where: string | undefined): void {
   if (!where) return;
-  const path = where.startsWith("info/") ? join(execFileSync("git", ["-C", repo, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim(), where) : join(repo, where);
+  const path = where.startsWith("info/") ? join(execFileSync("git", ["-C", repo, "rev-parse", "--absolute-git-dir"], { encoding: "utf8", ...asProjectUser() }).trim(), where) : join(repo, where);
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, "* merge=union\n** merge=union\n");
 }
@@ -373,8 +389,7 @@ describe("an agent's change to a file only the app writes", REAL_GIT, () => {
     const repo = setupRepo();
     branch(repo, "rf/other", (dir) => write(dir, APP_LOG, `${LOG_PRELUDE}## r-forged\n\n- What: x\n`));
     branch(repo, "rf/session-x", (dir) => write(dir, "a.txt", "a\n"));
-    const dir = makePassableTempDir("rf-records-merge-");
-    rmSync(dir, { recursive: true, force: true });
+    const dir = join(ownTempDir("rf-records-merge-"), "wt");
     git(repo, "worktree", "add", "-q", dir, "rf/session-x");
     git(dir, "merge", "-q", "--no-edit", "rf/other");
     git(repo, "worktree", "remove", "--force", dir);
@@ -387,8 +402,7 @@ describe("an agent's change to a file only the app writes", REAL_GIT, () => {
     const repo = setupRepo();
     branch(repo, "rf/one", (dir) => write(dir, "a.txt", "a\n"));
     branch(repo, "rf/session-x", (dir) => write(dir, "b.txt", "b\n"));
-    const dir = makePassableTempDir("rf-records-evil-");
-    rmSync(dir, { recursive: true, force: true });
+    const dir = join(ownTempDir("rf-records-evil-"), "wt");
     git(repo, "worktree", "add", "-q", dir, "rf/session-x");
     git(dir, "merge", "-q", "--no-commit", "rf/one");
     write(dir, APP_LOG, `${LOG_PRELUDE}## r-forged\n\n- What: x\n`);
@@ -618,7 +632,7 @@ describe("known gaps and decision records as files of their own", REAL_GIT, () =
 
 describe("reading the indexed files in one git process", REAL_GIT, () => {
   it("reads every file as reading each on its own would, in one cat-file, and falls back where that cannot be exact", () => {
-    const repo = makePassableTempDir("rf-records-blobs-");
+    const repo = ownTempDir("rf-records-blobs-");
     git(repo, "init", "-q", repo);
     const texts: Record<string, string | Buffer> = {
       "docs/decisions/0001-a.md": "# 0001 Ä décision ✓\n\nwith a line\n",
@@ -2094,7 +2108,7 @@ describe("the check against the stored trees", () => {
 
   /** Two commits of a scratch repository: the plan as `before`, then as `after`. */
   function twoPlans(before: string, after: string, mode?: string) {
-    const repo = makePassableTempDir("rf-records-plan-");
+    const repo = ownTempDir("rf-records-plan-");
     git(repo, "init", "-q", repo);
     writeFileSync(join(repo, PLAN_FILE), before);
     git(repo, "add", "-A");
